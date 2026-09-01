@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -458,14 +459,59 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 	cmd := exec.CommandContext(cctx, name, args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	// Keep the live log and a bounded diagnostic for the audit record.
+	// A descendant can retain the pipe after the direct child exits.
+	cmd.WaitDelay = time.Second
+	var diagnostic stderrCapture
+	cmd.Stderr = io.MultiWriter(os.Stderr, &diagnostic)
 	if err := cmd.Run(); err != nil {
 		if cctx.Err() != nil {
 			return fmt.Errorf("%s timed out after %s", name, timeout)
 		}
-		return fmt.Errorf("%s: %w", name, err)
+		return commandError(name, err, diagnostic.String())
 	}
 	return nil
+}
+
+// maxStderrInError bounds how much subprocess stderr is folded into an error,
+// so one runaway command cannot write an unbounded audit line.
+const maxStderrInError = 500
+
+// maxStderrCapture bounds how much subprocess stderr runStreaming keeps in
+// memory. It is well above maxStderrInError so commandError can still see that
+// the output ran long, and so a full capture always holds more than
+// maxStderrInError runes (a rune is at most 4 bytes).
+const maxStderrCapture = 4 * 1024
+
+// stderrCapture keeps the first maxStderrCapture bytes written to it and
+// discards the rest. Write always reports the whole input as consumed: it sits
+// behind io.MultiWriter, which aborts every writer on a short write, and that
+// would also cut off the stderr stream to the log.
+type stderrCapture struct {
+	buf []byte
+}
+
+func (c *stderrCapture) Write(p []byte) (int, error) {
+	if room := maxStderrCapture - len(c.buf); room > 0 {
+		c.buf = append(c.buf, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+func (c *stderrCapture) String() string { return string(c.buf) }
+
+// commandError joins a subprocess's exit status with what it actually said.
+func commandError(name string, runErr error, stderr string) error {
+	msg := strings.Join(strings.Fields(strings.ToValidUTF8(stderr, "�")), " ")
+	if msg == "" {
+		return fmt.Errorf("%s: %w", name, runErr)
+	}
+	// Truncate on rune boundaries: a byte slice can sever a multi-byte rune
+	// and put invalid UTF-8 into the JSONL audit line.
+	if runes := []rune(msg); len(runes) > maxStderrInError {
+		msg = string(runes[:maxStderrInError]) + "..."
+	}
+	return fmt.Errorf("%s: %w: %s", name, runErr, msg)
 }
 
 func detectRepo() (string, error) {
