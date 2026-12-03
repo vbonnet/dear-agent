@@ -171,7 +171,7 @@ reflecting agent reliability within well-defined bounds.
 
 **Key scenarios:**
 - Auto-approve matches only the RBAC allowlist (`Read`/`Glob`/`Grep`, never
-  `rm`/`sudo`).
+  `Write`/`Edit` or `rm`/`sudo`).
 - Well-known tmux sessions (`main`, `default`) are excluded from unmanaged checks.
 - Health status escalates `healthy → warning → critical` by severity.
 - Scan loop reads its thresholds from the SLO contracts (intervals, timeouts,
