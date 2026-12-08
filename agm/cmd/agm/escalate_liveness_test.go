@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -16,9 +17,13 @@ import (
 type tmuxWithLiveness struct {
 	*session.MockTmux
 	liveness map[string]session.LivenessInfo
+	errs     map[string]error
 }
 
 func (m *tmuxWithLiveness) HarnessLiveness(name string) (session.LivenessInfo, error) {
+	if err := m.errs[name]; err != nil {
+		return session.LivenessInfo{}, err
+	}
 	return m.liveness[name], nil
 }
 
@@ -97,5 +102,45 @@ func TestDiscoverEscalationEntryWithTmuxTrustsStateWithoutALivenessChecker(t *te
 	entry := discoverEscalationEntryWithTmux(adapter, nil)
 	if entry == nil || entry.Role != "vroom-orchestrator" {
 		t.Fatalf("discoverEscalationEntryWithTmux() = %+v, want DONE trusted when no liveness checker is available", entry)
+	}
+}
+
+// A failed liveness probe proves nothing about a DONE VROOM node, so it must
+// not be read as "live": committing the escalation chain to an unverified
+// node would record state beneath a parent that may never deliver it. The
+// candidate is deferred and the next preferred node is tried instead.
+func TestDiscoverEscalationEntryWithTmuxDefersANodeWhoseProbeFailed(t *testing.T) {
+	unverified := &manifest.Manifest{SessionID: "vroom-orch-id", Name: "vroom-orchestrator", Harness: "claude-code", State: manifest.StateDone}
+	fallback := &manifest.Manifest{SessionID: "vroom-overseer-id", Name: "vroom-overseer", Harness: "claude-code", State: manifest.StateReady}
+	adapter := newEscalationTestAdapter(t, unverified, fallback)
+
+	tm := &tmuxWithLiveness{
+		MockTmux: session.NewMockTmux(),
+		errs:     map[string]error{"vroom-orchestrator": errors.New("ps: resource temporarily unavailable")},
+	}
+
+	entry := discoverEscalationEntryWithTmux(adapter, tm)
+	if entry == nil || entry.Role != "vroom-overseer" {
+		t.Fatalf("discoverEscalationEntryWithTmux() = %+v, want the unverified vroom-orchestrator deferred in favor of vroom-overseer", entry)
+	}
+}
+
+// A DONE node whose tmux session no longer exists at all is gone, not live:
+// the probe answered definitively, so the chain must not be committed there.
+func TestDiscoverEscalationEntryWithTmuxSkipsADoneNodeWithNoTmuxSession(t *testing.T) {
+	gone := &manifest.Manifest{SessionID: "vroom-orch-id", Name: "vroom-orchestrator", Harness: "claude-code", State: manifest.StateDone}
+	fallback := &manifest.Manifest{SessionID: "vroom-overseer-id", Name: "vroom-overseer", Harness: "claude-code", State: manifest.StateReady}
+	adapter := newEscalationTestAdapter(t, gone, fallback)
+
+	tm := &tmuxWithLiveness{
+		MockTmux: session.NewMockTmux(),
+		liveness: map[string]session.LivenessInfo{
+			"vroom-orchestrator": {SessionExists: false},
+		},
+	}
+
+	entry := discoverEscalationEntryWithTmux(adapter, tm)
+	if entry == nil || entry.Role != "vroom-overseer" {
+		t.Fatalf("discoverEscalationEntryWithTmux() = %+v, want the absent vroom-orchestrator skipped in favor of vroom-overseer", entry)
 	}
 }

@@ -281,8 +281,8 @@ func TestAlertRouterHonorsExplicitNonKeywordTarget(t *testing.T) {
 	if rec.Target != "control-plane" {
 		t.Fatalf("Target = %q, want the explicitly pinned session", rec.Target)
 	}
-	if len(*sent) != 1 || (*sent)[0] != "control-plane" {
-		t.Fatalf("sent = %v, want delivery to the pinned session", *sent)
+	if len(*sent) != 1 || (*sent)[0] != "control-plane-id" {
+		t.Fatalf("sent = %v, want delivery to the pinned session's stable ID", *sent)
 	}
 }
 
@@ -296,7 +296,7 @@ func TestAlertRouterTriesNextCandidateBeforeQueueing(t *testing.T) {
 	var attempts []string
 	router.sendMessage = func(_ context.Context, recipient, _ string) error {
 		attempts = append(attempts, recipient)
-		if recipient == "Dispatch" {
+		if recipient == "Dispatch-id" {
 			return fmt.Errorf("session at a permission prompt")
 		}
 		return nil
@@ -343,7 +343,7 @@ func TestDrainQueuedDeliversOnceASupervisorAppears(t *testing.T) {
 	if drained != 1 {
 		t.Fatalf("drained = %d, want 1", drained)
 	}
-	if len(*sent) != 1 || (*sent)[0] != "Dispatch" {
+	if len(*sent) != 1 || (*sent)[0] != "Dispatch-id" {
 		t.Fatalf("sent = %v, want the queued alert delivered to Dispatch", *sent)
 	}
 
@@ -546,7 +546,7 @@ func TestDeliveryCandidatesSearchesUnboundedActiveSet(t *testing.T) {
 	router := NewAlertRouter(&OpContext{Storage: storage})
 	router.SetQueuePath(filepath.Join(t.TempDir(), "alerts.jsonl"))
 
-	if _, err := router.deliveryCandidates("Dispatch"); err != nil {
+	if _, err := router.deliveryCandidates("Dispatch", nil); err != nil {
 		t.Fatalf("deliveryCandidates() error = %v", err)
 	}
 	if storage.lastFilter == nil {
@@ -567,11 +567,11 @@ func TestDeliveryCandidatesKeepsExplicitTargetWhenListingFails(t *testing.T) {
 	router := NewAlertRouter(&OpContext{Storage: storage})
 	router.SetQueuePath(filepath.Join(t.TempDir(), "alerts.jsonl"))
 
-	candidates, err := router.deliveryCandidates("merge-non-dearagent-prs")
+	candidates, err := router.deliveryCandidates("merge-non-dearagent-prs", nil)
 	if err == nil {
 		t.Fatal("deliveryCandidates() error = nil, want the ListSessions failure surfaced")
 	}
-	if len(candidates) != 1 || candidates[0] != "merge-non-dearagent-prs" {
+	if len(candidates) != 1 || candidates[0].recipient != "merge-non-dearagent-prs" {
 		t.Fatalf("candidates = %v, want the explicit target kept despite the lookup failure", candidates)
 	}
 }
@@ -600,12 +600,13 @@ func TestAlertRouterRecordsListErrorRatherThanFalseAbsence(t *testing.T) {
 }
 
 // A target resolved only via the case-insensitive name match or an ID
-// prefix must be delivered through the canonical manifest identity, not the
-// raw string the operator or event supplied: SendMessage's own resolver
-// (exact-case name via findActiveByName, or a full ID via GetSession) does
-// not accept either alias, so delivering the raw string would fail despite
-// this candidate having just been declared reachable.
-func TestAlertRouterDeliversUsingCanonicalNameForCaseInsensitiveTarget(t *testing.T) {
+// prefix must be delivered through the resolved manifest's stable identity,
+// not the raw string the operator or event supplied: SendMessage's own
+// resolver (exact-case name via findActiveByName, or a full ID via
+// GetSession) does not accept either alias, so delivering the raw string
+// would fail despite this candidate having just been declared reachable.
+// The record still names the session, so the queue stays readable.
+func TestAlertRouterDeliversUsingStableIDForCaseInsensitiveTarget(t *testing.T) {
 	router, sent := testRouterIDOnly(t, testManifest("Dispatch", manifest.StateDone, time.Now()))
 
 	rec, err := router.Route(context.Background(), AlertRequest{
@@ -622,13 +623,13 @@ func TestAlertRouterDeliversUsingCanonicalNameForCaseInsensitiveTarget(t *testin
 	if rec.Target != "Dispatch" {
 		t.Fatalf("Target = %q, want the canonical name %q", rec.Target, "Dispatch")
 	}
-	if len(*sent) != 1 || (*sent)[0] != "Dispatch" {
-		t.Fatalf("sent = %v, want delivery addressed to the canonical name, not the lowercase alias", *sent)
+	if len(*sent) != 1 || (*sent)[0] != "Dispatch-id" {
+		t.Fatalf("sent = %v, want delivery addressed to the stable session ID, not the lowercase alias", *sent)
 	}
 }
 
 // Same regression, for the ID-prefix alias.
-func TestAlertRouterDeliversUsingCanonicalNameForIDPrefixTarget(t *testing.T) {
+func TestAlertRouterDeliversUsingStableIDForIDPrefixTarget(t *testing.T) {
 	m := testManifest("worker", manifest.StateDone, time.Now())
 	m.SessionID = "164eb3e7-6603-49d6-9c29-4ee88e9b7fe0"
 	router, sent := testRouterIDOnly(t, m)
@@ -647,40 +648,80 @@ func TestAlertRouterDeliversUsingCanonicalNameForIDPrefixTarget(t *testing.T) {
 	if rec.Target != "worker" {
 		t.Fatalf("Target = %q, want the canonical name %q, not the raw ID prefix", rec.Target, "worker")
 	}
-	if len(*sent) != 1 || (*sent)[0] != "worker" {
-		t.Fatalf("sent = %v, want delivery addressed to the canonical name", *sent)
+	if len(*sent) != 1 || (*sent)[0] != "164eb3e7-6603-49d6-9c29-4ee88e9b7fe0" {
+		t.Fatalf("sent = %v, want delivery addressed to the full stable session ID", *sent)
 	}
 }
 
-// SessionIsLiveConfirmed is the seam ce-6 (the state-detector DONE ambiguity)
+// ConfirmSessionLive is the seam ce-6 (the state-detector DONE ambiguity)
 // lives in: DONE covers both a completion watcher's confirmed-idle
 // observation and the state detector's unconfirmed "safe default", and only
 // a harness-liveness check can tell them apart.
-func TestSessionIsLiveConfirmedVerifiesDoneAgainstHarnessLiveness(t *testing.T) {
+func TestConfirmSessionLiveVerifiesDoneAgainstHarnessLiveness(t *testing.T) {
 	live := testManifest("dispatch", manifest.StateDone, time.Now())
 	zombie := testManifest("zombie-dispatch", manifest.StateDone, time.Now())
+	vanished := testManifest("vanished-dispatch", manifest.StateDone, time.Now())
 	ready := testManifest("ready-dispatch", manifest.StateReady, time.Now())
 
 	tm := &mockTmuxWithLiveness{
 		mockTmux: newMockTmux(),
 		liveness: map[string]session.LivenessInfo{
-			"dispatch":        {SessionExists: true, HarnessAlive: true},
-			"zombie-dispatch": {SessionExists: true, HarnessAlive: false},
-			"ready-dispatch":  {SessionExists: true, HarnessAlive: false},
+			"dispatch":          {SessionExists: true, HarnessAlive: true},
+			"zombie-dispatch":   {SessionExists: true, HarnessAlive: false},
+			"vanished-dispatch": {SessionExists: false},
+			"ready-dispatch":    {SessionExists: true, HarnessAlive: false},
 		},
 	}
 
-	if !SessionIsLiveConfirmed(live, tm) {
-		t.Fatal("SessionIsLiveConfirmed() = false for a DONE session with a confirmed-live harness")
+	for _, tc := range []struct {
+		name string
+		m    *manifest.Manifest
+		want bool
+	}{
+		{"DONE with a confirmed-live harness", live, true},
+		{"DONE whose harness process is confirmed gone", zombie, false},
+		{"DONE whose tmux session no longer exists", vanished, false},
+		// READY already implies a confirmed-running harness upstream of
+		// the manifest write (see state.DetectState), so it is not
+		// re-verified even though the fake liveness map says otherwise.
+		{"READY is not re-verified", ready, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ConfirmSessionLive(tc.m, tm)
+			if err != nil {
+				t.Fatalf("ConfirmSessionLive() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("ConfirmSessionLive() = %v, want %v", got, tc.want)
+			}
+		})
 	}
-	if SessionIsLiveConfirmed(zombie, tm) {
-		t.Fatal("SessionIsLiveConfirmed() = true for a DONE session whose harness process is confirmed gone")
+}
+
+// A failed probe is "could not determine", which is neither live nor gone:
+// it must come back as an error, not be folded into either answer.
+func TestConfirmSessionLiveReportsAFailedProbe(t *testing.T) {
+	done := testManifest("dispatch", manifest.StateDone, time.Now())
+	tm := &mockTmuxWithLiveness{mockTmux: newMockTmux(), livenessErr: fmt.Errorf("ps: resource temporarily unavailable")}
+
+	live, err := ConfirmSessionLive(done, tm)
+	if err == nil {
+		t.Fatalf("ConfirmSessionLive() = %v, nil; want the probe failure reported", live)
 	}
-	// READY already implies a confirmed-running harness upstream of the
-	// manifest write (see state.DetectState), so it is not re-verified here
-	// even though the fake liveness map says otherwise for this name.
-	if !SessionIsLiveConfirmed(ready, tm) {
-		t.Fatal("SessionIsLiveConfirmed() = false for a READY session; only DONE should be re-verified")
+	if live {
+		t.Fatal("ConfirmSessionLive() reported live alongside a probe failure")
+	}
+}
+
+// API sessions have no pane, so a DONE API session is trusted rather than
+// judged gone for lacking a tmux session.
+func TestConfirmSessionLiveTrustsDoneAPISession(t *testing.T) {
+	api := testManifest("api-dispatch", manifest.StateDone, time.Now())
+	api.Harness = "openai"
+	tm := &mockTmuxWithLiveness{mockTmux: newMockTmux(), liveness: map[string]session.LivenessInfo{}}
+
+	if live, err := ConfirmSessionLive(api, tm); err != nil || !live {
+		t.Fatalf("ConfirmSessionLive() = %v, %v; want a DONE API session trusted", live, err)
 	}
 }
 
@@ -688,13 +729,13 @@ func TestSessionIsLiveConfirmedVerifiesDoneAgainstHarnessLiveness(t *testing.T) 
 // not implement the capability), verification is unavailable and the
 // manifest state must be trusted, matching every routing surface's behavior
 // before this capability existed.
-func TestSessionIsLiveConfirmedTrustsStateWithoutALivenessChecker(t *testing.T) {
+func TestConfirmSessionLiveTrustsStateWithoutALivenessChecker(t *testing.T) {
 	done := testManifest("dispatch", manifest.StateDone, time.Now())
-	if !SessionIsLiveConfirmed(done, nil) {
-		t.Fatal("SessionIsLiveConfirmed() = false for a nil tmux; should fail open and trust the state")
+	if live, err := ConfirmSessionLive(done, nil); err != nil || !live {
+		t.Fatalf("ConfirmSessionLive(nil tmux) = %v, %v; should trust the state", live, err)
 	}
-	if !SessionIsLiveConfirmed(done, newMockTmux()) {
-		t.Fatal("SessionIsLiveConfirmed() = false for a tmux without the liveness capability; should fail open")
+	if live, err := ConfirmSessionLive(done, newMockTmux()); err != nil || !live {
+		t.Fatalf("ConfirmSessionLive(no capability) = %v, %v; should trust the state", live, err)
 	}
 }
 
@@ -735,7 +776,7 @@ func TestAlertRouterFallsThroughAZombieDoneExplicitTarget(t *testing.T) {
 	if rec.Status != AlertStatusDispatched || rec.Target != "vroom-orchestrator" {
 		t.Fatalf("Status/Target = %q/%q, want dispatched to the live fallback supervisor", rec.Status, rec.Target)
 	}
-	if len(sent) != 1 || sent[0] != "vroom-orchestrator" {
+	if len(sent) != 1 || sent[0] != "vroom-orchestrator-id" {
 		t.Fatalf("sent = %v, want the zombie target skipped entirely", sent)
 	}
 }
@@ -789,7 +830,7 @@ func TestAlertRouterDeliversToExplicitTargetThatHasCompletedWork(t *testing.T) {
 	if rec.Target != "merge-non-dearagent-prs" {
 		t.Fatalf("Target = %q, want the explicitly configured relay target", rec.Target)
 	}
-	if len(*sent) != 1 || (*sent)[0] != "merge-non-dearagent-prs" {
+	if len(*sent) != 1 || (*sent)[0] != "merge-non-dearagent-prs-id" {
 		t.Fatalf("sent = %v, want one delivery to merge-non-dearagent-prs", *sent)
 	}
 	if !rec.Delivered() {
@@ -939,7 +980,7 @@ func TestAlertRouterDeliversToNamedRelayTargetThatHasCompletedWork(t *testing.T)
 		t.Fatalf("Status = %q (error %q), want dispatched to the named relay target",
 			rec.Status, rec.Error)
 	}
-	if len(*sent) != 1 || (*sent)[0] != "merge-non-dearagent-prs" {
+	if len(*sent) != 1 || (*sent)[0] != "merge-non-dearagent-prs-id" {
 		t.Fatalf("sent = %v, want one delivery to merge-non-dearagent-prs", *sent)
 	}
 }

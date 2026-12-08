@@ -315,21 +315,25 @@ func discoverEscalationEntryWithTmux(adapter *dolt.Adapter, tmux session.TmuxInt
 			if m == nil || m.Name != preferred {
 				continue
 			}
-			// ops.SessionIsLiveConfirmed, not the plain SessionIsLive: a
+			// ops.ConfirmSessionLive, not the plain SessionIsLive: a
 			// manifest state of DONE is ambiguous between "finished a task,
-			// idle at composer" and "harness process exited, pane
-			// lingering" (its state-detector "safe default" origin — see
-			// ops.SessionIsLiveConfirmed's doc). This PR made completion
-			// routing treat DONE as reachable, which is correct there
-			// because that DONE always comes from a confirmed-idle
-			// completion watcher observation; it is not something
-			// discoverEscalationEntry can assume for an arbitrary VROOM
-			// node, so an escalation must additionally verify the harness is
-			// actually still there before committing the chain to it. A
-			// candidate that fails verification is skipped, not treated as
-			// absent: the loop still falls through to the next preferred
-			// VROOM node.
-			if !ops.SessionIsLiveConfirmed(m, tmux) {
+			// idle at composer" and "harness process exited, pane lingering
+			// or gone" (its state-detector "safe default" origin; see
+			// ops.ConfirmSessionLive's doc). Completion routing treats DONE
+			// as reachable, which is correct there because that DONE always
+			// comes from a confirmed-idle completion watcher observation; it
+			// is not something discoverEscalationEntry can assume for an
+			// arbitrary VROOM node, so an escalation verifies the harness is
+			// actually still there before committing the chain to it.
+			//
+			// A candidate that is confirmed gone is skipped. So is one whose
+			// liveness probe failed: that is "could not verify", not "live",
+			// and committing the chain to an unverified node would record
+			// the escalation beneath a parent that may never deliver it.
+			// The candidate is deferred, not declared absent: the loop falls
+			// through to the next preferred VROOM node, and a later
+			// escalation probes it again.
+			if live, err := ops.ConfirmSessionLive(m, tmux); err != nil || !live {
 				continue
 			}
 			return &escalation.ParentRef{SessionID: m.SessionID, Role: m.Name, Kind: nodeKindFor(m)}

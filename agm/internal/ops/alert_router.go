@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +15,6 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/config"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
-	"github.com/vbonnet/dear-agent/agm/internal/session"
 )
 
 // AlertSeverity is how urgent an alert is, as classified from its text.
@@ -85,7 +85,14 @@ type AlertRequest struct {
 	// source, subject, and title both times, and without an occurrence
 	// identity the second result would be discarded as a duplicate.
 	DedupeKey string
-	Meta      map[string]any
+	// ExcludeSessions names sessions (by exact name or session ID) that
+	// must never receive this alert, whichever candidate routing reaches.
+	// A completion alert sets it to the session it reports on: filtering
+	// only the first resolved target would still let a fallback candidate
+	// relay the completion back into its own source, waking it to complete
+	// again.
+	ExcludeSessions []string
+	Meta            map[string]any
 }
 
 // AlertRecord is the durable record of one routed alert, appended to the
@@ -104,13 +111,16 @@ type AlertRecord struct {
 	Status        AlertStatus        `json:"status"`
 	// PriorStatus is the status of the record a suppressed alert duplicates,
 	// so a caller can tell "already delivered" from "already failed".
-	PriorStatus AlertStatus    `json:"prior_status,omitempty"`
-	Target      string         `json:"target,omitempty"`
-	OccurredAt  time.Time      `json:"occurred_at"`
-	RecordedAt  time.Time      `json:"recorded_at"`
-	RepeatCount int            `json:"repeat_count,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Meta        map[string]any `json:"meta,omitempty"`
+	PriorStatus AlertStatus `json:"prior_status,omitempty"`
+	Target      string      `json:"target,omitempty"`
+	OccurredAt  time.Time   `json:"occurred_at"`
+	RecordedAt  time.Time   `json:"recorded_at"`
+	RepeatCount int         `json:"repeat_count,omitempty"`
+	Error       string      `json:"error,omitempty"`
+	// ExcludeSessions is carried from the request so a later DrainQueued
+	// retry honors the same exclusions as the original delivery attempt.
+	ExcludeSessions []string       `json:"exclude_sessions,omitempty"`
+	Meta            map[string]any `json:"meta,omitempty"`
 }
 
 // Delivered reports whether this routing outcome actually reached someone.
@@ -302,32 +312,32 @@ func (r *AlertRouter) deliver(ctx context.Context, req AlertRequest, fp string) 
 // permission prompt, say) even though another live supervisor was ready to
 // take it.
 func (r *AlertRouter) dispatchToAgent(ctx context.Context, rec *AlertRecord, explicit string) {
-	candidates, listErr := r.deliveryCandidates(explicit)
+	candidates, lookupErr := r.deliveryCandidates(explicit, rec.ExcludeSessions)
 	if len(candidates) == 0 {
 		rec.Status = AlertStatusQueued
-		if listErr != nil {
-			// Surface the storage failure rather than reporting the
+		if lookupErr != nil {
+			// Surface the lookup failure rather than reporting the
 			// misleading "no live supervisor session discovered": nothing
-			// was actually ruled out here, the session list needed to look
-			// could not be read at all.
-			rec.Error = fmt.Sprintf("no candidates: session list unavailable: %v", listErr)
+			// was actually ruled out here, the session list or the target
+			// could not be resolved at all.
+			rec.Error = "no candidates: " + lookupErr.Error()
 		} else {
 			rec.Error = "no live supervisor session discovered"
 		}
 		return
 	}
 	var failures []string
-	for _, target := range candidates {
-		err := r.send(ctx, target, agentAlertMessage(*rec))
+	for _, c := range candidates {
+		err := r.send(ctx, c.recipient, agentAlertMessage(*rec))
 		if err == nil {
 			rec.Status = AlertStatusDispatched
-			rec.Target = target
+			rec.Target = c.label
 			return
 		}
-		failures = append(failures, fmt.Sprintf("%s: %v", target, err))
+		failures = append(failures, fmt.Sprintf("%s: %v", c.label, err))
 	}
 	rec.Status = AlertStatusQueued
-	rec.Target = candidates[0]
+	rec.Target = candidates[0].label
 	rec.Error = "all candidates failed: " + strings.Join(failures, "; ")
 }
 
@@ -340,11 +350,11 @@ func (r *AlertRouter) dispatchToAgent(ctx context.Context, rec *AlertRecord, exp
 // then letting Route rediscover its own would reopen the window where an
 // event is relayed into the very session it reports.
 func (r *AlertRouter) ResolveTarget(explicit string) string {
-	candidates, _ := r.deliveryCandidates(explicit)
+	candidates, _ := r.deliveryCandidates(explicit, nil)
 	if len(candidates) == 0 {
 		return ""
 	}
-	return candidates[0]
+	return candidates[0].label
 }
 
 // deliveryCandidates lists recipients to try, in order.
@@ -359,43 +369,81 @@ func (r *AlertRouter) ResolveTarget(explicit string) string {
 // lookup and supervisor discovery, which otherwise each ran the identical
 // ListSessions query back to back on every routed alert.
 //
-// The returned error is the ListSessions failure, if any, so a caller that
-// ends up with no candidates can tell "genuinely nothing is live" from "the
-// session store could not be read" instead of reporting the former for
-// both.
-func (r *AlertRouter) deliveryCandidates(explicit string) ([]string, error) {
+// Sessions named in exclude are never candidates, whether reached as the
+// explicit target or through discovery (see AlertRequest.ExcludeSessions).
+//
+// The returned error reports a ListSessions failure or an ambiguous
+// explicit target, if any, so a caller that ends up with no candidates can
+// tell "genuinely nothing is live" from "the lookup could not be completed"
+// instead of reporting the former for both.
+func (r *AlertRouter) deliveryCandidates(explicit string, exclude []string) ([]deliveryCandidate, error) {
 	sessions, listErr := r.activeSessions()
+	if listErr != nil {
+		listErr = fmt.Errorf("session list unavailable: %w", listErr)
+	}
+	deliverable := r.deliverableSessions(sessions)
 
-	var candidates []string
+	var candidates []deliveryCandidate
+	var targetErr error
 	if target := strings.TrimSpace(explicit); target != "" {
-		switch m := r.resolveTargetManifest(target, sessions); {
-		case m != nil && r.isReachable(m):
-			// Deliver through the canonical identity resolveTargetManifest
-			// actually matched, not the raw target string. A target accepted
-			// only via the case-insensitive name match or an ID prefix — an
-			// alias resolveTargetManifest recognizes but SendMessage's own
-			// resolver (exact-case name, or full/GetSession ID) does not —
-			// would otherwise still carry the unresolved string forward, and
-			// the later explicit send would fail to find it despite this
-			// candidate having been declared reachable.
-			candidates = append(candidates, m.Name)
-		case m == nil && listErr != nil:
-			// The name/ID-prefix search never got to run against real data
-			// because listing failed; that is an inconclusive lookup, not
-			// proof the target is gone. Treating it as absent here would
-			// turn a transient storage error into a confident routing
-			// decision that silently drops a real recipient. Keep the
-			// operator's pinned target as a candidate and let the send
-			// itself succeed or fail.
-			candidates = append(candidates, target)
+		var c *deliveryCandidate
+		c, targetErr = r.explicitCandidate(target, sessions, deliverable, listErr, exclude)
+		if c != nil {
+			candidates = append(candidates, *c)
 		}
 	}
-	for _, name := range r.discoverSupervisorsFromSessions(sessions) {
-		if !slices.Contains(candidates, name) {
-			candidates = append(candidates, name)
+	var live []*manifest.Manifest
+	for _, m := range sessions {
+		if m != nil && deliverable[m] && !sessionExcluded(m, exclude) {
+			live = append(live, m)
 		}
 	}
-	return candidates, listErr
+	for _, m := range rankSupervisors(live) {
+		c := candidateFor(m)
+		if !slices.ContainsFunc(candidates, func(have deliveryCandidate) bool { return have.recipient == c.recipient }) {
+			candidates = append(candidates, c)
+		}
+	}
+	return candidates, errors.Join(listErr, targetErr)
+}
+
+// explicitCandidate turns an explicitly configured target into a delivery
+// candidate, or nil when it names no deliverable, non-excluded session. The
+// error reports an ambiguous target.
+func (r *AlertRouter) explicitCandidate(target string, sessions []*manifest.Manifest, deliverable map[*manifest.Manifest]bool, listErr error, exclude []string) (*deliveryCandidate, error) {
+	m, err := r.resolveTargetManifest(target, sessions)
+	switch {
+	case err != nil:
+		// Ambiguous: delivering to whichever match came first would let
+		// one configured target silently switch recipients.
+		return nil, err
+	case m != nil:
+		ok, known := deliverable[m]
+		if !known {
+			// Resolved through the GetSession fast path, which can return
+			// a manifest outside the listed set.
+			ok = r.deliverableSessions([]*manifest.Manifest{m})[m]
+		}
+		if !ok || sessionExcluded(m, exclude) {
+			return nil, nil
+		}
+		// Deliver through the identity resolveTargetManifest actually
+		// matched, not the raw target string: see candidateFor.
+		c := candidateFor(m)
+		return &c, nil
+	case listErr != nil:
+		// The name/ID-prefix search never got to run against real data
+		// because listing failed; that is an inconclusive lookup, not
+		// proof the target is gone. Treating it as absent here would turn
+		// a transient storage error into a confident routing decision that
+		// silently drops a real recipient. Keep the operator's pinned
+		// target as a candidate and let the send itself succeed or fail.
+		if slices.ContainsFunc(exclude, func(e string) bool { return strings.EqualFold(strings.TrimSpace(e), target) }) {
+			return nil, nil
+		}
+		return &deliveryCandidate{recipient: target, label: target}, nil
+	}
+	return nil, nil
 }
 
 // activeSessions lists the workspace's non-archived sessions once, for
@@ -476,6 +524,8 @@ func (r *AlertRouter) record(req AlertRequest, fp string) AlertRecord {
 		OccurredAt:    req.OccurredAt,
 		RecordedAt:    recorded,
 		Meta:          req.Meta,
+
+		ExcludeSessions: req.ExcludeSessions,
 	}
 }
 
@@ -594,144 +644,64 @@ func (r *AlertRouter) DrainQueued(ctx context.Context) (int, error) {
 	return delivered, nil
 }
 
-// sessionIsReachable reports whether name is a session that exists and is
-// not terminal. It deliberately applies no name heuristic: see
-// deliveryCandidates.
-//
-// It runs its own activeSessions fetch, independent of deliveryCandidates'
-// shared one: this method is also a standalone predicate exercised on its
-// own (directly, and via tests), so it cannot assume a caller has already
-// fetched the list for it.
-func (r *AlertRouter) sessionIsReachable(name string) bool {
-	sessions, _ := r.activeSessions()
-	m := r.resolveTargetManifest(name, sessions)
-	return m != nil && r.isReachable(m)
-}
-
-// isReachable reports whether m can receive a delivery right now.
-func (r *AlertRouter) isReachable(m *manifest.Manifest) bool {
-	var tmux session.TmuxInterface
-	if r.ctx != nil {
-		tmux = r.ctx.Tmux
-	}
-	return SessionIsLiveConfirmed(m, tmux)
-}
-
-// minTargetIDPrefix is the shortest session-ID prefix a target may name.
-// Matching too eagerly would route an alert to an unrelated session, and
-// 8 hex characters make an accidental collision negligible.
-const minTargetIDPrefix = 8
-
-// resolveTargetManifest finds the session a delivery target names, across
-// every identifier AGM accepts for one: the session's name, its full
-// session ID, or a UUID prefix of that ID (see
-// ops.SendMessageRequest.Recipient).
-//
-// Storage.GetSession keys on session ID alone (`WHERE id = ?`), so
-// resolving a name through it never matched a row. Every explicitly
-// configured relay target was therefore judged unreachable and silently
-// dropped, even though `agm completion relay-target set` takes a session
-// name and the command's own help documents naming one. Routing then fell
-// through to discovery and recorded "no live supervisor session
-// discovered" while the configured recipient sat idle and reachable.
-//
-// sessions is the caller's already-fetched active session list (see
-// activeSessions); nil means listing failed or was never attempted, and
-// only the GetSession ID fast path below can still resolve target.
-func (r *AlertRouter) resolveTargetManifest(target string, sessions []*manifest.Manifest) *manifest.Manifest {
-	target = strings.TrimSpace(target)
-	if r.ctx == nil || r.ctx.Storage == nil || target == "" {
-		return nil
-	}
-	// An ID lookup is the cheap path and stays authoritative when the
-	// target really is an ID.
-	if m, err := r.ctx.Storage.GetSession(target); err == nil && m != nil {
-		return m
-	}
-	// Name first: a session name is what the relay-target surfaces accept,
-	// and an exact name must never lose to another session's ID prefix.
-	for _, m := range sessions {
-		if matchesSessionName(m, target) {
-			return m
-		}
-	}
-	for _, m := range sessions {
-		if matchesSessionID(m, target) {
-			return m
-		}
-	}
-	return nil
-}
-
-// matchesSessionName reports whether target is m's name, case-insensitively.
-func matchesSessionName(m *manifest.Manifest, target string) bool {
-	if m == nil {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(m.Name), target)
-}
-
-// matchesSessionID reports whether target is m's session ID or a
-// sufficiently long prefix of it.
-func matchesSessionID(m *manifest.Manifest, target string) bool {
-	if m == nil {
-		return false
-	}
-	id := strings.TrimSpace(m.SessionID)
-	if id == "" {
-		return false
-	}
-	if strings.EqualFold(id, target) {
-		return true
-	}
-	return len(target) >= minTargetIDPrefix &&
-		len(target) < len(id) &&
-		strings.EqualFold(id[:len(target)], target)
-}
-
 // discoverSupervisors lists live supervisor sessions in preference order,
-// fetching the active session list itself. deliveryCandidates instead calls
-// discoverSupervisorsFromSessions with a list it already fetched, so a
-// routed alert triggers one ListSessions query rather than two; this form
-// remains for callers (including tests) exercising discovery on its own.
+// fetching the active session list itself. deliveryCandidates instead ranks
+// the list it already fetched, so a routed alert triggers one ListSessions
+// query rather than two; this form remains for callers (including tests)
+// exercising discovery on its own.
 func (r *AlertRouter) discoverSupervisors() []string {
 	sessions, err := r.activeSessions()
 	if err != nil {
 		return nil
 	}
-	return r.discoverSupervisorsFromSessions(sessions)
+	deliverable := r.deliverableSessions(sessions)
+	var live []*manifest.Manifest
+	for _, m := range sessions {
+		if m != nil && deliverable[m] {
+			live = append(live, m)
+		}
+	}
+	var names []string
+	for _, m := range rankSupervisors(live) {
+		names = append(names, m.Name)
+	}
+	return names
 }
 
-// discoverSupervisorsFromSessions lists live supervisor sessions in
-// preference order from an already-fetched active session list.
+// rankSupervisors orders the supervisor sessions among live, a list the
+// caller has already filtered to deliverable sessions, most preferred
+// first.
+//
+// Reachability is decided once per session before this runs (see
+// deliverableSessions), not inside these loops: each check of a DONE
+// session can cost tmux and process-table scans, and the ranking visits
+// every session once per preferred name plus once more for role tags.
 //
 // A session qualifies by conventional name or by an explicit supervisor
 // role tag. Requiring the name alone would queue alerts on a mesh whose
 // supervisor is called something like control-plane but is tagged
 // role:supervisor, even though it is live and ready.
-func (r *AlertRouter) discoverSupervisorsFromSessions(sessions []*manifest.Manifest) []string {
-	var names []string
+func rankSupervisors(live []*manifest.Manifest) []*manifest.Manifest {
+	var ranked []*manifest.Manifest
 	for _, preferred := range supervisorNamePreference {
-		for _, m := range sessions {
-			if m == nil || !r.isReachable(m) {
+		for _, m := range live {
+			if m == nil || slices.Contains(ranked, m) {
 				continue
 			}
-			if strings.Contains(strings.ToLower(m.Name), preferred) && !slices.Contains(names, m.Name) {
-				names = append(names, m.Name)
+			if strings.Contains(strings.ToLower(m.Name), preferred) {
+				ranked = append(ranked, m)
 			}
 		}
 	}
 	// Role-tagged supervisors rank after conventionally named ones, but
 	// they are candidates rather than being invisible.
-	for _, m := range sessions {
-		if m == nil || !r.isReachable(m) || !sessionHasSupervisorRoleTag(m) {
+	for _, m := range live {
+		if m == nil || slices.Contains(ranked, m) || !sessionHasSupervisorRoleTag(m) {
 			continue
 		}
-		if !slices.Contains(names, m.Name) {
-			names = append(names, m.Name)
-		}
+		ranked = append(ranked, m)
 	}
-	return names
+	return ranked
 }
 
 // supervisorNamePreference orders the conventional supervisor names most to
@@ -803,62 +773,10 @@ func SessionIsLiveSupervisorCandidate(m *manifest.Manifest) bool {
 //
 // It trusts the manifest State as recorded. Callers that can verify actual
 // harness liveness (any surface holding a session.TmuxInterface) should
-// prefer SessionIsLiveConfirmed instead: DONE is ambiguous on its own (see
+// prefer ConfirmSessionLive instead: DONE is ambiguous on its own (see
 // that function), and this predicate has no way to disambiguate it.
 func SessionIsLive(m *manifest.Manifest) bool {
 	return !sessionIsTerminal(m)
-}
-
-// SessionIsLiveConfirmed reports whether m can currently receive input,
-// additionally verifying actual harness-process liveness for DONE.
-//
-// DONE is not one signal but two, conflated in the manifest State field.
-// The completion watcher only ever stamps it after confirming the composer
-// is idle and input-ready (see CompletionWatcher.harnessIdle) — a live
-// session that just finished a task, exactly what made this PR's fix
-// necessary. But AGM's state detector (session.ResolveSessionState,
-// session.DetectState) also stamps DONE as its "safe default" whenever hook
-// state is stale or terminal parsing is inconclusive, with no such
-// confirmation — the pane may still exist while the interactive harness
-// process has actually exited. Every other manifest state already implies a
-// confirmed-running harness upstream of the write, so only DONE needs the
-// extra check here.
-//
-// tmux may be nil, or an implementation that does not provide the
-// HarnessLivenessChecker capability (lightweight mocks, or any TmuxInterface
-// predating it): either way verification is unavailable and the manifest
-// state is trusted, which is this function's behavior before the capability
-// existed and remains sound — it just cannot catch the zombie case without
-// the check.
-func SessionIsLiveConfirmed(m *manifest.Manifest, tmux session.TmuxInterface) bool {
-	if !SessionIsLive(m) {
-		return false
-	}
-	if strings.ToUpper(strings.TrimSpace(m.State)) != manifest.StateDone {
-		return true
-	}
-	checker, ok := tmux.(session.HarnessLivenessChecker)
-	if !ok {
-		return true
-	}
-	name := strings.TrimSpace(m.Tmux.SessionName)
-	if name == "" {
-		name = m.Name
-	}
-	info, err := checker.HarnessLiveness(name)
-	if err != nil {
-		// The check itself is inconclusive; do not let a liveness-probe
-		// error demote a session the manifest otherwise reports as done and
-		// live to unreachable.
-		return true
-	}
-	if info.SessionExists && !info.HarnessAlive {
-		// The pane is still there but nothing about it is confirmed as a
-		// running harness process: the ce-axsr zombie case this check
-		// exists to catch.
-		return false
-	}
-	return true
 }
 
 // SupervisorNamePreference returns the conventional supervisor name order,
