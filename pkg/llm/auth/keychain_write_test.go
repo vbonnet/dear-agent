@@ -48,11 +48,15 @@ func (f *fakeKeychain) run(ctx context.Context, args []string, stdin []byte) ([]
 }
 
 func decodeUpsertPayload(cmd string) []byte {
-	i := strings.Index(cmd, "-X ")
-	if i < 0 {
+	_, rest, ok := strings.Cut(cmd, "-X ")
+	if !ok {
 		return nil
 	}
-	h := strings.Trim(strings.Fields(cmd[i+3:])[0], `"`)
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return nil
+	}
+	h := strings.Trim(fields[0], `"`)
 	b, err := hex.DecodeString(h)
 	if err != nil {
 		return nil
