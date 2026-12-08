@@ -39,6 +39,7 @@ package override
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -152,14 +153,29 @@ func require(ctx context.Context, g Guard, reason string, durableAudit bool) err
 	if jerr != nil {
 		entry.Verdict = "judge error: " + jerr.Error()
 	}
+	denial := deniedFor(g, reason, verdict, jerr)
 	if durableAudit {
-		if err := g.auditDurable(entry); err != nil {
-			return fmt.Errorf("persist override audit before bypass decision: %w", err)
+		if err := g.auditDurable(ctx, entry); err != nil {
+			persistErr := fmt.Errorf("persist override audit before bypass decision: %w", err)
+			if denial != nil {
+				// Keep the corrective guidance a denied caller needs while still
+				// reporting that the decision could not be recorded.
+				return errors.Join(denial, persistErr)
+			}
+			return persistErr
 		}
 	} else {
 		g.audit(entry)
 	}
+	if denial != nil {
+		return denial
+	}
+	return nil
+}
 
+// deniedFor returns the refusal for a verdict, or nil when the judge allowed
+// the bypass.
+func deniedFor(g Guard, reason string, verdict JudgeVerdict, jerr error) *DeniedError {
 	if jerr != nil {
 		// Fail closed: if the judge could not render a verdict, refuse the bypass.
 		return &DeniedError{
@@ -198,9 +214,9 @@ func (g Guard) audit(e auditEntry) {
 	appendAudit(e)
 }
 
-func (g Guard) auditDurable(e auditEntry) error {
+func (g Guard) auditDurable(ctx context.Context, e auditEntry) error {
 	if g.durableAuditSink != nil {
 		return g.durableAuditSink(e)
 	}
-	return appendAuditDurable(e)
+	return appendAuditDurable(ctx, e)
 }
