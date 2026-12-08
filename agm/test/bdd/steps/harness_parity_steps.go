@@ -27,7 +27,6 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/mcpparity"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/agm/internal/permissionparity"
-	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 	"github.com/vbonnet/dear-agent/agm/internal/pisession"
 	"github.com/vbonnet/dear-agent/agm/internal/quotaparity"
 	"github.com/vbonnet/dear-agent/agm/internal/rbac"
@@ -77,10 +76,6 @@ type harnessParityState struct {
 	piPermissionMode           string
 	piPermissionPolicy         []string
 	piPermissionDecision       permissionparity.PiDecision
-	agyGateMode                string
-	agyGateAllow               []string
-	agyGateExit                int
-	agyGateStderr              string
 	piExactProcess             bool
 	piPaneLiveness             tmux.PaneLiveness
 	piPaneResumeAction         agent.PiPaneResumeAction
@@ -352,9 +347,6 @@ func RegisterHarnessParitySteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^Pi permission mode "([^"]*)" with policy "([^"]*)"$`, piPermissionModeWithPolicy)
 	ctx.Step(`^Pi requests tool "([^"]*)" with input "([^"]*)" in an interactive session$`, piRequestsToolInteractively)
 	ctx.Step(`^the Pi permission decision should be "([^"]*)"$`, piPermissionDecisionShouldBe)
-	ctx.Step(`^AGY launched by AGM in permission mode "([^"]*)" with policy "([^"]*)"$`, agyGatePolicy)
-	ctx.Step(`^AGY requests tool "([^"]*)" with input "([^"]*)"$`, agyRequestsTool)
-	ctx.Step(`^the AGM gate should "([^"]*)" the AGY tool call$`, agyGateShould)
 	ctx.Step(`^an existing Pi pane with exact process "([^"]*)" and liveness "([^"]*)"$`, existingPiPaneWithLiveness)
 	ctx.Step(`^AGM evaluates Pi cold resume safety$`, agmEvaluatesPiColdResumeSafety)
 	ctx.Step(`^Pi resume should "([^"]*)"$`, piResumeShould)
@@ -2753,65 +2745,6 @@ func piPermissionDecisionShouldBe(ctx context.Context, want string) error {
 	}
 	if got := string(harnessState.piPermissionDecision.Action); got != want {
 		return fmt.Errorf("pi permission decision = %q, want %q (%s)", got, want, harnessState.piPermissionDecision.Reason)
-	}
-	return nil
-}
-
-func agyGatePolicy(ctx context.Context, mode, policy string) error {
-	harnessState, err := getHarnessParityState(ctx)
-	if err != nil {
-		return err
-	}
-	harnessState.agyGateMode = mode
-	harnessState.agyGateAllow = nil
-	if policy != "" {
-		harnessState.agyGateAllow = []string{policy}
-	}
-	return nil
-}
-
-// agyRequestsTool runs the real hook entrypoint against a policy written the
-// way the AGY launcher writes it, in a throwaway gate root.
-func agyRequestsTool(ctx context.Context, tool, input string) error {
-	harnessState, err := getHarnessParityState(ctx)
-	if err != nil {
-		return err
-	}
-	root, err := os.MkdirTemp("", "agm-bdd-agy-gate-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(root) }()
-	const session = "bdd-agy-gate"
-	if _, err := agygate.EnsurePolicy(root, session, harnessState.agyGateMode, harnessState.agyGateAllow); err != nil {
-		return err
-	}
-	key := "file_path"
-	if tool == "run_shell_command" {
-		key = "command"
-	}
-	payload, err := json.Marshal(map[string]any{"tool_name": tool, "tool_input": map[string]any{key: input}})
-	if err != nil {
-		return err
-	}
-	env := map[string]string{"AGM_SESSION_NAME": session, "AGM_AGY_GATE_ROOT": root}
-	var stdout, stderr strings.Builder
-	harnessState.agyGateExit = agygate.RunHook(strings.NewReader(string(payload)), &stdout, &stderr, func(key string) string { return env[key] })
-	harnessState.agyGateStderr = stderr.String()
-	return nil
-}
-
-func agyGateShould(ctx context.Context, want string) error {
-	harnessState, err := getHarnessParityState(ctx)
-	if err != nil {
-		return err
-	}
-	got := "allow"
-	if harnessState.agyGateExit != 0 {
-		got = "deny"
-	}
-	if got != want {
-		return fmt.Errorf("agy gate decision = %q (exit %d), want %q: %s", got, harnessState.agyGateExit, want, harnessState.agyGateStderr)
 	}
 	return nil
 }

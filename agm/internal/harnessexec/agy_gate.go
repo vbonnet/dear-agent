@@ -42,6 +42,18 @@ func installAgyPermissionGate(launch AgyLaunch, executable string) error {
 	return nil
 }
 
+// guardAgyBypassLaunch refuses an AGY launch that skips AGY's own prompts
+// unless AGM's permission gate is in place for it. Other modes pass through.
+func guardAgyBypassLaunch(sessionName, mode string) error {
+	if !agygate.BypassMode(mode) {
+		return nil
+	}
+	if err := verifyAgyPermissionGate(sessionName, mode); err != nil {
+		return fmt.Errorf("refusing to launch AGY without prompts: %w", err)
+	}
+	return nil
+}
+
 // verifyAgyPermissionGate re-checks, inside the private executor and right
 // before exec, that the gate the preparer installed is still in place for
 // this exact session, mode and agm binary.
