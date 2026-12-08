@@ -129,6 +129,33 @@ func TestClassifyCommentSeverityUnsupportedPriorityIsUnknown(t *testing.T) {
 	}
 }
 
+// TestClassifyCommentSeverityTextLabelBesideAdvisoryBadgeIsUnknown pins the
+// ce-lr7j review finding that a readable advisory badge decided the verdict on
+// its own when the same body also carried a text severity label. The parser
+// reads no text label, so `**Severity: P1**` beside a P3 badge classified as
+// advisory: the resolver could auto-resolve the thread and the engagement
+// check skipped it, clearing both protections over an unread P1.
+func TestClassifyCommentSeverityTextLabelBesideAdvisoryBadgeIsUnknown(t *testing.T) {
+	p3 := "![P3 Badge](https://img.shields.io/badge/P3-yellow?style=flat)"
+	for _, label := range []string{"**Severity: P1**", "Severity: high", "Priority: P0", "**Severity**: critical"} {
+		body := p3 + "  Title\n\n" + label + " the probe can loop."
+		if got := ClassifyCommentSeverity(body); got != SeverityUnknown {
+			t.Errorf("ClassifyCommentSeverity(P3 badge + %q) = %v, want %v", label, got, SeverityUnknown)
+		}
+		if got := ThreadSeverityOf([]string{body}); !got.BlocksResolution() {
+			t.Errorf("a thread holding P3 badge + %q must block resolution, got %v", label, got)
+		}
+	}
+	// A blocking badge still reads as blocking, and plain advisory prose that
+	// only mentions the word is unaffected.
+	if got := ClassifyCommentSeverity("![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat) Severity: low"); got != SeverityBlocking {
+		t.Errorf("a P1 badge beside a text label = %v, want %v", got, SeverityBlocking)
+	}
+	if got := ClassifyCommentSeverity(p3 + "  The severity of this is minor."); got != SeverityAdvisory {
+		t.Errorf("a P3 badge with prose mentioning severity = %v, want %v", got, SeverityAdvisory)
+	}
+}
+
 // TestClassifyCommentSeverityMismatchedBadgeIsUnknown pins the ce-lr7j review
 // finding that the badge regex constrained the alt-text priority and the URL
 // priority independently, then classified from the alt text alone. A malformed

@@ -225,11 +225,19 @@ func ClassifyCommentSeverity(body string) ThreadSeverity {
 	unread := len(codexBadgeShape.FindAllString(body, -1)) + len(geminiBadgeShape.FindAllString(body, -1))
 	parsed := len(codexBadgePattern.FindAllString(body, -1)) + len(geminiBadgePattern.FindAllString(body, -1))
 
+	// A text severity label (`**Severity: P1**`, `Priority: P0`) is a marker
+	// too, and this parser reads no text label at all. A readable advisory
+	// badge sitting beside one must not decide the verdict, or a P3 badge
+	// would hide an unread P1 label and both review-thread protections would
+	// clear it.
+	textual := textualSeverityShape.MatchString(body)
+
 	// A recognised blocking marker has already returned above, so reaching here
-	// with a mismatch or an unread badge means the strongest thing seen was
-	// advisory or nothing. Withhold: an unreadable badge must never clear the
-	// gate, and it must not be rescued by a readable badge sitting beside it.
-	if !seen || mismatched || unread > parsed {
+	// with a mismatch, an unread badge or a text label means the strongest
+	// thing read was advisory or nothing. Withhold: an unreadable marker must
+	// never clear the gate, and it must not be rescued by a readable badge
+	// sitting beside it.
+	if !seen || mismatched || unread > parsed || textual {
 		return SeverityUnknown
 	}
 	return worst
