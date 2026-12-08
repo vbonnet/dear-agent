@@ -133,6 +133,9 @@ func runProviderMergeTransaction(
 	mergeCmd.Stdout = os.Stdout
 	var mergeDiagnostic stderrTail
 	mergeCmd.Stderr = io.MultiWriter(os.Stderr, &mergeDiagnostic)
+	// The tee makes os/exec drain a pipe; a descendant that keeps stderr open
+	// must not hold Run past the provider's own exit or the caller's cancel.
+	mergeCmd.WaitDelay = mergeConfirmationCommandWaitDelay
 	// A successful indeterminate probe is itself an exact-head confirmation, so
 	// it stands in for the confirmation below rather than being repeated: a
 	// second full poll can fail on a later provider read or an expiring caller

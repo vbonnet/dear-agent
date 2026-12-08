@@ -312,3 +312,21 @@ func TestStderrTailKeepsOnlyTheBoundedTail(t *testing.T) {
 		t.Error("the tail must keep the most recent output")
 	}
 }
+
+// Teeing stderr makes os/exec drain a pipe. A descendant of the provider
+// command that keeps stderr open must not hold the transaction past the
+// command's own exit, or neither the probe nor cleanup is ever reached.
+func TestMergeCommandDescendantHoldingStderrDoesNotBlock(t *testing.T) {
+	start := time.Now()
+	runProviderMergeTransaction(
+		context.Background(),
+		"",
+		[]string{"sh", "-c", "sleep 6 >/dev/null & exit 1"},
+		func() error { return nil },
+		nil,
+		func() error { return errMergePending },
+	)
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("transaction took %v; a descendant holding stderr must not block it", elapsed)
+	}
+}
