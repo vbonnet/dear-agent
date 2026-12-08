@@ -16,7 +16,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 ## EARS Requirements
 
-**SAFEGIT-01** When a push request contains a force flag, mirror flag, or force refspec, the system shall reject the push before invoking git.
+**SAFEGIT-01** When a push request contains a force flag, mirror flag, or force refspec, the system shall reject the push before invoking git if any destination it can reach is `main`, `master`, the repository default branch, or a repository-configured protected branch, or if its destinations or the repository default branch cannot be positively established; a force-push whose every destination is established and unprotected shall proceed. This is the single owner of the force-push policy: every enforcement point (`safe-push`, `safe-rebase`, the PreToolUse force-push guard) applies this requirement rather than restating it.
 
 **SAFEGIT-02** When building push arguments, the system shall clear inherited credential helpers and install the GitHub CLI helper as the only helper.
 

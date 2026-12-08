@@ -151,6 +151,16 @@ artifacts:
     optional: true
     remediation: make build-write-guards
 
+  # Not a write guard, but built by the same target: the force-push decision
+  # .claude/hooks/pretool-bypass-guard delegates to. Without it installed the
+  # hook falls back to a narrower text check.
+  - name: pretool-force-push-guard
+    source: bin/pretool-force-push-guard
+    deployed: ~/.config/claude-code/hooks/pretool-force-push-guard
+    mode: "0755"
+    optional: true
+    remediation: make build-write-guards
+
   # --- Go binaries (version-stamp drift, not byte compare) -------------------
   # kind: binary entries are status-only. Their source of truth is the repo's
   # current commit, not a file in the tree: `dear-deploy status` reads the
