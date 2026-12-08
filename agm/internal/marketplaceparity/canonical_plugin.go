@@ -103,37 +103,6 @@ func validateNeutralCanonicalExclusion(root string, neutral map[string]PluginEnt
 	return nil
 }
 
-// rejectNestedCanonicalAlias walks a neutral plugin's resolved source and
-// rejects any entry that resolves into the Claude-only package.
-//
-// Only directories are followed, because a capability is always a directory
-// that validatePlugin reaches through os.Stat. An entry whose link cannot be
-// resolved is skipped rather than rejected: a dangling link advertises
-// nothing, and refusing it would make an unrelated broken symlink fail the
-// whole catalogue.
-func rejectNestedCanonicalAlias(canonicalSource, resolvedSource string, plugin PluginEntry) error {
-	return filepath.WalkDir(resolvedSource, func(entry string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry == resolvedSource {
-			return nil
-		}
-		target, resolveErr := filepath.EvalSymlinks(entry)
-		if resolveErr != nil {
-			return nil //nolint:nilerr // a dangling entry advertises nothing
-		}
-		if !pathWithinCanonical(canonicalSource, target) {
-			return nil
-		}
-		return fmt.Errorf(
-			"neutral marketplace must not advertise Claude-only plugin identity through nested source %q on plugin %q",
-			filepath.ToSlash(strings.TrimPrefix(entry, resolvedSource+string(filepath.Separator))),
-			plugin.Name,
-		)
-	})
-}
-
 // pathWithinCanonical reports whether resolved is the canonical package or any
 // path beneath it. Both arguments are already symlink-resolved, so this is a
 // pure lexical containment test on real paths.
@@ -396,6 +365,12 @@ func collectCanonicalSkillInventory(entries map[string]anchoredTreeEntry) ([]str
 }
 
 func validateCanonicalTreeEntry(entryPath string, entry anchoredTreeEntry) error {
+	// MKT-14: the package is source-only. A file at an approved path with an
+	// execute bit is still an executable surface, so its mode is rejected even
+	// though its path is allowed.
+	if !entry.Directory && entry.Executable {
+		return fmt.Errorf("canonical plugin file %q has an executable mode; the source-only package forbids executables", entryPath)
+	}
 	if entry.Directory && !allowedCanonicalDirectories[entryPath] {
 		return fmt.Errorf("canonical plugin contains unexpected directory %q", entryPath)
 	}

@@ -17,7 +17,7 @@
 #   CLAUDE_BIN           path to the claude CLI (default: claude)
 #   DEAR_AGENT_REPO      repo root to use (default: directory containing this script's ../)
 #   DEAR_AGENT_GH_REPO   GitHub repo coordinate for --github (default: vbonnet/dear-agent)
-#   MARKETPLACE_NAME     marketplace name (default: dear-agent)
+#   MARKETPLACE_NAME     marketplace name (default: parsed from marketplace.json)
 
 set -euo pipefail
 
@@ -81,6 +81,31 @@ require_marketplace_manifest() {
   [[ -f "$manifest" ]] || die "marketplace manifest not found at: $manifest"
 }
 
+# The marketplace identity has one owner: .claude-plugin/marketplace.json.
+# `claude plugin marketplace add` registers the source under that manifest's
+# top-level name, so every later `<plugin>@<marketplace>` operation must use
+# the same name, including in forks that rename the catalog. Only the plugin
+# set is closed here; the marketplace name is read, not duplicated.
+marketplace_name() {
+  if [[ -n "${MARKETPLACE_NAME:-}" ]]; then
+    printf '%s\n' "$MARKETPLACE_NAME"
+    return
+  fi
+  local manifest="$REPO_ROOT/.claude-plugin/marketplace.json"
+  awk '
+    /^[[:space:]]*"name"[[:space:]]*:/ && !seen {
+      match($0, /"name"[[:space:]]*:[[:space:]]*"[^"]+"/)
+      if (RSTART) {
+        s = substr($0, RSTART, RLENGTH)
+        sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", s)
+        sub(/".*/, "", s)
+        print s
+        seen = 1
+      }
+    }
+  ' "$manifest"
+}
+
 marketplace_is_known() {
   local name="$1"
   local out
@@ -100,7 +125,8 @@ plugin_is_installed() {
 require_claude
 require_marketplace_manifest
 
-MARKET="${MARKETPLACE_NAME:-dear-agent}"
+MARKET="$(marketplace_name)"
+[[ -n "$MARKET" ]] || die "could not parse marketplace name from .claude-plugin/marketplace.json"
 PLUGINS=("${BULK_PLUGINS[@]}")
 
 case "$SOURCE_MODE" in

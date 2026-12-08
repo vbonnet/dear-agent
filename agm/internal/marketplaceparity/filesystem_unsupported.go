@@ -8,6 +8,8 @@ type anchoredTreeEntry struct {
 	Path      string
 	Directory bool
 	Data      []byte
+	// Executable records whether any execute bit was set on a regular file.
+	Executable bool
 }
 
 func readAnchoredRegular(string, string, int64) ([]byte, error) {

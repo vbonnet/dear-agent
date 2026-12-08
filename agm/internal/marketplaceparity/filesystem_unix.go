@@ -22,6 +22,9 @@ type anchoredTreeEntry struct {
 	Path      string
 	Directory bool
 	Data      []byte
+	// Executable records whether any execute bit was set on a regular file,
+	// read from the same stable stat that guarded its bytes.
+	Executable bool
 }
 
 type anchoredRoot struct {
@@ -86,7 +89,7 @@ func readAnchoredRegularAtCheckpoint(
 	}
 	defer func() { result = errors.Join(result, closeOpenedDirectories(directories)) }()
 
-	data, err = readStableRegularAtCheckpoint(
+	data, _, err = readStableRegularAtCheckpoint(
 		directories[len(directories)-1].file,
 		components[len(components)-1],
 		relative,
@@ -493,11 +496,11 @@ func walkAnchoredTreeEntry(parent *os.File, relative, name string, maximumEntrie
 		closeErr := child.file.Close()
 		return errors.Join(walkErr, verifyErr, closeErr)
 	case unix.S_IFREG:
-		data, err := readStableRegularAt(parent, name, entryPath, maximumFileBytes)
+		data, mode, err := readStableRegularAt(parent, name, entryPath, maximumFileBytes)
 		if err != nil {
 			return err
 		}
-		*result = append(*result, anchoredTreeEntry{Path: entryPath, Data: data})
+		*result = append(*result, anchoredTreeEntry{Path: entryPath, Data: data, Executable: mode&0o111 != 0})
 		return nil
 	case unix.S_IFLNK:
 		return fmt.Errorf("marketplace tree entry %q escapes its anchored root through a symbolic link", entryPath)
@@ -510,7 +513,10 @@ func walkAnchoredTreeEntry(parent *os.File, relative, name string, maximumEntrie
 	}
 }
 
-func readStableRegularAt(parent *os.File, name, relative string, maximum int64) ([]byte, error) {
+// readStableRegularAt returns the file's bytes and the mode bits verified
+// stable across the whole read, so callers can judge permissions on exactly
+// the object whose bytes they hold.
+func readStableRegularAt(parent *os.File, name, relative string, maximum int64) ([]byte, uint32, error) {
 	return readStableRegularAtCheckpoint(parent, name, relative, maximum, nil)
 }
 
@@ -519,16 +525,16 @@ func readStableRegularAtCheckpoint(
 	name, relative string,
 	maximum int64,
 	checkpoint anchoredReadCheckpoint,
-) ([]byte, error) {
+) ([]byte, uint32, error) {
 	if err := requireExactVisibleName(parent, name, relative); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var before unix.Stat_t
 	if err := unix.Fstatat(int(parent.Fd()), name, &before, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return nil, fmt.Errorf("inspect marketplace file %q: %w", relative, err)
+		return nil, 0, fmt.Errorf("inspect marketplace file %q: %w", relative, err)
 	}
 	if err := requireRegularStat(relative, &before, maximum); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	fd, err := unix.Openat(
 		int(parent.Fd()),
@@ -537,43 +543,43 @@ func readStableRegularAtCheckpoint(
 		0,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("open marketplace file %q without following links: %w", relative, err)
+		return nil, 0, fmt.Errorf("open marketplace file %q without following links: %w", relative, err)
 	}
 	file, err := fileFromDescriptor(fd, relative)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer file.Close()
 	var opened unix.Stat_t
 	if err := unix.Fstat(fd, &opened); err != nil {
-		return nil, fmt.Errorf("inspect opened marketplace file %q: %w", relative, err)
+		return nil, 0, fmt.Errorf("inspect opened marketplace file %q: %w", relative, err)
 	}
 	if err := requireRegularStat(relative, &opened, maximum); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !sameStableAnchoredStat(snapshotAnchoredStat(&before), snapshotAnchoredStat(&opened)) {
-		return nil, fmt.Errorf("marketplace file %q changed while it was opened", relative)
+		return nil, 0, fmt.Errorf("marketplace file %q changed while it was opened", relative)
 	}
 	openedInfo, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read opened marketplace file state %q: %w", relative, err)
+		return nil, 0, fmt.Errorf("read opened marketplace file state %q: %w", relative, err)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maximum+1))
 	if err != nil {
-		return nil, fmt.Errorf("read marketplace file %q: %w", relative, err)
+		return nil, 0, fmt.Errorf("read marketplace file %q: %w", relative, err)
 	}
 	if int64(len(data)) > maximum {
-		return nil, fmt.Errorf("marketplace file %q exceeds the %d-byte bound", relative, maximum)
+		return nil, 0, fmt.Errorf("marketplace file %q exceeds the %d-byte bound", relative, maximum)
 	}
 	if checkpoint != nil {
 		if err := checkpoint(); err != nil {
-			return nil, fmt.Errorf("marketplace file %q read checkpoint: %w", relative, err)
+			return nil, 0, fmt.Errorf("marketplace file %q read checkpoint: %w", relative, err)
 		}
 	}
 	if err := verifyStableRegularAfterRead(parent, file, name, relative, snapshotAnchoredStat(&opened), openedInfo.ModTime().UnixNano(), data, maximum); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return data, nil
+	return data, opened.Mode, nil
 }
 
 func verifyStableRegularAfterRead(

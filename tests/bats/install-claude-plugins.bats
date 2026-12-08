@@ -154,6 +154,33 @@ teardown() {
     assert_output --partial "wayfinder"
 }
 
+@test "marketplace name is read from the catalog manifest, not hardcoded" {
+    # A fork that renames its catalog registers under the manifest's name, so
+    # every <plugin>@<marketplace> operation must follow that name.
+    FORK_REPO="$TEST_DIR/fork"
+    mkdir -p "$FORK_REPO/.claude-plugin"
+    sed 's/"name": "dear-agent"/"name": "renamed-fork"/' \
+        "$PROJECT_ROOT/.claude-plugin/marketplace.json" \
+        >"$FORK_REPO/.claude-plugin/marketplace.json"
+    : >"$CLAUDE_MARKETPLACES"
+    : >"$CLAUDE_PLUGINS"
+    CLAUDE_STUB_ADD_NAME="renamed-fork" DEAR_AGENT_REPO="$FORK_REPO" run "$INSTALL_SCRIPT"
+    assert_success
+    assert_output --partial "marketplace: renamed-fork"
+    assert_equal "$(grep -c "^plugin install .*@renamed-fork$" "$CLAUDE_LOG")" "4"
+    run grep -F "@dear-agent" "$CLAUDE_LOG"
+    assert_failure
+    run grep -F "plugin install spec-governance@renamed-fork" "$CLAUDE_LOG"
+    assert_failure
+}
+
+@test "MARKETPLACE_NAME still overrides the manifest name" {
+    : >"$CLAUDE_PLUGINS"
+    MARKETPLACE_NAME="override-market" run "$INSTALL_SCRIPT" --dry-run
+    assert_success
+    assert_output --partial "marketplace: override-market"
+}
+
 # ----- marketplace add vs update -------------------------------------------
 
 @test "first install: registers marketplace via 'marketplace add'" {
