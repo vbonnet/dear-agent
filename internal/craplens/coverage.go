@@ -346,13 +346,7 @@ func populateCompiledFiles(ctx context.Context, repoDir string, pkgDirs []string
 		if resolved, rerr := filepath.EvalSymlinks(pkgDir); rerr == nil {
 			pkgDir = resolved
 		}
-		if relDir, err := filepath.Rel(resolvedRepoDir, pkgDir); err == nil {
-			sources := make([]string, 0, len(pkg.GoFiles)+len(pkg.CgoFiles))
-			for _, name := range append(append([]string{}, pkg.GoFiles...), pkg.CgoFiles...) {
-				sources = append(sources, filepath.Join(pkgDir, name))
-			}
-			data.hasStatements[filepath.ToSlash(relDir)] = sourceHasStatements(sources)
-		}
+		recordStatements(data, resolvedRepoDir, pkgDir, pkg)
 		names := append(append(append(append([]string{}, pkg.GoFiles...), pkg.CgoFiles...), pkg.TestGoFiles...), pkg.XTestGoFiles...)
 		for _, name := range names {
 			rel, err := filepath.Rel(resolvedRepoDir, filepath.Join(pkgDir, name))
@@ -362,6 +356,22 @@ func populateCompiledFiles(ctx context.Context, repoDir string, pkgDirs []string
 		}
 	}
 	return true
+}
+
+// recordStatements notes whether a listed package's compiled non-test source
+// holds any instrumentable statement, keyed by its repository-relative
+// directory. collectCoverage reads it to tell a genuinely statement-free
+// package from one whose suite never wrote a profile.
+func recordStatements(data coverageData, resolvedRepoDir, pkgDir string, pkg goListPackage) {
+	relDir, err := filepath.Rel(resolvedRepoDir, pkgDir)
+	if err != nil {
+		return
+	}
+	sources := make([]string, 0, len(pkg.GoFiles)+len(pkg.CgoFiles))
+	for _, name := range append(append([]string{}, pkg.GoFiles...), pkg.CgoFiles...) {
+		sources = append(sources, filepath.Join(pkgDir, name))
+	}
+	data.hasStatements[filepath.ToSlash(relDir)] = sourceHasStatements(sources)
 }
 
 // sourceHasStatements reports whether any of the given Go source files holds
