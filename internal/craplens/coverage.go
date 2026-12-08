@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"os/exec"
@@ -80,6 +83,11 @@ type coverageData struct {
 	// blocks maps a repository-relative file path to its profile blocks.
 	blocks        map[string][]profileBlock
 	compiledFiles map[string]bool
+	// hasStatements records, per repository-relative package directory,
+	// whether its compiled non-test source holds any statement the coverage
+	// tool would instrument. It is read from the source snapshotted before
+	// the tests run, and an unreadable file counts as holding statements.
+	hasStatements map[string]bool
 }
 
 // functionCoverage returns the fraction of a function's statements that the
@@ -241,18 +249,21 @@ func collectCoverage(ctx context.Context, repoDir string, pkgDirs []string) cove
 	}
 
 	// A package that passed (or was skipped for having no test files) but
-	// left no lines in the profile at all — only "mode: set" — has no
-	// countable statements: go test -coverprofile writes nothing else for
-	// it. That is measured, not unmeasured, the same call parseProfile
-	// already makes for a package whose profiled blocks sum to zero
-	// statements; without this, such a package never enters parseProfile's
-	// perPackage map and is silently left at the pre-call CoverageUnknown
-	// default forever.
+	// left no lines in the profile at all — only "mode: set" — is measured
+	// at full coverage only when its source genuinely has no countable
+	// statements: go test -coverprofile writes nothing else for such a
+	// package, the same call parseProfile already makes for a package whose
+	// profiled blocks sum to zero statements. A package that DOES hold
+	// statements yet left no blocks was not measured at all: a TestMain that
+	// exits before m.Run (an infrastructure-skip hook in short mode, say)
+	// reports a pass while the profile is never written for it. Crediting
+	// that package with full coverage would hide every finding in it, so it
+	// stays unknown.
 	for _, dir := range pkgDirs {
 		if failedSet[dir] {
 			continue
 		}
-		if data.packages[dir].coverage == CoverageUnknown {
+		if data.packages[dir].coverage == CoverageUnknown && !data.hasStatements[dir] {
 			data.packages[dir] = packageCoverage{coverage: 1}
 		}
 	}
@@ -335,6 +346,13 @@ func populateCompiledFiles(ctx context.Context, repoDir string, pkgDirs []string
 		if resolved, rerr := filepath.EvalSymlinks(pkgDir); rerr == nil {
 			pkgDir = resolved
 		}
+		if relDir, err := filepath.Rel(resolvedRepoDir, pkgDir); err == nil {
+			sources := make([]string, 0, len(pkg.GoFiles)+len(pkg.CgoFiles))
+			for _, name := range append(append([]string{}, pkg.GoFiles...), pkg.CgoFiles...) {
+				sources = append(sources, filepath.Join(pkgDir, name))
+			}
+			data.hasStatements[filepath.ToSlash(relDir)] = sourceHasStatements(sources)
+		}
 		names := append(append(append(append([]string{}, pkg.GoFiles...), pkg.CgoFiles...), pkg.TestGoFiles...), pkg.XTestGoFiles...)
 		for _, name := range names {
 			rel, err := filepath.Rel(resolvedRepoDir, filepath.Join(pkgDir, name))
@@ -344,6 +362,38 @@ func populateCompiledFiles(ctx context.Context, repoDir string, pkgDirs []string
 		}
 	}
 	return true
+}
+
+// sourceHasStatements reports whether any of the given Go source files holds
+// a statement the coverage tool would instrument: a function body or a
+// function literal with at least one statement in it. A file that cannot be
+// read or parsed counts as holding statements, so a package is never
+// credited with full coverage on the strength of source this could not read.
+func sourceHasStatements(paths []string) bool {
+	fset := token.NewFileSet()
+	for _, p := range paths {
+		file, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return true
+		}
+		found := false
+		ast.Inspect(file, func(n ast.Node) bool {
+			if found {
+				return false
+			}
+			switch fn := n.(type) {
+			case *ast.FuncDecl:
+				found = fn.Body != nil && len(fn.Body.List) > 0
+			case *ast.FuncLit:
+				found = len(fn.Body.List) > 0
+			}
+			return !found
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // protectGoTestProcessTree bounds how long a cancelled coverage run can keep
@@ -705,6 +755,7 @@ func unmeasured(pkgDirs []string) coverageData {
 		packages:      map[string]packageCoverage{},
 		blocks:        map[string][]profileBlock{},
 		compiledFiles: map[string]bool{},
+		hasStatements: map[string]bool{},
 	}
 	for _, dir := range pkgDirs {
 		data.packages[dir] = packageCoverage{coverage: CoverageUnknown}

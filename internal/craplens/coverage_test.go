@@ -571,3 +571,69 @@ func TestPopulateCompiledFilesResolvesDefaultRepoDir(t *testing.T) {
 		t.Errorf("good/good.go must be recorded as compiled when repoDir is empty (defaults to cwd): compiledFiles=%v", data.compiledFiles)
 	}
 }
+
+// TestCollectCoverageKeepsSkippedSuiteUnknown covers a package whose TestMain
+// exits successfully before m.Run, as an infrastructure-skip hook does in
+// short mode. go test reports it as passing, but the coverage profile is
+// never written for it, so it leaves only "mode: set" despite holding real
+// statements. That is unmeasured, not fully covered: crediting it with 100%
+// would hide every finding in the package. A package whose source genuinely
+// holds no statements is still measured at full coverage.
+func TestCollectCoverageKeepsSkippedSuiteUnknown(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain unavailable")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":              "module example.test\n\ngo 1.24\n",
+		"skipped/s.go":        "package skipped\n\nfunc Branchy(n int) int {\n\tif n > 0 {\n\t\treturn n\n\t}\n\treturn -n\n}\n",
+		"skipped/s_test.go":   "package skipped\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(0) }\n\nfunc TestBranchy(t *testing.T) { Branchy(1) }\n",
+		"typesonly/t.go":      "package typesonly\n\ntype T struct{ A int }\n\nconst C = 1\n\nfunc Empty() {}\n",
+		"typesonly/t_test.go": "package typesonly\n\nimport \"testing\"\n\nfunc TestNothing(t *testing.T) {}\n",
+	}
+	for rel, body := range files {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(rel)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	data := collectCoverage(t.Context(), dir, []string{"skipped", "typesonly"})
+
+	if got := data.packages["skipped"].coverage; got != CoverageUnknown {
+		t.Errorf("skipped coverage = %v, want unknown for a suite whose TestMain exited before m.Run", got)
+	}
+	if got := data.packages["typesonly"].coverage; got != 1 {
+		t.Errorf("typesonly coverage = %v, want 1 for a package with no statements", got)
+	}
+}
+
+// TestSourceHasStatements pins what counts as an instrumentable statement:
+// a non-empty function body or function literal. Declarations alone, and
+// empty bodies, are statement-free; an unreadable file is not trusted.
+func TestSourceHasStatements(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]struct {
+		src  string
+		want bool
+	}{
+		"decls.go":   {"package p\n\ntype T int\n\nconst C = 1\n\nvar V = 2\n\nfunc Empty() {}\n", false},
+		"body.go":    {"package p\n\nfunc F() { _ = 1 }\n", true},
+		"literal.go": {"package p\n\nvar F = func() int { return 1 }\n", true},
+		"broken.go":  {"package p\n\nfunc (\n", true},
+	}
+	for name, tc := range cases {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(tc.src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := sourceHasStatements([]string{path}); got != tc.want {
+			t.Errorf("%s: sourceHasStatements = %v, want %v", name, got, tc.want)
+		}
+	}
+	if sourceHasStatements([]string{filepath.Join(dir, "missing.go")}) != true {
+		t.Error("a missing file must count as holding statements")
+	}
+}
