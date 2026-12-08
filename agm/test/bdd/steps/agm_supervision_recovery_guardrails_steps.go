@@ -134,7 +134,7 @@ func requiredCheckPolicyShouldUseTheSharedLayeredOwner(ctx context.Context) erro
 		return err
 	}
 	for path, requirement := range map[string]string{
-		filepath.Join("internal", "safegit", "SPEC.md"):         "**SAFEGIT-31**",
+		filepath.Join("internal", "safegit", "SPEC.md"):         "**SAFEGIT-41**",
 		filepath.Join("agm", "internal", "nochecks", "SPEC.md"): "**NCK-06**",
 	} {
 		spec, err := os.ReadFile(filepath.Join(packageSpecBDDRepoRoot(), path))
