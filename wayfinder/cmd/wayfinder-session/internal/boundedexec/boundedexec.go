@@ -79,7 +79,11 @@ type Result struct {
 	Output   string        // combined stdout and stderr; beyond MaxOutputBytes the middle is dropped
 	Elapsed  time.Duration // how long the command actually ran
 	TimedOut bool          // the wall-clock bound expired
-	Err      error         // non-nil if the command failed, was killed, or could not start
+	// Truncated reports that the middle of Output was dropped to stay within
+	// MaxOutputBytes. Callers that parse Output as a complete inventory, rather
+	// than quote it to an operator, must not trust it when this is set.
+	Truncated bool
+	Err       error // non-nil if the command failed, was killed, or could not start
 }
 
 // Run executes the command. It always returns: either the command finished, or
@@ -199,32 +203,42 @@ func (c Command) Run() Result {
 	// opposite of what the operator asked for. Restore the default disposition
 	// and re-raise the signal that actually arrived.
 	//
-	// This runs after the terminal progress line, and re-raising is not assumed
-	// to be fatal: reraise falls back to exiting with the signal's status when
-	// the signal was inherited as ignored.
+	// The order matters. The progress drain can take up to progressDrainGrace
+	// against a wedged writer, and a signal that lands then is consumed by the
+	// still-registered handlers, so the drain happens first and the handlers are
+	// removed before the decision. signal.Stop guarantees that a signal delivered
+	// before it returns is already in arrived, and one delivered after it takes
+	// the default action, so no interrupt can fall between the two.
 	//
-	// The signal-only context is checked rather than the combined one. When the
+	// The signal-only context is checked rather than the combined one: when the
 	// deadline expires first and the interrupt lands while Wait is still draining
-	// the pipes, the combined context reports DeadlineExceeded and would hide an
-	// interrupt that the handlers above have already consumed.
-	if sigCtx.Err() != nil {
-		sink.close()
-		stopSignals()
-		signal.Stop(arrived)
-		reraise(receivedSignal(arrived))
+	// the pipes, the combined context reports DeadlineExceeded and would hide it.
+	// It is read before stopSignals, which cancels it.
+	//
+	// re-raising is not assumed to be fatal: reraise falls back to exiting with
+	// the signal's status when the signal was inherited as ignored.
+	sink.close()
+	interrupted := sigCtx.Err() != nil
+	stopSignals()
+	signal.Stop(arrived)
+	if sig, ok := pendingSignal(arrived); ok {
+		reraise(sig)
+	}
+	if interrupted {
+		reraise(os.Interrupt)
 	}
 
-	return Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Err: err}
+	return Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Truncated: out.dropped > 0, Err: err}
 }
 
-// receivedSignal reports the signal that cancelled the run, defaulting to
-// os.Interrupt when the delivery was observed only through the context.
-func receivedSignal(arrived <-chan os.Signal) os.Signal {
+// pendingSignal reports a signal that the handlers caught and nobody has acted
+// on yet.
+func pendingSignal(arrived <-chan os.Signal) (os.Signal, bool) {
 	select {
 	case sig := <-arrived:
-		return sig
+		return sig, true
 	default:
-		return os.Interrupt
+		return nil, false
 	}
 }
 

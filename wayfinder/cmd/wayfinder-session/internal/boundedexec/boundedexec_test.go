@@ -537,3 +537,29 @@ func TestWaitDelayFailureIsNotLaunderedIntoSuccess(t *testing.T) {
 		t.Fatalf("expected ErrWaitDelay, got %v", res.Err)
 	}
 }
+
+// TestRunReportsTruncation lets callers that parse output as an inventory tell
+// a partial capture from a complete one.
+func TestRunReportsTruncation(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		bytes int
+		want  bool
+	}{{1024, false}, {MaxOutputBytes + 1, true}} {
+		res := Command{
+			Label:     "truncation flag",
+			Name:      "sh",
+			Args:      []string{"-c", "head -c " + strconv.Itoa(tc.bytes) + " /dev/zero"},
+			Timeout:   60 * time.Second,
+			Heartbeat: time.Hour,
+			Progress:  &bytes.Buffer{},
+		}.Run()
+		if res.Err != nil {
+			t.Fatalf("unexpected error: %v", res.Err)
+		}
+		if res.Truncated != tc.want {
+			t.Errorf("%d bytes: Truncated = %v, want %v", tc.bytes, res.Truncated, tc.want)
+		}
+	}
+}

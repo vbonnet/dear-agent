@@ -38,9 +38,16 @@ var ProbeTimeout = 2 * time.Minute
 // error, or a stalled Git would silently skip the check it was meant to run.
 var ErrProbeTimedOut = errors.New("git probe timed out")
 
+// ErrProbeOutputTruncated reports that a Git probe produced more output than
+// boundedexec keeps. Probe output is parsed as a complete inventory, such as
+// the list of uncommitted files, so a partial one must fail rather than let a
+// path in the dropped middle escape the check.
+var ErrProbeOutputTruncated = errors.New("git probe output exceeded the capture limit")
+
 // Probe runs a read-only Git command in dir under ProbeTimeout and returns its
-// combined output. A timeout is reported as ErrProbeTimedOut; any other failure
-// keeps the *exec.ExitError so callers can inspect the exit code.
+// combined output. A timeout is reported as ErrProbeTimedOut and output too
+// large to keep whole as ErrProbeOutputTruncated; any other failure keeps the
+// *exec.ExitError so callers can inspect the exit code.
 func Probe(dir string, args ...string) (string, error) {
 	res := boundedexec.Command{
 		Dir:     dir,
@@ -52,6 +59,10 @@ func Probe(dir string, args ...string) (string, error) {
 	}.Run()
 	if res.TimedOut {
 		return res.Output, fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
+	}
+	if res.Truncated {
+		return "", fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
+			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
 	}
 	return res.Output, res.Err
 }

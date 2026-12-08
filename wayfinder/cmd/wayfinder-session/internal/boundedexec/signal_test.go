@@ -279,3 +279,75 @@ func TestClassifyOutcomeKeepsACrashNextToTheDeadline(t *testing.T) {
 		t.Fatalf("crash status = %v, want SIGSEGV", exitErr)
 	}
 }
+
+const drainInterruptEnv = "BOUNDEDEXEC_DRAIN_INTERRUPT_MARKER"
+
+// wedgedWriter never returns from Write, like stderr redirected into a full,
+// undrained pipe, so Run spends its whole progress drain grace on it.
+type wedgedWriter struct{}
+
+func (wedgedWriter) Write([]byte) (int, error) { select {} }
+
+// TestHelperProcessInterruptedDuringProgressDrain is not a test. It is the
+// child half of TestInterruptDuringProgressDrainIsNotSwallowed.
+func TestHelperProcessInterruptedDuringProgressDrain(t *testing.T) {
+	marker := os.Getenv(drainInterruptEnv)
+	if marker == "" {
+		t.Skip("not the helper process")
+	}
+	Command{
+		Label:     "wedged progress",
+		Name:      "sh",
+		Args:      []string{"-c", "touch " + marker},
+		Timeout:   60 * time.Second,
+		Heartbeat: time.Hour,
+		Progress:  wedgedWriter{},
+	}.Run()
+	time.Sleep(60 * time.Second)
+	os.Exit(0)
+}
+
+// TestInterruptDuringProgressDrainIsNotSwallowed covers an interrupt that lands
+// after the command has finished, while Run waits for a wedged progress writer.
+// The handlers are still registered then, so the signal is consumed; unless it
+// is checked after the drain, Run returns and complete-phase carries on.
+func TestInterruptDuringProgressDrainIsNotSwallowed(t *testing.T) {
+	marker := t.TempDir() + "/command-finished"
+
+	helper := exec.Command(os.Args[0], "-test.run=TestHelperProcessInterruptedDuringProgressDrain", "-test.timeout=120s")
+	helper.Env = append(os.Environ(), drainInterruptEnv+"="+marker)
+	helper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := helper.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-helper.Process.Pid, syscall.SIGKILL) })
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the helper's command never ran")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The command has exited; Run is now in its progressDrainGrace wait on the
+	// wedged writer. Interrupt well inside that window.
+	time.Sleep(progressDrainGrace / 4)
+	if err := helper.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("interrupt helper: %v", err)
+	}
+
+	waited := make(chan error, 1)
+	go func() { waited <- helper.Wait() }()
+	select {
+	case <-waited:
+	case <-time.After(20 * time.Second):
+		t.Fatal("an interrupt during the progress drain was swallowed: the caller kept running")
+	}
+	status, ok := helper.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() || status.Signal() != syscall.SIGINT {
+		t.Fatalf("helper did not end by the interrupt: %v", helper.ProcessState)
+	}
+}

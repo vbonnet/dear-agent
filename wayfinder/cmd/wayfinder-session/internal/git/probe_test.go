@@ -54,3 +54,24 @@ func TestGetModifiedSourceFilesIsBoundedWhenGitStalls(t *testing.T) {
 		t.Fatal("GetModifiedSourceFiles hung on a stalled git")
 	}
 }
+
+// TestProbeRejectsTruncatedOutput is the regression test for a status listing
+// larger than boundedexec keeps: the middle is dropped, so parsing what is left
+// as the full inventory could hide an uncommitted source file there and pass
+// the BUILD Git gate. The probe must fail instead.
+func TestProbeRejectsTruncatedOutput(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\nhead -c 9437184 /dev/zero | tr '\\000' x\necho\necho '?? middle.go'\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write noisy git: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	out, err := Probe(t.TempDir(), "status", "--porcelain")
+	if !errors.Is(err, ErrProbeOutputTruncated) {
+		t.Fatalf("Probe() error = %v, want ErrProbeOutputTruncated", err)
+	}
+	if out != "" {
+		t.Fatalf("Probe() returned %d bytes of partial output alongside the error", len(out))
+	}
+}
