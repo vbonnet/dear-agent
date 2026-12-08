@@ -24,7 +24,7 @@ func FreeBytes(path string) (int64, error) {
 // descriptor keeps working after the path it was opened by has been removed.
 func freeBytesOf(f *os.File) (int64, error) {
 	var st syscall.Statfs_t
-	if err := syscall.Fstatfs(int(f.Fd()), &st); err != nil { //nolint:gosec // fd fits in int
+	if err := syscall.Fstatfs(int(f.Fd()), &st); err != nil {
 		return 0, fmt.Errorf("fstatfs %s: %w", f.Name(), err)
 	}
 	return availBytes(&st), nil
@@ -53,7 +53,7 @@ func openFilesystemHandle(path string) (*os.File, error) {
 	if !fi.IsDir() {
 		target = filepath.Dir(path)
 	}
-	f, err := os.Open(target) //nolint:gosec // caller-chosen cleanup target, opened read-only for fstatfs
+	f, err := os.Open(target)
 	if err != nil {
 		return nil, fmt.Errorf("reclaim target: %w", err)
 	}
