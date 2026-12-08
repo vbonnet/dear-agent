@@ -43,6 +43,13 @@
       "expect": "a disk-watchdog tick within 1h"
     },
     {
+      "name": "disk-ledger-heartbeat",
+      "type": "file_mtime",
+      "path": "~/.local/state/dear-agent/disk-ledger.heartbeat.json",
+      "window": "1h",
+      "expect": "a disk-ledger check within 1h (4 missed 15-min launchd intervals)"
+    },
+    {
       "name": "gobin-guard-heartbeat",
       "type": "file_mtime",
       "path": "~/.local/state/dear-agent/gobin-guard.heartbeat",
