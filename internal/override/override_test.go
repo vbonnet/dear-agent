@@ -169,6 +169,29 @@ func TestRequireAuditedFailsClosedWhenAuditCannotBePersisted(t *testing.T) {
 	}
 }
 
+func TestRequireAuditedKeepsDenialGuidanceWhenAuditFails(t *testing.T) {
+	wantErr := errors.New("audit storage unavailable")
+	for name, judge := range map[string]Judge{"rejected reason": DefaultJudge{}, "judge error": failingJudge{}} {
+		t.Run(name, func(t *testing.T) {
+			g := Guard{
+				Tool: "agm send-compact", Flag: "--force", Gate: "anti-loop guard", Risk: RiskP0,
+				Judge:            judge,
+				durableAuditSink: func(auditEntry) error { return wantErr },
+			}
+			err := RequireAudited(context.Background(), g, "x")
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("RequireAudited() error = %v, want audit failure", err)
+			}
+			if _, ok := errors.AsType[*DeniedError](err); !ok {
+				t.Fatalf("RequireAudited() error = %v, want the denial guidance preserved", err)
+			}
+			if !strings.Contains(err.Error(), "--reason") {
+				t.Fatalf("RequireAudited() error = %q, want corrective --reason guidance", err)
+			}
+		})
+	}
+}
+
 func TestRequireAuditedPersistsOwnerOnlyRecord(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "nested", "audit")
 	t.Setenv("OVERRIDE_AUDIT_DIR", dir)
