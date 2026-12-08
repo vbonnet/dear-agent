@@ -65,15 +65,20 @@ const maxRequiredChecksScanBases = 32
 // even when every individual request completed inside its normal allowance.
 // Any timeout aborts before check-run classification or retriggering, so the
 // recovery scanner became unavailable rather than slower.
-func requiredChecksScanBudget(perBase time.Duration, bases int) time.Duration {
+func requiredChecksScanBudget(perCall time.Duration, bases int) time.Duration {
 	if bases < 1 {
 		bases = 1
 	}
 	if bases > maxRequiredChecksScanBases {
 		bases = maxRequiredChecksScanBases
 	}
-	return perBase * time.Duration(bases)
+	return perCall * requiredChecksReadsPerBase * time.Duration(bases)
 }
+
+// requiredChecksReadsPerBase is the number of sequential provider reads
+// discoverRequiredChecksContext makes for one base under the shared deadline:
+// the ruleset read, then the classic branch-protection read.
+const requiredChecksReadsPerBase = 2
 
 // distinctBases returns the sorted distinct non-draft bases in prs.
 func distinctBases(prs []PR) ([]string, error) {

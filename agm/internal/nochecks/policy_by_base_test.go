@@ -311,12 +311,14 @@ func TestRequiredChecksScanBudgetScalesWithBases(t *testing.T) {
 		bases int
 		want  time.Duration
 	}{
-		{bases: 0, want: perCall},
-		{bases: 1, want: perCall},
-		{bases: 4, want: 4 * perCall},
-		{bases: maxRequiredChecksScanBases, want: maxRequiredChecksScanBases * perCall},
+		// Two sequential reads (rulesets, then classic protection) per base:
+		// two 12-second reads against one base must fit.
+		{bases: 0, want: 2 * perCall},
+		{bases: 1, want: 2 * perCall},
+		{bases: 4, want: 8 * perCall},
+		{bases: maxRequiredChecksScanBases, want: 2 * maxRequiredChecksScanBases * perCall},
 		// Bounded, so a pathological listing cannot make the scan hang.
-		{bases: maxRequiredChecksScanBases + 50, want: maxRequiredChecksScanBases * perCall},
+		{bases: maxRequiredChecksScanBases + 50, want: 2 * maxRequiredChecksScanBases * perCall},
 	} {
 		if got := requiredChecksScanBudget(perCall, tc.bases); got != tc.want {
 			t.Errorf("requiredChecksScanBudget(%s, %d) = %s, want %s", perCall, tc.bases, got, tc.want)
