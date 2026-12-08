@@ -54,8 +54,19 @@ func runThreadsReport(argv []string) error {
 
 	resolvable, withheld := partitionResolvable(threads)
 	findings := blockingFindingsIn(threads)
+	remaining := threadsRemainingUnresolved(threads, resolvable)
 
 	fmt.Printf("%s PR #%d: %d review thread(s)\n\n", target, *pr, len(threads))
+	printThreadRows(threads)
+	fmt.Printf("\nauto-resolve:      %d resolvable, %d withheld (blocking or unrecognised severity)\n",
+		len(resolvable), withheld)
+	printGateVerdicts(findings, remaining)
+	return nil
+}
+
+// printThreadRows renders one line per review thread: its resolution state,
+// opening author, classified severity, and whether a person replied.
+func printThreadRows(threads []reviewThread) {
 	for _, t := range threads {
 		state := "unresolved"
 		if t.isResolved {
@@ -68,16 +79,64 @@ func runThreadsReport(argv []string) error {
 		fmt.Printf("  %-12s %-26s severity=%-9s human_reply=%-5t %s\n",
 			state, author, mergeloop.ThreadSeverityOf(t.bodies()), t.hasHumanComment(), t.id)
 	}
+}
 
-	fmt.Printf("\nauto-resolve: %d resolvable, %d withheld (blocking or unrecognised severity)\n",
-		len(resolvable), withheld)
+// printGateVerdicts reports the two INDEPENDENT gates separately, then the
+// overall verdict. Conflating them is what let this command print a bare
+// "merge gate: PASS" for a PR safe-merge would refuse.
+func printGateVerdicts(findings []mergeloop.BlockingFinding, remaining []string) {
 	if len(findings) == 0 {
-		fmt.Printf("merge gate:   PASS, no unaddressed blocking bot findings\n")
-		return nil
+		fmt.Printf("bot-finding gate:  PASS, no unaddressed blocking bot findings\n")
+	} else {
+		fmt.Printf("bot-finding gate:  REFUSE, %d unaddressed blocking bot finding(s)\n", len(findings))
+		for _, f := range findings {
+			fmt.Printf("  - %s/%s: %s\n", f.Author, f.Severity, f.Excerpt)
+		}
 	}
-	fmt.Printf("merge gate:   REFUSE, %d unaddressed blocking bot finding(s)\n", len(findings))
-	for _, f := range findings {
-		fmt.Printf("  - %s/%s: %s\n", f.Author, f.Severity, f.Excerpt)
+
+	// GitHub's required_conversation_resolution, which safe-merge also enforces.
+	if len(remaining) == 0 {
+		fmt.Printf("conversation gate: PASS, every thread is resolved or auto-resolvable\n")
+	} else {
+		fmt.Printf("conversation gate: REFUSE, %d thread(s) stay unresolved after auto-resolve\n", len(remaining))
+		for _, id := range remaining {
+			fmt.Printf("  - %s\n", id)
+		}
 	}
-	return nil
+
+	// Deliberately NOT called "merge gate". This command reads review threads
+	// and nothing else, while safe-merge separately refuses drafts, conflicts,
+	// failing or pending CI, insufficient soak, missing reviewers and a stale
+	// base. Printing an overall PASS here certified a merge this command never
+	// examined.
+	if len(findings) == 0 && len(remaining) == 0 {
+		fmt.Printf("review-thread verdict: PASS (safe-merge still applies its own state, CI, soak and freshness gates)\n")
+	} else {
+		fmt.Printf("review-thread verdict: REFUSE\n")
+	}
+}
+
+// threadsRemainingUnresolved returns the IDs of threads that will still be
+// unresolved after the auto-resolve step runs, and so will still be held by
+// GitHub's required_conversation_resolution.
+//
+// This is deliberately separate from blockingFindingsIn, which is only the
+// custom bot-finding gate. A human thread, or a bot thread whose severity this
+// code does not recognise, yields no blocking FINDING but is still left open,
+// and safe-merge's mandatory unresolved-thread check refuses the merge on it.
+// Reporting the bot-finding gate alone as "merge gate: PASS" told an operator
+// the merge would proceed when it would not.
+func threadsRemainingUnresolved(threads []reviewThread, resolvable []botThread) []string {
+	willResolve := make(map[string]bool, len(resolvable))
+	for _, b := range resolvable {
+		willResolve[b.id] = true
+	}
+	var out []string
+	for _, t := range threads {
+		if t.isResolved || willResolve[t.id] {
+			continue
+		}
+		out = append(out, t.id)
+	}
+	return out
 }

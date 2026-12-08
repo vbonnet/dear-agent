@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -527,5 +528,422 @@ func TestGateRunsEvenWhenResolverErrors(t *testing.T) {
 	}
 	if len(thr.gateCalls) != 1 {
 		t.Errorf("gate calls = %v, want the gate to run despite the resolver error", thr.gateCalls)
+	}
+}
+
+// A PR that is BEHIND must not be rebased again until the CI run the previous
+// rebase started has had time to finish. Rebasing sooner discards that run and
+// restarts the wait, which is how the loop can tick forever and merge nothing.
+func TestRebaseCooldownLetsCISettle(t *testing.T) {
+	prs := []PR{{Number: 1, MergeStateStatus: "BEHIND", Mergeable: "MERGEABLE"}}
+	reb := &fakeRebaser{}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	deps := &Deps{Rebaser: reb, Clock: func() time.Time { return now }}
+	d, _ := newTestDriver(t, prs, deps)
+	d.RebaseCooldown = 30 * time.Minute
+
+	mustTick := func(label string) TickResult {
+		t.Helper()
+		res, err := d.Tick(context.Background())
+		if err != nil {
+			t.Fatalf("Tick (%s): %v", label, err)
+		}
+		return res
+	}
+
+	if res := mustTick("first"); res.Rebased != 1 {
+		t.Fatalf("first tick Rebased = %d, want 1", res.Rebased)
+	}
+
+	// A tick inside the cooldown window leaves the branch alone.
+	now = now.Add(10 * time.Minute)
+	res := mustTick("within cooldown")
+	if res.Rebased != 0 {
+		t.Errorf("tick within cooldown Rebased = %d, want 0", res.Rebased)
+	}
+	if res.Skipped != 1 {
+		t.Errorf("tick within cooldown Skipped = %d, want 1", res.Skipped)
+	}
+	if len(reb.calls) != 1 {
+		t.Errorf("rebaser calls = %v, want a single call from the first tick", reb.calls)
+	}
+
+	// Once the window elapses the PR is still BEHIND, so it is rebased again.
+	now = now.Add(21 * time.Minute)
+	if res := mustTick("after cooldown"); res.Rebased != 1 {
+		t.Errorf("tick after cooldown Rebased = %d, want 1", res.Rebased)
+	}
+	if len(reb.calls) != 2 {
+		t.Errorf("rebaser calls = %v, want two calls", reb.calls)
+	}
+}
+
+// The cooldown is opt-in: a zero value preserves the rebase-every-tick default.
+func TestRebaseCooldownZeroRebasesEveryTick(t *testing.T) {
+	prs := []PR{{Number: 1, MergeStateStatus: "BEHIND", Mergeable: "MERGEABLE"}}
+	reb := &fakeRebaser{}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	d, _ := newTestDriver(t, prs, &Deps{Rebaser: reb, Clock: func() time.Time { return now }})
+
+	for i := range 3 {
+		if _, err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick %d: %v", i, err)
+		}
+		now = now.Add(time.Minute)
+	}
+	if len(reb.calls) != 3 {
+		t.Errorf("rebaser calls = %v, want three", reb.calls)
+	}
+}
+
+// Intermediate actions such as agent spawns update LastActionAt, but must not
+// delay or extend the rebase cooldown calculation, which is keyed on LastRebaseAt.
+func TestRebaseCooldownUnaffectedByAgentSpawn(t *testing.T) {
+	prs := []PR{{Number: 1, MergeStateStatus: "BEHIND", Mergeable: "MERGEABLE"}}
+	reb := &fakeRebaser{}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	deps := &Deps{Rebaser: reb, Clock: func() time.Time { return now }}
+	d, _ := newTestDriver(t, prs, deps)
+	d.RebaseCooldown = 30 * time.Minute
+
+	// First tick rebases the PR and records LastRebaseAt = 12:00.
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	if len(reb.calls) != 1 {
+		t.Fatalf("rebaser calls = %d, want 1", len(reb.calls))
+	}
+
+	// 10 minutes later, an agent spawn occurs and updates LastActionAt.
+	agentSpawnTime := now.Add(10 * time.Minute)
+	d.Tracker.RecordAgentSpawn(1, "failure-sig", "session-1", agentSpawnTime)
+
+	// 31 minutes after the original rebase (but only 21 minutes after the agent spawn),
+	// the rebase cooldown has expired and another rebase is allowed.
+	now = now.Add(31 * time.Minute)
+	res, err := d.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("tick after cooldown: %v", err)
+	}
+	if res.Rebased != 1 {
+		t.Errorf("Rebased = %d, want 1", res.Rebased)
+	}
+	if len(reb.calls) != 2 {
+		t.Errorf("rebaser calls = %d, want 2", len(reb.calls))
+	}
+}
+
+// TestMergeDeferredDoesNotRefreshStallClock pins the ce-lr7j review finding
+// that a green PR safe-merge keeps refusing can never escalate.
+//
+// The shape: an allowlisted bot leaves an UNRESOLVED thread whose severity this
+// code does not recognise. The resolver withholds it (correctly — an unreadable
+// badge is never auto-resolved), and blockingFindingsGate deliberately lets it
+// through, because while the thread is still unresolved GitHub's own
+// required_review_thread_resolution is the live gate. safe-merge then refuses
+// the merge as not-ready on every tick. doMerge used to call RecordAction on
+// that path, refreshing LastActionAt each time, so the stall detector never
+// fired: the PR sat green-but-unmergeable forever with no durable escalation
+// and no telemetry, which is precisely the silence this bead exists to end.
+//
+// A deferral is the absence of progress. It must not count as an action.
+func TestMergeDeferredDoesNotRefreshStallClock(t *testing.T) {
+	prs := []PR{{Number: 7, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	mg := &fakeMerger{err: fmt.Errorf("unresolved review threads: %w", ErrNotReady)}
+	thr := &fakeThreadResolver{withheld: 1}
+	var evs []AuditEvent
+	deps := &Deps{
+		Merger: mg, Threads: thr,
+		Clock: func() time.Time { return now },
+		Audit: func(e AuditEvent) { evs = append(evs, e) },
+	}
+	d, tr := newTestDriver(t, prs, deps)
+	d.StallThreshold = time.Hour
+
+	// First tick: the merge is attempted and deferred.
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	if !hasAction(evs, "merge_deferred") {
+		t.Fatalf("want a merge_deferred audit event, got %v", auditActions(evs))
+	}
+	firstAction := tr.Get(7, now).LastActionAt
+
+	// Keep ticking past the stall threshold. Every tick defers again.
+	for range 5 {
+		now = now.Add(20 * time.Minute)
+		if _, err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+	}
+	if len(mg.calls) < 2 {
+		t.Fatalf("merger calls = %v, want the loop to keep retrying", mg.calls)
+	}
+
+	// The stall clock must not have been pushed forward by the deferrals.
+	if got := tr.Get(7, now).LastActionAt; got.After(firstAction) {
+		t.Errorf("LastActionAt advanced from %s to %s: a deferred merge must not "+
+			"refresh the stall clock, or the PR can never be detected as stalled",
+			firstAction.Format(time.RFC3339), got.Format(time.RFC3339))
+	}
+	if !hasAction(evs, "stall_detected") {
+		t.Errorf("want stall_detected after %s of deferrals, got %v", d.StallThreshold, auditActions(evs))
+	}
+}
+
+// TestStallRecordsDurableEscalation pins the ce-lr7j review finding that
+// letting the stall clock run did not, on its own, create the durable
+// remediation path it was supposed to enable.
+//
+// TestMergeDeferredDoesNotRefreshStallClock proved the clock advances. But the
+// stall branch only emitted an audit line and a metric: it never called
+// RecordEscalation, so EscalationReason and EscalatedAt stayed empty and no
+// human-escalation metric was emitted. A PR could therefore sit green and
+// unmergeable forever with nothing durable recording why.
+func TestStallRecordsDurableEscalation(t *testing.T) {
+	prs := []PR{{Number: 7, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	mg := &fakeMerger{err: fmt.Errorf("unresolved review threads: %w", ErrNotReady)}
+	thr := &fakeThreadResolver{withheld: 1}
+	var evs []AuditEvent
+	d, tr := newTestDriver(t, prs, &Deps{
+		Merger: mg, Threads: thr,
+		Clock: func() time.Time { return now },
+		Audit: func(e AuditEvent) { evs = append(evs, e) },
+	})
+	d.StallThreshold = time.Hour
+
+	for range 6 {
+		if _, err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		now = now.Add(20 * time.Minute)
+	}
+
+	if !hasAction(evs, "stall_detected") {
+		t.Fatalf("precondition: want stall_detected, got %v", auditActions(evs))
+	}
+	rec := tr.Get(7, now)
+	if rec.EscalatedAt.IsZero() {
+		t.Error("EscalatedAt is zero: a stalled PR must record a durable escalation, " +
+			"not just an audit line nobody reads")
+	}
+	if rec.EscalationReason == "" {
+		t.Error("EscalationReason is empty: the durable record must say why the PR is stuck")
+	}
+}
+
+// TestNoFalseStallAfterLongDraft pins the ce-lr7j review finding that anchoring
+// the stall clock on FirstSeenAt punished PRs for time the loop was never
+// allowed to act on them.
+//
+// A PR observed as a draft (or with CI pending) for longer than the threshold
+// kept that old FirstSeenAt. The moment it turned green the fallback made
+// isStalled fire immediately, even though the loop had only just been handed
+// actionable work. The clock must start when the PR becomes actionable.
+func TestNoFalseStallAfterLongDraft(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	draft := PR{Number: 9, IsDraft: true, MergeStateStatus: "DRAFT", Mergeable: "MERGEABLE"}
+	lister := &fakeLister{prs: []PR{draft}}
+	var evs []AuditEvent
+	d, _ := newTestDriver(t, nil, &Deps{
+		Lister: lister,
+		Merger: &fakeMerger{},
+		Clock:  func() time.Time { return now },
+		Audit:  func(e AuditEvent) { evs = append(evs, e) },
+	})
+	d.StallThreshold = time.Hour
+
+	// Sit as a draft for well over the stall threshold.
+	for range 5 {
+		if _, err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("draft tick: %v", err)
+		}
+		now = now.Add(time.Hour)
+	}
+	if hasAction(evs, "stall_detected") {
+		t.Fatalf("a draft must never be reported stalled, got %v", auditActions(evs))
+	}
+
+	// It becomes green. The loop has had no chance to act on it yet, so this
+	// tick must not report a stall.
+	lister.prs = []PR{{Number: 9, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	evs = nil
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("green tick: %v", err)
+	}
+	if hasAction(evs, "stall_detected") {
+		t.Errorf("stall reported on the first actionable tick after a long draft: the clock "+
+			"must start when the PR becomes actionable, got %v", auditActions(evs))
+	}
+}
+
+// TestNoFalseStallAfterDraftFollowingAnAction pins the ce-lr7j review finding
+// that clearing ActionableSinceAt alone did not stop false stalls.
+//
+// stallSince prefers LastActionAt, so a PR the loop HAD acted on, which then
+// sat as a draft past the threshold, was reported and durably escalated as
+// stalled the instant it became actionable again, even though the new
+// actionable clock had only just started. The stale action anchor must not
+// outrank the fresh actionable one.
+func TestNoFalseStallAfterDraftFollowingAnAction(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	behind := PR{Number: 11, MergeStateStatus: "BEHIND", Mergeable: "MERGEABLE"}
+	lister := &fakeLister{prs: []PR{behind}}
+	var evs []AuditEvent
+	d, tr := newTestDriver(t, nil, &Deps{
+		Lister: lister, Rebaser: &fakeRebaser{}, Merger: &fakeMerger{},
+		Clock: func() time.Time { return now },
+		Audit: func(e AuditEvent) { evs = append(evs, e) },
+	})
+	d.StallThreshold = time.Hour
+
+	// The loop acts on it once, recording LastActionAt.
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	if tr.Get(11, now).LastActionAt.IsZero() {
+		t.Fatal("precondition: expected a recorded action from the rebase")
+	}
+
+	// It then becomes a draft and sits there well past the threshold.
+	lister.prs = []PR{{Number: 11, IsDraft: true, MergeStateStatus: "DRAFT", Mergeable: "MERGEABLE"}}
+	for range 4 {
+		now = now.Add(time.Hour)
+		if _, err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("draft tick: %v", err)
+		}
+	}
+
+	// Back to actionable. The loop has had no chance to act since, so this must
+	// not report or escalate a stall.
+	lister.prs = []PR{behind}
+	evs = nil
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("actionable tick: %v", err)
+	}
+	if hasAction(evs, "stall_detected") {
+		t.Errorf("stall reported on the first actionable tick after a long draft, using the "+
+			"stale pre-draft action anchor; got %v", auditActions(evs))
+	}
+}
+
+// TestStallCountsTowardTickSummary pins the ce-lr7j review finding that the
+// durable stall escalation was invisible in the tick summary.
+//
+// The stall branch persisted an escalation and emitted the escalation metric
+// but never incremented res.Escalated, so printSummary reported escalated=0 for
+// a tick that had durably escalated a PR. That hides the very remediation path
+// the escalation was added to create from the operator reading the summary.
+func TestStallCountsTowardTickSummary(t *testing.T) {
+	prs := []PR{{Number: 7, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	mg := &fakeMerger{err: fmt.Errorf("unresolved review threads: %w", ErrNotReady)}
+	d, _ := newTestDriver(t, prs, &Deps{
+		Merger: mg, Threads: &fakeThreadResolver{withheld: 1},
+		Clock: func() time.Time { return now },
+	})
+	d.StallThreshold = time.Hour
+
+	// Escalations are deduplicated, so only the tick that actually records one
+	// reports it. The invariant under test is that THAT tick shows it: a
+	// durable escalation must never be invisible in the summary. Later ticks
+	// correctly report 0 because they recorded nothing.
+	var stalledTicks, escalatingTicks int
+	var escalatingWasStalled bool
+	for range 6 {
+		res, err := d.Tick(context.Background())
+		if err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		if res.Stalled > 0 {
+			stalledTicks++
+		}
+		if res.Escalated > 0 {
+			escalatingTicks++
+			escalatingWasStalled = res.Stalled > 0
+		}
+		now = now.Add(20 * time.Minute)
+	}
+	if stalledTicks == 0 {
+		t.Fatalf("precondition: expected a stalled PR across the run")
+	}
+	if escalatingTicks != 1 {
+		t.Errorf("ticks reporting an escalation = %d, want exactly 1: the stall never "+
+			"changed, so it must escalate once and stay quiet after", escalatingTicks)
+	}
+	if !escalatingWasStalled {
+		t.Error("the escalating tick reported Stalled = 0; the summary must not hide " +
+			"the escalation it just recorded")
+	}
+}
+
+// TestDescribeFindingsNamesTheThread pins the ce-lr7j review finding that a
+// durable escalation identified neither the finding nor its thread: the
+// excerpt for an unknown-severity finding was always "(no excerpt)", and the
+// description omitted the thread ID, leaving an operator with a refusal and no
+// way to find what caused it.
+func TestDescribeFindingsNamesTheThread(t *testing.T) {
+	got := describeFindings([]BlockingFinding{{
+		ThreadID: "PRRT_abc123", Author: "chatgpt-codex-connector",
+		Severity: SeverityUnknown, Excerpt: "(no excerpt)",
+	}})
+	if !strings.Contains(got, "PRRT_abc123") {
+		t.Errorf("describeFindings() = %q, want it to name the thread so the refusal is actionable", got)
+	}
+}
+
+// TestNoStallEscalationOnATickThatMerges pins the ce-lr7j review finding that a
+// PR could be escalated to a human and merged in the same tick.
+//
+// Stall detection ran before the action. A green PR that had been deferred past
+// the threshold, on the tick where safe-merge finally became ready, recorded a
+// durable escalation and emitted the escalation metric, then merged seconds
+// later and had its record forgotten. The tick reported merged=1 AND
+// escalated=1, and an operator was paged about a PR that had just landed.
+//
+// Transient inactivity that resolves itself is not something to escalate.
+func TestNoStallEscalationOnATickThatMerges(t *testing.T) {
+	prs := []PR{{Number: 8, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	mg := &fakeMerger{err: fmt.Errorf("not ready yet: %w", ErrNotReady)}
+	var evs []AuditEvent
+	d, tr := newTestDriver(t, prs, &Deps{
+		Merger: mg,
+		Clock:  func() time.Time { return now },
+		Audit:  func(e AuditEvent) { evs = append(evs, e) },
+	})
+	d.StallThreshold = time.Hour
+
+	// Defer past the stall threshold.
+	for range 5 {
+		if _, err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		now = now.Add(20 * time.Minute)
+	}
+
+	// safe-merge becomes ready on this tick.
+	mg.err = nil
+	evs = nil
+	res, err := d.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("merging tick: %v", err)
+	}
+	if res.Merged != 1 {
+		t.Fatalf("precondition: want the PR to merge on this tick, got %+v", res)
+	}
+	if res.Escalated != 0 {
+		t.Errorf("Escalated = %d on a tick that merged the PR: a human was paged about work "+
+			"that just landed", res.Escalated)
+	}
+	if got := tr.Get(8, now); !got.EscalatedAt.IsZero() {
+		t.Errorf("a durable escalation was recorded for a PR that merged: %v", got.EscalatedAt)
 	}
 }
