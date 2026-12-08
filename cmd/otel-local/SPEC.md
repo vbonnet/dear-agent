@@ -24,6 +24,8 @@ binaries.
 
 **OTEL-LOCAL-12** When the extracted binary fails checksum verification, the command shall not leave a binary at the cache path it resolves and launches.
 
+**OTEL-LOCAL-13** When `up --fetch` stages the extracted binary for verification, the command shall use a staging path unique to that invocation and shall make the staged binary executable before atomically moving it to the cache path, so concurrent fetches cannot publish bytes another invocation verified and an interrupted install cannot publish a non-executable binary.
+
 **OTEL-LOCAL-06** When a collector is already alive on the Jaeger UI port, the command shall reuse it and print the OTLP environment export.
 
 **OTEL-LOCAL-07** When `up --detach` succeeds, the command shall write a pidfile and return after printing the stop command.

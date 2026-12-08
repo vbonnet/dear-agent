@@ -640,7 +640,7 @@ otel-up: install-otel-local
 # manual entry point for the same path -- it must never hand-copy, or the
 # deployed bytes would diverge from what the deployer believes it installed.
 install-jaeger-launchagent: install-dear-deploy
-	@$(HOME)/go/bin/dear-deploy sync
+	@$(HOME)/go/bin/dear-deploy sync com.jaegertracing.jaeger jaeger-collector-config
 	@echo "Staged via dear-deploy: $(HOME)/Library/LaunchAgents/com.jaegertracing.jaeger.plist"
 	@echo "Activate it yourself (ask-gated host action):"
 	@echo "  launchctl bootstrap gui/$$(id -u) $(HOME)/Library/LaunchAgents/com.jaegertracing.jaeger.plist"

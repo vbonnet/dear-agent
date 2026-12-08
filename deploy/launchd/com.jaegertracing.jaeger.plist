@@ -4,26 +4,23 @@
   launchd agent for the local Jaeger v2 collector.
 
   Keeps a Jaeger all-in-one alive so instrumented dear-agent binaries (agm,
-  engram) always have an OTLP endpoint to export to:
-    - OTLP gRPC :4317   (OTEL_EXPORTER_OTLP_ENDPOINT points here)
-    - OTLP HTTP :4318
-    - Jaeger UI :16686
+  engram) always have an OTLP endpoint to export to. Listeners and storage
+  bounds come from the managed collector config (deploy/jaeger/config.yaml,
+  contracted by deploy/jaeger/SPEC.md), which binds every listener to loopback:
+    - OTLP gRPC 127.0.0.1:4317   (OTEL_EXPORTER_OTLP_ENDPOINT points here)
+    - OTLP HTTP 127.0.0.1:4318
+    - Jaeger UI 127.0.0.1:16686
 
-  Binary path: this job runs the jaeger binary out of the dear-agent cache
-  (<user cache dir>/dear-agent/jaeger/jaeger), which is where `otel-local
-  up --fetch` installs it and the second entry in otel-local's own resolution
-  order (OTEL-LOCAL-03). It deliberately does NOT run it out of ~/go/bin.
-  Jaeger is a checksum-verified DOWNLOAD of a third-party release, not a
-  `go install` target, so it cannot be rebuilt from source. When the whole of
-  ~/go/bin was deleted on 2026-07-15 (bead ce-24f1) every Go-built tool there
-  was restored by rebuilding, but jaeger could not be, and this job then failed
-  with exit 78 for six weeks with nobody noticing. Keeping the binary outside
-  GOBIN removes it from the blast radius of a GOBIN sweep.
+  Binary path: the jaeger binary runs from the dear-agent cache
+  (<user cache dir>/dear-agent/jaeger/jaeger), where otel-local's fetch mode
+  installs it and the second entry in otel-local's resolution order
+  (OTEL-LOCAL-03). It must stay outside GOBIN (DECL-LAUNCHD-05): jaeger is a
+  checksum-verified download of a third-party release, not a go install
+  target, so rebuilding GOBIN from source cannot restore it.
 
-  The plist is a TEMPLATE: the install target
-  (make install-jaeger-launchagent) substitutes __HOME__ for the real home
-  directory before staging it into ~/Library/LaunchAgents (launchd does not
-  expand ~ or shell variables).
+  The plist is a TEMPLATE: dear-deploy (make install-jaeger-launchagent)
+  substitutes __HOME__ for the real home directory before staging it into
+  ~/Library/LaunchAgents (launchd does not expand ~ or shell variables).
 
   Activate (ask-gated host action):
     launchctl bootstrap gui/$(id -u) \
@@ -31,6 +28,12 @@
 
   Restart after a config or binary change:
     launchctl kickstart -k gui/$(id -u)/com.jaegertracing.jaeger
+
+  Reload after a plist change (kickstart keeps the definition launchd already
+  holds in memory):
+    launchctl bootout gui/$(id -u)/com.jaegertracing.jaeger
+    launchctl bootstrap gui/$(id -u) \
+      ~/Library/LaunchAgents/com.jaegertracing.jaeger.plist
 
   Remove:
     launchctl bootout gui/$(id -u)/com.jaegertracing.jaeger

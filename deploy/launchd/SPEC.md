@@ -17,3 +17,4 @@
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/declarative_runtime_guardrails.feature`
+- Package tests: `deploy/launchd/plist_templates_test.go` (DECL-LAUNCHD-05)

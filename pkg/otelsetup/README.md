@@ -75,7 +75,10 @@ is configured:
   restored by rebuilding from source (`DECL-LAUNCHD-05`, bead ce-24f1).
 - Every collector listener is loopback-only. `deploy/jaeger/SPEC.md` contracts
   the receiver, query, and storage bounds; `cmd/otel-local/config_contract_test.go`
-  enforces them against the deployed `deploy/jaeger/config.yaml`.
+  enforces them against the deployed `deploy/jaeger/config.yaml`. The launch
+  agent and `otel-local up` both pass that config with `--config`; when no
+  staged copy exists (a fresh host, or Linux), `otel-local` writes the same
+  embedded bytes into its cache and passes those instead.
 - Both the plist and the collector config are registered in
   `deploy/manifest.yaml`, so `dear-deploy status` reports drift and
   `dear-deploy sync` is the only supported way to stage them. A restaged plist

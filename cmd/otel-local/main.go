@@ -48,6 +48,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	jaegercfg "github.com/vbonnet/dear-agent/deploy/jaeger"
 )
 
 // jaegerVersion is the pinned Jaeger v2 release that --fetch downloads. It is a
@@ -157,29 +159,10 @@ func cmdUp(argv []string) error {
 		return nil
 	}
 
-	// bin is an operator-controlled path (JAEGER_BINARY, the dear-agent cache,
-	// or a "jaeger" on PATH), not external/network input.
-	//
-	// Pass the managed config explicitly (OTEL-LOCAL-14). Without --config,
-	// Jaeger falls back to its upstream defaults, which bind 0.0.0.0 on every
-	// listener -- so the quick-start path everyone actually runs would expose
-	// an unauthenticated collector and query API on every interface, while only
-	// the launch agent got the loopback-pinned config. Same bytes, both paths.
-	args := []string{}
-	if cfg, ok := managedConfigPath(); ok {
-		args = append(args, "--config", cfg)
-	} else {
-		fmt.Fprintf(os.Stderr, "otel-local: warning: no managed collector config at %s; "+
-			"Jaeger will use its upstream defaults, which listen on all interfaces. "+
-			"Install it with: make install-jaeger-launchagent\n", managedConfigLocation())
+	proc, err := foregroundCommand(bin)
+	if err != nil {
+		return err
 	}
-	proc := exec.Command(bin, args...)
-	// Jaeger writes its own startup logs to stderr; surface them prefixed so
-	// they don't masquerade as otel-local output.
-	proc.Stdout = prefixWriter{w: os.Stderr, prefix: "jaeger: "}
-	proc.Stderr = prefixWriter{w: os.Stderr, prefix: "jaeger: "}
-	// New process group so a detached Jaeger is not killed when this shell exits.
-	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := proc.Start(); err != nil {
 		return fmt.Errorf("starting Jaeger: %w", err)
@@ -298,7 +281,69 @@ func managedConfigPath() (string, bool) {
 	}
 	return path, true
 }
+
 func pidfilePath() string { return filepath.Join(cacheDir(), "jaeger.pid") }
+
+// foregroundCommand builds the collector process otel-local starts. It always
+// passes --config (JAEGER-CFG-05): without it Jaeger falls back to its upstream
+// defaults, which bind every interface, so the quick-start path would expose an
+// unauthenticated collector and query API on the network while only the launch
+// agent got the loopback-pinned config.
+//
+// bin is an operator-controlled path (JAEGER_BINARY, the dear-agent cache, or a
+// "jaeger" on PATH), not external/network input.
+func foregroundCommand(bin string) (*exec.Cmd, error) {
+	cfg, err := collectorConfig()
+	if err != nil {
+		return nil, fmt.Errorf("refusing to start Jaeger without a loopback config: %w", err)
+	}
+	proc := exec.Command(bin, "--config", cfg)
+	// Jaeger writes its own startup logs to stderr; surface them prefixed so
+	// they don't masquerade as otel-local output.
+	proc.Stdout = prefixWriter{w: os.Stderr, prefix: "jaeger: "}
+	proc.Stderr = prefixWriter{w: os.Stderr, prefix: "jaeger: "}
+	// New process group so a detached Jaeger is not killed when this shell exits.
+	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return proc, nil
+}
+
+// collectorConfig returns the config path to pass to a foreground collector:
+// the copy dear-deploy staged for the launch agent when present, otherwise the
+// same bytes embedded from deploy/jaeger/config.yaml, written into the
+// dear-agent cache. The fallback covers fresh hosts and Linux, where the macOS
+// staging path never exists.
+func collectorConfig() (string, error) {
+	if cfg, ok := managedConfigPath(); ok {
+		return cfg, nil
+	}
+	return writeFallbackConfig(filepath.Join(cacheDir(), "collector-config.yaml"))
+}
+
+// writeFallbackConfig atomically writes the embedded collector config to dst.
+func writeFallbackConfig(dst string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".incoming-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(jaegercfg.Config); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil { //nolint:gosec // G302: a config file is world-readable like the staged copy
+		return "", err
+	}
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
 
 func fetchHint(ver string) string {
 	asset := assetName(ver, runtime.GOOS, runtime.GOARCH)
@@ -461,15 +506,18 @@ func installVerified(tarball []byte, want, dst string) error {
 	if gotHex := hex.EncodeToString(got[:]); gotHex != want {
 		return fmt.Errorf("checksum mismatch: want %s, got %s", want, gotHex)
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	// Mark the staged file executable BEFORE publishing it. Publishing first
+	// would leave a 0600 binary at dst if the process died between the rename
+	// and the chmod, and locateJaeger and the launch agent would both skip it.
+	if err := os.Chmod(tmp, 0o755); err != nil { //nolint:gosec // G302: an executable must be 0755
 		return err
 	}
-	// The launcher binary must be executable.
-	if err := os.Chmod(dst, 0o755); err != nil { //nolint:gosec // G302: an executable must be 0755
-		return err
-	}
-	return nil
+	return publishFile(tmp, dst)
 }
+
+// publishFile atomically moves a fully prepared staged file into place. It is
+// a variable so tests can observe the staged file at the moment of publishing.
+var publishFile = os.Rename
 
 func download(ctx context.Context, url string) ([]byte, error) {
 	// url is built from a pinned version + computed asset name against the
