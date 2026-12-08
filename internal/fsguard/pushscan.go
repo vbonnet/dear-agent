@@ -23,6 +23,13 @@ type PushInvocation struct {
 	AlsoDirs []string
 	// Args are the arguments `git push` itself receives.
 	Args []string
+	// Unresolved, when non-empty, says why the command text cannot establish
+	// where this push lands: a shell expansion in its operands, or a git
+	// configuration or repository override that redirects it. Bash resolves
+	// these only at run time, so a literal reading of Args would judge a
+	// destination other than the one git receives. A caller enforcing a
+	// force-push policy must refuse a force-push that carries it.
+	Unresolved string
 }
 
 // pushFrontEnds are the command words that run a git push. safe-push is one of
@@ -46,6 +53,13 @@ var safePushOptsWithValue = map[string]bool{"-C": true, "--timeout": true}
 // feature-branch force-push because an unrelated command in the same chain
 // named main.
 func (g *Guard) ScanPushes(command, cwd string) (invocations []PushInvocation, ok bool) {
+	return g.scanPushes(command, cwd, 0)
+}
+
+func (g *Guard) scanPushes(command, cwd string, depth int) (invocations []PushInvocation, ok bool) {
+	if depth > maxShellDepth {
+		return nil, false
+	}
 	tokens, ok := tokenize(command)
 	if !ok {
 		return nil, false
@@ -55,17 +69,38 @@ func (g *Guard) ScanPushes(command, cwd string) (invocations []PushInvocation, o
 		if w.trackSubshell(seg) {
 			continue
 		}
-		args := stripRunners(realArgs(stripRedirections(seg.tokens)))
-		if len(args) == 0 || w.trackCd(seg, args) {
+		unreserved, mayNotRun := stripReservedWords(stripRedirections(seg.tokens))
+		args := stripRunners(realArgs(unreserved))
+		if len(args) == 0 || w.trackCd(seg.conditional() || mayNotRun, args) {
 			continue
 		}
 		word := filepath.Base(args[0])
+		if nested, isShell := shellScript(word, args[1:]); isShell {
+			// The shell runs the script, so its pushes are this command's
+			// pushes. A script the scanner cannot parse makes the whole command
+			// unparseable rather than push-free.
+			inner, innerOK := g.scanPushes(nested, w.currentDir, depth+1)
+			if !innerOK {
+				return nil, false
+			}
+			for _, inv := range inner {
+				inv.AlsoDirs = append(inv.AlsoDirs, w.alsoCheck...)
+				invocations = append(invocations, inv)
+			}
+			continue
+		}
 		if !pushFrontEnds[word] {
 			continue
 		}
 		inv, isPush := parsePushInvocation(word, args[1:])
 		if !isPush {
 			continue
+		}
+		if inv.Unresolved == "" {
+			inv.Unresolved = envOverride(unreserved[:len(unreserved)-len(args)])
+		}
+		if inv.Unresolved == "" {
+			inv.Unresolved = shellExpansion(inv.Args, inv.cFlag)
 		}
 		inv.RepoDir = w.currentDir
 		if inv.cFlag != "" {
@@ -115,12 +150,12 @@ func (w *pushWalk) trackSubshell(seg segment) bool {
 // `cd` is matched on the literal command word, not the basename: only the shell
 // builtin moves the shell, so an external program that happens to be named cd
 // must not move the scanner's idea of where the following commands run.
-func (w *pushWalk) trackCd(seg segment, args []string) bool {
+func (w *pushWalk) trackCd(conditional bool, args []string) bool {
 	if args[0] != "cd" || len(args) < 2 {
 		return false
 	}
 	next := w.g.expand(args[1], w.currentDir)
-	if seg.conditional() {
+	if conditional {
 		w.alsoCheck = append(w.alsoCheck, w.currentDir)
 	} else {
 		// An unconditional `cd` definitely ran, so earlier uncertainty about
@@ -149,6 +184,7 @@ func parsePushInvocation(word string, args []string) (p parsedPush, isPush bool)
 		}
 		p.cFlag = cFlag
 		p.Args = subArgs
+		p.Unresolved = gitGlobalOverride(args)
 		return p, true
 	}
 	// safe-push: strip the wrapper's own options, forward the rest.

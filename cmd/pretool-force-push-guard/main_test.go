@@ -144,10 +144,15 @@ func TestProtectedForcePushApprovalGate(t *testing.T) {
 }
 
 // The hook must never wedge the Bash tool for a reason unrelated to its policy.
+// An unparseable command fails open unless it reads like a force-push: then the
+// parse failure hides the destination, and refusing is the safe reading.
 func TestFailsOpenOnUnusableInput(t *testing.T) {
 	repo := newRepo(t)
-	if code, _ := decide(t, `git push -f origin "unterminated`, repo); code != 0 {
-		t.Errorf("unparseable command: exit %d, want 0 (fail open)", code)
+	if code, _ := decide(t, `echo "unterminated`, repo); code != 0 {
+		t.Errorf("unparseable non-push command: exit %d, want 0 (fail open)", code)
+	}
+	if code, _ := decide(t, `git push -f origin "unterminated`, repo); code != 2 {
+		t.Errorf("unparseable force-push: exit %d, want 2 (refused)", code)
 	}
 	var out, errBuf bytes.Buffer
 	if code := run(context.Background(), strings.NewReader("not json"), &out, &errBuf); code != 0 {
