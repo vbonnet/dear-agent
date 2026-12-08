@@ -245,6 +245,33 @@ func TestRun_DownFutureTimestampClockSkew(t *testing.T) {
 	}
 }
 
+// SWEEP-05 is a clock-correctness check, so a future-dated completion
+// written by the disk-watchdog must still report DOWN even though that
+// source can never prove scheduled-reaper liveness.
+func TestRun_DownFutureTimestampFromWatchdogSource(t *testing.T) {
+	now := fixedTime()
+	logPath := writeLog(t,
+		fmt.Sprintf(`{"timestamp":"%s","operation":"sandbox_gc_completed","reason":"scanned=1 reaped=0 kept=1"}`,
+			now.Add(-time.Minute).Format(time.RFC3339)),
+		fmt.Sprintf(`{"timestamp":"%s","operation":"sandbox_gc_completed","source":"disk-watchdog"}`,
+			now.Add(15*time.Minute).Format(time.RFC3339)),
+	)
+
+	d := defaultDeps()
+	d.now = fixedTime
+
+	out := captureStdout(func() {
+		code := run([]string{"--log", logPath, "--lookback", "6h"}, d)
+		if code != 2 {
+			t.Fatalf("run() = %d, want 2", code)
+		}
+	})
+
+	if !strings.Contains(out, "DOWN: latest sweep timestamp") || !strings.Contains(out, "in the future") {
+		t.Errorf("stdout = %q, want DOWN future message", out)
+	}
+}
+
 func TestRun_UsageBadLookback(t *testing.T) {
 	d := defaultDeps()
 

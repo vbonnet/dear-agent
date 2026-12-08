@@ -245,13 +245,17 @@ func (s *Summary) observe(line []byte, horizon time.Time, ignored map[string]boo
 		!e.Timestamp.After(horizon) {
 		s.HasCompletion = true
 	}
-	if !admitted(e, ignored) {
-		return
-	}
+	// Clock-skew evidence is about the host, not the runner, so it is
+	// recorded before the ignored-source filter: a disk-watchdog completion
+	// written while the clock ran ahead is as much a DOWN signal as a
+	// scheduled one. It still never reaches fold(), so it is never proof.
 	if e.Timestamp.After(horizon) {
 		if e.Operation == CompletedOperation && e.Timestamp.After(s.LastFutureCompletionAt) {
 			s.LastFutureCompletionAt = e.Timestamp
 		}
+		return
+	}
+	if !admitted(e, ignored) {
 		return
 	}
 	s.fold(e)

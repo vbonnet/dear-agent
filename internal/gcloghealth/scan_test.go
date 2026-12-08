@@ -320,3 +320,27 @@ func TestScanFutureCompletionDoesNotDisqualifyLegacyReap(t *testing.T) {
 		t.Error("a completion inside the horizon must still set HasCompletion")
 	}
 }
+
+// A future-dated completion is clock-skew evidence about the host, whichever
+// runner wrote it. The ignored-source filter used to run first, so a
+// disk-watchdog completion written while the clock was ahead vanished and
+// sweep-health could not report DOWN after the clock was corrected (GCLH-14).
+// It must still never become liveness proof (GCLH-02).
+func TestScanRetainsIgnoredSourceFutureCompletionAsSkewEvidence(t *testing.T) {
+	now := testNow()
+	future := now.Add(20 * time.Minute)
+	p := testLog(t,
+		testRecord(now.Add(-time.Minute), CompletedOperation, ""),
+		testRecord(future, CompletedOperation, `,"source":"disk-watchdog"`),
+	)
+	s, err := Scan(p, testOptions(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.LastFutureCompletionAt.Equal(future) {
+		t.Fatalf("LastFutureCompletionAt = %v, want %v from the ignored source", s.LastFutureCompletionAt, future)
+	}
+	if proof, _ := s.Proof(); !proof.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("proof = %v, want only the scheduled in-horizon completion", proof)
+	}
+}
