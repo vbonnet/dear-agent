@@ -128,12 +128,9 @@ func KillSession(ctx *OpContext, req *KillSessionRequest) (*KillSessionResult, e
 	// Resolve only the stable session identity before taking the mutation lock.
 	// Mutable fields such as name and tmux identity are reloaded under that lock
 	// so a concurrent rename or resume cannot redirect this kill to a stale pane.
-	m, err := ctx.Storage.GetSession(req.Identifier)
+	m, err := resolveExactThenName(ctx, req.Identifier, "kill_session", false)
 	if err != nil {
-		m, err = findByName(ctx, req.Identifier)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	if m == nil {
 		return nil, ErrSessionNotFound(req.Identifier)
