@@ -1139,10 +1139,10 @@ func (target exactPasteTarget) validate() error {
 	if !IsSessionID(target.SessionID) {
 		return fmt.Errorf("invalid tmux session ID %q", target.SessionID)
 	}
-	if err := validateStableSessionID(target.StableSessionID); err != nil {
-		return err
+	if target.StableSessionID == "" { // Unbound legacy session; required bindings are checked earlier.
+		return nil
 	}
-	return nil
+	return validateStableSessionID(target.StableSessionID)
 }
 
 func sendCommandToExactTargetForHarnessLockedWithOptions(
