@@ -101,6 +101,11 @@ unless a more specific entry precedes the generic one.
 - `gpt-6-astra` shares no substring with any `gpt-5.x` row, so before it was
   registered it matched nothing and priced at **zero**. A zero on the most
   expensive tier we route to understates spend exactly where it hurts most.
+- AGY persists its display label (`Gemini 3.8 Flash (Medium)`), which contains
+  no hyphenated slug for a substring to hit. `internal/pricing.Lookup`
+  (PRICING-14) and `pkg/context.Registry.GetModel` (CONTEXT-16) fold a label to
+  its slug form (`gemini-3.8-flash`) before giving up, so an AGY model needs
+  no per-label row in either table.
 - `ValidateModel` is deliberately forward-compatible: an unknown but
   syntactically safe id passes through with a warning on stderr rather than an
   error. That is why an unregistered model still launches, and why "it worked"
@@ -115,7 +120,6 @@ unless a more specific entry precedes the generic one.
 | Claude Fable 5.1 | `claude-fable-5-1` | 1M in / 128K out | $10 in, $50 out, $0.25 cache read |
 | Claude Fable 5 | `claude-fable-5` | 1M in / 128K out | $10 in, $50 out, $1.00 cache read |
 | Gemini 3.8 Flash | `gemini-3.8-flash`, labels `Gemini 3.8 Flash (Low\|Medium\|High)` | 1M in / 65K out | $0.75 in, $3.75 out through 2026-12-31 |
-| Gemini 3.5 Flash | `gemini-3.5-flash` | 1M in / 65K out | $1.50 in, $9.00 out |
 
 These are wired in the sense that `internal/pricing.Lookup` and
 `pkg/costtrack.GetPricingOrDefault` both return a rate for them. The GPT-5.6
@@ -154,6 +158,10 @@ The `gpt-5.6` rate comment in `agm/internal/agent/models.go` still reads
 "sol $5/$30, terra $2.50/$15, luna $1/$6". The provider's published rates are
 now $4/$20, $2/$12, and $0.20/$1.20. That correction is deliberately not
 bundled into the Astra change; it is a separate rate-card fix.
+
+`gemini-3.5-flash` has a canonical rate in `pkg/costtrack/pricing.go` but no
+row in `internal/pricing/pricing.go`, so `Lookup` reports it as `UnknownModel`.
+It is therefore left out of the wired table above until that row is added.
 
 `harness-effort-defaults.yaml` still names retired o-series models (`o3`,
 `o4-mini`) in its lookup, operational, and analysis tiers. Only the `deep` tier

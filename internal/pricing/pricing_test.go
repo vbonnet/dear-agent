@@ -192,3 +192,24 @@ func TestAstraAliasResolves(t *testing.T) {
 		t.Errorf("Lookup(astra) = %+v, want the $10.00 input rate", got)
 	}
 }
+
+// TestLookup_AGYDisplayLabels covers the identifier AGY sessions persist: the
+// public display label such as "Gemini 3.8 Flash (Medium)", not the hyphenated
+// slug. Cost reports pass that stored label to Lookup, so without label
+// normalization the 3.8 Flash row is unreachable and the session reports as
+// unknown at zero cost.
+func TestLookup_AGYDisplayLabels(t *testing.T) {
+	for _, label := range []string{
+		"Gemini 3.8 Flash (Low)",
+		"Gemini 3.8 Flash (Medium)",
+		"Gemini 3.8 Flash (High)",
+	} {
+		p := Lookup(label)
+		if p.InputPerMillion != 0.75 || p.OutputPerMillion != 3.75 {
+			t.Errorf("Lookup(%q) = %+v, want the 3.8 Flash rate 0.75/3.75", label, p)
+		}
+	}
+	if IsKnown("Gemini 9.9 Nonexistent (High)") {
+		t.Error("an unrecognized AGY label must stay unknown")
+	}
+}

@@ -188,7 +188,7 @@ var PricingTable = map[string]Pricing{
 	"gemini-3.5-flash":           Gemini35Flash,
 	"gemini-3.8-flash":           Gemini38Flash,
 	"google/gemini-3.8-flash":    Gemini38Flash, // Pi provider-qualified naming
-	"local-jaccard-v1":           {}, // Local provider is free
+	"local-jaccard-v1":           {},            // Local provider is free
 }
 
 // ResolveModelAlias resolves a short alias to its canonical model ID.

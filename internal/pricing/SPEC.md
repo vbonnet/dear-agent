@@ -38,6 +38,7 @@ other model families.
 
 **PRICING-13** When a model carries time-limited introductory pricing, the system shall record the rate-card source, the as-of date, and the date the introductory rate ends.
 
+**PRICING-14** When pricing is looked up by an AGY display label such as `Gemini 3.8 Flash (Medium)` that matches no alias directly, the system shall retry the match against the label's slug form (`gemini-3.8-flash`) before returning `UnknownModel`.
 
 ## BDD Traceability
 

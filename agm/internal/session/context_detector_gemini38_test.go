@@ -23,3 +23,27 @@ func TestPiModelContextWindow_NewModels2026_09(t *testing.T) {
 		}
 	}
 }
+
+// TestClaudeLogFallback_Fable covers the conversation-log fallback used when
+// the status line is missing or stale. Both Fable generations have a 1M input
+// window, so they must not fall back to the generic 200K Claude default, and
+// the fallback cost estimate must use their published rates (Fable 5.1 reads
+// cache at 0.025x input, Fable 5 at 0.1x) rather than pricing them at zero.
+func TestClaudeLogFallback_Fable(t *testing.T) {
+	for _, model := range []string{"claude-fable-5", "claude-fable-5-1"} {
+		if got := getModelContextWindow(model); got != extendedContextWindowTokens {
+			t.Errorf("getModelContextWindow(%q) = %d, want %d", model, got, extendedContextWindowTokens)
+		}
+	}
+
+	want := map[string]modelPricing{
+		"claude-fable-5":   {InputPerM: 10, OutputPerM: 50, CacheReadPerM: 1.00, CacheWritePerM: 12.50},
+		"claude-fable-5-1": {InputPerM: 10, OutputPerM: 50, CacheReadPerM: 0.25, CacheWritePerM: 12.50},
+	}
+	for model, w := range want {
+		got, ok := getModelPricing(model)
+		if !ok || got != w {
+			t.Errorf("getModelPricing(%q) = %+v, %v; want %+v, true", model, got, ok, w)
+		}
+	}
+}

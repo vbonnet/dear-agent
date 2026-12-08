@@ -101,12 +101,39 @@ func Lookup(model string) ModelPrice {
 	}
 	// Substring match against the canonical alias — so "claude-opus-4-6[1m]"
 	// resolves to the "opus" entry.
-	for _, p := range table {
-		if strings.Contains(q, strings.ToLower(p.Model)) {
+	if p, ok := substringMatch(q); ok {
+		return p
+	}
+	// AGY persists its public display label ("Gemini 3.8 Flash (Medium)")
+	// rather than the hyphenated slug, so retry with the label folded to slug
+	// form ("gemini-3.8-flash").
+	if slug, ok := agyLabelSlug(q); ok {
+		if p, ok := substringMatch(slug); ok {
 			return p
 		}
 	}
 	return UnknownModel
+}
+
+func substringMatch(q string) (ModelPrice, bool) {
+	for _, p := range table {
+		if strings.Contains(q, strings.ToLower(p.Model)) {
+			return p, true
+		}
+	}
+	return ModelPrice{}, false
+}
+
+// agyLabelSlug folds an AGY display label such as "gemini 3.8 flash (medium)"
+// to its slug form "gemini-3.8-flash": the parenthesized effort suffix is
+// dropped and spaces become hyphens. It reports false for any identifier that
+// contains no space, since only display labels do.
+func agyLabelSlug(q string) (string, bool) {
+	if !strings.Contains(q, " ") {
+		return "", false
+	}
+	name, _, _ := strings.Cut(q, "(")
+	return strings.Join(strings.Fields(name), "-"), true
 }
 
 // Estimate computes cost in USD for the given model and token counts.

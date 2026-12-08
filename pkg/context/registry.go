@@ -92,8 +92,30 @@ func (r *Registry) GetModel(modelID string) *ModelConfig {
 		}
 	}
 
+	// AGY stores its public display label ("Gemini 3.8 Flash (Medium)")
+	// rather than the slug; fold it to slug form and retry.
+	if slug, ok := agyLabelSlug(modelID); ok {
+		for id, model := range r.models {
+			if normalizeModelID(id) == slug {
+				return model
+			}
+		}
+	}
+
 	// Not found - return default configuration
 	return r.models["default"]
+}
+
+// agyLabelSlug folds an AGY display label such as "Gemini 3.8 Flash (Medium)"
+// to its slug form "gemini-3.8-flash": lowercased, the parenthesized effort
+// suffix dropped, and spaces turned into hyphens. It reports false for any
+// identifier that contains no space, since only display labels do.
+func agyLabelSlug(id string) (string, bool) {
+	if !strings.Contains(id, " ") {
+		return "", false
+	}
+	name, _, _ := strings.Cut(strings.ToLower(id), "(")
+	return strings.Join(strings.Fields(name), "-"), true
 }
 
 // normalizeModelID converts model ID to canonical form for matching.

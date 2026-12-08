@@ -171,16 +171,18 @@ var legacyModelAliases = map[string]map[string]string{
 // Only tier names that differ across harnesses need entries.
 var CrossHarnessAliases = map[string]map[string]string{
 	"gemini-cli": {
-		"fable":  "3.1-pro",   // mythos-tier → gemini-3.1-pro-preview (best available)
-		"opus":   "2.5-pro",   // highest-tier → gemini-2.5-pro
-		"sonnet": "3.1-pro",   // mid-tier → gemini-3.1-pro-preview
-		"haiku":  "3.5-flash", // fast-tier → gemini-3.5-flash
+		"fable":    "3.1-pro",   // mythos-tier → gemini-3.1-pro-preview (best available)
+		"fable5.1": "3.1-pro",   // mythos-tier → gemini-3.1-pro-preview (best available)
+		"opus":     "2.5-pro",   // highest-tier → gemini-2.5-pro
+		"sonnet":   "3.1-pro",   // mid-tier → gemini-3.1-pro-preview
+		"haiku":    "3.5-flash", // fast-tier → gemini-3.5-flash
 	},
 	"codex-cli": {
-		"fable":  "5.5",      // mythos-tier → gpt-5.5 (ChatGPT-account supported)
-		"opus":   "5.5",      // highest-tier → gpt-5.5
-		"sonnet": "5.5",      // mid-tier → gpt-5.5 (no direct equivalent)
-		"haiku":  "5.4-mini", // fast-tier → gpt-5.4-mini
+		"fable":    "5.5",      // mythos-tier → gpt-5.5 (ChatGPT-account supported)
+		"fable5.1": "5.5",      // mythos-tier → gpt-5.5 (ChatGPT-account supported)
+		"opus":     "5.5",      // highest-tier → gpt-5.5
+		"sonnet":   "5.5",      // mid-tier → gpt-5.5 (no direct equivalent)
+		"haiku":    "5.4-mini", // fast-tier → gpt-5.4-mini
 	},
 	"claude-code": {
 		"2.5-pro":   "opus",   // gemini alias → claude equivalent
@@ -198,10 +200,11 @@ var CrossHarnessAliases = map[string]map[string]string{
 		"5.4-mini":  "haiku",  // codex alias → claude equivalent
 	},
 	"agy": {
-		"fable":  "claude-opus-4.6-thinking", // mythos-tier → highest available AGY catalog model
-		"opus":   "claude-opus-4.6-thinking", // highest-tier → Claude Opus 4.6 (Thinking)
-		"sonnet": "3.5-flash",                // mid-tier → Gemini 3.5 Flash (Medium)
-		"haiku":  "3.5-flash-low",            // fast-tier → Gemini 3.5 Flash (Low)
+		"fable":    "claude-opus-4.6-thinking", // mythos-tier → highest available AGY catalog model
+		"fable5.1": "claude-opus-4.6-thinking", // mythos-tier → highest available AGY catalog model
+		"opus":     "claude-opus-4.6-thinking", // highest-tier → Claude Opus 4.6 (Thinking)
+		"sonnet":   "3.5-flash",                // mid-tier → Gemini 3.5 Flash (Medium)
+		"haiku":    "3.5-flash-low",            // fast-tier → Gemini 3.5 Flash (Low)
 	},
 }
 

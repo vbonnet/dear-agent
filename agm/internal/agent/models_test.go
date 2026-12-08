@@ -421,3 +421,16 @@ func TestAstraCrossHarnessMapsToClaudeFrontier(t *testing.T) {
 		t.Errorf("ResolveModelFullName(claude-code, astra) = %q, want the opus frontier alias", got)
 	}
 }
+
+// TestCrossHarnessAliases_Fable51 keeps the new Fable alias translatable on
+// every harness that already maps the Fable tier, so a cross-harness spawn
+// carrying "fable5.1" lands on that harness's frontier model instead of being
+// passed through as a literal the target CLI rejects.
+func TestCrossHarnessAliases_Fable51(t *testing.T) {
+	for _, harness := range []string{"gemini-cli", "codex-cli", "agy"} {
+		want := ResolveModelFullName(harness, "fable")
+		if got := ResolveModelFullName(harness, "fable5.1"); got != want {
+			t.Errorf("ResolveModelFullName(%q, fable5.1) = %q, want %q (same as fable)", harness, got, want)
+		}
+	}
+}

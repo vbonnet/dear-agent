@@ -159,6 +159,42 @@ models:
       self_eval_quality: medium
       long_context: true
 
+  - model_id: "claude-fable-5-1"
+    provider: "anthropic"
+    max_context_tokens: 1000000
+    sweet_spot_threshold: 0.50
+    warning_threshold: 0.60
+    danger_threshold: 0.75
+    critical_threshold: 0.85
+    benchmark_sources:
+      - "Anthropic Models API (max_input_tokens), 2026-09-02"
+    notes: "1M input / 128K output. Thresholds carried over from the other 1M Claude entries pending independent long-context data."
+    confidence: "MEDIUM"
+    last_updated: "2026-09-02T00:00:00Z"
+    capabilities:
+      context_stability: medium
+      self_eval_quality: medium
+      long_context: true
+
+  # Provider-qualified spelling used by Pi and the generated OpenCode config;
+  # GetModel cannot reach the row above from it.
+  - model_id: "anthropic/claude-fable-5-1"
+    provider: "anthropic"
+    max_context_tokens: 1000000
+    sweet_spot_threshold: 0.50
+    warning_threshold: 0.60
+    danger_threshold: 0.75
+    critical_threshold: 0.85
+    benchmark_sources:
+      - "Anthropic Models API (max_input_tokens), 2026-09-02"
+    notes: "Provider-qualified alias of claude-fable-5-1; must stay in step with it."
+    confidence: "MEDIUM"
+    last_updated: "2026-09-02T00:00:00Z"
+    capabilities:
+      context_stability: medium
+      self_eval_quality: medium
+      long_context: true
+
   - model_id: "claude-opus-4-6"
     provider: "anthropic"
     max_context_tokens: 200000
@@ -270,6 +306,22 @@ models:
     benchmark_sources:
       - "Google model documentation (2026-09-02): most intelligent Flash model, aimed at long-horizon software engineering and autonomous agents"
     notes: "1M input / 65K output, $0.75/$3.75 per MTok through 2026-12-31 then $1.50/$7.50. Supersedes 3.5 Flash at the same tier and costs less. Thresholds carried over from 3.5 Flash pending independent NeedleBench/RULER data."
+    confidence: "MEDIUM"
+    last_updated: "2026-09-02T00:00:00Z"
+
+  # Provider-qualified spelling used by Pi and the generated OpenCode config.
+  # AGY display labels ("Gemini 3.8 Flash (Medium)") reach the row above
+  # through GetModel's label folding and need no row of their own.
+  - model_id: "google/gemini-3.8-flash"
+    provider: "google"
+    max_context_tokens: 1048576
+    sweet_spot_threshold: 0.50
+    warning_threshold: 0.65
+    danger_threshold: 0.80
+    critical_threshold: 0.90
+    benchmark_sources:
+      - "Google model documentation (2026-09-02)"
+    notes: "Provider-qualified alias of gemini-3.8-flash; must stay in step with it."
     confidence: "MEDIUM"
     last_updated: "2026-09-02T00:00:00Z"
 
