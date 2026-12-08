@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/vroom/supervisor"
@@ -45,9 +48,11 @@ import (
 // Unlike the abandoned-cache reaper, there is deliberately no liveness gate.
 // A concurrent build almost always holds this cache open, so requiring an idle
 // directory would mean never firing on the host that needs it. Removing an
-// entry under a running build is a cache miss, not a corruption. The cache is
-// content-addressed and Go recreates shards on demand, which is exactly what
-// `go clean -cache` relies on.
+// entry under a running build is a cache miss, not a corruption, because the
+// cache is content-addressed. The shard directories are the exception: Go
+// creates all 256 once, when it opens the cache, and does not recreate them, so
+// the trim removes only the entries inside each shard and leaves every shard
+// directory in place (see trimCacheShards).
 
 // canonicalCacheConfig parameterises one trim pass. The seams exist so the
 // policy is testable without real deletions.
@@ -94,8 +99,14 @@ type canonicalCacheTrimResult struct {
 // trimCanonicalCaches empties every configured cache root that is both
 // provably a Go-style build cache and over its size budget.
 //
-// Shard directories are removed; the root and its furniture (README,
-// trim.txt) survive, so a concurrent build finds the directory it expects.
+// Only the entries inside each shard are removed. The shard directories, the
+// root and its furniture (README, trim.txt, a fuzz corpus) all survive, so a
+// concurrent build finds every directory it already opened.
+//
+// A configured path that exists but cannot even be read to run the proof is an
+// error, not a skip: the dominant consumer on the host went unmeasured and
+// unreclaimed, and a skip would let a successful worktree sweep leave the
+// admission brake disengaged as if the disk had been remediated.
 func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 	g := cfg.withDefaults()
 	res := canonicalCacheTrimResult{Skipped: map[string]string{}, Errors: map[string]string{}}
@@ -111,8 +122,13 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 		for _, dir := range group.roots {
 			res.Scanned++
 			if !isGoBuildCacheRoot(dir) {
-				// Covers a missing directory, an unreadable one, and a real
-				// directory holding real work. All three mean keep.
+				// Nothing is deleted either way. A missing path, a non-directory,
+				// one we do not own, or a real directory holding real work is an
+				// ordinary skip; a root we could not read is a failed remediation.
+				if rerr := cacheRootReadError(dir); rerr != nil {
+					res.Errors[dir] = fmt.Sprintf("cannot read cache root to prove it: %v", rerr)
+					continue
+				}
 				res.Skipped[dir] = "not a proven Go build cache root"
 				continue
 			}
@@ -150,6 +166,28 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 	}
 	sort.Strings(res.Trimmed)
 	return res
+}
+
+// cacheRootReadError reports the I/O failure that kept dir from being read for
+// the structural proof, or nil when dir was readable or is simply not a cache
+// this watchdog owns: absent (the default lint-cache paths often are), not a
+// directory, or owned by another user. Those are configuration facts, not
+// remediation failures, and must not latch the admission brake on every tick.
+func cacheRootReadError(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() || !isOwner(info, int64(os.Geteuid())) {
+		return nil
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		return err
+	}
+	return nil
 }
 
 // cacheMeasurement is one root measured once.

@@ -9,7 +9,10 @@
   shard directories survive the trim, the budget counts only removable bytes,
   unusable budgets are rejected including the rounded int64 boundary, an
   abandoned cache holding a fuzz corpus is kept, and per-checkout cache roots
-  are discovered one level below a configured parent)
+  are discovered one level below a configured parent), and
+  `cmd/disk-watchdog/gocache_proof_io_test.go` (DW-61: an unreadable configured
+  root is an error that engages the brake, while an absent or non-directory
+  path stays an ordinary skip)
 - Reaper-liveness evidence: `cmd/disk-watchdog/reaper_liveness_test.go` (DW-17..DW-23),
   `cmd/disk-watchdog/reaper_liveness_review_test.go` (DW-19, DW-24, DW-25),
   `cmd/disk-watchdog/reaper_liveness_bounds_test.go` (DW-26), and
@@ -191,3 +194,5 @@ would worsen an outage rather than resolve it.
 **DW-59** When a configured canonical-cache path is not itself a proven cache root but directly contains proven cache roots, the system shall trim those roots. This covers the per-checkout lint cache hierarchy `${XDG_CACHE_HOME:-$HOME/.cache}/dear-agent/golangci-lint/<checkout>` that `scripts/preflight.sh` creates, and it shall not relax the structural proof each root must pass.
 
 **DW-60** When an abandoned build cache holds a fuzz corpus, the system shall keep it and record the reason, because the abandoned-cache path removes the whole cache root and a corpus is the one thing in a cache that cannot be regenerated on demand.
+
+**DW-61** If a configured canonical-cache path cannot be read to run the structural proof for any reason other than being absent, not a directory, or owned by another user, then the system shall delete nothing there and shall record the path as a trim error, so a breached tick engages the admission brake under the same rule as a failed shard trim. Those three cases shall remain an ordinary skip.
