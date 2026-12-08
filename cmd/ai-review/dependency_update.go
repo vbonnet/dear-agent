@@ -119,19 +119,7 @@ func classifyDependencyGraphDelta(ctx context.Context, mergeBase, head string, s
 		return delta, nil
 	}
 
-	cause, err := moduleDependencyUpdateCause(blobs.base["go.mod"], blobs.head["go.mod"])
-	if err != nil {
-		cause = "does not parse as a Go module manifest"
-	}
-	if cause == "" && slices.Contains(manifests, "go.sum") {
-		safe, err := goSumChangeSafe(blobs.base["go.sum"], blobs.head["go.sum"])
-		if err != nil {
-			cause = "has an unparsable go.sum"
-		} else if !safe {
-			cause = "rewrites the checksum of a retained module version"
-		}
-	}
-	if cause != "" {
+	if cause := manifestContentCause(blobs, slices.Contains(manifests, "go.sum")); cause != "" {
 		markUnprovenDependencyPaths(&delta, cause)
 		return delta, nil
 	}
@@ -144,6 +132,27 @@ func classifyDependencyGraphDelta(ctx context.Context, mergeBase, head string, s
 	}
 	delta.Routine = true
 	return delta, nil
+}
+
+// manifestContentCause compares the base and head manifest contents and names
+// why they are not a routine version update, or returns "" when they are. The
+// go.sum comparison runs only when the delta modified go.sum.
+func manifestContentCause(blobs *dependencyManifestPair, withGoSum bool) string {
+	cause, err := moduleDependencyUpdateCause(blobs.base["go.mod"], blobs.head["go.mod"])
+	if err != nil {
+		return "does not parse as a Go module manifest"
+	}
+	if cause != "" || !withGoSum {
+		return cause
+	}
+	safe, err := goSumChangeSafe(blobs.base["go.sum"], blobs.head["go.sum"])
+	if err != nil {
+		return "has an unparsable go.sum"
+	}
+	if !safe {
+		return "rewrites the checksum of a retained module version"
+	}
+	return ""
 }
 
 // dependencyManifestCause rejects every dependency-graph path that is not a
