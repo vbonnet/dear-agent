@@ -579,7 +579,7 @@ func readStableRegularAtCheckpoint(
 	if err := verifyStableRegularAfterRead(parent, file, name, relative, snapshotAnchoredStat(&opened), openedInfo.ModTime().UnixNano(), data, maximum); err != nil {
 		return nil, 0, err
 	}
-	return data, opened.Mode, nil
+	return data, uint32(opened.Mode), nil
 }
 
 func verifyStableRegularAfterRead(
