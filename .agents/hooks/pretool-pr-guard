@@ -7,8 +7,8 @@ set -uo pipefail
 
 project_root="${CLAUDE_PROJECT_DIR:-${PI_PROJECT_DIR:-}}"
 if [ -z "$project_root" ]; then
-  hook_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)" || exit 0
-  project_root="$(CDPATH= cd -- "$hook_dir/../.." && pwd -P)" || exit 0
+  hook_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)" || exit 0
+  project_root="$(CDPATH='' cd -- "$hook_dir/../.." && pwd -P)" || exit 0
 fi
 
 guard="$project_root/.claude/hooks/pretool-pr-guard"
