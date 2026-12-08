@@ -66,19 +66,29 @@ var supervisorSessionNames = map[string]bool{
 // through `agm session new` and sets only AGM_SESSION_NAME. Both are checked,
 // because guarding one path would leave the production mesh unguarded.
 //
-// AGM_SUPERVISOR_ID is trusted whenever it is non-empty, including a value that
-// is not canonical: that variable is only ever set for a supervisor, so an
-// unrecognised value means an unknown supervisor rather than a worker.
-// AGM_SESSION_NAME must match a known supervisor identity, because every worker
-// session sets it too.
+// AGM_SUPERVISOR_ID is trusted when the session's own name corroborates it, or
+// when the session has no name at all, including a value that is not
+// canonical: that variable is only ever set for a supervisor, so an
+// unrecognised value means an unknown supervisor rather than a worker. It is
+// not trusted on its own when AGM_SESSION_NAME names some other session,
+// because harnessexec.ClaudeEnvironment passes AGM_SUPERVISOR_ID through to
+// every child: a worker a supervisor spawns with `agm session new` inherits the
+// marker but carries its own worker session name. `agm supervisor run` sets
+// AGM_SESSION_NAME to the supervisor id, so a real supervisor always
+// corroborates.
+//
+// AGM_SESSION_NAME alone must match a known supervisor identity, because every
+// worker session sets it too.
 func DetectSupervisor(getenv func(string) string) (identity string, ok bool) {
 	if getenv == nil {
 		return "", false
 	}
-	if id := strings.TrimSpace(getenv(EnvSupervisorID)); id != "" {
-		return id, true
-	}
 	name := strings.ToLower(strings.TrimSpace(getenv(EnvSessionName)))
+	if id := strings.TrimSpace(getenv(EnvSupervisorID)); id != "" {
+		if name == "" || strings.EqualFold(name, id) {
+			return id, true
+		}
+	}
 	if supervisorSessionNames[name] {
 		return name, true
 	}
@@ -99,11 +109,39 @@ func supervisorWritableRoots(home string) []string {
 	}
 }
 
-// supervisorGitRead lists git subcommands that cannot mutate a repository
-// whatever flags they are given. Anything absent is treated as a mutation and
-// refused, so an unfamiliar subcommand fails closed rather than through.
-// Subcommands with both a read and a write mode (branch, remote, worktree, tag,
-// config, stash) are handled by supervisorGitReadFlags instead.
+// supervisorProtectedAGMPaths are the parts of ~/.agm that are not runtime
+// state, so a supervisor may not write them even though ~/.agm itself is
+// writable. ~/.agm holds dozens of state files and directories that the mesh
+// writes (heartbeats, trails, sessions, escalations, queues, locks), so the
+// carveout is expressed as the few paths that govern or contain the work
+// rather than as an allowlist that would hard-block any state path it missed:
+//
+//   - vroom/skills: the installed role instructions every tick rereads. A
+//     supervisor that could write them could rewrite its own governing rules.
+//   - sandboxes: session sandboxes hold repository checkouts, so writing there
+//     is repository work by another path.
+//   - bin, hooks, gemini-hooks, openai-hooks: executables and hook wiring that
+//     enforce policy on every session.
+//   - config.yaml: AGM's own configuration.
+func supervisorProtectedAGMPaths(home string) []string {
+	agm := filepath.Join(home, ".agm")
+	return []string{
+		filepath.Join(agm, "vroom", "skills"),
+		filepath.Join(agm, "sandboxes"),
+		filepath.Join(agm, "bin"),
+		filepath.Join(agm, "hooks"),
+		filepath.Join(agm, "gemini-hooks"),
+		filepath.Join(agm, "openai-hooks"),
+		filepath.Join(agm, "config.yaml"),
+	}
+}
+
+// supervisorGitRead lists git subcommands that only observe a repository.
+// Anything absent is treated as a mutation and refused, so an unfamiliar
+// subcommand fails closed rather than through. Their arguments are still
+// screened by supervisorGitReadArgsSafe, because a few options make even these
+// write a file. Subcommands with both a read and a write mode (branch, remote,
+// worktree, tag, config, stash) are handled by supervisorDualModeGit instead.
 var supervisorGitRead = map[string]bool{
 	"log": true, "diff": true, "status": true, "show": true, "blame": true,
 	"cat-file": true, "ls-files": true, "ls-tree": true, "ls-remote": true,
@@ -118,48 +156,71 @@ var supervisorGitRead = map[string]bool{
 	"fetch": true,
 }
 
+// gitReadGrammar describes the read mode of one dual-mode git subcommand. An
+// invocation is a read only when every flag is one of these and every
+// positional is licensed: by a leading read verb, or by a listing flag that
+// turns positionals into patterns. Grammars are per subcommand because the
+// same flag means different things across them: `--all` lists every branch
+// for `git branch` but is an implicit `stash push` for `git stash`.
+type gitReadGrammar struct {
+	flags      map[string]bool // valueless flags that keep read mode
+	valueFlags map[string]bool // read flags that consume the next token
+	listFlags  map[string]bool // read flags after which positionals are patterns
+	verbs      map[string]bool // read verbs, valid only as the first positional
+	// bareMutates marks a subcommand whose no-argument form is a mutation.
+	// `git stash` alone means `git stash push`, which saves local changes and
+	// reverts the working tree; an empty argument list contains nothing
+	// unrecognised, so the argument scan alone would read it as safe.
+	bareMutates bool
+}
+
+func stringSet(keys ...string) map[string]bool {
+	m := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		m[k] = true
+	}
+	return m
+}
+
+// refFilterValueFlags are the value-taking ref filters `git branch` and
+// `git tag` share. Their value is consumed so it is not mistaken for a name.
+var refFilterValueFlags = stringSet(
+	"--contains", "--no-contains", "--merged", "--no-merged",
+	"--points-at", "--format", "--sort",
+)
+
 // supervisorDualModeGit are subcommands whose read mode is useful to a
-// supervisor but whose write mode is not. They are allowed only when every
-// argument is a recognised read flag or read verb.
-var supervisorDualModeGit = map[string]bool{
-	"branch": true, "remote": true, "worktree": true, "tag": true,
-	"config": true, "stash": true,
-}
-
-// supervisorBareFormMutates are dual-mode subcommands whose no-argument form is
-// itself a mutation. `git stash` with no arguments means `git stash push`,
-// which saves local modifications and reverts the working tree to HEAD. The
-// argument scan cannot catch these on its own: an empty argument list contains
-// nothing unrecognised, so it reads as vacuously safe.
-var supervisorBareFormMutates = map[string]bool{
-	"stash": true,
-}
-
-// supervisorGitReadFlags are valueless flags that keep a dual-mode subcommand
-// in its read mode.
-var supervisorGitReadFlags = map[string]bool{
-	"-v": true, "-vv": true, "--verbose": true,
-	"-l": true, "--list": true, "-a": true, "--all": true,
-	"-r": true, "--remotes": true, "--show-current": true,
-	"--porcelain": true,
-}
-
-// supervisorGitReadValueFlags are read flags that consume the following token
-// as their value, so that value is not mistaken for a positional. Without this,
-// the `user.email` of `git config --get user.email` would look like the key of
-// a `git config <key> <value>` write.
-var supervisorGitReadValueFlags = map[string]bool{
-	"--get": true, "--get-all": true, "--get-regexp": true,
-	"--contains": true, "--merged": true, "--no-merged": true,
-	"--points-at": true, "--format": true, "--sort": true,
-}
-
-// supervisorGitReadVerbs are the read verbs of a dual-mode subcommand. Only
-// after one of these may a bare positional appear, because that positional is
-// then the thing being read (`git remote show origin`) rather than the thing
-// being created (`git branch newbranch`, `git config key value`).
-var supervisorGitReadVerbs = map[string]bool{
-	"list": true, "show": true, "get-url": true,
+// supervisor but whose write mode is not.
+var supervisorDualModeGit = map[string]gitReadGrammar{
+	"branch": {
+		flags:      stringSet("-v", "-vv", "--verbose", "-a", "--all", "-r", "--remotes", "--show-current"),
+		valueFlags: refFilterValueFlags,
+		listFlags:  stringSet("-l", "--list"),
+	},
+	"tag": {
+		valueFlags: refFilterValueFlags,
+		listFlags:  stringSet("-l", "--list"),
+	},
+	"remote": {
+		flags: stringSet("-v", "--verbose"),
+		verbs: stringSet("show", "get-url"),
+	},
+	"worktree": {
+		flags: stringSet("-v", "--verbose", "--porcelain"),
+		verbs: stringSet("list"),
+	},
+	"config": {
+		// --get and friends consume the key, so the `user.email` of
+		// `git config --get user.email` is not mistaken for the key of a
+		// `git config <key> <value>` write.
+		flags:      stringSet("-l", "--list"),
+		valueFlags: stringSet("--get", "--get-all", "--get-regexp"),
+		verbs:      stringSet("list", "get"),
+	},
+	"stash": {
+		verbs:       stringSet("list", "show"),
+		bareMutates: true,
+	},
 }
 
 // supervisorGuidance is the block message. It states what was attempted, the
@@ -203,8 +264,13 @@ func (g *Guard) CheckSupervisorWrite(identity, tool, path, cwd string) (allowed 
 }
 
 // supervisorWritable reports whether an already-resolved absolute path lies
-// under a control-plane root.
+// under a control-plane root and outside every protected AGM path.
 func (g *Guard) supervisorWritable(resolved string) bool {
+	for _, p := range supervisorProtectedAGMPaths(g.Home) {
+		if under(resolved, p) {
+			return false
+		}
+	}
 	for _, root := range supervisorWritableRoots(g.Home) {
 		if under(resolved, root) {
 			return true
@@ -248,55 +314,91 @@ func supervisorGitAllowed(identity string, args []string) (allowed bool, message
 		return true, "" // bare `git` or flags only: nothing to judge
 	}
 	if supervisorGitRead[sub] {
-		return true, ""
+		if supervisorGitReadArgsSafe(sub, subArgs) {
+			return true, ""
+		}
+		return false, supervisorGuidance(identity, "run `git "+sub+"` with an option that writes a file")
 	}
-	if supervisorDualModeGit[sub] {
-		if len(subArgs) == 0 && supervisorBareFormMutates[sub] {
+	if grammar, ok := supervisorDualModeGit[sub]; ok {
+		if len(subArgs) == 0 && grammar.bareMutates {
 			return false, supervisorGuidance(identity, "run `git "+sub+"`")
 		}
-		if supervisorGitArgsAreReads(subArgs) {
+		if grammar.isRead(subArgs) {
 			return true, ""
 		}
 	}
 	return false, supervisorGuidance(identity, "run `git "+sub+"`")
 }
 
-// supervisorGitArgsAreReads reports whether a dual-mode subcommand's arguments
-// keep it in read mode. Every argument must be a recognised read flag, the
-// value of a value-taking read flag, a read verb, or a positional that follows
-// a read verb. Anything else, including a bare positional with no preceding
-// read verb, makes the invocation a mutation, so the check fails closed on
-// whatever it does not recognise.
-func supervisorGitArgsAreReads(args []string) bool {
-	sawReadVerb := false
+// supervisorGitReadArgsSafe screens a read subcommand's arguments for the
+// options that make it write after all: the diff family's --output=<file>
+// writes its output to a path, and grep's -O / --open-files-in-pager runs an
+// arbitrary program on the matches. Long options are matched by unambiguous
+// prefix too, since git's option parser accepts abbreviations. Everything
+// after `--` is a pathspec, not an option.
+func supervisorGitReadArgsSafe(sub string, args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return true
+		}
+		if strings.HasPrefix(a, "--") {
+			flag, _, _ := strings.Cut(a, "=")
+			if abbreviates(flag, "--output", len("--out")) {
+				return false
+			}
+			if sub == "grep" && abbreviates(flag, "--open-files-in-pager", len("--open")) {
+				return false
+			}
+			continue
+		}
+		// A short-option cluster such as -nO carries -O too.
+		if sub == "grep" && strings.HasPrefix(a, "-") && strings.Contains(a, "O") {
+			return false
+		}
+	}
+	return true
+}
+
+// abbreviates reports whether flag is option itself or an abbreviation of it
+// at least minLen characters long.
+func abbreviates(flag, option string, minLen int) bool {
+	return len(flag) >= minLen && strings.HasPrefix(option, flag)
+}
+
+// isRead reports whether a dual-mode subcommand's arguments keep it in read
+// mode. Every flag must be one of the grammar's read flags; a positional is
+// allowed only as the leading read verb, after a read verb (`git remote show
+// origin`), or anywhere once a listing flag has made positionals patterns
+// (`git branch --list 'release/*'`, `git tag -l 'v1.*'`). Otherwise a
+// positional names something being created or set (`git branch newbranch`,
+// `git config key value`), so the check fails closed on whatever it does not
+// recognise.
+func (gr gitReadGrammar) isRead(args []string) bool {
+	positionals := 0
+	sawVerb, listing := false, false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
-			if supervisorGitReadVerbs[a] {
-				sawReadVerb = true
-				continue
+			if positionals == 0 && gr.verbs[a] {
+				sawVerb = true
 			}
-			// A positional is only a read target once a read verb has named
-			// the operation; otherwise it is the name of something being
-			// created or set.
-			if sawReadVerb {
-				continue
-			}
-			return false
+			positionals++
+			continue
 		}
 		// Split --flag=value so the flag is matched on its own; the glued
 		// value needs no separate handling.
 		flag, _, glued := strings.Cut(a, "=")
-		if supervisorGitReadFlags[flag] {
-			continue
-		}
-		if supervisorGitReadValueFlags[flag] {
+		switch {
+		case gr.listFlags[flag]:
+			listing = true
+		case gr.flags[flag]:
+		case gr.valueFlags[flag]:
 			if !glued {
 				i++ // consume the separate value
 			}
-			continue
+		default:
+			return false
 		}
-		return false
 	}
-	return true
+	return positionals == 0 || sawVerb || listing
 }

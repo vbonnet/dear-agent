@@ -88,6 +88,25 @@ func TestDetectSupervisor(t *testing.T) {
 			environ: map[string]string{EnvSupervisorID: "   "},
 			wantOK:  false,
 		},
+		{
+			name: "agm supervisor run sets both markers to the same identity",
+			environ: map[string]string{
+				EnvSupervisorID: "vroom-meta-orchestrator",
+				EnvSessionName:  "vroom-meta-orchestrator",
+			},
+			wantOK:    true,
+			wantWho:   "vroom-meta-orchestrator",
+			rationale: "ClaudeEnvironment sets AGM_SESSION_NAME from the launch's SessionName, which is the supervisor id",
+		},
+		{
+			name: "a worker spawned by a supervisor inherits AGM_SUPERVISOR_ID but is not a supervisor",
+			environ: map[string]string{
+				EnvSupervisorID: "vroom-meta-orchestrator",
+				EnvSessionName:  "worker-ce-1234",
+			},
+			wantOK:    false,
+			rationale: "ClaudeEnvironment passes AGM_SUPERVISOR_ID through to children; the child's own session name must corroborate it",
+		},
 	}
 
 	for _, tt := range tests {
@@ -190,6 +209,36 @@ func TestCheckSupervisorWrite(t *testing.T) {
 			wantAllowed: false,
 		},
 		{
+			name: "the installed role instructions are refused",
+			tool: "Write", path: "/home/tester/.agm/vroom/skills/protocol.md",
+			cwd: "/home/tester", wantAllowed: false,
+		},
+		{
+			name: "repository content in an AGM sandbox is refused",
+			tool: "Edit", path: "/home/tester/.agm/sandboxes/s1/dear-agent/SPEC.md",
+			cwd: "/home/tester", wantAllowed: false,
+		},
+		{
+			name: "AGM hook executables are refused",
+			tool: "Write", path: "/home/tester/.agm/hooks/pretool-x",
+			cwd: "/home/tester", wantAllowed: false,
+		},
+		{
+			name: "AGM binaries are refused",
+			tool: "Write", path: "/home/tester/.agm/bin/agm",
+			cwd: "/home/tester", wantAllowed: false,
+		},
+		{
+			name: "the AGM config is refused",
+			tool: "Edit", path: "/home/tester/.agm/config.yaml",
+			cwd: "/home/tester", wantAllowed: false,
+		},
+		{
+			name: "a relative path climbing into the role instructions is refused",
+			tool: "Write", path: "../skills/protocol.md",
+			cwd: "/home/tester/.agm/vroom/heartbeat", wantAllowed: false,
+		},
+		{
 			name: "the beads store is refused because bd owns those writes",
 			tool: "Write", path: "/home/tester/beads/context-engine/.beads/x.json",
 			cwd: "/home/tester", wantAllowed: false,
@@ -240,6 +289,9 @@ func TestCheckSupervisorCommand(t *testing.T) {
 		{"heartbeat dir creation", "mkdir -p ~/.agm/vroom/heartbeat", "/home/tester", true},
 		{"discarding stderr", "agm supervisor probe 2>/dev/null", "/home/tester", true},
 		{"temp scratch", "agm -o json scan --cross-check > /tmp/scan.json", "/home/tester", true},
+		{"git global -c option before a read", "git -c color.ui=false -C " + wt + " status", "/home/tester", true},
+		{"git branch pattern listing", "git -C " + wt + " branch --list 'release/*'", "/home/tester", true},
+		{"git tag pattern listing", "git -C " + wt + " tag -l 'v1.*'", "/home/tester", true},
 
 		// Implementation work is refused wherever it is attempted.
 		{"redirect into a worktree file", "echo hi > " + wt + "/SPEC.md", wt, false},
@@ -266,6 +318,10 @@ func TestCheckSupervisorCommand(t *testing.T) {
 		{"git stash push", "git -C " + wt + " stash push", "/home/tester", false},
 		{"git config write", "git config user.email x@example.com", wt, false},
 		{"an unknown git subcommand fails closed", "git -C " + wt + " frobnicate", "/home/tester", false},
+		{"git global -c option before a mutation", "git -c user.name=x -C " + wt + " commit -m wip", "/home/tester", false},
+		{"git diff writing its output into the tree", "git -C " + wt + " diff --output=SPEC.md", "/home/tester", false},
+		{"git stash --all is an implicit push", "git -C " + wt + " stash --all", "/home/tester", false},
+		{"redirect into the installed role instructions", "echo x > ~/.agm/vroom/skills/protocol.md", "/home/tester", false},
 
 		// Evasion paths the shared walker already understands.
 		{"sudo prefix is stripped", "sudo rm " + wt + "/SPEC.md", wt, false},
@@ -374,6 +430,52 @@ func TestSupervisorDualModeGit(t *testing.T) {
 		{[]string{"branch"}, true},
 		{[]string{"tag", "--list"}, true},
 		{[]string{"tag", "v1.0.0"}, false},
+
+		// A listing flag makes the following positionals patterns to match,
+		// not names to create (`git branch -h`, `git tag -h`).
+		{[]string{"branch", "--list", "release/*"}, true},
+		{[]string{"branch", "-l", "release/*"}, true},
+		{[]string{"branch", "release/*", "--list"}, true},
+		{[]string{"tag", "-l", "v1.*"}, true},
+		{[]string{"tag", "--list", "v1.*"}, true},
+		// A value that merely spells a listing flag is still a value.
+		{[]string{"branch", "--format", "--list", "newbranch"}, false},
+		// -a/-r select which refs to list; they do not make a name a pattern.
+		{[]string{"branch", "-a", "newbranch"}, false},
+
+		// `git stash -a` / `--all` are documented implicit `stash push`
+		// forms: they save and reset the working tree. Read flags are
+		// per-subcommand, so branch's --all does not leak into stash.
+		{[]string{"stash", "-a"}, false},
+		{[]string{"stash", "--all"}, false},
+		{[]string{"stash", "-v"}, false},
+		// Read verbs are per-subcommand too: `git branch list` creates a
+		// branch named "list", and `git tag show` a tag named "show".
+		{[]string{"branch", "list"}, false},
+		{[]string{"tag", "show"}, false},
+		{[]string{"stash", "show"}, true},
+		// The verb must be the first positional.
+		{[]string{"remote", "origin", "show"}, false},
+
+		// Global options that take a separate value are consumed before the
+		// subcommand is found (`git -h`: -c <name>=<value>).
+		{[]string{"-c", "color.ui=false", "status"}, true},
+		{[]string{"-c", "color.ui=false", "--no-pager", "log", "-1"}, true},
+		{[]string{"--namespace", "x", "show-ref"}, true},
+		{[]string{"-c", "user.name=x", "commit", "-m", "x"}, false},
+
+		// Read subcommands that can still write a file through an option.
+		{[]string{"diff", "--output=SPEC.md"}, false},
+		{[]string{"diff", "--output", "SPEC.md"}, false},
+		{[]string{"log", "-p", "--output=/tmp/x"}, false},
+		{[]string{"show", "--outp=SPEC.md"}, false},
+		{[]string{"diff", "--output-indicator-new=+"}, true},
+		{[]string{"diff", "--", "--output=SPEC.md"}, true},
+		{[]string{"grep", "-O", "TODO"}, false},
+		{[]string{"grep", "-nO", "TODO"}, false},
+		{[]string{"grep", "--open-files-in-pager=vim", "TODO"}, false},
+		{[]string{"grep", "--open", "TODO"}, false},
+		{[]string{"grep", "-n", "TODO"}, true},
 	}
 
 	for _, tt := range tests {

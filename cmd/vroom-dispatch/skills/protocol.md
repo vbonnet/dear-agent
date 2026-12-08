@@ -129,8 +129,10 @@ or ambiguous state.
   a supervisor that opens a worktree to "just fix it" has already broken the
   rule.
 - Always pass the canonical database path to the Beads CLI.
-- Use `safe-push` and `safe-merge`; never pass force or verification-bypass
-  flags.
+- Never push a branch or merge a PR yourself. Pushing and merging are delivery
+  mutations owned by the workers you dispatch and the merge loop; they go
+  through `safe-push` and `safe-merge`, never with force or verification-bypass
+  flags. Your part is to verify the result on the bead and the PR.
 - Never build JSON or JSONL with shell interpolation. Use typed Go commands and
   their structured output.
 - Do not use Python for repository automation.
