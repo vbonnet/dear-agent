@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/archive"
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/history"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/retrospective"
 )
@@ -26,13 +28,51 @@ func New(projectDir string) *GitIntegrator {
 	}
 }
 
+// ProbeTimeout bounds each read-only Git probe that a completion gate runs. Git
+// can stall on filesystem access or an fsmonitor integration, and an unbounded
+// probe would hang `complete-phase` before any bounded toolchain gate runs.
+var ProbeTimeout = 2 * time.Minute
+
+// ErrProbeTimedOut reports that a Git probe exceeded ProbeTimeout. Callers that
+// otherwise treat a failed probe as "not a repository" must not do so for this
+// error, or a stalled Git would silently skip the check it was meant to run.
+var ErrProbeTimedOut = errors.New("git probe timed out")
+
+// ErrProbeOutputTruncated reports that a Git probe produced more output than
+// boundedexec keeps. Probe output is parsed as a complete inventory, such as
+// the list of uncommitted files, so a partial one must fail rather than let a
+// path in the dropped middle escape the check.
+var ErrProbeOutputTruncated = errors.New("git probe output exceeded the capture limit")
+
+// Probe runs a read-only Git command in dir under ProbeTimeout and returns its
+// combined output. A timeout is reported as ErrProbeTimedOut and output too
+// large to keep whole as ErrProbeOutputTruncated; any other failure keeps the
+// *exec.ExitError so callers can inspect the exit code.
+func Probe(dir string, args ...string) (string, error) {
+	res := boundedexec.Command{
+		Dir:     dir,
+		Label:   "git " + strings.Join(args, " "),
+		Name:    "git",
+		Args:    args,
+		Timeout: ProbeTimeout,
+		Quiet:   true,
+	}.Run()
+	if res.TimedOut {
+		return res.Output, fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
+	}
+	if res.Truncated {
+		return "", fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
+			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
+	}
+	return res.Output, res.Err
+}
+
 // CheckGitRepo returns (true, nil) if projectDir is inside a git repository,
 // (false, nil) if confirmed NOT a git repository (exit 128),
-// or (false, error) if git probe failed due to an error (e.g., missing git, unsafe repo, permissions).
+// or (false, error) if git probe failed due to an error (e.g., missing git, unsafe repo, permissions,
+// or ErrProbeTimedOut).
 func (g *GitIntegrator) CheckGitRepo() (bool, error) {
-	cmd := exec.Command("git", "rev-parse", "--git-dir")
-	cmd.Dir = g.projectDir
-	output, err := cmd.CombinedOutput()
+	output, err := Probe(g.projectDir, "rev-parse", "--git-dir")
 	if err == nil {
 		return true, nil
 	}
@@ -435,21 +475,24 @@ func (g *GitIntegrator) GetUncommittedFilesInProjectDir() ([]string, error) {
 //   - All changes are in project-dir or /tmp/
 //   - All changes are non-code files (.md, .yaml, .sh)
 func (g *GitIntegrator) GetModifiedSourceFiles(projectDir string) ([]string, error) {
-	// Check if git repo exists
-	if !g.IsGitRepo() {
+	// Check if git repo exists. A probe that timed out is an error, not "no
+	// repository": skipping the check would let a stalled Git pass the gate.
+	isRepo, err := g.CheckGitRepo()
+	if errors.Is(err, ErrProbeTimedOut) {
+		return nil, err
+	}
+	if !isRepo {
 		return []string{}, nil // Not an error - return empty list to skip validation
 	}
 
 	// Execute git status --porcelain
-	cmd := exec.Command("git", "status", "--porcelain")
-	cmd.Dir = projectDir
-	output, err := cmd.CombinedOutput()
+	output, err := Probe(projectDir, "status", "--porcelain")
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, string(output))
+		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, output)
 	}
 
 	// Parse output
-	lines := strings.Split(string(output), "\n")
+	lines := strings.Split(output, "\n")
 	var violations []string
 
 	for _, line := range lines {

@@ -1,10 +1,12 @@
 package validator
 
 import (
+	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/git"
 )
 
 // validateGitCommitStatus checks if deliverable files are committed to git
@@ -23,8 +25,13 @@ func validateGitCommitStatus(projectDir, phaseName string) error {
 		return nil
 	}
 
-	// Check if we're in a git repository
-	if !isGitRepo(projectDir) {
+	// Check if we're in a git repository. A probe that timed out is reported,
+	// not read as "no repository", or a stalled Git would skip this check.
+	isRepo, err := git.New(projectDir).CheckGitRepo()
+	if errors.Is(err, git.ErrProbeTimedOut) {
+		return fmt.Errorf("failed to check git repository: %w", err)
+	}
+	if !isRepo {
 		return nil
 	}
 
@@ -108,26 +115,16 @@ func shouldValidateGitCommit(phaseName string) bool {
 	return phaseName == "BUILD" || phaseName == "RETRO"
 }
 
-// isGitRepo checks if directory is in a git repository
-func isGitRepo(dir string) bool {
-	cmd := exec.Command("git", "rev-parse", "--git-dir")
-	cmd.Dir = dir
-	err := cmd.Run()
-	return err == nil
-}
-
 // getUncommittedFilesInProjectDir returns modified, staged, deleted, renamed,
 // copied, and untracked paths in the project directory.
 func getUncommittedFilesInProjectDir(projectDir string) ([]string, error) {
-	cmd := exec.Command("git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".")
-	cmd.Dir = projectDir
-	output, err := cmd.CombinedOutput()
+	output, err := git.Probe(projectDir, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".")
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, string(output))
+		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, output)
 	}
 
 	var uncommittedFiles []string
-	entries := strings.Split(string(output), "\x00")
+	entries := strings.Split(output, "\x00")
 
 	for index := 0; index < len(entries); index++ {
 		entry := entries[index]
