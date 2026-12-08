@@ -1676,6 +1676,24 @@ workflow, and safety surfaces.
 executable scenario can still drift unnoticed. Reciprocal linkage makes the
 maintained contract discoverable and test-enforced.
 
+### Requirement Coverage Gate
+
+**File:** [`requirement_coverage_gate.feature`](../test/bdd/features/requirement_coverage_gate.feature)
+
+**Drives:** per-requirement BDD coverage of an EARS SPEC and the Wayfinder
+BUILD-start gate that consumes it.
+
+**Key scenarios:**
+- Full coverage lets BUILD start; an uncovered requirement blocks it.
+- Feature and Rule tags, and tagged scenarios without steps, do not count.
+- Missing, duplicate, and stale requirement identifiers are reported.
+- Bad Gherkin, oversized files, and bad configs stop the check.
+
+**Why this matters:** A SPEC and a feature can reference each other while half
+the requirements have no scenario. Tagging scenarios with requirement IDs makes
+coverage checkable before implementation starts. Each scenario in this feature
+carries the IDs it covers.
+
 ### Cross-Language Implementation Guardrails
 
 **File:** [`cross_language_implementation_guardrails.feature`](../test/bdd/features/cross_language_implementation_guardrails.feature)
