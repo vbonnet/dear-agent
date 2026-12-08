@@ -88,13 +88,13 @@ func openQueueStorageDirectory(
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return queueStorageInvalidFD, queueStorageIdentity{},
-			unsafeQueueStorageError(artifact, "could not be admitted")
+			unsafeQueueStorageErrorFrom(artifact, "could not be admitted", err)
 	}
 
 	identity, err := validateQueueStorageDirectoryDescriptor(fd, artifact, expectedUID)
 	if err != nil {
-		_ = unix.Close(fd)
-		return queueStorageInvalidFD, queueStorageIdentity{}, err
+		return queueStorageInvalidFD, queueStorageIdentity{},
+			errors.Join(err, closeQueueStorageDescriptor(fd, artifact))
 	}
 	return fd, identity, nil
 }
@@ -105,7 +105,11 @@ func openOrCreateQueueStorageChildDirectory(
 	artifact string,
 	expectedUID uint32,
 ) (int, queueStorageIdentity, error) {
+	// createdIdentity binds the private-mode repair to the inode this call
+	// created. A replacement that appears between Mkdirat and Openat is admitted
+	// like any pre-existing directory and is never chmodded.
 	created := false
+	var createdIdentity queueStorageIdentity
 	for range queueStorageAdmissionLimit {
 		fd, err := unix.Openat(
 			parentFD,
@@ -116,35 +120,69 @@ func openOrCreateQueueStorageChildDirectory(
 		if err == nil {
 			identity, validationErr := validateQueueStorageDirectoryDescriptor(fd, artifact, expectedUID)
 			if validationErr != nil {
-				_ = unix.Close(fd)
-				return queueStorageInvalidFD, queueStorageIdentity{}, validationErr
+				return queueStorageInvalidFD, queueStorageIdentity{},
+					errors.Join(validationErr, closeQueueStorageDescriptor(fd, artifact))
 			}
-			if created {
+			if created && identity == createdIdentity {
 				if chmodErr := chmodAndVerifyQueueStorageDirectory(fd, artifact, expectedUID, identity); chmodErr != nil {
-					_ = unix.Close(fd)
-					return queueStorageInvalidFD, queueStorageIdentity{}, chmodErr
+					return queueStorageInvalidFD, queueStorageIdentity{},
+						errors.Join(chmodErr, closeQueueStorageDescriptor(fd, artifact))
 				}
 			}
 			return fd, identity, nil
 		}
 		if !errors.Is(err, unix.ENOENT) {
 			return queueStorageInvalidFD, queueStorageIdentity{},
-				unsafeQueueStorageError(artifact, "could not be admitted")
+				unsafeQueueStorageErrorFrom(artifact, "could not be admitted", err)
 		}
 
 		err = unix.Mkdirat(parentFD, name, 0o700)
 		if err == nil {
-			created = true
+			created, createdIdentity, err = queueStorageCreatedDirectoryIdentity(parentFD, name, artifact)
+			if err != nil {
+				return queueStorageInvalidFD, queueStorageIdentity{}, err
+			}
 			continue
 		}
 		if !errors.Is(err, unix.EEXIST) {
 			return queueStorageInvalidFD, queueStorageIdentity{},
-				unsafeQueueStorageError(artifact, "could not be created privately")
+				unsafeQueueStorageErrorFrom(artifact, "could not be created privately", err)
 		}
 	}
 
 	return queueStorageInvalidFD, queueStorageIdentity{},
 		unsafeQueueStorageError(artifact, "changed too often during admission")
+}
+
+// queueStorageAfterChildDirectoryCreate is a test seam that runs after this
+// process creates a child directory and before its identity is captured.
+var queueStorageAfterChildDirectoryCreate func(parentFD int, name string)
+
+// queueStorageCreatedDirectoryIdentity records the identity of the entry this
+// call just created. Its mode is masked by the umask but never broader than
+// 0700, so an entry with group or other bits is a replacement and is not
+// claimed as created.
+func queueStorageCreatedDirectoryIdentity(
+	parentFD int,
+	name string,
+	artifact string,
+) (bool, queueStorageIdentity, error) {
+	if queueStorageAfterChildDirectoryCreate != nil {
+		queueStorageAfterChildDirectoryCreate(parentFD, name)
+	}
+	var stat unix.Stat_t
+	err := unix.Fstatat(parentFD, name, &stat, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return false, queueStorageIdentity{}, nil
+	}
+	if err != nil {
+		return false, queueStorageIdentity{},
+			unsafeQueueStorageErrorFrom(artifact, "created metadata could not be read", err)
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Mode&0o077 != 0 {
+		return false, queueStorageIdentity{}, nil
+	}
+	return true, queueStorageIdentityFromStat(&stat), nil
 }
 
 func validateQueueStorageDirectoryDescriptor(
@@ -154,7 +192,7 @@ func validateQueueStorageDirectoryDescriptor(
 ) (queueStorageIdentity, error) {
 	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil {
-		return queueStorageIdentity{}, unsafeQueueStorageError(artifact, "metadata could not be read")
+		return queueStorageIdentity{}, unsafeQueueStorageErrorFrom(artifact, "metadata could not be read", err)
 	}
 	if err := validateQueueStorageDirectoryStat(artifact, &stat, expectedUID); err != nil {
 		return queueStorageIdentity{}, err
@@ -192,7 +230,7 @@ func (s *messageQueueStorage) classifyQueueStorageLeaves() (
 			continue
 		}
 		if err != nil {
-			return nil, false, false, unsafeQueueStorageError(spec.artifact, "metadata could not be read")
+			return nil, false, false, unsafeQueueStorageErrorFrom(spec.artifact, "metadata could not be read", err)
 		}
 		if !spec.main && uint64(stat.Nlink) == 0 {
 			return nil, false, true, nil
@@ -240,10 +278,14 @@ func validateQueueStorageLeafStat(
 
 func (s *messageQueueStorage) admitAndRepairQueueStorageLeaves(
 	leaves []queueStorageLeafSnapshot,
-) (bool, error) {
-	defer closeQueueStorageLeafDescriptors(leaves)
+) (retry bool, err error) {
+	defer func() {
+		if closeErr := closeQueueStorageLeafDescriptors(leaves); closeErr != nil {
+			retry, err = false, errors.Join(err, closeErr)
+		}
+	}()
 
-	retry, err := s.openAndValidateQueueStorageLeaves(leaves)
+	retry, err = s.openAndValidateQueueStorageLeaves(leaves)
 	if err != nil || retry {
 		return retry, err
 	}
@@ -287,13 +329,13 @@ func (s *messageQueueStorage) openAndValidateQueueStorageLeaves(
 			return true, nil
 		}
 		if err != nil {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "could not be descriptor-admitted")
+			return false, unsafeQueueStorageErrorFrom(leaf.spec.artifact, "could not be descriptor-admitted", err)
 		}
 		leaf.fd = fd
 
 		var descriptorStat unix.Stat_t
 		if err := unix.Fstat(fd, &descriptorStat); err != nil {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "descriptor metadata could not be read")
+			return false, unsafeQueueStorageErrorFrom(leaf.spec.artifact, "descriptor metadata could not be read", err)
 		}
 		if !leaf.spec.main && uint64(descriptorStat.Nlink) == 0 {
 			// SQLite can unlink a WAL, SHM, or rollback journal between the
@@ -306,7 +348,7 @@ func (s *messageQueueStorage) openAndValidateQueueStorageLeaves(
 			return false, err
 		}
 		if queueStorageIdentityFromStat(&descriptorStat) != leaf.identity {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "changed identity during admission")
+			return queueStorageLeafIdentityChanged(leaf.spec, "changed identity during admission")
 		}
 
 		visibleStat, retry, err := s.visibleQueueStorageLeafStat(leaf.spec, false)
@@ -317,10 +359,22 @@ func (s *messageQueueStorage) openAndValidateQueueStorageLeaves(
 			return true, nil
 		}
 		if queueStorageIdentityFromStat(&visibleStat) != leaf.identity {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "changed identity during admission")
+			return queueStorageLeafIdentityChanged(leaf.spec, "changed identity during admission")
 		}
 	}
 	return false, nil
+}
+
+// queueStorageLeafIdentityChanged classifies an identity change of an admitted
+// leaf. SQLite may delete and recreate a WAL, SHM, or rollback journal at any
+// time, so a sidecar replacement discards the whole snapshot like a sidecar
+// disappearance does. The main database is never replaced by SQLite, so its
+// identity change stays a hard failure.
+func queueStorageLeafIdentityChanged(spec queueStorageLeafSpec, invariant string) (bool, error) {
+	if !spec.main {
+		return true, nil
+	}
+	return false, unsafeQueueStorageError(spec.artifact, invariant)
 }
 
 func (s *messageQueueStorage) repairQueueStorageLeaves(
@@ -329,12 +383,12 @@ func (s *messageQueueStorage) repairQueueStorageLeaves(
 	for i := range leaves {
 		leaf := &leaves[i]
 		if err := unix.Fchmod(leaf.fd, 0o600); err != nil {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "could not be made private")
+			return false, unsafeQueueStorageErrorFrom(leaf.spec.artifact, "could not be made private", err)
 		}
 
 		var descriptorStat unix.Stat_t
 		if err := unix.Fstat(leaf.fd, &descriptorStat); err != nil {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "private mode could not be verified")
+			return false, unsafeQueueStorageErrorFrom(leaf.spec.artifact, "private mode could not be verified", err)
 		}
 		if !leaf.spec.main && uint64(descriptorStat.Nlink) == 0 {
 			return true, nil
@@ -343,7 +397,7 @@ func (s *messageQueueStorage) repairQueueStorageLeaves(
 			return false, err
 		}
 		if queueStorageIdentityFromStat(&descriptorStat) != leaf.identity {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "changed identity during repair")
+			return queueStorageLeafIdentityChanged(leaf.spec, "changed identity during repair")
 		}
 
 		visibleStat, retry, err := s.visibleQueueStorageLeafStat(leaf.spec, true)
@@ -354,7 +408,7 @@ func (s *messageQueueStorage) repairQueueStorageLeaves(
 			return true, nil
 		}
 		if queueStorageIdentityFromStat(&visibleStat) != leaf.identity {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "changed identity during repair")
+			return queueStorageLeafIdentityChanged(leaf.spec, "changed identity during repair")
 		}
 		if leaf.spec.main {
 			s.mainIdentity = leaf.identity
@@ -374,7 +428,7 @@ func (s *messageQueueStorage) revalidateSealedQueueStorageLeaves(
 
 		var descriptorStat unix.Stat_t
 		if err := unix.Fstat(leaf.fd, &descriptorStat); err != nil {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "sealed metadata could not be read")
+			return false, unsafeQueueStorageErrorFrom(leaf.spec.artifact, "sealed metadata could not be read", err)
 		}
 		if !leaf.spec.main && uint64(descriptorStat.Nlink) == 0 {
 			return true, nil
@@ -383,7 +437,7 @@ func (s *messageQueueStorage) revalidateSealedQueueStorageLeaves(
 			return false, err
 		}
 		if queueStorageIdentityFromStat(&descriptorStat) != leaf.identity {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "changed identity before repair")
+			return queueStorageLeafIdentityChanged(leaf.spec, "changed identity before repair")
 		}
 
 		visibleStat, retry, err := s.visibleQueueStorageLeafStat(leaf.spec, false)
@@ -394,7 +448,7 @@ func (s *messageQueueStorage) revalidateSealedQueueStorageLeaves(
 			return true, nil
 		}
 		if queueStorageIdentityFromStat(&visibleStat) != leaf.identity {
-			return false, unsafeQueueStorageError(leaf.spec.artifact, "changed identity before repair")
+			return queueStorageLeafIdentityChanged(leaf.spec, "changed identity before repair")
 		}
 	}
 	return false, nil
@@ -410,7 +464,7 @@ func (s *messageQueueStorage) visibleQueueStorageLeafStat(
 		return stat, true, nil
 	}
 	if err != nil {
-		return stat, false, unsafeQueueStorageError(spec.artifact, "visible metadata could not be read")
+		return stat, false, unsafeQueueStorageErrorFrom(spec.artifact, "visible metadata could not be read", err)
 	}
 	if !spec.main && uint64(stat.Nlink) == 0 {
 		return stat, true, nil
@@ -443,7 +497,9 @@ func (s *messageQueueStorage) revalidateDirectoryChain(requirePrivateRoot bool) 
 		if err != nil {
 			return err
 		}
-		_ = unix.Close(visibleHomeFD)
+		if err := closeQueueStorageDescriptor(visibleHomeFD, "home directory"); err != nil {
+			return err
+		}
 		if visibleHomeIdentity != s.homeIdentity {
 			return unsafeQueueStorageError("home directory", "changed identity")
 		}
@@ -475,26 +531,8 @@ func (s *messageQueueStorage) revalidateDirectoryChain(requirePrivateRoot bool) 
 		); err != nil {
 			return err
 		}
-	} else {
-		visibleRootFD, visibleRootIdentity, err := openQueueStorageDirectory(
-			s.rootPath,
-			"queue directory",
-			s.uid,
-		)
-		if err != nil {
-			return err
-		}
-		if requirePrivateRoot {
-			var stat unix.Stat_t
-			if statErr := unix.Fstat(visibleRootFD, &stat); statErr != nil || stat.Mode&0o777 != 0o700 {
-				_ = unix.Close(visibleRootFD)
-				return unsafeQueueStorageError("queue directory", "does not have mode 0700")
-			}
-		}
-		_ = unix.Close(visibleRootFD)
-		if visibleRootIdentity != s.rootIdentity {
-			return unsafeQueueStorageError("queue directory", "changed identity")
-		}
+	} else if err := s.revalidateVisibleQueueRoot(requirePrivateRoot); err != nil {
+		return err
 	}
 
 	return revalidateQueueStorageDirectoryDescriptor(
@@ -506,6 +544,40 @@ func (s *messageQueueStorage) revalidateDirectoryChain(requirePrivateRoot bool) 
 	)
 }
 
+// revalidateVisibleQueueRoot re-resolves the textual root of a test-adapter
+// capability and checks that it still names the retained root directory.
+func (s *messageQueueStorage) revalidateVisibleQueueRoot(requirePrivateRoot bool) error {
+	visibleRootFD, visibleRootIdentity, err := openQueueStorageDirectory(
+		s.rootPath,
+		"queue directory",
+		s.uid,
+	)
+	if err != nil {
+		return err
+	}
+	if requirePrivateRoot {
+		var stat unix.Stat_t
+		if statErr := unix.Fstat(visibleRootFD, &stat); statErr != nil {
+			return errors.Join(
+				unsafeQueueStorageErrorFrom("queue directory", "metadata could not be read", statErr),
+				closeQueueStorageDescriptor(visibleRootFD, "queue directory"),
+			)
+		} else if stat.Mode&0o777 != 0o700 {
+			return errors.Join(
+				unsafeQueueStorageError("queue directory", "does not have mode 0700"),
+				closeQueueStorageDescriptor(visibleRootFD, "queue directory"),
+			)
+		}
+	}
+	if err := closeQueueStorageDescriptor(visibleRootFD, "queue directory"); err != nil {
+		return err
+	}
+	if visibleRootIdentity != s.rootIdentity {
+		return unsafeQueueStorageError("queue directory", "changed identity")
+	}
+	return nil
+}
+
 func (s *messageQueueStorage) revalidateVisibleChildDirectory(
 	parentFD int,
 	name string,
@@ -515,7 +587,7 @@ func (s *messageQueueStorage) revalidateVisibleChildDirectory(
 ) error {
 	var stat unix.Stat_t
 	if err := unix.Fstatat(parentFD, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return unsafeQueueStorageError(artifact, "visible metadata could not be read")
+		return unsafeQueueStorageErrorFrom(artifact, "visible metadata could not be read", err)
 	}
 	if err := validateQueueStorageDirectoryStat(artifact, &stat, s.uid); err != nil {
 		return err
@@ -545,7 +617,10 @@ func revalidateQueueStorageDirectoryDescriptor(
 	}
 	if requirePrivateMode {
 		var stat unix.Stat_t
-		if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&0o777 != 0o700 {
+		if err := unix.Fstat(fd, &stat); err != nil {
+			return unsafeQueueStorageErrorFrom(artifact, "metadata could not be read", err)
+		}
+		if stat.Mode&0o777 != 0o700 {
 			return unsafeQueueStorageError(artifact, "does not have mode 0700")
 		}
 	}
@@ -559,7 +634,7 @@ func chmodAndVerifyQueueStorageDirectory(
 	expectedIdentity queueStorageIdentity,
 ) error {
 	if err := unix.Fchmod(fd, 0o700); err != nil {
-		return unsafeQueueStorageError(artifact, "could not be made private")
+		return unsafeQueueStorageErrorFrom(artifact, "could not be made private", err)
 	}
 	return revalidateQueueStorageDirectoryDescriptor(fd, artifact, expectedUID, expectedIdentity, true)
 }
@@ -571,13 +646,26 @@ func queueStorageIdentityFromStat(stat *unix.Stat_t) queueStorageIdentity {
 	}
 }
 
-func closeQueueStorageLeafDescriptors(leaves []queueStorageLeafSnapshot) {
+// queueStorageCloseFD releases a descriptor; tests replace it to observe
+// cleanup failures.
+var queueStorageCloseFD = unix.Close
+
+func closeQueueStorageDescriptor(fd int, artifact string) error {
+	if err := queueStorageCloseFD(fd); err != nil {
+		return fmt.Errorf("close %s descriptor: %w", artifact, err)
+	}
+	return nil
+}
+
+func closeQueueStorageLeafDescriptors(leaves []queueStorageLeafSnapshot) error {
+	var closeErrors []error
 	for i := range leaves {
 		if leaves[i].fd != queueStorageInvalidFD {
-			_ = unix.Close(leaves[i].fd)
+			closeErrors = append(closeErrors, closeQueueStorageDescriptor(leaves[i].fd, leaves[i].spec.artifact))
 			leaves[i].fd = queueStorageInvalidFD
 		}
 	}
+	return errors.Join(closeErrors...)
 }
 
 func (s *messageQueueStorage) Close() error {
@@ -598,8 +686,8 @@ func (s *messageQueueStorage) Close() error {
 		if *descriptor.fd == queueStorageInvalidFD {
 			continue
 		}
-		if err := unix.Close(*descriptor.fd); err != nil {
-			closeErrors = append(closeErrors, fmt.Errorf("close %s descriptor", descriptor.artifact))
+		if err := queueStorageCloseFD(*descriptor.fd); err != nil {
+			closeErrors = append(closeErrors, fmt.Errorf("close %s descriptor: %w", descriptor.artifact, err))
 		}
 		*descriptor.fd = queueStorageInvalidFD
 	}

@@ -65,8 +65,18 @@ func (s *messageQueueStorage) databasePath() string {
 }
 
 func unsafeQueueStorageError(artifact, invariant string) error {
+	return unsafeQueueStorageErrorFrom(artifact, invariant, nil)
+}
+
+// unsafeQueueStorageErrorFrom is unsafeQueueStorageError with the operating
+// system failure that caused it preserved for errors.Is and diagnostics. Errno
+// values carry no path text, so wrapping them discloses no queue location.
+func unsafeQueueStorageErrorFrom(artifact, invariant string, cause error) error {
 	if artifact == "" {
 		artifact = "queue artifact"
+	}
+	if cause != nil {
+		return fmt.Errorf("%w: %s %s: %w", ErrUnsafeQueueStorage, artifact, invariant, cause)
 	}
 	return fmt.Errorf("%w: %s %s", ErrUnsafeQueueStorage, artifact, invariant)
 }
