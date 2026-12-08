@@ -91,6 +91,12 @@ func resolveStackMembership(ctx context.Context, prNum int, repo string) (bool, 
 		if ctxErr := probeCtx.Err(); ctxErr != nil {
 			err = ctxErr
 		}
+		if providerAuthDenied(err) {
+			// Terminal like a denied completion read: watch mode must stop
+			// rather than rerun the gates into the same denial.
+			return false, fmt.Errorf("resolving stack membership for PR #%d: %w: %w",
+				prNum, errProviderAuthDenied, err)
+		}
 		return false, fmt.Errorf("resolving stack membership for PR #%d: %w", prNum, err)
 	}
 	return parseStackMembership(out)

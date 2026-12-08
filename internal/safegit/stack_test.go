@@ -167,6 +167,37 @@ func TestResolveStackMembership_ProbeFailureIsReportedNotGuessed(t *testing.T) {
 	}
 }
 
+// An explicit credential denial on the stack probe is as terminal as one on
+// the completion read: without the sentinel, watch mode reruns the gates into
+// the same denial until its timeout. A plain failure stays retryable.
+func TestResolveStackMembership_AccessDenialIsTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		stderr string
+		denied bool
+	}{
+		{stderr: "gh: Bad credentials (HTTP 401)", denied: true},
+		{stderr: "gh: Resource not accessible by integration (HTTP 403)", denied: true},
+		{stderr: "gh: API rate limit exceeded (HTTP 403)", denied: false},
+		{stderr: "gh: connection reset by peer", denied: false},
+	} {
+		dir := t.TempDir()
+		script := "#!/bin/sh\necho '" + tc.stderr + "' >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+			t.Fatalf("write fake gh: %v", err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, err := resolveStackMembership(context.Background(), 1, "o/r")
+		if err == nil {
+			t.Fatalf("%q: probe failure must be reported", tc.stderr)
+		}
+		if got := errors.Is(err, errProviderAuthDenied); got != tc.denied {
+			t.Errorf("%q: errors.Is(err, errProviderAuthDenied) = %v, want %v (err: %v)",
+				tc.stderr, got, tc.denied, err)
+		}
+	}
+}
+
 // mergeArgsForTransport must not talk to the provider. The stack probe runs
 // before the base-freshness gate precisely so that no provider round trip sits
 // between the freshness proof and the merge; a probe there would let the base
