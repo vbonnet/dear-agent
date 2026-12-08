@@ -660,3 +660,93 @@ STUB
 	assert_success
 	assert_equal "$(cat "$state/alarm")" "do not delete me"
 }
+
+# A symlink whose later components reconverge with its lexical collapse must
+# still fail closed. In "<state>/link/../real/alarm" with link -> <state>/real,
+# `cd -P` and the lexical form both land on <state>/real, so an endpoint
+# comparison alone accepted the linked path: degraded runs treated the file as
+# a marker and suppressed delivery, and a healthy run deleted it.
+@test "a reconverging symlink component fails closed for both publishers" {
+	state="$FAKE_HOME/.local/state/dear-agent"
+	mkdir -p "$state/real"
+	ln -s "$state/real" "$state/link"
+	printf 'keep\n' >"$state/real/guard-alarm"
+	printf 'keep\n' >"$state/real/audit-alarm"
+
+	for _ in 1 2; do
+		run env HOME="$FAKE_HOME" GOBIN_GUARD_TRAIL="$TEST_DIR/guard-trail.jsonl" \
+			GOBIN_GUARD_HEARTBEAT="$HEARTBEAT" \
+			GOBIN_GUARD_ALARM_STATE="$state/link/../real/guard-alarm" \
+			GOBIN_GUARD_NOTIFY=0 "$SCRIPT" --quiet
+		assert_failure 1
+		run env HOME="$FAKE_HOME" GOBIN_GUARD_TRAIL="$TEST_DIR/audit-trail.jsonl" \
+			GOBIN_GUARD_HEARTBEAT="$TEST_DIR/missing-heartbeat" \
+			GOBIN_GUARD_AUDIT_ALARM_STATE="$state/link/../real/audit-alarm" \
+			GOBIN_GUARD_NOTIFY=0 /bin/sh "$AUDIT_SCRIPT"
+		assert_failure 1
+	done
+	assert_equal "$(wc -l <"$TEST_DIR/guard-trail.jsonl" | tr -d ' ')" "2"
+	assert_equal "$(wc -l <"$TEST_DIR/audit-trail.jsonl" | tr -d ' ')" "2"
+
+	mkdir -p "$FAKE_HOME/go/bin"
+	printf '#!/bin/sh\n' >"$FAKE_HOME/go/bin/agm"
+	chmod +x "$FAKE_HOME/go/bin/agm"
+	printf '%s\n' "$(date +%s)" >"$TEST_DIR/fresh-heartbeat"
+	run env HOME="$FAKE_HOME" GOBIN_GUARD_TRAIL="$TRAIL" GOBIN_GUARD_HEARTBEAT="$HEARTBEAT" \
+		GOBIN_GUARD_ALARM_STATE="$state/link/../real/guard-alarm" \
+		GOBIN_GUARD_NOTIFY=0 "$SCRIPT" --quiet
+	assert_success
+	run env HOME="$FAKE_HOME" GOBIN_GUARD_TRAIL="$TRAIL" \
+		GOBIN_GUARD_HEARTBEAT="$TEST_DIR/fresh-heartbeat" \
+		GOBIN_GUARD_AUDIT_ALARM_STATE="$state/link/../real/audit-alarm" \
+		GOBIN_GUARD_NOTIFY=0 /bin/sh "$AUDIT_SCRIPT"
+	assert_success
+	assert_equal "$(cat "$state/real/guard-alarm")" "keep"
+	assert_equal "$(cat "$state/real/audit-alarm")" "keep"
+}
+
+# An existing ancestor whose missing child must be created needs owner write,
+# not just search. The mkdir stub applies unprivileged semantics (refuse when
+# the parent lacks the owner write bit) so the case is exercised as root too:
+# with a mode-0500 $HOME/.local and no state/ yet, the marker was never
+# created and every degraded tick redelivered the alert.
+@test "an unwritable ancestor with a missing child is repaired for both publishers" {
+	export REAL_MKDIR
+	REAL_MKDIR="$(command -v mkdir)"
+	cat >"$MOCK_BIN/mkdir" <<'STUB'
+#!/bin/sh
+for last; do :; done
+case "$last" in
+"$FAKE_HOME"/*)
+	m=$(stat -f '%Lp' "$(dirname "$last")" 2>/dev/null || stat -c '%a' "$(dirname "$last")")
+	m=${m#"${m%???}"}
+	case "${m%??}" in
+	2 | 3 | 6 | 7) ;;
+	*) echo "mkdir: $last: Permission denied" >&2; exit 1 ;;
+	esac
+	;;
+esac
+exec "$REAL_MKDIR" "$@"
+STUB
+	chmod +x "$MOCK_BIN/mkdir"
+	mkdir -p "$FAKE_HOME/.local"
+	chmod 0500 "$FAKE_HOME/.local"
+
+	for _ in 1 2; do
+		run env PATH="$MOCK_BIN:$PATH" HOME="$FAKE_HOME" \
+			GOBIN_GUARD_TRAIL="$TEST_DIR/guard-trail.jsonl" GOBIN_GUARD_HEARTBEAT="$HEARTBEAT" \
+			GOBIN_GUARD_ALARM_STATE="$ALARM" GOBIN_GUARD_NOTIFY=0 "$SCRIPT" --quiet
+		assert_failure 1
+		run env PATH="$MOCK_BIN:$PATH" HOME="$FAKE_HOME" \
+			GOBIN_GUARD_TRAIL="$TEST_DIR/audit-trail.jsonl" \
+			GOBIN_GUARD_HEARTBEAT="$TEST_DIR/missing-heartbeat" \
+			GOBIN_GUARD_AUDIT_ALARM_STATE="$AUDIT_ALARM" GOBIN_GUARD_NOTIFY=0 \
+			/bin/sh "$AUDIT_SCRIPT"
+		assert_failure 1
+	done
+	[ -f "$ALARM" ]
+	[ -f "$AUDIT_ALARM" ]
+	assert_equal "$(wc -l <"$TEST_DIR/guard-trail.jsonl" | tr -d ' ')" "1"
+	assert_equal "$(wc -l <"$TEST_DIR/audit-trail.jsonl" | tr -d ' ')" "1"
+	assert_fresh_private_alarm_tree "$ALARM"
+}

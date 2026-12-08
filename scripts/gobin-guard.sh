@@ -133,6 +133,11 @@ ensure_searchable_dir() (
 	elif [ -e "$dir" ]; then
 		return 1
 	else
+		# Creating a missing child needs write on its existing parent, not
+		# just search: a mode-0500 $HOME/.local with no state/ beneath it
+		# otherwise blocked mkdir for an unprivileged user, the marker was
+		# never written, and every degraded tick redelivered the alert.
+		chmod u+w "$parent" 2>/dev/null || [ -w "$parent" ] || return 1
 		(umask 0077 && mkdir "$dir")
 	fi
 )
@@ -169,6 +174,22 @@ lexical_path() (
 	printf '%s' "${out:-/}"
 )
 
+# raw_path_has_link reports whether any prefix of an absolute raw path is a
+# symlink. Comparing the resolved directory with its lexical collapse is not
+# enough on its own: in "<state>/link/../real" with link -> <state>/real the
+# two reconverge, so the endpoints match although the path is linked.
+raw_path_has_link() (
+	IFS=/
+	set -f
+	p=
+	for seg in $1; do
+		[ -n "$seg" ] || continue
+		p="$p/$seg"
+		[ ! -L "$p" ] || return 0
+	done
+	return 1
+)
+
 is_alarm_marker() {
 	[ ! -L "$1" ] && [ -f "$1" ] || return 1
 	_d=$(dirname "$1")
@@ -184,6 +205,7 @@ is_alarm_marker() {
 	# "<state>/holder", which resolves to itself, so the guard accepted a
 	# marker that actually lives wherever the link pointed. The healthy branch
 	# then deleted that file, outside the tree the configured path names.
+	! raw_path_has_link "$_d" || return 1
 	_l=$(lexical_path "$_d")
 	_r=$(cd -P -- "$_d" 2>/dev/null && pwd -P) && [ "$_r" = "$_l" ]
 }
