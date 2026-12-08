@@ -137,3 +137,122 @@ func TestWaitForMergeCompletionStillRetriesTransientFailures(t *testing.T) {
 		t.Errorf("check called %d times, want 3", calls)
 	}
 }
+
+// An access denial found by the rescue probe is terminal. Returning the
+// command error instead hands watch mode a retryable failure, so it would
+// repeat the attempt rather than surface the credential problem.
+func TestRescueProbeAuthDenialIsPreserved(t *testing.T) {
+	denial := fmt.Errorf("%w: HTTP 401: Bad credentials", errProviderAuthDenied)
+
+	failure := runProviderMergeTransaction(
+		context.Background(),
+		"",
+		[]string{"false"},
+		func() error { return errors.New("confirm must not be reached") },
+		nil,
+		func() error { return denial },
+	)
+
+	if failure == nil {
+		t.Fatal("an access denial must fail the transaction")
+	}
+	if !errors.Is(failure.err, errProviderAuthDenied) {
+		t.Errorf("failure.err = %v, want it to keep the errProviderAuthDenied sentinel", failure.err)
+	}
+	if failure.stage != providerMergeConfirmationStage {
+		t.Errorf("failure.stage = %v, want the confirmation stage", failure.stage)
+	}
+}
+
+// A zero exit means the provider accepted the merge. If the caller is canceled
+// before the out-of-band completion is observed, the ordinary confirmation
+// gives up with the cancellation; the detached probe must still get to ask.
+func TestCanceledCallerProbesAfterSuccessfulAcceptance(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		probe    error
+		wantFail bool
+		wantErr  error
+	}{
+		{name: "probe confirms", probe: nil},
+		{name: "probe still pending", probe: errMergePending, wantFail: true, wantErr: context.Canceled},
+		{name: "probe sees head change", probe: fmt.Errorf("%w: x", errMergeHeadChanged), wantFail: true, wantErr: errMergeHeadChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			probed := false
+			failure := runProviderMergeTransaction(
+				ctx,
+				"",
+				[]string{"true"},
+				func() error {
+					cancel()
+					return fmt.Errorf("waiting for merge completion: %w", context.Canceled)
+				},
+				nil,
+				func() error { probed = true; return tc.probe },
+			)
+			if !probed {
+				t.Fatal("the detached probe was not consulted after a canceled confirmation")
+			}
+			if !tc.wantFail {
+				if failure != nil {
+					t.Fatalf("failure = %+v, want the probe's confirmation to stand", failure)
+				}
+				return
+			}
+			if failure == nil || failure.stage != providerMergeConfirmationStage {
+				t.Fatalf("failure = %+v, want a confirmation-stage failure", failure)
+			}
+			if !errors.Is(failure.err, tc.wantErr) {
+				t.Errorf("failure.err = %v, want %v", failure.err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// Without cancellation the probe is not a second chance: a confirmation that
+// fails on a live caller stands as reported.
+func TestSuccessfulAcceptanceWithoutCancellationSkipsProbe(t *testing.T) {
+	probed := false
+	failure := runProviderMergeTransaction(
+		context.Background(),
+		"",
+		[]string{"true"},
+		func() error { return fmt.Errorf("merge completion timeout: %w", errMergePending) },
+		nil,
+		func() error { probed = true; return nil },
+	)
+	if probed {
+		t.Error("probe ran although the caller was never canceled")
+	}
+	if failure == nil || !errors.Is(failure.err, errMergePending) {
+		t.Fatalf("failure = %+v, want the confirmation error", failure)
+	}
+}
+
+// GitHub answers rate limiting with HTTP 403. That clears within the window,
+// so it must be retried rather than reported as a credential denial.
+func TestRateLimited403IsNotAnAuthDenial(t *testing.T) {
+	for _, msg := range []string{
+		"confirming merge completion: exit status 1\nstderr: HTTP 403: API rate limit exceeded for user ID 1.",
+		"confirming merge completion: exit status 1\nstderr: HTTP 403: You have exceeded a secondary rate limit.",
+		"confirming merge completion: exit status 1\nstderr: HTTP 403",
+	} {
+		if providerAuthDenied(errors.New(msg)) {
+			t.Errorf("providerAuthDenied(%q) = true, want false", msg)
+		}
+	}
+	calls := 0
+	err := waitForMergeCompletion(context.Background(), 5*time.Second, time.Millisecond, func() error {
+		calls++
+		if calls < 3 {
+			return errors.New("stderr: HTTP 403: API rate limit exceeded")
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("waitForMergeCompletion() = %v after %d calls, want success after retrying the rate limit", err, calls)
+	}
+}

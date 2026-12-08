@@ -119,8 +119,9 @@ func runProviderMergeTransaction(
 	mergeArgs []string,
 	confirm func() error,
 	onConfirmed func(),
-	// Optional: a bounded exact-head read used only to tell an accepted merge
-	// apart from a rejected one when the provider command exits nonzero.
+	// Optional: a bounded, detached exact-head read used only to tell an
+	// accepted merge apart from a rejected one when the provider command exits
+	// nonzero, or exits zero but the caller is canceled before completion.
 	probeIndeterminate ...func() error,
 ) *providerMergeFailure {
 	plan := prepareCleanupPlan(ctx, branch)
@@ -172,13 +173,38 @@ func runProviderMergeTransaction(
 			// violation into a retryable provider failure and let the wrapper
 			// keep working on a PR that already merged as something else.
 			return &providerMergeFailure{stage: providerMergeConfirmationStage, err: probeErr}
+		case errors.Is(probeErr, errProviderAuthDenied):
+			// Terminal too. A denied credential answers the same way on every
+			// retry, so reporting the command error would hand watch mode a
+			// retryable failure and have it repeat the attempt instead of
+			// surfacing the credential problem.
+			return &providerMergeFailure{stage: providerMergeConfirmationStage, err: probeErr}
 		default:
 			return &providerMergeFailure{stage: providerMergeCommandStage, err: err}
 		}
 	}
 	if !confirmed {
 		if err := confirm(); err != nil {
-			return &providerMergeFailure{stage: providerMergeConfirmationStage, err: err}
+			// A zero exit means the provider accepted the request, and the
+			// async route completes it out of band. If the caller was canceled
+			// before that completion was observed, the ordinary confirmation
+			// carries the cancellation and gives up on its next read. Ask the
+			// detached, bounded probe before reporting failure, for the same
+			// reason the nonzero path does.
+			if ctx.Err() != nil && !errors.Is(err, errMergeHeadChanged) &&
+				!errors.Is(err, errProviderAuthDenied) &&
+				len(probeIndeterminate) > 0 && probeIndeterminate[0] != nil {
+				probeErr := probeIndeterminate[0]()
+				switch {
+				case probeErr == nil:
+					err = nil
+				case errors.Is(probeErr, errMergeHeadChanged), errors.Is(probeErr, errProviderAuthDenied):
+					err = probeErr
+				}
+			}
+			if err != nil {
+				return &providerMergeFailure{stage: providerMergeConfirmationStage, err: err}
+			}
 		}
 	}
 	if onConfirmed != nil {
