@@ -20,6 +20,7 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/circuitbreaker"
 	"github.com/vbonnet/dear-agent/agm/internal/codexhooks"
 	"github.com/vbonnet/dear-agent/agm/internal/launchparity"
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 	"github.com/vbonnet/dear-agent/agm/internal/shellquote"
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 	"github.com/vbonnet/dear-agent/pkg/llm/auth"
@@ -228,7 +229,7 @@ var agyAllowedEnvironment = []string{
 	"CLOUDSDK_CONFIG", "GEMINI_API_KEY", "GOOGLE_API_KEY",
 	"AGM_HOME", "AGM_CONFIG_DIR", "AGM_DB_PATH", "AGM_SESSIONS_DIR",
 	"AGM_STATE_DIR", "AGM_TMUX_SOCKET", "AGM_BUS_SOCKET", "AGM_TEAM",
-	"WORKSPACE", "AGM_AUTONOMOUS",
+	"WORKSPACE", "AGM_AUTONOMOUS", "AGM_AGY_GATE_ROOT",
 }
 
 // paneRuntimeEnvironment names terminal state that belongs to the target pane,
@@ -310,6 +311,10 @@ type AgyLaunch struct {
 	ConversationID         string
 	Persistent             bool
 	DeferUntilProducerExit bool
+	// PermissionAllow is the session's resolved AGM allowlist. When the launch
+	// bypasses AGY's own prompts, AGM's PreToolUse gate enforces it; nil means
+	// AGM's read-only default permissions.
+	PermissionAllow []string
 }
 
 // IsProtocol reports whether arg names one of the private launch protocols.
@@ -787,6 +792,11 @@ func runAgy(args []string) error {
 		return fmt.Errorf("enter AGY working directory: %w", err)
 	}
 	environ = overlayEnvironment(environ, []string{"PWD=" + request.WorkDir})
+	if agygate.BypassMode(request.Permission) {
+		if err := verifyAgyPermissionGate(request.SessionName, request.Permission); err != nil {
+			return fmt.Errorf("refusing to launch AGY without prompts: %w", err)
+		}
+	}
 	path, err := lookPathInEnvironment("agy", environ)
 	if err != nil {
 		return fmt.Errorf("resolve agy executable: %w", err)

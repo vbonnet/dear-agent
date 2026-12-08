@@ -840,6 +840,9 @@ func prepareResumeLaunch(store dolt.Storage, m *manifest.Manifest, harnessName s
 		// conversation route, so retain the workspace as an explicitly
 		// authorized add-dir just as session creation does.
 		spec.ExtraAddDirs = []string{health.WorktreePath}
+		if m.PermissionPolicy != nil {
+			spec.PermissionAllow = append([]string{}, m.PermissionPolicy.Allow...)
+		}
 		if m.Agy != nil && m.Agy.ConversationID != "" {
 			if isAmbiguousLegacyAgyModel(spec.Model) {
 				spec.Model = ""

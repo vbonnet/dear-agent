@@ -20,6 +20,7 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/harnessexec"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 	"github.com/vbonnet/dear-agent/agm/internal/session"
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 	"github.com/vbonnet/dear-agent/agm/internal/ui"
@@ -682,6 +683,11 @@ func executeWithSignalContext(parent context.Context, execute func(context.Conte
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == agygate.HookProtocol {
+		// AGY's PreToolUse gate runs on every tool call: keep it ahead of
+		// Cobra, configuration and telemetry, and keep its exit code.
+		os.Exit(agygate.RunHook(os.Stdin, os.Stdout, os.Stderr, os.Getenv))
+	}
 	if len(os.Args) > 1 && harnessexec.IsProtocol(os.Args[1]) {
 		if err := harnessexec.Run(os.Args[1], os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "agm private harness executor: %v\n", err)

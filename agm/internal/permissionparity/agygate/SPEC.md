@@ -1,0 +1,47 @@
+# AGY Permission Gate Specification
+
+<!-- Last audited at: 2026-12-07 -->
+
+## Purpose
+
+`agygate` keeps AGM's unattended AGY launches prompt-free while enforcing the
+session's resolved AGM allowlist on every tool call. AGY has no native
+allowlist, so AGM registers its own `PreToolUse` hook in AGY's user-level hooks
+file and decides each call with the same matching rules as `piadapter`.
+
+## EARS Requirements
+
+**AGY-GATE-01** When AGM prepares any AGY launch, the system shall write the session's mode and resolved allowlist to an owner-only policy file in AGM-private storage, keyed by a hash of the session name, through an atomic rename that refuses symlink and non-regular targets.
+
+**AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as the first `PreToolUse` hook in AGY's user-level hooks file, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written.
+
+**AGY-GATE-03** When the private AGY executor is about to start a prompt-free launch, the system shall re-check that the session's policy is gated for that exact mode and that the registered gate points at the running agm binary, and shall refuse to start AGY otherwise.
+
+**AGY-GATE-04** When the gate receives a tool call in a gated session, the system shall allow read-only tools (read, grep, glob, list), allow a call whose mapped category and target match an allowlist entry, and block everything else.
+
+**AGY-GATE-05** When the gate receives a shell command with unquoted shell control, redirection or command substitution, the system shall not pre-approve it from a prefix allowlist entry.
+
+**AGY-GATE-06** When the gate receives an MCP or other unmapped tool, the system shall allow it only for an allowlist entry naming that exact tool or its `mcp__<server>` prefix.
+
+**AGY-GATE-07** When the gate runs with `AGM_SESSION_NAME` set but the policy is missing, unreadable, group- or world-accessible, written for another session, or the payload cannot be parsed, the system shall block the call.
+
+**AGY-GATE-08** When the gate runs without `AGM_SESSION_NAME`, or the session's mode leaves authorization to AGY, the system shall make no decision.
+
+**AGY-GATE-09** When the gate blocks a call, the system shall exit with status 2 and emit a deny decision that tells the agent to escalate through `agm escalate ask` instead of working around the block.
+
+## Known limits
+
+- AGY's user-level hooks path and its hook payload field names are taken from
+  the repository's `.agents/hooks.json` contract and AGY's public docs; confirm
+  on a real install that AGY runs user-level `PreToolUse` hooks under
+  `--dangerously-skip-permissions` before relying on the gate.
+- The gate limits which tools run, not what an allowed tool can reach. A
+  prompt-free AGY session on an APFS-clone sandbox still runs with the user's
+  full file-system and credential access for every allowed call.
+
+## Traceability
+
+- Package tests: `agm/internal/permissionparity/agygate/*_test.go`
+- Launch wiring: `agm/internal/harnessexec/agy_gate.go`
+- Surface record: `agm/internal/permissionparity/SPEC.md` (APP-08, APP-17 to APP-19)
+- BDD: `agm/test/bdd/features/permission_parity.feature`

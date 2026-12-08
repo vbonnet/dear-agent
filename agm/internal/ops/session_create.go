@@ -777,6 +777,7 @@ func buildHarnessLaunchSpec(req *CreateSessionRequest, params *createSessionPara
 		MaxBudgetUSD:     req.MaxBudgetUSD,
 		ExtraAddDirs:     append([]string{}, req.ExtraAddDirs...),
 		ForwardTelemetry: req.ForwardTelemetry,
+		PermissionAllow:  req.Metadata.permissionPolicyAllow(),
 
 		BypassCodexHookTrust: bypassCodexHookTrust,
 		CodexHookRoot:        codexHookRoot,
