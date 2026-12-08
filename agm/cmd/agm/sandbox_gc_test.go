@@ -45,7 +45,7 @@ func restoreSandboxGCDepsForTest(t *testing.T) {
 		sandboxGCMinAge = oldMinAge
 		sandboxGCJSON = oldJSON
 	})
-	logSandboxGCEntry = func(entry gclog.Entry) {}
+	logSandboxGCEntry = func(gclog.Entry) error { return nil }
 }
 
 func TestSandboxGCLiveSessionIDsSkipsMissingConfiguredDatabase(t *testing.T) {
@@ -203,7 +203,7 @@ func TestLogSandboxGCEntryStampsTheDeclaredSource(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			restoreSandboxGCDepsForTest(t)
 			var got gclog.Entry
-			logSandboxGCEntry = func(entry gclog.Entry) { got = entry }
+			logSandboxGCEntry = func(entry gclog.Entry) error { got = entry; return nil }
 			t.Setenv(sandboxGCSourceEnv, tt.env)
 
 			logSandboxGCEntryTagged(gclog.Entry{Operation: "sandbox_gc_completed"})
@@ -220,7 +220,7 @@ func TestLogSandboxGCEntryStampsTheDeclaredSource(t *testing.T) {
 func TestLogSandboxGCEntryKeepsAnExplicitSource(t *testing.T) {
 	restoreSandboxGCDepsForTest(t)
 	var got gclog.Entry
-	logSandboxGCEntry = func(entry gclog.Entry) { got = entry }
+	logSandboxGCEntry = func(entry gclog.Entry) error { got = entry; return nil }
 	t.Setenv(sandboxGCSourceEnv, "disk-watchdog")
 
 	logSandboxGCEntryTagged(gclog.Entry{Operation: "sandbox_gc_completed", Source: "launchd"})

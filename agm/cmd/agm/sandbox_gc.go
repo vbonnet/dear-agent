@@ -217,7 +217,7 @@ func runSandboxGC(cmd *cobra.Command, args []string) error {
 	// A sweep can accumulate failed removal attempts before a later candidate
 	// cancels the run. Preserve each mutation receipt durably even though an
 	// aborted command intentionally emits no JSON/text success result.
-	logSandboxGCRemovalErrors(result)
+	receiptErr := logSandboxGCRemovalErrors(result)
 	if err != nil {
 		if ctxErr := sandboxGCCommandContextError(cmd, "during sandbox sweep"); ctxErr != nil {
 			err = errors.Join(ctxErr, err)
@@ -228,9 +228,7 @@ func runSandboxGC(cmd *cobra.Command, args []string) error {
 			Error:     err.Error(),
 			DryRun:    !sandboxGCReap,
 		}
-		addSandboxGCPartialCounts(&entry, result)
-		logSandboxGCEntryTagged(entry)
-		return handleError(err)
+		return handleError(abortSandboxGCSweep(cmd, err, entry, result, receiptErr))
 	}
 	// Carry the refusal into the machine-readable result. `dry_run: true` alone
 	// is ambiguous — it is the ordinary shape of a preview run — so an automated
@@ -250,9 +248,7 @@ func runSandboxGC(cmd *cobra.Command, args []string) error {
 			Error:     err.Error(),
 			DryRun:    !sandboxGCReap,
 		}
-		addSandboxGCPartialCounts(&entry, result)
-		logSandboxGCEntryTagged(entry)
-		return err
+		return abortSandboxGCSweep(cmd, err, entry, result, receiptErr)
 	}
 
 	// Once authenticated authority lets a destructive request reach this point,
@@ -299,22 +295,56 @@ func sandboxGCCommandContextError(cmd *cobra.Command, phase string) error {
 	return nil
 }
 
-func logSandboxGCRemovalErrors(result *ops.SandboxGCResult) {
+// logSandboxGCRemovalErrors records one receipt per failed removal attempt and
+// returns every persistence failure, so an aborted sweep can report receipts
+// that never became durable instead of losing them silently (SGC-19).
+func logSandboxGCRemovalErrors(result *ops.SandboxGCResult) error {
 	if result == nil {
-		return
+		return nil
 	}
+	var errs []error
 	for _, entry := range result.Entries {
 		if entry.Action != "error" {
 			continue
 		}
-		logSandboxGCEntryTagged(gclog.Entry{
+		errs = append(errs, persistSandboxGCEntryTagged(gclog.Entry{
 			Operation: "sandbox_gc_error",
 			Reason:    "candidate_removal_failed",
 			SessionID: entry.Name,
 			Error:     entry.Reason,
 			DryRun:    result.DryRun,
-		})
+		}))
 	}
+	return errors.Join(errs...)
+}
+
+// abortSandboxGCSweep writes the terminal error record for a sweep that will
+// not commit a completion record. If that record or any removal receipt could
+// not be persisted (for example gc.jsonl is unwritable on a full disk), the
+// partial result is written to stderr as the failure-safe channel and the
+// persistence failure is joined into the returned error (SGC-19).
+func abortSandboxGCSweep(
+	cmd *cobra.Command,
+	sweepErr error,
+	entry gclog.Entry,
+	result *ops.SandboxGCResult,
+	receiptErr error,
+) error {
+	addSandboxGCPartialCounts(&entry, result)
+	persistErr := errors.Join(receiptErr, persistSandboxGCEntryTagged(entry))
+	if persistErr == nil {
+		return sweepErr
+	}
+	if result != nil {
+		stderr := cmd.ErrOrStderr()
+		fmt.Fprintln(stderr, "agm sandbox gc: GC log receipts were not durably recorded; partial sweep result follows:")
+		enc := json.NewEncoder(stderr)
+		enc.SetIndent("", "  ")
+		if encErr := enc.Encode(result); encErr != nil {
+			persistErr = errors.Join(persistErr, fmt.Errorf("emit partial sandbox GC result: %w", encErr))
+		}
+	}
+	return errors.Join(sweepErr, fmt.Errorf("sandbox GC receipts were not durably recorded: %w", persistErr))
 }
 
 func addSandboxGCPartialCounts(entry *gclog.Entry, result *ops.SandboxGCResult) {
@@ -475,12 +505,6 @@ func isMissingDoltDatabaseError(err error, database string) bool {
 		strings.Contains(msg, "unknown database \""+db+"\"")
 }
 
-// logSandboxGCEntryDefault appends one record to the shared GC log.
-//
-// A write failure is reported on stderr rather than swallowed. The completion
-// record is the watchdog's only proof of life: if it never lands, the command
-// still exits zero while disk-watchdog raises a dead-reaper alarm six hours
-// later, and nothing anywhere says the observation channel itself broke.
 // effectiveSandboxGCReap decides whether a requested reap may actually delete.
 //
 // Never reap on partial knowledge. A skipped workspace contributes none of its
@@ -511,22 +535,42 @@ const sandboxGCSourceEnv = "AGM_GC_SOURCE"
 // logSandboxGCEntryTagged stamps the declared runner onto an entry before it is
 // written. Readers use it to tell a scheduled sweep from one that some other
 // component triggered on its own behalf; see gclog.Entry.Source.
+//
+// It is best-effort: a write failure is reported on stderr, not returned. Paths
+// whose durability is load-bearing use persistSandboxGCEntryTagged instead.
 func logSandboxGCEntryTagged(entry gclog.Entry) {
+	_ = persistSandboxGCEntryTagged(entry)
+}
+
+// persistSandboxGCEntryTagged stamps the runner like logSandboxGCEntryTagged,
+// reports a write failure on stderr, and also returns it to the caller.
+func persistSandboxGCEntryTagged(entry gclog.Entry) error {
 	if entry.Source == "" {
 		entry.Source = strings.TrimSpace(os.Getenv(sandboxGCSourceEnv))
 	}
-	logSandboxGCEntry(entry)
+	if err := logSandboxGCEntry(entry); err != nil {
+		fmt.Fprintf(os.Stderr, "agm sandbox gc: WARNING: %v\n", err)
+		return err
+	}
+	return nil
 }
 
-func logSandboxGCEntryDefault(entry gclog.Entry) {
+// logSandboxGCEntryDefault appends one record to the shared GC log.
+//
+// A write failure is returned rather than swallowed; the tagged wrappers report
+// it on stderr. The completion record is the watchdog's only proof of life: if
+// it never lands, the command still exits zero while disk-watchdog raises a
+// dead-reaper alarm six hours later, and nothing anywhere says the observation
+// channel itself broke.
+func logSandboxGCEntryDefault(entry gclog.Entry) error {
 	logger, err := gclog.NewDefault()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "agm sandbox gc: WARNING: cannot open the GC log to record %q: %v\n", entry.Operation, err)
-		return
+		return fmt.Errorf("cannot open the GC log to record %q: %w", entry.Operation, err)
 	}
 	if err := logger.Log(entry); err != nil {
-		fmt.Fprintf(os.Stderr, "agm sandbox gc: WARNING: cannot record %q in the GC log: %v\n", entry.Operation, err)
+		return fmt.Errorf("cannot record %q in the GC log: %w", entry.Operation, err)
 	}
+	return nil
 }
 
 func init() {

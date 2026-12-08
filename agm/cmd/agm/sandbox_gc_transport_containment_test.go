@@ -47,7 +47,7 @@ func TestSandboxGCReapRefusesBeforeInventoryOrCandidateMutation(t *testing.T) {
 		sweepCalls++
 		return &ops.SandboxGCResult{}, nil
 	}
-	logSandboxGCEntry = func(gclog.Entry) { logCalls++ }
+	logSandboxGCEntry = func(gclog.Entry) error { logCalls++; return nil }
 
 	err := runSandboxGC(&cobra.Command{}, nil)
 	if !errors.Is(err, errSandboxGCReapTransportUnavailable) {
@@ -209,7 +209,7 @@ func TestSandboxGCPreCanceledDryRunSkipsInventoryAndSweep(t *testing.T) {
 		sweepCalls++
 		return &ops.SandboxGCResult{}, nil
 	}
-	logSandboxGCEntry = func(gclog.Entry) { logCalls++ }
+	logSandboxGCEntry = func(gclog.Entry) error { logCalls++; return nil }
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -302,7 +302,7 @@ func TestSandboxGCCancellationBeforeCompletionCommitLogsOnlyError(t *testing.T) 
 		}, nil
 	}
 	var logs []gclog.Entry
-	logSandboxGCEntry = func(entry gclog.Entry) { logs = append(logs, entry) }
+	logSandboxGCEntry = func(entry gclog.Entry) error { logs = append(logs, entry); return nil }
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(ctx)
@@ -333,5 +333,94 @@ func TestSandboxGCCancellationBeforeCompletionCommitLogsOnlyError(t *testing.T) 
 	if candidateErrorRecords != 1 || terminalErrorRecords != 1 {
 		t.Fatalf("sandbox GC error records = candidate:%d terminal:%d, want 1/1; logs=%+v",
 			candidateErrorRecords, terminalErrorRecords, logs)
+	}
+}
+
+// SGC-19 promises durable receipts for an aborted sweep. When gc.jsonl cannot
+// take them (the disk exhaustion this GC exists for), the command must say so
+// in its terminal error and emit the partial result on stderr instead of
+// losing every per-candidate receipt silently.
+func TestSandboxGCAbortReportsUnpersistedReceipts(t *testing.T) {
+	errLogUnwritable := errors.New("gc.jsonl: no space left on device")
+	partial := func() *ops.SandboxGCResult {
+		return &ops.SandboxGCResult{
+			Operation: "sandbox_gc",
+			Scanned:   2,
+			Reaped:    1,
+			Errors:    1,
+			Entries: []ops.SandboxGCEntry{
+				{Name: "reaped-candidate", Action: "reaped"},
+				{Name: "partial-candidate", Action: "error", Reason: "partial recursive removal"},
+			},
+		}
+	}
+	tests := []struct {
+		name  string
+		sweep func(cancel context.CancelFunc) (*ops.SandboxGCResult, error)
+	}{
+		{
+			name: "sweep returns cancellation",
+			sweep: func(cancel context.CancelFunc) (*ops.SandboxGCResult, error) {
+				cancel()
+				return partial(), context.Canceled
+			},
+		},
+		{
+			name: "cancellation before completion commit",
+			sweep: func(cancel context.CancelFunc) (*ops.SandboxGCResult, error) {
+				cancel()
+				return partial(), nil
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			restoreSandboxGCDepsForTest(t)
+			sandboxGCReap = false
+			sandboxGCJSON = true
+			t.Setenv("AGM_DB_PATH", "")
+			sandboxGCStoreConfigs = func() ([]*dolt.Config, error) {
+				return []*dolt.Config{{Workspace: "test", Database: "test"}}, nil
+			}
+			openSandboxGCStore = func(*dolt.Config) (sandboxGCSessionStore, error) {
+				return &fakeSandboxGCStore{sessions: []*manifest.Manifest{{SessionID: "live"}}}, nil
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			runSandboxGCSweep = func(*ops.OpContext, *ops.SandboxGCRequest) (*ops.SandboxGCResult, error) {
+				return tt.sweep(cancel)
+			}
+			var attempted []gclog.Entry
+			logSandboxGCEntry = func(entry gclog.Entry) error {
+				attempted = append(attempted, entry)
+				return errLogUnwritable
+			}
+
+			var stdout, stderr bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetContext(ctx)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			err := runSandboxGC(cmd, nil)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("runSandboxGC error = %v, want context cancellation", err)
+			}
+			if !errors.Is(err, errLogUnwritable) {
+				t.Fatalf("runSandboxGC error = %v, want the receipt persistence failure joined in", err)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("aborted sweep wrote a success result to stdout: %q", stdout.String())
+			}
+			for _, name := range []string{"reaped-candidate", "partial-candidate", "partial recursive removal"} {
+				if !strings.Contains(stderr.String(), name) {
+					t.Fatalf("stderr = %q, want partial result receipt %q", stderr.String(), name)
+				}
+			}
+			for _, entry := range attempted {
+				if entry.Operation == "sandbox_gc_completed" {
+					t.Fatalf("aborted sweep attempted a completion record: %+v", entry)
+				}
+			}
+		})
 	}
 }
