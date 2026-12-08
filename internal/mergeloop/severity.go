@@ -136,7 +136,9 @@ var (
 	// `high-priority.svg?v=2` was counted by neither the strict parser nor this
 	// shape, so it could hide behind a badge the parser CAN read. The strict
 	// parser stays narrow on purpose; the shape counter is what must be liberal.
-	geminiBadgeShape = regexp.MustCompile(`!\[[^\]]*\]\([^)\[]*-priority\.svg[^)\[]*\)`)
+	// The final branch counts an unterminated Gemini badge on its own, as the
+	// Codex shape does, so it cannot hide behind a complete badge after it.
+	geminiBadgeShape = regexp.MustCompile(`!\[[^\]]*\]\([^)\[]*-priority\.svg[^)\[]*\)|!\[[^\]]*\]\([^)\[]*-priority\.svg`)
 )
 
 // HasSeverityMarkerShape reports whether a body carries anything shaped like a

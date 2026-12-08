@@ -412,3 +412,19 @@ func TestTruncatedBadgeCannotHideBehindALaterBadge(t *testing.T) {
 		t.Errorf("ClassifyCommentSeverity(well-formed pair) = %v, want SeverityBlocking", got)
 	}
 }
+
+// The Gemini twin of TestTruncatedBadgeCannotHideBehindALaterBadge: an
+// unterminated high badge followed by a complete medium badge must not read
+// as advisory.
+func TestTruncatedGeminiBadgeCannotHideBehindALaterBadge(t *testing.T) {
+	body := "![high](https://www.gstatic.com/codereviewagent/high-priority.svg " +
+		"some prose ![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)"
+	if got := ClassifyCommentSeverity(body); got != SeverityUnknown {
+		t.Errorf("ClassifyCommentSeverity = %v, want SeverityUnknown for a truncated high marker", got)
+	}
+	ok := "![high](https://www.gstatic.com/codereviewagent/high-priority.svg) and " +
+		"![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)"
+	if got := ClassifyCommentSeverity(ok); got != SeverityBlocking {
+		t.Errorf("ClassifyCommentSeverity(well-formed pair) = %v, want SeverityBlocking", got)
+	}
+}
