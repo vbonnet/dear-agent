@@ -40,6 +40,10 @@ Build and install with the other PreToolUse guards:
 make install-write-guards   # -> ~/.config/claude-code/hooks/pretool-supervisor-guard
 ```
 
+The post-merge rollout installs it too: `deploy/manifest.yaml` declares
+`bin/pretool-supervisor-guard` beside the two write guards, so `dear-deploy sync`
+copies it into the hooks directory once `make build-write-guards` has built it.
+
 Registration is chezmoi-managed, like the two write guards. The settings.json
 entry is a `PreToolUse` hook with no matcher, so it sees every tool call:
 

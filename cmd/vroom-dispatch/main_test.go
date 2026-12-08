@@ -1222,4 +1222,10 @@ func TestSupervisorInstructionsForbidDoingTheWorkDirectly(t *testing.T) {
 	if strings.Contains(protocol, "use a worktree for repository changes") {
 		t.Error("protocol.md still instructs supervisors how to make repository changes")
 	}
+	// The same contradiction by another route: pushing and merging are
+	// delivery mutations, and an instruction to perform them through the safe
+	// wrappers reads as an exception to the boundary.
+	if strings.Contains(protocol, "Use `safe-push` and `safe-merge`") {
+		t.Error("protocol.md still instructs supervisors to push and merge themselves")
+	}
 }
