@@ -131,25 +131,7 @@ func (r *AlertRouter) deliverableSessions(sessions []*manifest.Manifest) map[*ma
 	return out
 }
 
-// minTargetIDPrefix is the shortest session-ID prefix a target may name.
-// Matching too eagerly would route an alert to an unrelated session.
-const minTargetIDPrefix = 8
-
-// ambiguousTargetError reports a delivery target that names more than one
-// session.
-type ambiguousTargetError struct {
-	target  string
-	matches []string
-}
-
-func (e *ambiguousTargetError) Error() string {
-	return fmt.Sprintf("relay target %q is ambiguous: matches %s", e.target, strings.Join(e.matches, ", "))
-}
-
-// resolveTargetManifest finds the session a delivery target names, across
-// every identifier AGM accepts for one: the session's name, its full
-// session ID, or a UUID prefix of that ID (see
-// ops.SendMessageRequest.Recipient).
+// resolveTargetManifest finds the session a delivery target names.
 //
 // Storage.GetSession keys on session ID alone (`WHERE id = ?`), so
 // resolving a name through it never matched a row. Every explicitly
@@ -159,11 +141,10 @@ func (e *ambiguousTargetError) Error() string {
 // through to discovery and recorded "no live supervisor session
 // discovered" while the configured recipient sat idle and reachable.
 //
-// Each tier must match exactly one session. A target matching several (two
-// sessions sharing an ID prefix, or names differing only in case) is
-// reported as ambiguous rather than resolved to whichever the list happened
-// to order first: ListSessions orders by recent update, so the same target
-// would otherwise silently switch recipients as sessions ran.
+// After the ID lookup, the target is matched by matchSessionTarget, the
+// same definition SendMessage resolves a recipient with, so routing never
+// declares reachable a target that delivery would then refuse, or the
+// reverse.
 //
 // sessions is the caller's already-fetched active session list (see
 // activeSessions); nil means listing failed or was never attempted, and
@@ -179,51 +160,7 @@ func (r *AlertRouter) resolveTargetManifest(target string, sessions []*manifest.
 	if m, err := r.ctx.Storage.GetSession(target); err == nil && m != nil {
 		return m, nil
 	}
-	// Name before ID prefix: a session name is what the relay-target
-	// surfaces accept, and an exact name must never lose to another
-	// session's ID prefix. An exact-case name is preferred over a
-	// case-insensitive one for the same reason.
-	tiers := []func(*manifest.Manifest) bool{
-		func(m *manifest.Manifest) bool { return strings.TrimSpace(m.Name) == target },
-		func(m *manifest.Manifest) bool { return strings.EqualFold(strings.TrimSpace(m.Name), target) },
-		func(m *manifest.Manifest) bool { return matchesSessionID(m, target) },
-	}
-	for _, matches := range tiers {
-		var found []*manifest.Manifest
-		for _, m := range sessions {
-			if m != nil && matches(m) {
-				found = append(found, m)
-			}
-		}
-		switch len(found) {
-		case 0:
-			continue
-		case 1:
-			return found[0], nil
-		default:
-			names := make([]string, 0, len(found))
-			for _, m := range found {
-				names = append(names, m.Name)
-			}
-			return nil, &ambiguousTargetError{target: target, matches: names}
-		}
-	}
-	return nil, nil
-}
-
-// matchesSessionID reports whether target is m's session ID or a
-// sufficiently long prefix of it.
-func matchesSessionID(m *manifest.Manifest, target string) bool {
-	id := strings.TrimSpace(m.SessionID)
-	if id == "" {
-		return false
-	}
-	if strings.EqualFold(id, target) {
-		return true
-	}
-	return len(target) >= minTargetIDPrefix &&
-		len(target) < len(id) &&
-		strings.EqualFold(id[:len(target)], target)
+	return matchSessionTarget(target, sessions)
 }
 
 // needsHarnessVerification reports whether m's recorded state has to be

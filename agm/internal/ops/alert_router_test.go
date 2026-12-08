@@ -601,11 +601,10 @@ func TestAlertRouterRecordsListErrorRatherThanFalseAbsence(t *testing.T) {
 
 // A target resolved only via the case-insensitive name match or an ID
 // prefix must be delivered through the resolved manifest's stable identity,
-// not the raw string the operator or event supplied: SendMessage's own
-// resolver (exact-case name via findActiveByName, or a full ID via
-// GetSession) does not accept either alias, so delivering the raw string
-// would fail despite this candidate having just been declared reachable.
-// The record still names the session, so the queue stays readable.
+// not the raw string the operator or event supplied: names are reusable, so
+// the stable ID keeps delivery pinned to the session routing chose (see
+// candidateFor). The record still names the session, so the queue stays
+// readable.
 func TestAlertRouterDeliversUsingStableIDForCaseInsensitiveTarget(t *testing.T) {
 	router, sent := testRouterIDOnly(t, testManifest("Dispatch", manifest.StateDone, time.Now()))
 
