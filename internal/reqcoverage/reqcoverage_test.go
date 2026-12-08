@@ -1,0 +1,241 @@
+package reqcoverage
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func write(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const twoReqSpec = `# Spec
+
+**DEMO-01** When a user saves, the system shall persist the record.
+
+**DEMO-02** When a user deletes, the system shall remove the record.
+`
+
+func kinds(r Report) map[FindingKind]int {
+	out := map[FindingKind]int{}
+	for _, f := range r.Findings {
+		out[f.Kind]++
+	}
+	return out
+}
+
+func TestCheckPassesWhenEveryRequirementHasTaggedScenario(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  @DEMO-01
+  Scenario: Save
+    When a user saves
+    Then the record is persisted
+
+  Scenario Outline: Delete
+    When a user deletes <n>
+    Then the record is removed
+
+    @DEMO-02
+    Examples:
+      | n |
+      | 1 |
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Passed() {
+		t.Fatalf("expected pass, got %v", r.Findings)
+	}
+	if r.Requirements != 2 || len(r.Covered) != 2 {
+		t.Fatalf("expected 2 covered requirements, got %d of %d", len(r.Covered), r.Requirements)
+	}
+}
+
+func TestCheckReportsUncoveredRequirement(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "demo.feature", "Feature: Demo\n  @DEMO-01\n  Scenario: Save\n    Then ok\n")
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(r)[KindUncovered]; got != 1 || r.Findings[0].ID != "DEMO-02" {
+		t.Fatalf("expected DEMO-02 uncovered, got %v", r.Findings)
+	}
+}
+
+func TestCheckIgnoresFeatureAndRuleLevelTags(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "demo.feature", `@DEMO-01
+Feature: Demo
+  @DEMO-02
+  Rule: Deletes
+    Scenario: Delete
+      Then ok
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(r)[KindUncovered]; got != 2 {
+		t.Fatalf("blanket tags must not cover requirements, got %v", r.Findings)
+	}
+}
+
+func TestCheckCountsScenariosInsideRules(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", "**DEMO-01** When a user saves, the system shall persist the record.\n")
+	feat := write(t, dir, "demo.feature", "Feature: Demo\n  Rule: Saves\n    @DEMO-01\n    Scenario: Save\n      Then ok\n")
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Passed() {
+		t.Fatalf("expected pass, got %v", r.Findings)
+	}
+}
+
+func TestCheckReportsMissingAndDuplicateIDs(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", `**DEMO-01** When a user saves, the system shall persist the record.
+
+When a user exports, the system shall write a file.
+
+**DEMO-01** When a user deletes, the system shall remove the record.
+`)
+	feat := write(t, dir, "demo.feature", "Feature: Demo\n  @DEMO-01\n  Scenario: Save\n    Then ok\n")
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := kinds(r)
+	if k[KindMissingID] != 1 || k[KindDuplicateID] != 1 {
+		t.Fatalf("expected one missing and one duplicate ID, got %v", r.Findings)
+	}
+}
+
+func TestCheckReportsUnknownTagWithKnownPrefixOnly(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", "**DEMO-01** When a user saves, the system shall persist the record.\n")
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  @DEMO-01 @DEMO-09 @OTHER-03
+  Scenario: Save
+    Then ok
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(r); got[KindUnknownTag] != 1 || len(r.Findings) != 1 || r.Findings[0].ID != "DEMO-09" {
+		t.Fatalf("expected only DEMO-09 flagged, got %v", r.Findings)
+	}
+}
+
+func TestCheckRejectsEmptyScenario(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", "**DEMO-01** When a user saves, the system shall persist the record.\n")
+	feat := write(t, dir, "demo.feature", "Feature: Demo\n  @DEMO-01\n  Scenario: Save\n")
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := kinds(r)
+	if k[KindEmptyScenario] != 1 || k[KindUncovered] != 1 {
+		t.Fatalf("an empty scenario must not cover, got %v", r.Findings)
+	}
+}
+
+func TestCheckReportsSpecWithoutRequirements(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", "# Nothing here\n")
+	r, err := Check(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(r)[KindNoRequirements] != 1 {
+		t.Fatalf("expected no-requirements finding, got %v", r.Findings)
+	}
+}
+
+func TestCheckErrorsOnUnparseableFeature(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "bad.feature", "Scenario: outside any feature\n")
+	if _, err := Check(spec, []string{feat}); err == nil {
+		t.Fatal("expected a parse error")
+	}
+}
+
+func TestLoadConfigAndResolveFeatures(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "features/a.feature", "Feature: A\n")
+	write(t, dir, "features/b.feature", "Feature: B\n")
+	write(t, dir, "features/notes.md", "x")
+	cfgPath := write(t, dir, ".bddcoverage.yml", "features:\n  - features/*\n  - features/a.feature\n")
+
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveFeatures(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 unique feature files, got %v", got)
+	}
+}
+
+func TestResolveFeaturesRejectsPatternWithNoMatch(t *testing.T) {
+	if _, err := ResolveFeatures(t.TempDir(), Config{Features: []string{"missing/*.feature"}}); err == nil {
+		t.Fatal("expected an error for a pattern that matches nothing")
+	}
+}
+
+func TestLoadConfigRejectsUnknownFieldsAndEmptyList(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"unknown.yml": "feature: x\n",
+		"empty.yml":   "features: []\n",
+	} {
+		if _, err := LoadConfig(write(t, dir, name, body)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestCheckProjectWithoutConfigIsNotConfigured(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "SPEC.md", twoReqSpec)
+	if _, _, err := CheckProject(dir, "SPEC.md"); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured, got %v", err)
+	}
+}
+
+func TestCheckProjectResolvesFeaturesFromProjectDir(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "SPEC.md", twoReqSpec)
+	write(t, dir, "bdd/demo.feature", "Feature: Demo\n  @DEMO-01 @DEMO-02\n  Scenario: Both\n    Then ok\n")
+	write(t, dir, ConfigFile, "features:\n  - bdd/*.feature\n")
+	r, features, err := CheckProject(dir, "SPEC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Passed() || len(features) != 1 {
+		t.Fatalf("expected a passing check over one feature, got %v %v", r.Findings, features)
+	}
+}
