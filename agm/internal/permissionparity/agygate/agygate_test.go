@@ -3,6 +3,7 @@ package agygate
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,7 +101,7 @@ func TestPolicyRoundTripIsOwnerOnlyAndSessionBound(t *testing.T) {
 	if !policy.Gated || policy.Mode != "auto" || len(policy.Allow) != 1 {
 		t.Fatalf("policy = %+v", policy)
 	}
-	if _, err := LoadPolicy(root, "worker-2"); err != ErrPolicyMissing {
+	if _, err := LoadPolicy(root, "worker-2"); !errors.Is(err, ErrPolicyMissing) {
 		t.Fatalf("other session policy err = %v, want ErrPolicyMissing", err)
 	}
 
