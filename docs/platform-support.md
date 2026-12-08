@@ -158,10 +158,11 @@ Future provider options:
 **Status:** Compile-only compatibility; runtime and release support are not
 implemented.
 
-The native test suite cross-compiles the harnessexec, sandbox, VROOM resource
-probe, and AGM operations test packages for `freebsd/amd64` with cgo disabled.
-It also cross-builds the AGM and disk-watchdog commands. This static canary does
-not execute a FreeBSD artifact and is not evidence of native runtime behavior.
+The Linux native test suite cross-compiles the harnessexec, sandbox, VROOM
+resource probe, and AGM operations test packages for `freebsd/amd64` with cgo
+disabled. It also cross-builds the AGM and disk-watchdog commands. This static
+canary does not execute a FreeBSD artifact and is not evidence of native runtime
+behavior.
 
 Authority-bearing runtime paths fail closed on FreeBSD:
 

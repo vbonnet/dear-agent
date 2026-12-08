@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build linux
 
 package main
 
@@ -16,6 +16,12 @@ import (
 
 // TestFreeBSDCompileOnlyCanary protects the explicitly compile-only FreeBSD
 // boundary. Passing this test does not establish runtime or release support.
+//
+// It runs on Linux only. The canary cold-compiles the module for freebsd/amd64,
+// and one host is enough to guard that boundary. On the smaller macOS CI
+// runners that build competes with the parallel package tests, so the canary
+// overran its five-minute deadline and starved other packages' subprocess
+// timeouts.
 func TestFreeBSDCompileOnlyCanary(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
