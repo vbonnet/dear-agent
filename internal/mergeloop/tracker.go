@@ -208,6 +208,8 @@ func (t *Tracker) ClearEscalation(num int, kinds ...string) {
 	r.EscalationKind = ""
 }
 
+// RecordEscalation marks PR num as escalated at now, recording why and which
+// source (kind) owns the escalation so only that source can clear it.
 func (t *Tracker) RecordEscalation(num int, reason, kind string, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
