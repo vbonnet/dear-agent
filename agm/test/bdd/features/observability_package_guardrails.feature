@@ -6,6 +6,7 @@
 # RELATED-SPEC: pkg/otelsetup/SPEC.md
 # RELATED-SPEC: cmd/otel-local/SPEC.md
 # RELATED-SPEC: cmd/jaeger-health/SPEC.md
+# RELATED-SPEC: deploy/jaeger/SPEC.md
 # RELATED-SPEC: pkg/absencealarm/SPEC.md
 # RELATED-SPEC: cmd/merge-health/SPEC.md
 # RELATED-SPEC: pkg/gatehealth/SPEC.md

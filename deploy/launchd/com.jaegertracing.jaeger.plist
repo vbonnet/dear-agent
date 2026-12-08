@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent for the local Jaeger v2 collector.
+
+  Keeps a Jaeger all-in-one alive so instrumented dear-agent binaries (agm,
+  engram) always have an OTLP endpoint to export to. Listeners and storage
+  bounds come from the managed collector config (deploy/jaeger/config.yaml,
+  contracted by deploy/jaeger/SPEC.md), which binds every listener to loopback:
+    - OTLP gRPC 127.0.0.1:4317   (OTEL_EXPORTER_OTLP_ENDPOINT points here)
+    - OTLP HTTP 127.0.0.1:4318
+    - Jaeger UI 127.0.0.1:16686
+
+  Binary path: the jaeger binary runs from the dear-agent cache
+  (<user cache dir>/dear-agent/jaeger/jaeger), where otel-local's fetch mode
+  installs it and the second entry in otel-local's resolution order
+  (OTEL-LOCAL-03). It must stay outside GOBIN (DECL-LAUNCHD-05): jaeger is a
+  checksum-verified download of a third-party release, not a go install
+  target, so rebuilding GOBIN from source cannot restore it.
+
+  The plist is a TEMPLATE: dear-deploy (make install-jaeger-launchagent)
+  substitutes __HOME__ for the real home directory before staging it into
+  ~/Library/LaunchAgents (launchd does not expand ~ or shell variables).
+
+  Activate (ask-gated host action):
+    launchctl bootstrap gui/$(id -u) \
+      ~/Library/LaunchAgents/com.jaegertracing.jaeger.plist
+
+  Restart after a config or binary change:
+    launchctl kickstart -k gui/$(id -u)/com.jaegertracing.jaeger
+
+  Reload after a plist change (kickstart keeps the definition launchd already
+  holds in memory):
+    launchctl bootout gui/$(id -u)/com.jaegertracing.jaeger
+    launchctl bootstrap gui/$(id -u) \
+      ~/Library/LaunchAgents/com.jaegertracing.jaeger.plist
+
+  Remove:
+    launchctl bootout gui/$(id -u)/com.jaegertracing.jaeger
+    rm ~/Library/LaunchAgents/com.jaegertracing.jaeger.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jaegertracing.jaeger</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__HOME__/Library/Caches/dear-agent/jaeger/jaeger</string>
+        <string>--config</string>
+        <string>file://__HOME__/Library/Application Support/Jaeger/config.yaml</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>Nice</key>
+    <integer>5</integer>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/jaeger.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/jaeger.log</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>__HOME__</string>
+        <key>PATH</key>
+        <string>__HOME__/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+
+    <!-- Working dir: user's home. launchd otherwise starts jobs with cwd=/ (ce-k414). -->
+    <key>WorkingDirectory</key>
+    <string>__HOME__</string>
+</dict>
+</plist>
