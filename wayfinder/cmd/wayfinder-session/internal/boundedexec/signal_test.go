@@ -4,6 +4,8 @@ package boundedexec
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -133,17 +135,147 @@ func TestInterruptPreservesTheSignal(t *testing.T) {
 	}
 }
 
-// TestRunSurvivesAnIgnoredInterrupt covers the fall-through that re-raising
-// cannot rule out: a signal inherited as ignored is delivered and discarded, so
-// Run keeps executing past the re-raise. It must still return a well-formed
-// result rather than writing to the sink it already closed.
-func TestRunSurvivesAnIgnoredInterrupt(t *testing.T) {
-	signal.Ignore(syscall.SIGUSR1)
-	t.Cleanup(func() { signal.Reset(syscall.SIGUSR1) })
-
+// TestProgressSinkCloseIsIdempotent covers the double close on the interrupt
+// path: Run closes the sink before re-raising, and its deferred close still runs
+// if the process outlives the re-raise.
+func TestProgressSinkCloseIsIdempotent(t *testing.T) {
 	sink := newProgressSink(&bytes.Buffer{})
 	sink.close()
-	sink.close() // idempotent: the interrupt path closes early, the defer closes again
+	sink.close()
+}
 
-	reraise(syscall.SIGUSR1) // ignored, so this returns instead of terminating
+const ignoredHelperEnv = "BOUNDEDEXEC_IGNORED_SIGNAL_HELPER"
+
+// TestHelperProcessReraisesIgnoredSignal is not a test. It is the child half of
+// TestReraiseOfAnIgnoredSignalStillEndsTheProcess.
+func TestHelperProcessReraisesIgnoredSignal(t *testing.T) {
+	if os.Getenv(ignoredHelperEnv) == "" {
+		t.Skip("not the helper process")
+	}
+	signal.Ignore(syscall.SIGINT)
+	reraise(syscall.SIGINT)
+	// Stand in for the rest of complete-phase. Reaching this line means the
+	// interrupt was absorbed.
+	os.Exit(0)
+}
+
+// TestReraiseOfAnIgnoredSignalStillEndsTheProcess pins that cancellation cannot
+// be absorbed. A Wayfinder started as a background job inherits SIGINT as
+// ignored; signal.Notify enables it while a command runs, so the interrupt
+// kills the command, but re-raising after signal.Stop is discarded. Returning
+// from reraise would let complete-phase carry on after the operator stopped it.
+func TestReraiseOfAnIgnoredSignalStillEndsTheProcess(t *testing.T) {
+	helper := exec.Command(os.Args[0], "-test.run=TestHelperProcessReraisesIgnoredSignal", "-test.timeout=60s")
+	helper.Env = append(os.Environ(), ignoredHelperEnv+"=1")
+	err := helper.Run()
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("the ignored interrupt was absorbed: helper exited with %v", err)
+	}
+	if got, want := exitErr.ExitCode(), signalExitCode(syscall.SIGINT); got != want {
+		t.Fatalf("exit code = %d, want %d (128+SIGINT)", got, want)
+	}
+}
+
+const (
+	pipeHolderEnv        = "BOUNDEDEXEC_PIPE_HOLDER_PIDFILE"
+	lateInterruptEnv     = "BOUNDEDEXEC_LATE_INTERRUPT_PIDFILE"
+	lateInterruptTimeout = 500 * time.Millisecond
+)
+
+// TestHelperProcessHoldsPipes is not a test. It leaves the command's process
+// group, so the deadline kill cannot reach it, and keeps the inherited output
+// pipes open, which holds Run in its WaitDelay drain after the deadline.
+func TestHelperProcessHoldsPipes(t *testing.T) {
+	pidFile := os.Getenv(pipeHolderEnv)
+	if pidFile == "" {
+		t.Skip("not the helper process")
+	}
+	if _, err := syscall.Setsid(); err != nil {
+		os.Exit(3)
+	}
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		os.Exit(4)
+	}
+	time.Sleep(60 * time.Second)
+	os.Exit(0)
+}
+
+// TestHelperProcessTimesOutThenIsInterrupted is not a test. It is the child half
+// of TestInterruptAfterTheDeadlineIsNotSwallowed.
+func TestHelperProcessTimesOutThenIsInterrupted(t *testing.T) {
+	pidFile := os.Getenv(lateInterruptEnv)
+	if pidFile == "" {
+		t.Skip("not the helper process")
+	}
+	holder := os.Args[0] + " -test.run=TestHelperProcessHoldsPipes -test.timeout=120s"
+	Command{
+		Label:     "late interrupt",
+		Name:      "sh",
+		Args:      []string{"-c", "env " + pipeHolderEnv + "=" + pidFile + " " + holder + " & sleep 60"},
+		Timeout:   lateInterruptTimeout,
+		WaitDelay: 4 * time.Second,
+		Heartbeat: time.Hour,
+		Progress:  os.Stderr,
+	}.Run()
+	time.Sleep(60 * time.Second)
+	os.Exit(0)
+}
+
+// TestInterruptAfterTheDeadlineIsNotSwallowed covers an interrupt that lands
+// after the deadline has expired but while Wait is still draining the pipes. The
+// combined context already reports DeadlineExceeded then, so a check on it alone
+// treats the consumed interrupt as a plain timeout, and a timed-out advisory
+// review becomes an abstention that lets complete-phase carry on.
+func TestInterruptAfterTheDeadlineIsNotSwallowed(t *testing.T) {
+	pidFile := t.TempDir() + "/holder.pid"
+
+	helper := exec.Command(os.Args[0], "-test.run=TestHelperProcessTimesOutThenIsInterrupted", "-test.timeout=120s")
+	helper.Env = append(os.Environ(), lateInterruptEnv+"="+pidFile)
+	helper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := helper.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-helper.Process.Pid, syscall.SIGKILL) })
+
+	holder := waitForPid(t, pidFile)
+	t.Cleanup(func() { _ = syscall.Kill(holder, syscall.SIGKILL) })
+
+	// Let the deadline expire; the holder keeps Run in its WaitDelay drain.
+	time.Sleep(lateInterruptTimeout + time.Second)
+	if err := helper.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("interrupt helper: %v", err)
+	}
+
+	waited := make(chan error, 1)
+	go func() { waited <- helper.Wait() }()
+	select {
+	case <-waited:
+	case <-time.After(20 * time.Second):
+		t.Fatal("an interrupt after the deadline was swallowed: the caller kept running")
+	}
+	status, ok := helper.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() || status.Signal() != syscall.SIGINT {
+		t.Fatalf("helper did not end by the interrupt: %v", helper.ProcessState)
+	}
+}
+
+// TestClassifyOutcomeKeepsACrashNextToTheDeadline pins that only the kill this
+// package sends counts as cancellation. A tool that crashes with SIGSEGV just
+// before its deadline is signalled too, and the group kill can still succeed
+// against its zombie, so cancelled is true; relabelling the crash a timeout
+// would discard the real failure.
+func TestClassifyOutcomeKeepsACrashNextToTheDeadline(t *testing.T) {
+	crashed := realProcessState(t, "kill -SEGV $$")
+	timedOut, err := classifyOutcome(crashed, context.DeadlineExceeded, true, context.DeadlineExceeded)
+	if timedOut {
+		t.Fatal("a SIGSEGV crash was reported as a timeout")
+	}
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("lost the crash status: %v", err)
+	}
+	if ws, _ := exitErr.Sys().(syscall.WaitStatus); ws.Signal() != syscall.SIGSEGV {
+		t.Fatalf("crash status = %v, want SIGSEGV", exitErr)
+	}
 }

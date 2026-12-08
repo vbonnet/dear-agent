@@ -174,10 +174,9 @@ func runBuild(projectDir, lang string) *CompilationResult {
 	case "go":
 		cmd.Name, cmd.Args = "go", []string{"build", "./..."}
 	case "python":
-		// Python syntax check over the project's top-level modules.
-		// A project directory containing an unclosed bracket makes the joined
-		// pattern malformed, so this error is reachable and not decoration.
-		pyFiles, err := filepath.Glob(filepath.Join(projectDir, "*.py"))
+		// Python syntax check over every module inside the project, so a
+		// src/ layout with no top-level modules is still compiled.
+		pyFiles, err := pythonSources(projectDir)
 		if err != nil {
 			// The message goes in Output as well: that is the field the
 			// caller renders, so a diagnostic that lives only in ErrorMessage

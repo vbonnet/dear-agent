@@ -189,34 +189,93 @@ func TestCommandLine(t *testing.T) {
 	}
 }
 
-// TestCappedWriterTruncates bounds the memory a noisy gate command can consume.
+// TestCappedWriterTruncates bounds the memory a noisy gate command can consume
+// while keeping both ends of the output.
 func TestCappedWriterTruncates(t *testing.T) {
 	t.Parallel()
 
 	w := &cappedWriter{limit: 10}
-	if _, err := w.Write([]byte("0123456789ABCDEF")); err != nil {
-		t.Fatalf("Write: %v", err)
+	for _, chunk := range []string{"0123", "456789AB", "CDEF"} {
+		if _, err := w.Write([]byte(chunk)); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
 	}
 	got := w.String()
-	if !strings.HasPrefix(got, "0123456789") {
-		t.Errorf("kept prefix = %q", got)
+	if !strings.HasPrefix(got, "01234") {
+		t.Errorf("kept head = %q", got)
 	}
-	if !strings.Contains(got, "truncated") {
-		t.Errorf("expected a truncation notice; got %q", got)
+	if !strings.HasSuffix(got, "BCDEF") {
+		t.Errorf("kept tail = %q", got)
+	}
+	if strings.Contains(got, "56789A") {
+		t.Errorf("the middle should have been dropped; got %q", got)
+	}
+	if !strings.Contains(got, "truncated: 6 bytes omitted") {
+		t.Errorf("expected a truncation notice counting the dropped bytes; got %q", got)
+	}
+	if len(w.tail) > w.limit/2 || w.head.Len() > w.limit-w.limit/2 {
+		t.Errorf("buffers exceed the limit: head=%d tail=%d", w.head.Len(), len(w.tail))
+	}
+}
+
+// TestCappedWriterKeepsShortOutputWhole pins that nothing is dropped or marked
+// below the limit, including output that fills the tail without wrapping it.
+func TestCappedWriterKeepsShortOutputWhole(t *testing.T) {
+	t.Parallel()
+
+	w := &cappedWriter{limit: 10}
+	if _, err := w.Write([]byte("0123456789")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if got := w.String(); got != "0123456789" {
+		t.Errorf("String() = %q, want the output unchanged", got)
+	}
+}
+
+// TestRunKeepsTheSummaryOfALongRun is the regression test for gates that parse
+// results out of the captured output: a test run that logs more than
+// MaxOutputBytes before its PASS lines must not lose them, or a successful run
+// is rejected as "no tests found".
+func TestRunKeepsTheSummaryOfALongRun(t *testing.T) {
+	t.Parallel()
+
+	res := Command{
+		Label:     "verbose test run",
+		Name:      "sh",
+		Args:      []string{"-c", "head -c " + strconv.Itoa(MaxOutputBytes+(1<<20)) + " /dev/zero | tr '\\000' x; echo; echo '--- PASS: TestLast (0.00s)'; echo ok"},
+		Timeout:   60 * time.Second,
+		Heartbeat: time.Hour,
+		Progress:  &bytes.Buffer{},
+	}.Run()
+
+	if res.Err != nil {
+		t.Fatalf("unexpected error: %v", res.Err)
+	}
+	if !strings.Contains(res.Output, "--- PASS: TestLast") {
+		t.Fatal("the result line at the end of a long run was discarded")
+	}
+	if !strings.Contains(res.Output, "output truncated") {
+		t.Fatal("expected the dropped middle to be reported")
+	}
+	if len(res.Output) > MaxOutputBytes+256 {
+		t.Fatalf("captured %d bytes, more than the %d-byte bound", len(res.Output), MaxOutputBytes)
 	}
 }
 
 // panicOnHeartbeat is a caller-supplied progress writer that fails only on the
 // heartbeat line. Progress writers belong to callers, so a gate must survive a
 // writer that panics on a background goroutine rather than take the whole
-// `complete-phase` process down with it.
+// `complete-phase` process down with it. Before panicking it creates marker, so
+// the test can keep the command alive until the panic path has really run.
 type panicOnHeartbeat struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	marker string
 }
 
 func (w *panicOnHeartbeat) Write(p []byte) (int, error) {
 	if bytes.Contains(p, []byte("still running")) {
+		_ = os.WriteFile(w.marker, nil, 0o600)
 		panic("progress writer failed on the heartbeat line")
 	}
 	w.mu.Lock()
@@ -230,19 +289,22 @@ func (w *panicOnHeartbeat) String() string {
 	return w.buf.String()
 }
 
-// TestRunSurvivesPanickingProgressWriter proves the heartbeat goroutine is
-// guarded. Without a recover inside the goroutine, this panic is unrecoverable
-// and kills the test binary, which is exactly what it would do to a gate: the
-// hang fix would have traded an indefinite wait for a crash.
+// TestRunSurvivesPanickingProgressWriter proves the progress path is guarded.
+// Without a recover on the goroutine that writes progress, this panic is
+// unrecoverable and kills the test binary, which is exactly what it would do to
+// a gate: the hang fix would have traded an indefinite wait for a crash. The
+// command waits for the writer's marker, so the heartbeat panic is exercised
+// on every run instead of only when the ticker beats a fast exit.
 func TestRunSurvivesPanickingProgressWriter(t *testing.T) {
 	t.Parallel()
 
-	progress := &panicOnHeartbeat{}
+	marker := filepath.Join(t.TempDir(), "heartbeat-panicked")
+	progress := &panicOnHeartbeat{marker: marker}
 	res := Command{
 		Label:     "hostile progress writer",
 		Name:      "sh",
-		Args:      []string{"-c", "exit 0"},
-		Timeout:   10 * time.Second,
+		Args:      []string{"-c", "while [ ! -e " + marker + " ]; do sleep 0.05; done"},
+		Timeout:   20 * time.Second,
 		Heartbeat: time.Millisecond,
 		Progress:  progress,
 	}.Run()
@@ -250,7 +312,10 @@ func TestRunSurvivesPanickingProgressWriter(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("command outcome should be unaffected by the progress writer: %v", res.Err)
 	}
-	if !strings.Contains(progress.String(), "running `sh -c exit 0`") {
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the heartbeat panic path was never exercised: %v", err)
+	}
+	if !strings.Contains(progress.String(), "running `sh -c while") {
 		t.Fatalf("missing start line; got:\n%s", progress.String())
 	}
 }

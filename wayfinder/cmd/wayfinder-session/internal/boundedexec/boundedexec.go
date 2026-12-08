@@ -39,7 +39,9 @@ const (
 	DefaultHeartbeat = 30 * time.Second
 
 	// MaxOutputBytes bounds what a single command may buffer, so a noisy build
-	// or test run cannot exhaust the caller.
+	// or test run cannot exhaust the caller. Half of it keeps the start of the
+	// output and half keeps the end, because the end is where toolchains print
+	// the summary a gate reads.
 	MaxOutputBytes = 8 << 20
 
 	// progressQueue bounds how many progress lines may be in flight. A gate
@@ -64,11 +66,17 @@ type Command struct {
 	WaitDelay time.Duration
 	Heartbeat time.Duration
 	Progress  io.Writer
+
+	// Quiet suppresses the start, success and failure lines for short probes,
+	// such as Git status checks, whose callers report their own outcome and
+	// which would otherwise flood the progress output. Heartbeats and timeouts
+	// are still reported, so a stalled probe is never silent.
+	Quiet bool
 }
 
 // Result is the outcome of one Command.
 type Result struct {
-	Output   string        // combined stdout and stderr, truncated at MaxOutputBytes
+	Output   string        // combined stdout and stderr; beyond MaxOutputBytes the middle is dropped
 	Elapsed  time.Duration // how long the command actually ran
 	TimedOut bool          // the wall-clock bound expired
 	Err      error         // non-nil if the command failed, was killed, or could not start
@@ -95,8 +103,9 @@ func (c Command) Run() Result {
 	// would kill Wayfinder and leave the build or test running orphaned. Making
 	// the context signal-aware routes the interrupt back through Cancel, which
 	// kills the whole group.
-	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	ctx := sigCtx
 	// NotifyContext reports that a signal arrived but not which one, and the
 	// difference is visible to whoever supervises Wayfinder: SIGTERM must not
 	// come back as SIGINT. A second registration on the same signals records it.
@@ -145,7 +154,9 @@ func (c Command) Run() Result {
 	sink := newProgressSink(progress)
 	defer sink.close()
 
-	sink.emit("▶  %s: running `%s`%s\n", c.Label, c.commandLine(), c.timeoutSuffix())
+	if !c.Quiet {
+		sink.emit("▶  %s: running `%s`%s\n", c.Label, c.commandLine(), c.timeoutSuffix())
+	}
 
 	start := time.Now()
 	done := make(chan struct{})
@@ -175,8 +186,10 @@ func (c Command) Run() Result {
 	case timedOut:
 		sink.emit("⏱  %s: timed out after %s\n", c.Label, c.Timeout)
 	case err == nil:
-		sink.emit("✓  %s: completed in %s\n", c.Label, elapsed.Round(time.Second))
-	default:
+		if !c.Quiet {
+			sink.emit("✓  %s: completed in %s\n", c.Label, elapsed.Round(time.Second))
+		}
+	case !c.Quiet:
 		sink.emit("✗  %s: failed after %s\n", c.Label, elapsed.Round(time.Second))
 	}
 
@@ -187,9 +200,14 @@ func (c Command) Run() Result {
 	// and re-raise the signal that actually arrived.
 	//
 	// This runs after the terminal progress line, and re-raising is not assumed
-	// to be fatal: a signal the process inherited as ignored comes straight back
-	// here, and the caller still gets a well-formed result instead of a panic.
-	if errors.Is(ctx.Err(), context.Canceled) {
+	// to be fatal: reraise falls back to exiting with the signal's status when
+	// the signal was inherited as ignored.
+	//
+	// The signal-only context is checked rather than the combined one. When the
+	// deadline expires first and the interrupt lands while Wait is still draining
+	// the pipes, the combined context reports DeadlineExceeded and would hide an
+	// interrupt that the handlers above have already consumed.
+	if sigCtx.Err() != nil {
 		sink.close()
 		stopSignals()
 		signal.Stop(arrived)
@@ -349,32 +367,62 @@ func (r Result) ExitCode() int {
 	return 0
 }
 
-// cappedWriter accumulates output up to limit and drops the rest, reporting
-// that it truncated. Gate commands can be very noisy and callers only ever
-// quote the output back to an operator.
+// cappedWriter keeps the first and the last limit/2 bytes of the output and
+// drops the middle, reporting how much it dropped. Gate commands can be very
+// noisy, and the end of the output is where toolchains print the per-test
+// results and summaries that gates parse, so keeping only a prefix would turn
+// a long but successful run into "no tests found".
 type cappedWriter struct {
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
+	head    bytes.Buffer
+	tail    []byte // ring buffer of the most recent bytes once head is full
+	next    int    // next write position in tail once it has wrapped
+	wrapped bool
+	dropped int64
+	limit   int
 }
 
 func (w *cappedWriter) Write(p []byte) (int, error) {
-	if remaining := w.limit - w.buf.Len(); remaining > 0 {
-		if len(p) > remaining {
-			w.buf.Write(p[:remaining])
-			w.truncated = true
-		} else {
-			w.buf.Write(p)
-		}
-	} else if len(p) > 0 {
-		w.truncated = true
+	n := len(p)
+	headLimit := w.limit - w.limit/2
+	if room := headLimit - w.head.Len(); room > 0 {
+		take := min(room, len(p))
+		w.head.Write(p[:take])
+		p = p[take:]
 	}
-	return len(p), nil
+	tailLimit := w.limit / 2
+	if tailLimit <= 0 {
+		w.dropped += int64(len(p))
+		return n, nil
+	}
+	for len(p) > 0 {
+		if !w.wrapped {
+			take := min(tailLimit-len(w.tail), len(p))
+			w.tail = append(w.tail, p[:take]...)
+			p = p[take:]
+			if len(w.tail) == tailLimit {
+				w.wrapped = true
+				w.next = 0
+			}
+			continue
+		}
+		take := min(tailLimit-w.next, len(p))
+		w.dropped += int64(take)
+		copy(w.tail[w.next:], p[:take])
+		w.next = (w.next + take) % tailLimit
+		p = p[take:]
+	}
+	return n, nil
 }
 
 func (w *cappedWriter) String() string {
-	if w.truncated {
-		return w.buf.String() + fmt.Sprintf("\n[output truncated at %d bytes]\n", w.limit)
+	tail := w.tail
+	if w.wrapped {
+		tail = append(append([]byte{}, w.tail[w.next:]...), w.tail[:w.next]...)
 	}
-	return w.buf.String()
+	if w.dropped == 0 {
+		return w.head.String() + string(tail)
+	}
+	return w.head.String() +
+		fmt.Sprintf("\n[output truncated: %d bytes omitted; limit %d bytes]\n", w.dropped, w.limit) +
+		string(tail)
 }

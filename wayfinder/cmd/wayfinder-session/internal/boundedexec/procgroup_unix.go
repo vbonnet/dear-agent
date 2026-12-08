@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // configureProcessGroup puts the command in its own process group so that
@@ -39,28 +40,46 @@ func killProcessTree(cmd *exec.Cmd) error {
 	return err
 }
 
-// endedByCancellation reports whether the process died from a signal, which is
-// what a cancellation kill looks like here. Unix distinguishes an exited status
-// from a signalled one, so the recorded state answers this on its own.
-func endedByCancellation(state *os.ProcessState, _ bool) bool {
-	return !state.Exited()
+// endedByCancellation reports whether the cancellation kill is what ended the
+// process: cancellation must have reached it, and it must have died of the
+// SIGKILL that killProcessTree sends. A tool that crashed on its own, say with
+// SIGSEGV, just before the deadline is still signalled, and its group kill can
+// still succeed against the unreaped zombie, so "signalled" alone would relabel
+// that crash as a timeout and discard its real failure.
+func endedByCancellation(state *os.ProcessState, cancelled bool) bool {
+	if !cancelled {
+		return false
+	}
+	status, ok := state.Sys().(syscall.WaitStatus)
+	if !ok {
+		return !state.Exited()
+	}
+	return status.Signaled() && status.Signal() == syscall.SIGKILL
 }
+
+// reraiseGrace bounds how long reraise waits for a re-sent signal to end the
+// process before exiting explicitly. Delivery to the current process is
+// asynchronous in Go, so the wait is what keeps a default-disposition signal
+// reported as itself rather than as an exit status.
+const reraiseGrace = 2 * time.Second
 
 // reraise re-sends the signal that this package absorbed, after the handler has
 // been restored, so the interrupt still terminates Wayfinder itself and does so
 // as the signal the supervisor actually sent.
 //
-// It can return: a signal the process inherited as ignored is delivered and
-// discarded. Callers must stay correct in that case rather than treating this
-// as unreachable.
+// It never returns. A signal the process inherited as ignored is delivered and
+// discarded, so if the re-sent signal has not ended the process within
+// reraiseGrace, reraise exits with the conventional 128+signal status rather
+// than letting the caller carry on after the operator cancelled it.
 func reraise(sig os.Signal) {
 	unixSig, ok := sig.(syscall.Signal)
 	if !ok {
 		unixSig = syscall.SIGINT
 	}
-	if err := syscall.Kill(os.Getpid(), unixSig); err != nil {
-		os.Exit(signalExitCode(unixSig))
+	if err := syscall.Kill(os.Getpid(), unixSig); err == nil {
+		time.Sleep(reraiseGrace)
 	}
+	os.Exit(signalExitCode(unixSig))
 }
 
 // signalExitCode is the conventional shell status for death by a signal.

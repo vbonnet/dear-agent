@@ -25,6 +25,12 @@
 
 **WFVALID-15** When a gate runs an external command, the system shall detach standard input, bound the wall-clock duration such that the bound holds even when a descendant process keeps the output pipes open, and report progress while the command runs.
 
+**WFVALID-17** When a gate's external command ends, the system shall distinguish a command that exceeded its wall-clock bound from one that failed on its own, and shall report an ordinary failure with its own exit status and the end of its captured output.
+
+**WFVALID-18** When a gate's external command exceeds its wall-clock bound on a platform that provides process groups, the system shall terminate the command's descendant processes as well as the process it started; where the platform provides no process groups, the system shall terminate only the direct child and shall not claim descendant termination.
+
+**WFVALID-19** When an interrupt or termination signal reaches the system while a gate's external command runs or is being torn down, the system shall terminate the command and then end with that signal rather than continuing the phase transition.
+
 **WFVALID-16** When a phase produces no code deliverables, the system shall not run the project build and test commands for that phase.
 
 **WFVALID-09** When unresolved clarification markers, required unchecked assumptions, or pending questions exist, the system shall reject completion.
@@ -45,4 +51,4 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
-- Bounded execution: `wayfinder/cmd/wayfinder-session/internal/boundedexec/`
+- Bounded execution (WFVALID-15, WFVALID-17 to WFVALID-19): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
