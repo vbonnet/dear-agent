@@ -33,6 +33,10 @@ import (
 	"github.com/vbonnet/dear-agent/internal/logrotate"
 )
 
+// errNoHome reports that no home directory is available to anchor the default
+// target set.
+var errNoHome = errors.New("no home directory")
+
 func main() {
 	code, err := run(os.Args[1:], os.Stdout, os.Stderr)
 	if err != nil {
@@ -44,8 +48,11 @@ func main() {
 
 // defaultTargets are the glob patterns swept when the user names no paths.
 // Best-effort: patterns that match nothing are silently skipped.
-func defaultTargets() []string {
-	home, _ := os.UserHomeDir()
+//
+// home must be the resolved home directory; selectPatterns refuses to build
+// the default set without one.
+func defaultTargets(home string) []string {
+	agmLogs := filepath.Join(home, ".agm", "logs")
 	return []string{
 		filepath.Join(home, ".agm", "vroom", "trail.jsonl"),
 		// ~/.agm/logs is where every agm-side appender writes and nothing
@@ -54,11 +61,32 @@ func defaultTargets() []string {
 		// 18 MB, gc.jsonl 13 MB). None of those writers call into
 		// internal/logrotate, so a scheduled sweep over the directory is the
 		// only thing that bounds them.
-		filepath.Join(home, ".agm", "logs", "*.jsonl"),
-		filepath.Join(home, ".agm", "logs", "*.log"),
-		filepath.Join(home, ".agm", "logs", "messages", "*.jsonl"),
+		filepath.Join(agmLogs, "*.jsonl"),
+		filepath.Join(agmLogs, "*.log"),
+		filepath.Join(agmLogs, "messages", "*.jsonl"),
+		// Globs are not recursive, so the appenders that write one level down
+		// are named explicitly: the agm daemon (O_APPEND, so an in-place
+		// truncate is safe for its long-lived fd) and the astrocyte incident
+		// logs. astrocyte/diagnoses is deliberately not swept.
+		filepath.Join(agmLogs, "daemon", "*.log"),
+		filepath.Join(agmLogs, "astrocyte", "*.jsonl"),
 		filepath.Join(home, ".local", "state", "dear-agent", "*.log"),
 		filepath.Join(home, ".local", "state", "dear-agent", "*.jsonl"),
+	}
+}
+
+// stateBearingLogs are files a default glob matches but that are state, not
+// history, and so must never be rotated by the unattended sweep.
+//
+// diskledger.jsonl (diskledger.DefaultPath) is the run ledger: an open record
+// in it is the only evidence that a run still owns disk. Compressed rotation
+// truncates the live file and the ledger reader never looks at .gz siblings,
+// so rotating it would silently forget every open run and the leak detector
+// could never attribute their bytes. An operator can still rotate it by
+// naming it explicitly.
+func stateBearingLogs(home string) []string {
+	return []string{
+		filepath.Join(home, ".agm", "logs", "diskledger.jsonl"),
 	}
 }
 
@@ -89,7 +117,11 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		return 2, fmt.Errorf("--max-age: %w", err)
 	}
 
-	paths, err := resolvePaths(selectPatterns(*targets, fs.Args()))
+	patterns, exclude, err := selectPatterns(*targets, fs.Args())
+	if err != nil {
+		return 2, err
+	}
+	paths, err := resolvePaths(patterns, exclude)
 	if err != nil {
 		return 2, err
 	}
@@ -132,9 +164,11 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 
 // selectPatterns chooses the target glob patterns: --targets wins (comma-split),
 // else positional args, else the built-in default set. User-supplied patterns
-// get leading-~ expansion; defaults are already absolute.
-func selectPatterns(targets string, posArgs []string) []string {
-	var patterns []string
+// get leading-~ expansion; defaults are already absolute. The second result is
+// the set of paths to drop from the expansion: only the default sweep excludes
+// anything, so an operator who names a file explicitly still gets it rotated.
+func selectPatterns(targets string, posArgs []string) ([]string, []string, error) {
+	var patterns, exclude []string
 	switch {
 	case targets != "":
 		for p := range strings.SplitSeq(targets, ",") {
@@ -147,15 +181,33 @@ func selectPatterns(targets string, posArgs []string) []string {
 			patterns = append(patterns, expandHome(p))
 		}
 	default:
-		patterns = defaultTargets()
+		// Fail rather than guess when the home directory cannot be resolved:
+		// with an empty home every default pattern would collapse to a path
+		// relative to the working directory, so a scheduled sweep would rotate
+		// whatever .agm tree sits under its cwd instead of the user's.
+		home, herr := os.UserHomeDir()
+		if herr != nil || home == "" {
+			return nil, nil, fmt.Errorf("resolve home directory for default targets: %w", errors.Join(herr, errNoHome))
+		}
+		patterns, exclude = defaultTargets(home), stateBearingLogs(home)
 	}
-	return patterns
+	return patterns, exclude, nil
 }
 
 // resolvePaths expands glob patterns to a deduplicated, sorted list of regular
-// files. A literal (non-glob) path that doesn't exist is dropped silently so a
-// scheduled sweep over default targets never errors on absent logs.
-func resolvePaths(patterns []string) ([]string, error) {
+// files, minus any path in exclude. A literal (non-glob) path that doesn't
+// exist is dropped silently so a scheduled sweep over default targets never
+// errors on absent logs.
+//
+// Symlinks are dropped too, even when they point at a regular file. Rotation
+// opens the path to compress it and then truncates it, both of which follow a
+// link, so a matching symlink would let the hourly sweep empty a file outside
+// the directory it was pointed at.
+func resolvePaths(patterns, exclude []string) ([]string, error) {
+	skip := make(map[string]struct{}, len(exclude))
+	for _, e := range exclude {
+		skip[filepath.Clean(e)] = struct{}{}
+	}
 	seen := map[string]struct{}{}
 	for _, pat := range patterns {
 		matches, err := filepath.Glob(pat)
@@ -163,8 +215,11 @@ func resolvePaths(patterns []string) ([]string, error) {
 			return nil, fmt.Errorf("bad pattern %q: %w", pat, err)
 		}
 		for _, m := range matches {
-			info, err := os.Stat(m)
-			if err != nil || info.IsDir() {
+			if _, excluded := skip[filepath.Clean(m)]; excluded {
+				continue
+			}
+			info, err := os.Lstat(m)
+			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
 			seen[m] = struct{}{}

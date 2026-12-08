@@ -13,9 +13,16 @@
   Why this and not newsyslog: newsyslog renames the live file but has no
   copytruncate. A long-running tmux agent holding the fd keeps writing to the
   renamed file, so nothing is reclaimed and the growth becomes invisible to
-  anything watching the original name. logrotate.Rotate re-creates the live
-  path, which is safe for the append-and-close writers here (each Log call
-  re-opens by path), and the JSONL compresses roughly 10:1.
+  anything watching the original name. With compression on (the default used
+  here) logrotate.Rotate copies the live file into a .gz sibling and then
+  truncates it in place, so the writers here, which append with O_APPEND,
+  keep writing to the same name; the JSONL compresses roughly 10:1. Like
+  logrotate(8)'s copytruncate, a record appended between the copy and the
+  truncate is lost, a window of one copy per 50 MB per file.
+
+  The default sweep never rotates ~/.agm/logs/diskledger.jsonl: it is the run
+  ledger, not history (see cmd/log-rotate stateBearingLogs). Symlinked
+  targets are skipped, so a link cannot redirect the truncate elsewhere.
 
   Rotation is deliberately NOT the leak fix. Compressing a leaked log makes it
   cheaper, not absent; the ledger is what attributes growth to a run. This job
@@ -26,7 +33,7 @@
     make install-log-rotate-launchagent
 
   Preview before arming (changes nothing):
-    log-rotate --dry-run
+    log-rotate -dry-run
 
   Activate:
     launchctl bootstrap gui/$(id -u) \
@@ -53,8 +60,10 @@
     <string>50MB</string>
     <!--
       14 days of history. gc.jsonl is read by the reclaim-health check over a
-      24h window, so the retention has to comfortably exceed that window or
-      rotation would itself destroy the evidence the alarm depends on.
+      24h window, and that check reads only the live file, not the rotated
+      .gz siblings. Retention therefore keeps the evidence on disk but not
+      in view of the check: in the 24h after gc.jsonl itself rotates (once
+      per 50 MB of GC records) the check can under-count reclaim.
     -->
     <string>--max-age</string>
     <string>14d</string>
