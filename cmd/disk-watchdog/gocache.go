@@ -108,6 +108,9 @@ type canonicalCacheTrimResult struct {
 // unreclaimed, and a skip would let a successful worktree sweep leave the
 // admission brake disengaged as if the disk had been remediated.
 func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
+	if canonicalCacheTrimGuard != nil {
+		canonicalCacheTrimGuard(cfg.Dirs)
+	}
 	g := cfg.withDefaults()
 	res := canonicalCacheTrimResult{Skipped: map[string]string{}, Errors: map[string]string{}}
 
@@ -168,6 +171,13 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 	return res
 }
 
+// canonicalCacheTrimGuard, when set, sees every configured path before a trim
+// pass reads or deletes anything. Production leaves it nil. The package's
+// TestMain sets it to panic on any path overlapping the host's real Go caches,
+// so a test that forces a breach can never empty a developer's or CI runner's
+// actual GOCACHE.
+var canonicalCacheTrimGuard func(dirs []string)
+
 // cacheRootReadError reports the I/O failure that kept dir from being read for
 // the structural proof, or nil when dir was readable or is simply not a cache
 // this watchdog owns: absent (the default lint-cache paths often are), not a
@@ -184,11 +194,17 @@ func cacheRootReadError(dir string) error {
 	if !info.IsDir() || !isOwner(info, int64(os.Geteuid())) {
 		return nil
 	}
-	if _, err := os.ReadDir(dir); err != nil {
+	if _, err := readCacheDir(dir); err != nil {
 		return err
 	}
 	return nil
 }
+
+// readCacheDir lists a cache root for the structural proof and for
+// cacheRootReadError. It is a variable only so a test can inject the I/O
+// fault a permission bit cannot produce for root (DW-61); production never
+// reassigns it.
+var readCacheDir = os.ReadDir
 
 // cacheMeasurement is one root measured once.
 //
@@ -434,6 +450,13 @@ func xdgCacheHome(fallback string) string {
 // directories rather than hex shards, so the structural proof rejects it and
 // every cache beneath it stays unreachable. One level of expansion covers that
 // layout without loosening the proof each root still has to pass.
+//
+// A child that fails the proof because it could not be read is kept in the
+// group rather than dropped (DW-61). trimCanonicalCaches then records it as an
+// error, exactly as it would an unreadable configured root: an unmeasured
+// per-checkout cache is still an unremediated consumer, and dropping it let a
+// successful worktree sweep leave the admission brake off. A missing,
+// non-directory or foreign-owned child is still ignored, as before.
 // cacheGroup is the roots discovered under one configured path. The budget
 // applies to the group, because the configured path is what the operator sized
 // it for.
@@ -460,7 +483,7 @@ func expandCacheRoots(dirs []string) []cacheGroup {
 				continue
 			}
 			child := filepath.Join(dir, e.Name())
-			if isGoBuildCacheRoot(child) {
+			if isGoBuildCacheRoot(child) || cacheRootReadError(child) != nil {
 				children = append(children, child)
 			}
 		}

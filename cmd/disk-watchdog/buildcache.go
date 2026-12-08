@@ -139,7 +139,7 @@ func cacheShards(dir string) (shards []string, rootInfo os.FileInfo, ok bool) {
 	if !isOwner(rootInfo, euid) {
 		return nil, nil, false
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := readCacheDir(dir)
 	if err != nil {
 		return nil, nil, false
 	}

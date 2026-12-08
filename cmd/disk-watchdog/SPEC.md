@@ -9,10 +9,13 @@
   shard directories survive the trim, the budget counts only removable bytes,
   unusable budgets are rejected including the rounded int64 boundary, an
   abandoned cache holding a fuzz corpus is kept, and per-checkout cache roots
-  are discovered one level below a configured parent), and
+  are discovered one level below a configured parent),
   `cmd/disk-watchdog/gocache_proof_io_test.go` (DW-61: an unreadable configured
-  root is an error that engages the brake, while an absent or non-directory
-  path stays an ordinary skip)
+  root, or an unreadable child under a configured parent, is an error that
+  engages the brake, while an absent, non-directory or foreign-owned path stays
+  an ordinary skip), and `cmd/disk-watchdog/main_testmain_test.go` (every test
+  in the package runs with its cache environment isolated, and a guard refuses
+  any trim that reaches the host's real Go caches)
 - Reaper-liveness evidence: `cmd/disk-watchdog/reaper_liveness_test.go` (DW-17..DW-23),
   `cmd/disk-watchdog/reaper_liveness_review_test.go` (DW-19, DW-24, DW-25),
   `cmd/disk-watchdog/reaper_liveness_bounds_test.go` (DW-26), and
@@ -195,4 +198,4 @@ would worsen an outage rather than resolve it.
 
 **DW-60** When an abandoned build cache holds a fuzz corpus, the system shall keep it and record the reason, because the abandoned-cache path removes the whole cache root and a corpus is the one thing in a cache that cannot be regenerated on demand.
 
-**DW-61** If a configured canonical-cache path cannot be read to run the structural proof for any reason other than being absent, not a directory, or owned by another user, then the system shall delete nothing there and shall record the path as a trim error, so a breached tick engages the admission brake under the same rule as a failed shard trim. Those three cases shall remain an ordinary skip.
+**DW-61** If a configured canonical-cache path, or a directory directly under a configured parent that is examined as a candidate cache root under DW-59, cannot be read to run the structural proof for any reason other than being absent, not a directory, or owned by another user, then the system shall delete nothing there and shall record the path as a trim error, so a breached tick engages the admission brake under the same rule as a failed shard trim. Those three cases shall remain an ordinary skip.
