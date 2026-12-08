@@ -272,3 +272,25 @@ func StateDir() string {
 	}
 	return filepath.Join(home, ".local", "state", "dear-agent")
 }
+
+// snapshot returns a deep copy of the in-memory records. PRRecord holds only
+// value fields, so copying each struct is a full copy.
+func (t *Tracker) snapshot() map[int]PRRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make(map[int]PRRecord, len(t.records))
+	for k, r := range t.records {
+		out[k] = *r
+	}
+	return out
+}
+
+// restore replaces the in-memory records with a snapshot taken earlier.
+func (t *Tracker) restore(snap map[int]PRRecord) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.records = make(map[int]*PRRecord, len(snap))
+	for k, r := range snap {
+		t.records[k] = &r
+	}
+}

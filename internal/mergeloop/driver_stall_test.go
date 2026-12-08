@@ -195,3 +195,96 @@ func TestStallEscalatesOnceAndResetsAfterRecovery(t *testing.T) {
 		}
 	}
 }
+
+// TestDeduplicatedGateRefusalSuppressesStall pins the ce-lr7j review finding
+// that a persistent gate refusal and the stall escalation alternated forever.
+//
+// Once the refusal was deduplicated, doMerge no longer incremented Escalated,
+// so after the stall threshold the stall branch overwrote the specific thread
+// ID and excerpt with a generic stall reason. The next tick saw a different
+// stored reason, re-recorded the refusal, and the two reasons, timestamps and
+// human-escalation metrics then flipped on every tick. A refusal that is still
+// active this tick has already said why the PR is not moving.
+func TestDeduplicatedGateRefusalSuppressesStall(t *testing.T) {
+	prs := []PR{{Number: 51, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	d, tr := newTestDriver(t, prs, &Deps{
+		Merger: &fakeMerger{},
+		Threads: &fakeThreadResolver{blocking: []BlockingFinding{{
+			Author: "chatgpt-codex-connector", Severity: SeverityBlocking,
+			ThreadID: "PRRT_persist", Excerpt: "a finding nobody has addressed",
+		}}},
+		Clock: func() time.Time { return now },
+		Audit: func(AuditEvent) {},
+	})
+	d.StallThreshold = time.Hour
+
+	total := 0
+	for i := range 10 {
+		r, err := d.Tick(context.Background())
+		if err != nil {
+			t.Fatalf("tick %d: %v", i, err)
+		}
+		total += r.Escalated
+		if r.Stalled != 0 {
+			t.Errorf("tick %d: Stalled = %d, want 0 while the gate refusal is active", i, r.Stalled)
+		}
+		if rec := tr.Get(51, now); rec.EscalationKind != "merge_blocked_findings" {
+			t.Errorf("tick %d: EscalationKind = %q (%q), want the gate refusal kept",
+				i, rec.EscalationKind, rec.EscalationReason)
+		}
+		now = now.Add(20 * time.Minute)
+	}
+	if total != 1 {
+		t.Errorf("escalations across 10 ticks = %d, want 1: the refusal never changed", total)
+	}
+}
+
+// TestProgressClearsPriorStallEscalation pins the ce-lr7j review finding that
+// a recovered stall stayed durably escalated.
+//
+// The progress check stopped a NEW stall being reported on a tick that rebased
+// or spawned an agent, but the stall recorded on an earlier tick was never
+// cleared, so the agent-in-flight and CI-pending ticks that follow kept
+// presenting a human escalation for a PR that was moving again.
+func TestProgressClearsPriorStallEscalation(t *testing.T) {
+	prs := []PR{{Number: 61, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	lister := &fakeLister{prs: prs}
+	d, tr := newTestDriver(t, prs, &Deps{
+		Lister:  lister,
+		Rebaser: &fakeRebaser{},
+		Merger:  &fakeMerger{err: fmt.Errorf("soak window: %w", ErrNotReady)},
+		Threads: &fakeThreadResolver{},
+		Clock:   func() time.Time { return now },
+		Audit:   func(AuditEvent) {},
+	})
+	d.StallThreshold = time.Hour
+
+	for range 5 {
+		if _, err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		now = now.Add(20 * time.Minute)
+	}
+	if kind := tr.Get(61, now).EscalationKind; kind != "stalled" {
+		t.Fatalf("precondition: want a stall escalation, got kind %q", kind)
+	}
+
+	// main moves on; this tick rebases the PR, which is forward motion.
+	lister.prs = []PR{{Number: 61, MergeStateStatus: "BEHIND", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	res, err := d.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("rebase tick: %v", err)
+	}
+	if res.Rebased != 1 {
+		t.Fatalf("precondition: want the tick to rebase, got Rebased=%d", res.Rebased)
+	}
+	if rec := tr.Get(61, now); rec.EscalationReason != "" {
+		t.Errorf("EscalationReason = %q after the PR made progress, want the stall cleared",
+			rec.EscalationReason)
+	}
+}

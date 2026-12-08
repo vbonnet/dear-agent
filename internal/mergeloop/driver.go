@@ -206,6 +206,18 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	ctx, endSpan := d.Deps.Metrics.StartTickSpan(ctx, d.Repo)
 	defer endSpan()
 
+	// A dry run persists nothing AND carries nothing forward. Withholding the
+	// save keeps it off disk, but `run --dry-run` reuses this tracker on its
+	// next tick: a simulated rebase would start a cooldown for a rebase that
+	// never happened, a simulated merge would Forget the record, and a
+	// simulated spawn would spend attempt budget. Every dry-run tick must
+	// report against the real state, so the in-memory tracker is restored on
+	// every return path.
+	if d.DryRun {
+		snap := d.Tracker.snapshot()
+		defer d.Tracker.restore(snap)
+	}
+
 	res := TickResult{Actions: map[State]int{}}
 	maxOpen := d.Cap
 	if maxOpen <= 0 {
@@ -314,10 +326,23 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	// generic one, which is strictly less actionable for whoever is paged.
 	escalatedBefore := res.Escalated
 
-	state := d.act(ctx, pr, cls, now, res)
+	state, refusalActive := d.act(ctx, pr, cls, now, res)
 
-	if stalled && res.Merged+res.Rebased+res.AgentsSpawn == progressBefore &&
-		res.Escalated == escalatedBefore {
+	progressed := res.Merged+res.Rebased+res.AgentsSpawn != progressBefore
+	if progressed {
+		// The PR is moving again, so a stall escalated on an earlier tick no
+		// longer holds. Leaving it in place kept a human escalation on the
+		// record through the agent-in-flight and CI-pending ticks that follow.
+		// Only the stall is cleared; another source's escalation is its own.
+		d.Tracker.ClearEscalation(pr.Number, "stalled")
+	}
+
+	// refusalActive: a gate refusal that is still in force this tick, even one
+	// deduplicated against an earlier tick and therefore not counted in
+	// res.Escalated, has already recorded the specific reason. Reporting a
+	// stall over it overwrote that reason, and the next tick re-recorded the
+	// refusal, so the two alternated on every tick indefinitely.
+	if stalled && !progressed && !refusalActive && res.Escalated == escalatedBefore {
 		res.Stalled++
 		d.metrics().recordStall(ctx, pr.Number, cls.State)
 		d.audit(AuditEvent{PR: pr.Number, State: cls.State, Action: "stall_detected", Detail: stallDetail})
@@ -337,41 +362,42 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	return state
 }
 
-// act performs the one action this PR's classified state calls for.
-func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult) State {
+// act performs the one action this PR's classified state calls for. The bool
+// reports that the merge gate refused this tick, whether or not that refusal
+// was a fresh escalation or a duplicate of one already on record.
+func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult) (State, bool) {
 	switch cls.State {
 	case StateDraft, StateAgentInFlight, StateCIPending:
 		res.Skipped++
-		return cls.State
+		return cls.State, false
 
 	case StateBlockedPolicy:
 		res.Escalated++
 		d.escalate(ctx, pr, cls, now)
-		return cls.State
+		return cls.State, false
 
 	case StateAbandoned:
 		res.Escalated++
 		d.escalate(ctx, pr, cls, now)
-		return cls.State
+		return cls.State, false
 
 	case StateBehind:
 		d.doRebase(ctx, pr, now, res)
-		return cls.State
+		return cls.State, false
 
 	case StateConflicted:
 		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res)
-		return cls.State
+		return cls.State, false
 
 	case StateCIFailing:
 		d.doSpawn(ctx, pr, AgentFixCI, failureSignature(pr), now, res)
-		return cls.State
+		return cls.State, false
 
 	case StateGreen:
 		d.resolveBotThreads(ctx, pr)
-		d.doMerge(ctx, pr, now, res)
-		return cls.State
+		return cls.State, d.doMerge(ctx, pr, now, res)
 	}
-	return cls.State
+	return cls.State, false
 }
 
 // metrics returns the telemetry sink, or nil in a dry run. Metrics is nil-safe
@@ -550,9 +576,11 @@ func describeFindings(findings []BlockingFinding) string {
 		len(findings), strings.Join(parts, "; "))
 }
 
-func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickResult) {
+// doMerge runs the independent gate and, if it passes, the merge. It returns
+// true when the gate refused, so the caller knows a refusal is in force.
+func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickResult) bool {
 	if d.Deps.Merger == nil {
-		return
+		return false
 	}
 	// Independent of whatever resolveBotThreads decided a moment ago.
 	ok, refusal := d.blockingFindingsGate(ctx, pr)
@@ -578,7 +606,7 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 			d.recordEscalation(ctx, pr.Number, refusal.reason, refusal.kind, now)
 			res.Escalated++
 		}
-		return
+		return true
 	}
 	err := d.Deps.Merger.Merge(ctx, d.Repo, pr.Number)
 	if err != nil {
@@ -598,17 +626,18 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 			// forever. Without this the PR sits green-but-unmergeable with no
 			// escalation and no telemetry — the exact silence this bead ends.
 			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_deferred", Detail: err.Error()})
-			return
+			return false
 		}
 		d.Tracker.RecordAction(pr.Number, StateGreen, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_error", Detail: err.Error()})
-		return
+		return false
 	}
 	d.Tracker.RecordAction(pr.Number, StateGreen, now)
 	res.Merged++
 	d.metrics().recordMerge(ctx, pr.Number, now.Sub(d.Tracker.Get(pr.Number, now).FirstSeenAt))
 	d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merged"})
 	d.Tracker.Forget(pr.Number)
+	return false
 }
 
 func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig string, now time.Time, res *TickResult) {

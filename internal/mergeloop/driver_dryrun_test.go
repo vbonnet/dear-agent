@@ -144,3 +144,42 @@ func TestDryRunPersistsNothing(t *testing.T) {
 		t.Errorf("dry run changed persisted state.\nbefore: %s\nafter:  %s", before, after)
 	}
 }
+
+// TestDryRunTicksDoNotCarryStateForward pins the ce-lr7j review finding that
+// `mergeloop run --dry-run` reused one in-memory tracker across ticks.
+//
+// Withholding the save kept the simulation off disk, but the daemon's next
+// tick still read the mutated tracker: a simulated rebase stamped LastRebaseAt
+// so the following tick reported a cooldown for a rebase that never happened,
+// a simulated merge Forgot the record, and a simulated spawn consumed attempt
+// budget. Every dry-run tick must report against the real persisted state.
+func TestDryRunTicksDoNotCarryStateForward(t *testing.T) {
+	prs := []PR{{Number: 6, MergeStateStatus: "BEHIND", Mergeable: "MERGEABLE",
+		Checks: []Check{reqCheck("ci", CheckPass)}}}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	reb := &fakeRebaser{}
+	var evs []AuditEvent
+	d, tr := newTestDriver(t, prs, &Deps{
+		Rebaser: reb,
+		Clock:   func() time.Time { return now },
+		Audit:   func(e AuditEvent) { evs = append(evs, e) },
+	})
+	d.DryRun = true
+	d.RebaseCooldown = 30 * time.Minute
+
+	for i := range 3 {
+		evs = nil
+		res, err := d.Tick(context.Background())
+		if err != nil {
+			t.Fatalf("tick %d: %v", i, err)
+		}
+		if res.Rebased != 1 {
+			t.Errorf("tick %d: Rebased = %d, want 1: no real rebase happened, so no cooldown applies (audit %v)",
+				i, res.Rebased, auditActions(evs))
+		}
+		now = now.Add(5 * time.Minute)
+	}
+	if got := tr.Get(6, now).LastRebaseAt; !got.IsZero() {
+		t.Errorf("in-memory LastRebaseAt = %v after dry-run ticks, want zero", got)
+	}
+}
