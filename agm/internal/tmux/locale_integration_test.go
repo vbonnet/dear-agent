@@ -120,16 +120,23 @@ func TestSessionPanesUTF8OnPreexistingASCIIServer(t *testing.T) {
 		"session on a pre-existing LC_ALL=C server must still get a UTF-8 pane environment")
 }
 
-// sessionEnvLookup reads the session's real environment from tmux and adapts
-// it to the lookup signature localeIsUTF8 expects, so the pane environment is
-// judged by exactly the rule tmux itself applies.
+// sessionEnvLookup reads the environment a new pane in the session gets and
+// adapts it to the lookup signature localeIsUTF8 expects, so the pane
+// environment is judged by exactly the rule tmux itself applies. tmux merges
+// the global environment with the session's when it creates a window, and
+// show-environment -t does not, so the session block (including its "-NAME"
+// removal markers) is consulted first and the global block fills the rest.
+// Without the global block, a host that already exports a UTF-8 locale, where
+// SessionLocaleArgs rightly pins nothing, would look like a non-UTF-8 pane.
 func sessionEnvLookup(t *testing.T, socketPath, sessionName string) func(string) (string, bool) {
 	t.Helper()
-	out, err := exec.Command("tmux", "-S", socketPath, "show-environment",
+	session, err := exec.Command("tmux", "-S", socketPath, "show-environment",
 		"-t", NormalizeTmuxSessionName(sessionName)).Output()
 	require.NoError(t, err)
-	t.Logf("session environment:\n%s", out)
-	return environBlockLookup(string(out))
+	global, err := exec.Command("tmux", "-S", socketPath, "show-environment", "-g").Output()
+	require.NoError(t, err)
+	t.Logf("session environment:\n%s\nglobal environment:\n%s", session, global)
+	return environBlockLookup(string(session) + "\n" + string(global))
 }
 
 // environBlockLookup parses `tmux show-environment` output into the lookup
