@@ -242,7 +242,7 @@ func update(path string, change func(map[string]any) bool) error {
 		return err
 	}
 	defer unlock()
-	for attempt := 0; attempt < maxWriteAttempts; attempt++ {
+	for range maxWriteAttempts {
 		document, before, err := read(path)
 		if err != nil {
 			return err
