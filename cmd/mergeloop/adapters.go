@@ -320,7 +320,7 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 	// Without this the audit said only "safe-rebase: exit status 1" while the
 	// real message, `unknown flag "--pr"`, went to stderr alone. An exit code
 	// with no cause is what let ce-00u1 sit undiagnosed.
-	var errTail strings.Builder
+	var errTail stderrCapture
 	cmd.Stderr = io.MultiWriter(os.Stderr, &errTail)
 	if err := cmd.Run(); err != nil {
 		if cctx.Err() != nil {
@@ -335,14 +335,39 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 // so one runaway command cannot write an unbounded audit line.
 const maxStderrInError = 500
 
+// maxStderrCapture bounds how much subprocess stderr runStreaming keeps in
+// memory. It is well above maxStderrInError so commandError can still see that
+// the output ran long, and so a full capture always holds more than
+// maxStderrInError runes (a rune is at most 4 bytes).
+const maxStderrCapture = 4 * 1024
+
+// stderrCapture keeps the first maxStderrCapture bytes written to it and
+// discards the rest. Write always reports the whole input as consumed: it sits
+// behind io.MultiWriter, which aborts every writer on a short write, and that
+// would also cut off the stderr stream to the log.
+type stderrCapture struct {
+	buf []byte
+}
+
+func (c *stderrCapture) Write(p []byte) (int, error) {
+	if room := maxStderrCapture - len(c.buf); room > 0 {
+		c.buf = append(c.buf, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+func (c *stderrCapture) String() string { return string(c.buf) }
+
 // commandError joins a subprocess's exit status with what it actually said.
 func commandError(name string, runErr error, stderr string) error {
 	msg := strings.TrimSpace(stderr)
 	if msg == "" {
 		return fmt.Errorf("%s: %w", name, runErr)
 	}
-	if len(msg) > maxStderrInError {
-		msg = msg[:maxStderrInError] + "..."
+	// Truncate on rune boundaries: a byte slice can sever a multi-byte rune
+	// and put invalid UTF-8 into the JSONL audit line.
+	if runes := []rune(msg); len(runes) > maxStderrInError {
+		msg = string(runes[:maxStderrInError]) + "..."
 	}
 	// Collapse to one line: the audit log is JSONL and reads better unwrapped.
 	msg = strings.Join(strings.Fields(msg), " ")

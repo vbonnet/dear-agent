@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // ---- ce-00u1: the rebase call site ----
@@ -93,5 +94,43 @@ func TestCommandErrorBoundsStderr(t *testing.T) {
 	err := commandError("gh", fmt.Errorf("exit status 1"), huge)
 	if len(err.Error()) > 1200 {
 		t.Errorf("error length %d, want it bounded", len(err.Error()))
+	}
+}
+
+// TestCommandErrorTruncatesOnRuneBoundary: the stderr bound must not sever a
+// multi-byte rune. A one-byte ASCII prefix followed by 3-byte runes puts byte
+// 500 inside a rune, so a byte slice would emit invalid UTF-8 into the JSONL
+// audit line.
+func TestCommandErrorTruncatesOnRuneBoundary(t *testing.T) {
+	stderr := "a" + strings.Repeat("→", maxStderrInError)
+	err := commandError("gh", fmt.Errorf("exit status 1"), stderr)
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("error is not valid UTF-8: %q", err.Error())
+	}
+	if !strings.HasSuffix(err.Error(), "...") {
+		t.Errorf("error %q lost its truncation marker", err)
+	}
+}
+
+// TestStderrCaptureIsBounded: runStreaming keeps a copy of the child's stderr
+// for the error. That copy must stay bounded however much the child writes, or
+// a runaway child grows the daemon's memory without limit. It must also report
+// every byte as written: io.MultiWriter aborts on a short write, which would
+// cut off the stderr stream to the log as well.
+func TestStderrCaptureIsBounded(t *testing.T) {
+	var c stderrCapture
+	chunk := []byte(strings.Repeat("y", 64*1024))
+	for range 64 { // 4 MiB in total
+		n, err := c.Write(chunk)
+		if err != nil || n != len(chunk) {
+			t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len(chunk))
+		}
+	}
+	if got := len(c.String()); got > maxStderrCapture {
+		t.Fatalf("captured %d bytes, want at most %d", got, maxStderrCapture)
+	}
+	// The cap must still leave commandError enough to detect truncation.
+	if len(c.String()) <= maxStderrInError {
+		t.Fatalf("captured %d bytes, want more than %d so truncation is detectable", len(c.String()), maxStderrInError)
 	}
 }
