@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // The SPEC reviewer builds from the repository's Go dependency graph, so a
@@ -37,6 +38,20 @@ func reviewerDependencyReason(path, cause string) string {
 		return reviewerDependencyReasonPrefix + path + ")"
 	}
 	return reviewerDependencyReasonPrefix + path + ": " + cause + ")"
+}
+
+// onlyReviewerDependencyReasons reports whether every human reason is a
+// dependency-graph escalation, classified by reviewerDependencyReasonPrefix.
+func onlyReviewerDependencyReasons(reasons []string) bool {
+	if len(reasons) == 0 {
+		return false
+	}
+	for _, reason := range reasons {
+		if !strings.HasPrefix(reason, reviewerDependencyReasonPrefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // dependencyGraphDelta is the dependency-graph slice of one authenticated diff.
