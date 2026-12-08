@@ -319,7 +319,7 @@ func defaultGoCacheDirs() string {
 		// shell-only override either. `go env GOCACHE` reports the effective
 		// setting, which is the cache Go actually writes. The conventional
 		// location stays as the fallback for a host with no usable toolchain.
-		if effective := effectiveGoEnv("GOCACHE"); effective != "" {
+		if effective := effectiveGoCache(); effective != "" {
 			add(effective)
 		} else if err == nil {
 			add(filepath.Join(cacheHome, "go-build"))
@@ -501,14 +501,14 @@ func expandCacheRoots(dirs []string) []cacheGroup {
 // tick, so a hung `go` must not hold the reclaim it is about to perform.
 const goEnvTimeout = 5 * time.Second
 
-// effectiveGoEnv returns `go env <name>`, or "" when the toolchain is absent,
+// effectiveGoCache returns `go env GOCACHE`, or "" when the toolchain is absent,
 // slow, or reports nothing. Every failure path is a silent fallback: this is
 // discovery, and a host without a usable `go` on PATH is an ordinary case
 // rather than an error worth failing a disk-pressure tick over.
-func effectiveGoEnv(name string) string {
+func effectiveGoCache() string {
 	ctx, cancel := context.WithTimeout(context.Background(), goEnvTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "go", "env", name).Output()
+	out, err := exec.CommandContext(ctx, "go", "env", "GOCACHE").Output()
 	if err != nil {
 		return ""
 	}

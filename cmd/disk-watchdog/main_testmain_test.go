@@ -62,7 +62,7 @@ func resolveHostGoCaches() []string {
 	for d := range strings.SplitSeq(defaultGoCacheDirs(), ",") {
 		add(d)
 	}
-	add(effectiveGoEnv("GOCACHE"))
+	add(effectiveGoCache())
 	if cacheHome, err := os.UserCacheDir(); err == nil {
 		add(filepath.Join(cacheHome, "go-build"))
 		add(filepath.Join(cacheHome, "golangci-lint"))

@@ -254,7 +254,7 @@ func TestDefaultGoCacheDirsUsesEffectiveGoEnv(t *testing.T) {
 	t.Setenv("GOCACHE", "")
 	t.Setenv("GOLANGCI_LINT_CACHE", "")
 
-	want := effectiveGoEnv("GOCACHE")
+	want := effectiveGoCache()
 	if want == "" {
 		t.Skip("no usable go toolchain on PATH to report an effective GOCACHE")
 	}
@@ -268,8 +268,8 @@ func TestDefaultGoCacheDirsUsesEffectiveGoEnv(t *testing.T) {
 // go on PATH still gets the conventional location rather than an empty scan.
 func TestEffectiveGoEnvFallsBackQuietly(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	if got := effectiveGoEnv("GOCACHE"); got != "" {
-		t.Errorf("effectiveGoEnv() = %q with no go on PATH, want an empty fallback", got)
+	if got := effectiveGoCache(); got != "" {
+		t.Errorf("effectiveGoCache() = %q with no go on PATH, want an empty fallback", got)
 	}
 	t.Setenv("GOCACHE", "")
 	t.Setenv("GOLANGCI_LINT_CACHE", "")
