@@ -1,6 +1,7 @@
 package diskledger
 
 import (
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -136,14 +137,38 @@ const (
 // pre-existing build-cache reaper, which only walked /tmp and TMPDIR. That gap
 // is why the watchdog could report "0 reaped ... Status: OK" while the shared
 // GOCACHE alone held 44 GiB.
+//
+// The lint and preflight scratch roots follow ${XDG_CACHE_HOME:-$HOME/.cache},
+// the same resolution their producers use (scripts/preflight.sh,
+// scripts/isolated-preflight.sh), so a host with a custom XDG_CACHE_HOME is
+// measured where those scripts actually write.
 func DefaultRootBudgets(home string) []RootBudget {
+	return DefaultRootBudgetsFor(home, cacheRoot(home))
+}
+
+// DefaultRootBudgetsFor is DefaultRootBudgets with the cache root explicit.
+func DefaultRootBudgetsFor(home, cache string) []RootBudget {
 	return []RootBudget{
 		// The macOS default GOCACHE. This is the one that hit 44 GiB.
 		{Name: "gocache-darwin", Path: filepath.Join(home, "Library", "Caches", "go-build"), BudgetBytes: budgetGoCache},
-		// What agm's tmux spawner actually exports to every agent session.
+		// What agm's tmux spawner actually exports to every agent session. The
+		// spawner hard-codes $HOME/.cache/go-build (agm/internal/tmux), so this
+		// root deliberately does not follow XDG_CACHE_HOME.
 		{Name: "gocache-xdg", Path: filepath.Join(home, ".cache", "go-build"), BudgetBytes: budgetGoCache},
 		{Name: "gomodcache", Path: filepath.Join(home, "go", "pkg", "mod"), BudgetBytes: budgetGoModCache},
-		{Name: "golangci-lint", Path: filepath.Join(home, ".cache", "dear-agent", "golangci-lint"), BudgetBytes: budgetLintCache},
-		{Name: "preflight-runs", Path: filepath.Join(home, ".cache", "dear-agent", "preflight-runs"), BudgetBytes: budgetScratch},
+		{Name: "golangci-lint", Path: filepath.Join(cache, "dear-agent", "golangci-lint"), BudgetBytes: budgetLintCache},
+		// Where scripts/isolated-preflight.sh creates every run today.
+		{Name: "preflight-tmp", Path: filepath.Join(cache, "dear-agent", "preflight-tmp"), BudgetBytes: budgetScratch},
+		// Prior task preflight runs, still swept by disk-watchdog (DW-44).
+		{Name: "preflight-runs", Path: filepath.Join(cache, "dear-agent", "preflight-runs"), BudgetBytes: budgetScratch},
 	}
+}
+
+// cacheRoot resolves ${XDG_CACHE_HOME:-$HOME/.cache}. A relative
+// XDG_CACHE_HOME is invalid per the XDG spec and is ignored.
+func cacheRoot(home string) string {
+	if x := os.Getenv("XDG_CACHE_HOME"); x != "" && filepath.IsAbs(x) {
+		return x
+	}
+	return filepath.Join(home, ".cache")
 }

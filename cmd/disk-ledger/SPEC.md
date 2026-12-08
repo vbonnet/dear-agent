@@ -1,6 +1,6 @@
 # disk-ledger Command Specification
 
-<!-- Last audited at: 2026-09-08 -->
+<!-- Last audited at: 2026-12-08 -->
 
 Reports which agent runs leaked disk and whether the reclaim path is
 reclaiming anything, on the repository health-binary exit contract.
@@ -36,6 +36,8 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-12** The system shall perform no removal of its own and shall invoke no reaper, so the detector contract owned by DL-26 holds end to end.
 
+**CMD-DISK-LEDGER-13** When invoked, the system shall also report leaks left behind by runs that closed with bytes still present, as determined by DL-27.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/disk_ledger_guardrails.feature`
@@ -43,3 +45,4 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 - Command tests: `cmd/disk-ledger/main_test.go`
 - Library spec: `pkg/diskledger/SPEC.md`
 - Schedule: `deploy/launchd/com.dear-agent.disk-ledger.plist`
+- Heartbeat pulse: `disk-ledger-heartbeat` in `deploy/absence-alarm/pulses.json`

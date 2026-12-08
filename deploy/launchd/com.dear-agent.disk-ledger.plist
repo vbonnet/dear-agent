@@ -20,10 +20,15 @@
   REPORT-ONLY: it never deletes. Remediation stays with the existing reapers so
   a detector bug cannot destroy data.
 
-  Exit codes (the *-health contract, consumed by absence-alarm):
+  Exit codes (the *-health contract, so absence-alarm can consume them):
     0 healthy   1 degraded (over budget, or leaks with dead owners)
     2 down      (silent_gc: over budget AND nothing reclaimed)
     3 usage
+
+  absence-alarm watches the heartbeat this job writes (pulse
+  disk-ledger-heartbeat in deploy/absence-alarm/pulses.json), so a check that
+  stops running alarms. The exit verdict itself is recorded in that heartbeat
+  and in the logs below; no pulse runs the command for its exit code yet.
 
   The plist is a TEMPLATE: __HOME__ is substituted before staging into
   ~/Library/LaunchAgents.

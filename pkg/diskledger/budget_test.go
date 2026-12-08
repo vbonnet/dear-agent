@@ -86,7 +86,7 @@ func TestDefaultRootBudgetsCoverTheLeakingSharedCaches(t *testing.T) {
 	}
 	// These are the roots that actually leaked on the host and that the
 	// pre-existing watchdog never scanned: it only looked at /tmp and TMPDIR.
-	for _, want := range []string{"gocache-darwin", "gocache-xdg", "gomodcache", "golangci-lint", "preflight-runs"} {
+	for _, want := range []string{"gocache-darwin", "gocache-xdg", "gomodcache", "golangci-lint", "preflight-tmp", "preflight-runs"} {
 		b, ok := byName[want]
 		if !ok {
 			t.Errorf("missing default budget for %q", want)
@@ -97,6 +97,37 @@ func TestDefaultRootBudgetsCoverTheLeakingSharedCaches(t *testing.T) {
 		}
 		if b.Path == "" {
 			t.Errorf("%s has empty path", want)
+		}
+	}
+}
+
+// scripts/isolated-preflight.sh creates every run under
+// ${XDG_CACHE_HOME:-$HOME/.cache}/dear-agent/preflight-tmp, and preflight.sh
+// puts the lint cache under the same root. Budgets must measure those paths
+// where the producers write them, including on a host with XDG_CACHE_HOME set.
+func TestDefaultRootBudgetsFollowTheProducersCacheRoot(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "/xdg")
+	byName := map[string]string{}
+	for _, b := range DefaultRootBudgets("/home/u") {
+		byName[b.Name] = b.Path
+	}
+	want := map[string]string{
+		"preflight-tmp":  "/xdg/dear-agent/preflight-tmp",
+		"preflight-runs": "/xdg/dear-agent/preflight-runs",
+		"golangci-lint":  "/xdg/dear-agent/golangci-lint",
+		// agm's tmux spawner hard-codes this one regardless of XDG.
+		"gocache-xdg": "/home/u/.cache/go-build",
+	}
+	for name, path := range want {
+		if byName[name] != path {
+			t.Errorf("%s = %q, want %q", name, byName[name], path)
+		}
+	}
+
+	t.Setenv("XDG_CACHE_HOME", "")
+	for _, b := range DefaultRootBudgets("/home/u") {
+		if b.Name == "preflight-tmp" && b.Path != "/home/u/.cache/dear-agent/preflight-tmp" {
+			t.Errorf("unset XDG_CACHE_HOME: preflight-tmp = %q", b.Path)
 		}
 	}
 }
