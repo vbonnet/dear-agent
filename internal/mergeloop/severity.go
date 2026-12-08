@@ -130,7 +130,7 @@ var (
 	// makes the malformed marker countable at all. Ordered: a well-formed badge
 	// still matches an earlier branch and is counted exactly once.
 	codexBadgeShape = regexp.MustCompile(
-		`!\[P\d+ Badge\]\([^)\[]*\)|!\[[^\]]*\]\(https://img\.shields\.io/badge/P\d+[^)\[]*\)|!\[P\d+ Badge\]\(`)
+		`!\[P\d+ Badge\]\([^)\[]*\)|!\[[^\]]*\]\(https://img\.shields\.io/badge/P\d+[^)\[]*\)|!\[P\d+ Badge\]\(|!\[[^\]]*\]\(https://img\.shields\.io/badge/P\d+`)
 	// The suffix is deliberately tolerant: a query string or fragment after
 	// ".svg" is still a priority badge, and anchoring on ")" meant
 	// `high-priority.svg?v=2` was counted by neither the strict parser nor this

@@ -428,3 +428,13 @@ func TestTruncatedGeminiBadgeCannotHideBehindALaterBadge(t *testing.T) {
 		t.Errorf("ClassifyCommentSeverity(well-formed pair) = %v, want SeverityBlocking", got)
 	}
 }
+
+// An unterminated shields.io badge with alternative alt text must be counted
+// too, so it cannot hide behind a complete badge after it.
+func TestTruncatedAltTextBadgeCannotHideBehindALaterBadge(t *testing.T) {
+	body := "![Priority P1](https://img.shields.io/badge/P1-orange\n" +
+		"![P3 Badge](https://img.shields.io/badge/P3-yellow)"
+	if got := ClassifyCommentSeverity(body); got != SeverityUnknown {
+		t.Errorf("ClassifyCommentSeverity = %v, want SeverityUnknown for a truncated alt-text P1", got)
+	}
+}
