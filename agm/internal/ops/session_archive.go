@@ -90,13 +90,9 @@ func ArchiveSession(ctx *OpContext, req *ArchiveSessionRequest) (*ArchiveSession
 	}
 
 	// Resolve session
-	m, err := ctx.Storage.GetSession(req.Identifier)
+	m, err := resolveExactThenName(ctx, req.Identifier, "archive_session", false)
 	if err != nil {
-		// Try name-based lookup
-		m, err = findByName(ctx, req.Identifier)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	if m == nil {
 		return nil, ErrSessionNotFound(req.Identifier)
