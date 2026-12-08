@@ -1,0 +1,367 @@
+// Package claudetrust records Claude Code workspace trust for the exact AGM
+// sandbox AGM just created, and forgets it when the sandbox is reaped.
+//
+// Claude Code keys workspace trust by absolute path in ~/.claude.json, and
+// every AGM sandbox is a new path, so each unattended session used to stop at
+// a "Do you trust this folder?" dialog nobody could answer. Trusting a parent
+// directory is not enough: project permissions and the project MCP approval
+// gate both need the exact path. This package writes exactly one project
+// entry per sandbox, never a parent, and declines the sandbox's own .mcp.json
+// servers in that entry so a cloned repository cannot start MCP servers in an
+// unattended session and the approval prompt does not block it either.
+package claudetrust
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// maxWriteAttempts bounds optimistic retries when Claude Code rewrites its
+// config file between AGM's read and AGM's rename.
+const maxWriteAttempts = 5
+
+// ConfigPath returns the Claude Code global config file: $CLAUDE_CONFIG_DIR/
+// .claude.json when that variable is set, otherwise ~/.claude.json.
+// AGM_CLAUDE_CONFIG_FILE overrides both, for tests.
+func ConfigPath() (string, error) {
+	if path := os.Getenv("AGM_CLAUDE_CONFIG_FILE"); path != "" {
+		return path, nil
+	}
+	if testing.Testing() {
+		return "", errors.New("tests must set AGM_CLAUDE_CONFIG_FILE; refusing to edit the real Claude Code config")
+	}
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, ".claude.json"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home for Claude Code config: %w", err)
+	}
+	return filepath.Join(home, ".claude.json"), nil
+}
+
+// SandboxRoot returns the AGM sandbox directory that contains path: the
+// ancestor directly under a directory named .agm/sandboxes. It refuses any
+// path that is not inside such a sandbox.
+func SandboxRoot(path string) (string, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", fmt.Errorf("sandbox path %q must be absolute and clean", path)
+	}
+	suffix := string(filepath.Separator) + filepath.Join(".agm", "sandboxes")
+	for current := path; ; {
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", fmt.Errorf("%q is not inside an AGM sandbox", path)
+		}
+		if strings.HasSuffix(parent, suffix) {
+			return current, nil
+		}
+		current = parent
+	}
+}
+
+// ProjectMCPServers returns the server names declared in workDir/.mcp.json.
+// A missing file has none; an unreadable or malformed one is an error, since
+// AGM cannot decline servers it cannot name.
+func ProjectMCPServers(workDir string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(workDir, ".mcp.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read sandbox .mcp.json: %w", err)
+	}
+	var document struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf("parse sandbox .mcp.json: %w", err)
+	}
+	names := make([]string, 0, len(document.MCPServers))
+	for name := range document.MCPServers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// TrustSandbox marks exactly workDir as trusted in Claude Code's config and
+// declines every server in workDir/.mcp.json for that project. workDir must
+// be an existing directory inside an AGM sandbox.
+func TrustSandbox(configPath, workDir string) error {
+	if _, err := SandboxRoot(workDir); err != nil {
+		return err
+	}
+	info, err := os.Stat(workDir)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("sandbox working directory %q is not a directory", workDir)
+	}
+	declined, err := ProjectMCPServers(workDir)
+	if err != nil {
+		return err
+	}
+	return update(configPath, func(projects map[string]any) bool {
+		entry, _ := projects[workDir].(map[string]any)
+		if entry == nil {
+			entry = map[string]any{}
+		}
+		entry["hasTrustDialogAccepted"] = true
+		entry["disabledMcpjsonServers"] = union(stringList(entry["disabledMcpjsonServers"]), declined)
+		entry["enabledMcpjsonServers"] = without(stringList(entry["enabledMcpjsonServers"]), declined)
+		projects[workDir] = entry
+		return true
+	})
+}
+
+// IsTrusted reports whether Claude Code's config marks exactly dir trusted.
+func IsTrusted(configPath, dir string) (bool, error) {
+	document, _, err := read(configPath)
+	if err != nil {
+		return false, err
+	}
+	return trustedEntry(document, dir), nil
+}
+
+// IsTrustedOrInherited reports whether dir or one of its ancestors is
+// trusted, which is what suppresses Claude Code's trust dialog. It only
+// reads; AGM never grants trust outside its own sandboxes.
+func IsTrustedOrInherited(configPath, dir string) (bool, error) {
+	document, _, err := read(configPath)
+	if err != nil {
+		return false, err
+	}
+	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
+		if trustedEntry(document, current) {
+			return true, nil
+		}
+		if filepath.Dir(current) == current {
+			return false, nil
+		}
+	}
+}
+
+func trustedEntry(document map[string]any, dir string) bool {
+	projects, _ := document["projects"].(map[string]any)
+	entry, _ := projects[dir].(map[string]any)
+	trusted, _ := entry["hasTrustDialogAccepted"].(bool)
+	return trusted
+}
+
+// ForgetSandbox removes every Claude Code project entry at or below
+// sandboxDir, which must itself be an AGM sandbox root. It is called after the
+// sandbox is reaped, so a later sandbox reusing the name starts untrusted.
+func ForgetSandbox(configPath, sandboxDir string) error {
+	root, err := SandboxRoot(sandboxDir)
+	if err != nil {
+		return err
+	}
+	if root != sandboxDir {
+		return fmt.Errorf("%q is inside sandbox %q, not a sandbox root", sandboxDir, root)
+	}
+	if _, statErr := os.Stat(configPath); errors.Is(statErr, os.ErrNotExist) {
+		return nil
+	}
+	return update(configPath, func(projects map[string]any) bool {
+		changed := false
+		for key := range projects {
+			if key == sandboxDir || strings.HasPrefix(key, sandboxDir+string(filepath.Separator)) {
+				delete(projects, key)
+				changed = true
+			}
+		}
+		return changed
+	})
+}
+
+type fileStamp struct {
+	exists  bool
+	size    int64
+	modTime time.Time
+	mode    os.FileMode
+}
+
+func (s fileStamp) same(other fileStamp) bool {
+	return s.exists == other.exists && s.size == other.size && s.modTime.Equal(other.modTime)
+}
+
+func stamp(path string) (fileStamp, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fileStamp{mode: 0o600}, nil
+	}
+	if err != nil {
+		return fileStamp{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return fileStamp{}, fmt.Errorf("claude code config %q is not a regular file", path)
+	}
+	return fileStamp{exists: true, size: info.Size(), modTime: info.ModTime(), mode: info.Mode().Perm()}, nil
+}
+
+func read(path string) (map[string]any, fileStamp, error) {
+	before, err := stamp(path)
+	if err != nil {
+		return nil, fileStamp{}, err
+	}
+	if !before.exists {
+		return map[string]any{}, before, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fileStamp{}, fmt.Errorf("read Claude Code config: %w", err)
+	}
+	// UseNumber keeps Claude Code's integers (timestamps, counters) exact.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var document map[string]any
+	if err := decoder.Decode(&document); err != nil {
+		return nil, fileStamp{}, fmt.Errorf("claude code config %q is not valid JSON: %w", path, err)
+	}
+	if document == nil {
+		document = map[string]any{}
+	}
+	return document, before, nil
+}
+
+// update applies change to the "projects" map under an advisory lock shared
+// by AGM processes. Claude Code does not take that lock, so the write is also
+// optimistic: if the file changed between read and rename, AGM re-reads and
+// re-applies instead of overwriting Claude Code's newer state.
+func update(path string, change func(map[string]any) bool) error {
+	unlock, err := lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	for attempt := 0; attempt < maxWriteAttempts; attempt++ {
+		document, before, err := read(path)
+		if err != nil {
+			return err
+		}
+		projects, ok := document["projects"].(map[string]any)
+		if !ok {
+			if document["projects"] != nil {
+				return fmt.Errorf("claude code config %q has a non-object \"projects\" field", path)
+			}
+			projects = map[string]any{}
+		}
+		if !change(projects) {
+			return nil
+		}
+		document["projects"] = projects
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
+		encoder.SetEscapeHTML(false)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(document); err != nil {
+			return fmt.Errorf("encode Claude Code config: %w", err)
+		}
+		written, err := replaceIfUnchanged(path, before, encoded.Bytes())
+		if err != nil {
+			return err
+		}
+		if written {
+			return nil
+		}
+	}
+	return fmt.Errorf("claude code config %q kept changing; trust not recorded", path)
+}
+
+func replaceIfUnchanged(path string, before fileStamp, data []byte) (bool, error) {
+	temp, err := os.CreateTemp(filepath.Dir(path), ".claude.json.agm-*")
+	if err != nil {
+		return false, fmt.Errorf("stage Claude Code config: %w", err)
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := temp.Chmod(before.mode); err != nil {
+		_ = temp.Close()
+		return false, err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return false, err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return false, err
+	}
+	if err := temp.Close(); err != nil {
+		return false, err
+	}
+	now, err := stamp(path)
+	if err != nil {
+		return false, err
+	}
+	if !now.same(before) {
+		return false, nil
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return false, fmt.Errorf("install Claude Code config: %w", err)
+	}
+	return true, nil
+}
+
+func lock(path string) (func(), error) {
+	lockPath := path + ".agm-lock"
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open Claude Code config lock: %w", err)
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("lock Claude Code config: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		_ = file.Close()
+	}, nil
+}
+
+func stringList(value any) []string {
+	items, _ := value.([]any)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if text, ok := item.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func union(a, b []string) []any {
+	seen := map[string]bool{}
+	out := []any{}
+	for _, list := range [][]string{a, b} {
+		for _, item := range list {
+			if !seen[item] {
+				seen[item] = true
+				out = append(out, item)
+			}
+		}
+	}
+	return out
+}
+
+func without(items, remove []string) []any {
+	drop := map[string]bool{}
+	for _, item := range remove {
+		drop[item] = true
+	}
+	out := []any{}
+	for _, item := range items {
+		if !drop[item] {
+			out = append(out, item)
+		}
+	}
+	return out
+}

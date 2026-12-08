@@ -787,6 +787,13 @@ func prepareResumeLaunch(store dolt.Storage, m *manifest.Manifest, harnessName s
 	switch harnessName {
 	case "claude-code":
 		launch, warnings := resumeClaudeLaunch(store, m, health)
+		if m.Sandbox != nil && m.Sandbox.Enabled {
+			// Sessions created before AGM recorded exact-path trust would
+			// otherwise stop at Claude Code's trust dialog on resume.
+			if err := ensureClaudeSandboxTrust(health.WorktreePath); err != nil {
+				warnings = append(warnings, fmt.Sprintf("Could not record Claude Code trust for sandbox %s: %v", health.WorktreePath, err))
+			}
+		}
 		prepared, err := harnessexec.PrepareClaudeCommand(launch, os.Environ())
 		if err != nil {
 			return HarnessLaunchCommand{}, "", warnings, fmt.Errorf("prepare Claude resume launch: %w", err)

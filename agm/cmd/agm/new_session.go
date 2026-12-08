@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/google/uuid"
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
+	"github.com/vbonnet/dear-agent/agm/internal/claudetrust"
 	"github.com/vbonnet/dear-agent/agm/internal/cli"
 	"github.com/vbonnet/dear-agent/agm/internal/codexhooks"
 	"github.com/vbonnet/dear-agent/agm/internal/debug"
@@ -223,7 +224,11 @@ func runCreateSessionLifecycle(
 		if prepareErr != nil {
 			return ops.CreateSessionPreparation{}, prepareErr
 		}
-		extraAddDirs, trustPreConfigured = collectExtraAddDirs(preparedSandbox, trustedAddDirs)
+		extraAddDirs = collectExtraAddDirs(preparedSandbox, trustedAddDirs)
+		trustPreConfigured, prepareErr = prepareClaudeWorkspaceTrust(harnessName, preparedSandbox, preparedWorkDir)
+		if prepareErr != nil {
+			return ops.CreateSessionPreparation{}, prepareErr
+		}
 		if prepareErr := configureWorkerWriteBoundary(harnessName, roleName, guardPath, extraAddDirs); prepareErr != nil {
 			return ops.CreateSessionPreparation{}, prepareErr
 		}
@@ -244,6 +249,7 @@ func runCreateSessionLifecycle(
 	defer func() {
 		if retErr != nil && sandboxInfo != nil {
 			cleanupSandbox(ctx, sandboxInfo.ID, sandboxInfo.Provider)
+			forgetClaudeSandboxTrust(sandboxInfo)
 		}
 	}()
 	opCtx := &ops.OpContext{
@@ -557,8 +563,58 @@ func getWorkDir() (string, error) {
 // what the recurring override audit reads.
 var codexHookTrustBypassReason string
 
-func collectExtraAddDirs(sandboxInfo *manifest.SandboxConfig, requested []string) ([]string, bool) {
-	return collectExtraAddDirsForHarness(sandboxInfo, harnessName, roleName, requested), true
+func collectExtraAddDirs(sandboxInfo *manifest.SandboxConfig, requested []string) []string {
+	return collectExtraAddDirsForHarness(sandboxInfo, harnessName, roleName, requested)
+}
+
+// prepareClaudeWorkspaceTrust reports whether Claude Code will open workDir
+// without its "trust this folder" dialog, and makes that true for the AGM
+// sandbox this create just provisioned. Claude keys trust by exact path and
+// every sandbox is a new path, so without this an unattended session waits on
+// a dialog nobody answers. AGM trusts only that sandbox's working directory
+// (and declines its .mcp.json servers there); it never grants trust to a
+// directory it did not create, where it only reads whether trust is in place.
+func prepareClaudeWorkspaceTrust(harness string, sandboxInfo *manifest.SandboxConfig, workDir string) (bool, error) {
+	if agent.NormalizeHarnessName(harness) != "claude-code" {
+		return false, nil
+	}
+	configPath, err := claudetrust.ConfigPath()
+	if err != nil {
+		return false, err
+	}
+	if sandboxInfo == nil {
+		trusted, err := claudetrust.IsTrustedOrInherited(configPath, workDir)
+		if err != nil {
+			debug.Log("Could not read Claude Code trust for %s: %v", workDir, err)
+			return false, nil
+		}
+		return trusted, nil
+	}
+	if err := claudetrust.TrustSandbox(configPath, workDir); err != nil {
+		return false, fmt.Errorf("record Claude Code trust for sandbox %s: %w", workDir, err)
+	}
+	debug.Log("Recorded Claude Code trust for sandbox working directory %s", workDir)
+	return true, nil
+}
+
+// forgetClaudeSandboxTrust removes Claude Code's project entries for a
+// sandbox AGM is tearing down. It is best effort: a leftover entry names a
+// path that no longer exists.
+func forgetClaudeSandboxTrust(sandboxInfo *manifest.SandboxConfig) {
+	if sandboxInfo == nil || sandboxInfo.WorkingDir == "" {
+		return
+	}
+	root, err := claudetrust.SandboxRoot(sandboxInfo.WorkingDir)
+	if err != nil {
+		return
+	}
+	configPath, err := claudetrust.ConfigPath()
+	if err != nil {
+		return
+	}
+	if err := claudetrust.ForgetSandbox(configPath, root); err != nil {
+		debug.Log("Could not remove Claude Code trust for sandbox %s: %v", root, err)
+	}
 }
 
 // collectExtraAddDirsForHarness resolves the current configured writable roots
