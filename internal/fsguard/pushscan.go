@@ -89,30 +89,39 @@ func (g *Guard) scanPushes(command, cwd string, depth int) (invocations []PushIn
 			}
 			continue
 		}
-		if !pushFrontEnds[word] {
-			continue
+		if inv, isPush := w.pushInvocation(word, args, unreserved); isPush {
+			invocations = append(invocations, inv)
 		}
-		inv, isPush := parsePushInvocation(word, args[1:])
-		if !isPush {
-			continue
-		}
-		if inv.Unresolved == "" {
-			inv.Unresolved = envOverride(unreserved[:len(unreserved)-len(args)])
-		}
-		if inv.Unresolved == "" {
-			inv.Unresolved = shellExpansion(inv.Args, inv.cFlag)
-		}
-		inv.RepoDir = w.currentDir
-		if inv.cFlag != "" {
-			// An explicit -C names the repository outright, so the shell's
-			// directory (and any doubt about it) stops mattering.
-			inv.RepoDir = g.expand(inv.cFlag, w.currentDir)
-		} else if len(w.alsoCheck) > 0 {
-			inv.AlsoDirs = append([]string(nil), w.alsoCheck...)
-		}
-		invocations = append(invocations, inv.PushInvocation)
 	}
 	return invocations, true
+}
+
+// pushInvocation recognises a push in one segment and resolves where it runs:
+// args is the segment after runners are stripped, unreserved the same segment
+// with its leading environment assignments still attached.
+func (w *pushWalk) pushInvocation(word string, args, unreserved []string) (PushInvocation, bool) {
+	if !pushFrontEnds[word] {
+		return PushInvocation{}, false
+	}
+	inv, isPush := parsePushInvocation(word, args[1:])
+	if !isPush {
+		return PushInvocation{}, false
+	}
+	if inv.Unresolved == "" {
+		inv.Unresolved = envOverride(unreserved[:len(unreserved)-len(args)])
+	}
+	if inv.Unresolved == "" {
+		inv.Unresolved = shellExpansion(inv.Args, inv.cFlag)
+	}
+	inv.RepoDir = w.currentDir
+	if inv.cFlag != "" {
+		// An explicit -C names the repository outright, so the shell's
+		// directory (and any doubt about it) stops mattering.
+		inv.RepoDir = w.g.expand(inv.cFlag, w.currentDir)
+	} else if len(w.alsoCheck) > 0 {
+		inv.AlsoDirs = append([]string(nil), w.alsoCheck...)
+	}
+	return inv.PushInvocation, true
 }
 
 // pushWalk carries the shell state a scan accumulates as it moves through a
