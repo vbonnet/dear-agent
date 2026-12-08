@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -127,5 +128,24 @@ func surfacerManifest(name, state string) *manifest.Manifest {
 		Context:   manifest.Context{Tags: []string{}},
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
+	}
+}
+
+// planFor filters a completion only against its planned target, but Route
+// falls back to every other live supervisor when that target fails. The
+// alert must therefore name its own source session as excluded, by name
+// and by ID, or a fallback could relay the completion into the session
+// that produced it.
+func TestCompletionAlertRequestExcludesItsSourceSession(t *testing.T) {
+	event := ops.CompletionEvent{SessionName: "vroom-dispatch", SessionID: "id-dispatch", TransitionType: "idle"}
+	req := completionAlertRequest(event, relayPlan{surface: true, target: "relay-target"})
+
+	if req.Target != "relay-target" {
+		t.Fatalf("Target = %q, want the planned target", req.Target)
+	}
+	for _, want := range []string{"vroom-dispatch", "id-dispatch"} {
+		if !slices.Contains(req.ExcludeSessions, want) {
+			t.Fatalf("ExcludeSessions = %v, want it to contain %q", req.ExcludeSessions, want)
+		}
 	}
 }
