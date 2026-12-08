@@ -79,19 +79,24 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	if err := json.Unmarshal(out, &listed); err != nil {
 		return nil, fmt.Errorf("parsing gh pr list: %w", err)
 	}
-	raw := listed[:0]
+	// Backpressure counts every open PR, so decide overflow before filtering
+	// by author: dropping strangers' PRs first could bring the count under the
+	// cap and let the tick act. Above the cap the driver acts on nothing, so
+	// these metadata-only entries only carry the count.
+	if len(listed) > maxOpen {
+		prs := make([]mergeloop.PR, 0, len(listed))
+		for _, r := range listed {
+			prs = append(prs, toPR(r, nil))
+		}
+		return prs, nil
+	}
+	raw := make([]ghPR, 0, len(listed))
 	for _, r := range listed {
 		if trustedPRAuthor(r, repo) {
 			raw = append(raw, r)
 		}
 	}
 	prs := make([]mergeloop.PR, 0, len(raw))
-	if len(raw) > maxOpen {
-		for _, r := range raw {
-			prs = append(prs, toPR(r, nil))
-		}
-		return prs, nil
-	}
 	project := g.project
 	if project == nil {
 		project = safegit.ProjectRequiredChecks

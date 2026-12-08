@@ -219,3 +219,30 @@ esac
 		t.Fatalf("ListOpen() kept PRs %v, want [44 45]", got)
 	}
 }
+
+// Untrusted PRs still count toward the backpressure cap. Filtering them out
+// first would let one trusted PR plus a stranger's slip under a cap of 1 and
+// reach required-check projection and a merge.
+func TestMergeLoopBackpressureCountsUntrustedPRs(t *testing.T) {
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  "pr list"*) printf '%s\n' '[{"number":41,"title":"mine","author":{"login":"owner"}},{"number":42,"title":"stranger","author":{"login":"someone"}}]' ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+	projectCalls := 0
+	lister := &ghLister{project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+		projectCalls++
+		return nil, nil
+	}}
+	prs, err := lister.ListOpen(context.Background(), "owner/repo", 1)
+	if err != nil {
+		t.Fatalf("ListOpen() error = %v", err)
+	}
+	if len(prs) <= 1 {
+		t.Fatalf("ListOpen() returned %d PRs, want more than the cap of 1 so the driver applies backpressure", len(prs))
+	}
+	if projectCalls != 0 {
+		t.Fatalf("required projection calls = %d, want 0 above the cap", projectCalls)
+	}
+}
