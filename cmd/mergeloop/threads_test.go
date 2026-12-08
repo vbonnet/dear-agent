@@ -765,4 +765,13 @@ func TestMarkerlessBotProseIsNotAFinding(t *testing.T) {
 	if _, ok := unaddressedUnknownBotComment(comments); !ok {
 		t.Error("an unparseable badge-shaped marker must still be reported as a finding")
 	}
+
+	// A severity written as a text label is a finding the parser cannot read,
+	// not routine prose: an earlier human reply must not clear it.
+	for _, body := range []string{"Severity: high\n\nThe probe can loop.", "**Severity: P1** new format"} {
+		comments[2].body = body
+		if _, ok := unaddressedUnknownBotComment(comments); !ok {
+			t.Errorf("textual severity marker %q after a human reply must still be reported", body)
+		}
+	}
 }

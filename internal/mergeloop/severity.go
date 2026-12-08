@@ -141,8 +141,20 @@ var (
 	geminiBadgeShape = regexp.MustCompile(`!\[[^\]]*\]\([^)\[]*-priority\.svg[^)\[]*\)|!\[[^\]]*\]\([^)\[]*-priority\.svg`)
 )
 
+// textualSeverityShape matches a severity or priority written as a text label
+// rather than a badge, such as `Severity: high` or `**Severity: P1**`.
+//
+// The classifier reads none of these, so they land in SeverityUnknown. Without
+// this shape they were also invisible to the marker-shape check, and so were
+// mistaken for routine markerless prose: a later `Severity: high` posted after
+// an earlier human reply in a resolved thread was skipped without asking
+// whether anyone answered it, and the independent gate let the merge through.
+// A labelled severity is a finding this parser failed to read, so it must fail
+// closed like an unreadable badge.
+var textualSeverityShape = regexp.MustCompile(`(?i)\b(severity|priority)\b\**\s*[:=]`)
+
 // HasSeverityMarkerShape reports whether a body carries anything shaped like a
-// severity badge, readable or not.
+// severity marker, a badge or a text label, readable or not.
 //
 // It separates two cases that both classify as SeverityUnknown but mean
 // opposite things. A comment with an unreadable or unsupported marker IS a
@@ -152,7 +164,8 @@ var (
 // forever with nothing for a human to actually fix.
 func HasSeverityMarkerShape(body string) bool {
 	return codexBadgeShape.MatchString(body) || geminiBadgeShape.MatchString(body) ||
-		codexBadgePattern.MatchString(body) || geminiBadgePattern.MatchString(body)
+		codexBadgePattern.MatchString(body) || geminiBadgePattern.MatchString(body) ||
+		textualSeverityShape.MatchString(body)
 }
 
 // ClassifyCommentSeverity reads one review comment body and returns its

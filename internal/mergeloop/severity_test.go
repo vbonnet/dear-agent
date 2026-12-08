@@ -438,3 +438,29 @@ func TestTruncatedAltTextBadgeCannotHideBehindALaterBadge(t *testing.T) {
 		t.Errorf("ClassifyCommentSeverity = %v, want SeverityUnknown for a truncated alt-text P1", got)
 	}
 }
+
+// TestHasSeverityMarkerShapeRecognisesTextLabels pins that a severity written as
+// a text label counts as a marker shape, so it fails closed instead of being
+// mistaken for routine markerless prose.
+func TestHasSeverityMarkerShapeRecognisesTextLabels(t *testing.T) {
+	for _, body := range []string{
+		"Severity: high",
+		"**Severity: P1** something new",
+		"severity = critical",
+		"Priority: P0",
+		"**Severity**: medium",
+	} {
+		if !HasSeverityMarkerShape(body) {
+			t.Errorf("HasSeverityMarkerShape(%q) = false, want true", body)
+		}
+	}
+	for _, body := range []string{
+		"Thanks, that addresses it.",
+		"The severity of this is unclear to me.",
+		"No priority change needed.",
+	} {
+		if HasSeverityMarkerShape(body) {
+			t.Errorf("HasSeverityMarkerShape(%q) = true, want false for markerless prose", body)
+		}
+	}
+}
