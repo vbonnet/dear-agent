@@ -1253,10 +1253,6 @@ func GetCurrentWorkingDirectory(sessionName string) (string, error) {
 		return "", fmt.Errorf("failed to get current working directory: %w", err)
 	}
 
-	// Only the record delimiter comes off. -u makes every path byte available,
-	// including a leading or trailing space or tab, and TrimSpace removed those
-	// along with the newline: `agm sync` could then persist a shortened path
-	// that does not exist, and status collection inspect the wrong Git
-	// directory, which is TMUX-52's arbitrary-path contract being false.
+	// Only the record delimiter comes off (TMUX-52); see paneCurrentPathFromOutput.
 	return paneCurrentPathFromOutput(output), nil
 }

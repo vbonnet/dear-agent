@@ -123,6 +123,9 @@ func PaneCurrentPath(sessionName string) (string, error) {
 // paneCurrentPathFromOutput removes only display-message's record delimiter.
 // Leading or trailing whitespace belongs to the Unix path and must survive so
 // the liveness comparison does not spuriously trigger a corrective paste.
+// GetCurrentWorkingDirectory relies on it too: TrimSpace would let `agm sync`
+// persist a shortened path that does not exist, and status collection inspect
+// the wrong Git directory, breaking TMUX-52's arbitrary-path contract.
 func paneCurrentPathFromOutput(out []byte) string {
 	return strings.TrimSuffix(string(out), "\n")
 }
