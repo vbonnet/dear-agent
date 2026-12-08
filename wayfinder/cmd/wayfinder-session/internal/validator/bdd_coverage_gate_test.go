@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,8 +59,8 @@ func TestBuildStartRejectsUncoveredRequirement(t *testing.T) {
 	if !contains(err.Error(), "BDD coverage is incomplete") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	ve, ok := err.(*ValidationError)
-	if !ok || !contains(ve.Fix, "DEMO-02") {
+	var ve *ValidationError
+	if !errors.As(err, &ve) || !contains(ve.Fix, "DEMO-02") {
 		t.Fatalf("expected remediation naming DEMO-02, got %#v", err)
 	}
 }

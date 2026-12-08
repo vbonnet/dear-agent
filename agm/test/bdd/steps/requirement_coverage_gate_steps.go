@@ -145,8 +145,11 @@ func requirementCoverageNotConfigured(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if state.err == nil {
+		return errors.New("expected coverage to be not configured, got no error")
+	}
 	if !errors.Is(state.err, reqcoverage.ErrNotConfigured) {
-		return fmt.Errorf("expected coverage to be not configured, got %v", state.err)
+		return fmt.Errorf("expected coverage to be not configured, got %w", state.err)
 	}
 	return nil
 }
@@ -204,11 +207,14 @@ func requirementCoverageFailsWith(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	if state.err == nil || errors.Is(state.err, reqcoverage.ErrNotConfigured) {
-		return fmt.Errorf("expected the check to fail with %q, got %v", text, state.err)
+	if state.err == nil {
+		return fmt.Errorf("expected the check to fail with %q, got no error", text)
+	}
+	if errors.Is(state.err, reqcoverage.ErrNotConfigured) {
+		return fmt.Errorf("expected the check to fail with %q, got %w", text, state.err)
 	}
 	if !strings.Contains(state.err.Error(), text) {
-		return fmt.Errorf("expected error containing %q, got %v", text, state.err)
+		return fmt.Errorf("expected error containing %q, got %w", text, state.err)
 	}
 	return nil
 }
