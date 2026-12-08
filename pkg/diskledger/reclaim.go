@@ -2,6 +2,8 @@ package diskledger
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -15,8 +17,47 @@ func FreeBytes(path string) (int64, error) {
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, fmt.Errorf("statfs %s: %w", path, err)
 	}
+	return availBytes(&st), nil
+}
+
+// freeBytesOf is FreeBytes for an already open handle. fstatfs on an open
+// descriptor keeps working after the path it was opened by has been removed.
+func freeBytesOf(f *os.File) (int64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Fstatfs(int(f.Fd()), &st); err != nil { //nolint:gosec // fd fits in int
+		return 0, fmt.Errorf("fstatfs %s: %w", f.Name(), err)
+	}
+	return availBytes(&st), nil
+}
+
+func availBytes(st *syscall.Statfs_t) int64 {
 	//nolint:gosec // block counts and sizes are far below int64 overflow
-	return int64(st.Bavail) * int64(st.Bsize), nil
+	return int64(st.Bavail) * int64(st.Bsize)
+}
+
+// openFilesystemHandle opens something that identifies path's filesystem and
+// survives op deleting path.
+//
+// A directory is opened directly: an open descriptor keeps fstatfs working
+// after rmdir, and pins only the directory's own inode, not the files beneath
+// it. A file (or symlink) is NOT opened, because an open descriptor on a
+// deleted file keeps all of its blocks allocated until it is closed, which
+// would make the second measurement see nothing freed. Its parent directory,
+// which holds the entry and lives on the same filesystem, is opened instead.
+func openFilesystemHandle(path string) (*os.File, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("reclaim target: %w", err)
+	}
+	target := path
+	if !fi.IsDir() {
+		target = filepath.Dir(path)
+	}
+	f, err := os.Open(target) //nolint:gosec // caller-chosen cleanup target, opened read-only for fstatfs
+	if err != nil {
+		return nil, fmt.Errorf("reclaim target: %w", err)
+	}
+	return f, nil
 }
 
 // Reclaim runs a cleanup operation and reports how many bytes the filesystem
@@ -44,15 +85,26 @@ func FreeBytes(path string) (int64, error) {
 //
 // An error from op is returned with a zero reclaim, so a cleanup that failed is
 // never recorded as a successful reclaim of nothing.
+//
+// path may be the very thing op deletes, which is the normal shape of sandbox
+// and worktree cleanup: both measurements are taken through a handle opened
+// before op runs (see openFilesystemHandle), not by re-resolving path after it
+// is gone. path must exist when Reclaim is called; op is not run otherwise.
 func Reclaim(path string, op func() error) (int64, error) {
-	before, err := FreeBytes(path)
+	h, err := openFilesystemHandle(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = h.Close() }() // read-only handle; nothing to flush
+
+	before, err := freeBytesOf(h)
 	if err != nil {
 		return 0, err
 	}
 	if err := op(); err != nil {
 		return 0, fmt.Errorf("reclaim operation: %w", err)
 	}
-	after, err := FreeBytes(path)
+	after, err := freeBytesOf(h)
 	if err != nil {
 		return 0, err
 	}

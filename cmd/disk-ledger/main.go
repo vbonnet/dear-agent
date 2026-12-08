@@ -163,11 +163,31 @@ func writeText(w io.Writer, rep report) {
 			fmt.Fprintf(w, "    %-24s owner=%-24s %8s  %s\n", l.RunID, l.Owner, gib(l.LeakedBytes), l.Path)
 		}
 	}
-	fmt.Fprintf(w, "\nStatus: %s", rep.Health.Status)
-	if rep.Health.Detail != "" {
-		fmt.Fprintf(w, " (%s)", rep.Health.Detail)
+	status, detail := textStatus(rep)
+	fmt.Fprintf(w, "\nStatus: %s", status)
+	if detail != "" {
+		fmt.Fprintf(w, " (%s)", detail)
 	}
 	fmt.Fprintln(w)
+}
+
+// textStatus is the closing Status line of the text report. It is the reclaim
+// verdict, except that attributable leaks are folded in: leaks alone make the
+// run degraded (see exitFor), and the scheduled job logs this text, so a
+// report with leaks must never close on "Status: ok".
+func textStatus(rep report) (status, detail string) {
+	status, detail = string(rep.Health.Status), rep.Health.Detail
+	if len(rep.Leaks) == 0 {
+		return status, detail
+	}
+	if rep.Health.Status == diskledger.StatusOK {
+		status = "leaks"
+	}
+	note := fmt.Sprintf("%d attributable leak(s)", len(rep.Leaks))
+	if detail == "" {
+		return status, note
+	}
+	return status, detail + "; " + note
 }
 
 func gib(b int64) string {
@@ -177,18 +197,34 @@ func gib(b int64) string {
 	return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30))
 }
 
+// gcClockSkewTolerance bounds how far ahead of now a gc.jsonl entry may be
+// dated and still count as reclaim evidence. It matches disk-watchdog's reader
+// of the same log (cmd/disk-watchdog/reaper_liveness.go).
+const gcClockSkewTolerance = 5 * time.Minute
+
 // reclaimedFromGCLog sums bytes_reclaimed from gc.jsonl over the window.
 // An unreadable or absent log yields 0, which is the conservative answer: it
 // makes an over-budget host report a silent GC rather than assume reclaim it
 // cannot prove.
 func reclaimedFromGCLog(path string, window time.Duration) int64 {
+	return reclaimedFromGCLogAt(path, window, time.Now())
+}
+
+// reclaimedFromGCLogAt is reclaimedFromGCLog against an explicit clock.
+//
+// Entries are counted only inside [now-window, now+gcClockSkewTolerance]. The
+// upper bound matters: an entry written under a clock running days ahead would
+// otherwise satisfy "after the cutoff" until that future time arrives, and keep
+// suppressing silent_gc for that long on the strength of one record.
+func reclaimedFromGCLogAt(path string, window time.Duration, now time.Time) int64 {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0
 	}
 	defer f.Close()
 
-	cutoff := time.Now().Add(-window)
+	cutoff := now.Add(-window)
+	horizon := now.Add(gcClockSkewTolerance)
 	var total int64
 	dec := json.NewDecoder(f)
 	for dec.More() {
@@ -199,7 +235,7 @@ func reclaimedFromGCLog(path string, window time.Duration) int64 {
 		if err := dec.Decode(&e); err != nil {
 			break
 		}
-		if e.Timestamp.After(cutoff) {
+		if e.Timestamp.After(cutoff) && !e.Timestamp.After(horizon) {
 			total += e.BytesReclaimed
 		}
 	}

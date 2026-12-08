@@ -1,6 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,5 +47,60 @@ func TestExitForCleanIsHealthy(t *testing.T) {
 func TestReclaimedFromMissingGCLogIsZero(t *testing.T) {
 	if got := reclaimedFromGCLog("/nonexistent/gc.jsonl", time.Hour); got != 0 {
 		t.Errorf("reclaimedFromGCLog(missing) = %d, want 0", got)
+	}
+}
+
+// A gc.jsonl entry dated ahead of the host clock satisfies "after the window
+// cutoff" forever, so a single record written under a bad clock would keep
+// suppressing silent_gc until that future time arrives. Only entries within
+// the clock-skew tolerance of now may count as reclaim evidence.
+func TestReclaimedFromGCLogRejectsFutureDatedEntries(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "gc.jsonl")
+	lines := []string{
+		fmt.Sprintf(`{"timestamp":%q,"bytes_reclaimed":1}`, now.Add(-time.Hour).Format(time.RFC3339)),
+		fmt.Sprintf(`{"timestamp":%q,"bytes_reclaimed":10}`, now.Add(time.Minute).Format(time.RFC3339)),
+		fmt.Sprintf(`{"timestamp":%q,"bytes_reclaimed":100}`, now.Add(48*time.Hour).Format(time.RFC3339)),
+		fmt.Sprintf(`{"timestamp":%q,"bytes_reclaimed":1000}`, now.Add(-48*time.Hour).Format(time.RFC3339)),
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 1 (inside the window) + 10 (ahead, but within skew tolerance). The
+	// 48h-future and 48h-past entries are both outside the evidence window.
+	if got := reclaimedFromGCLogAt(path, 24*time.Hour, now); got != 11 {
+		t.Errorf("reclaimedFromGCLogAt = %d, want 11 (future-dated entry must not count)", got)
+	}
+}
+
+// The text report is what the scheduled launchd job logs. When leaks drive
+// the exit code to degraded while every root is within budget, the closing
+// Status line must not read "ok": that is the "Status: OK" over a real problem
+// this command exists to prevent.
+func TestWriteTextStatusReflectsLeaks(t *testing.T) {
+	rep := report{
+		Health: diskledger.ReclaimHealth{Status: diskledger.StatusOK, Window: time.Hour},
+		Leaks:  []diskledger.Record{{RunID: "r1", Owner: "o", LeakedBytes: 1 << 30, Path: "/x"}},
+	}
+	rep.Exit = exitFor(rep.Health, rep.Leaks)
+
+	var buf bytes.Buffer
+	writeText(&buf, rep)
+	out := buf.String()
+	if strings.Contains(out, "Status: ok") {
+		t.Fatalf("text report says Status: ok while leaks make the run degraded:\n%s", out)
+	}
+	if !strings.Contains(out, "Status: leaks") || !strings.Contains(out, "1 attributable leak(s)") {
+		t.Fatalf("text report does not surface the leak verdict:\n%s", out)
+	}
+}
+
+// Without leaks the Status line is unchanged: the reclaim verdict.
+func TestWriteTextStatusWithoutLeaksIsReclaimVerdict(t *testing.T) {
+	rep := report{Health: diskledger.ReclaimHealth{Status: diskledger.StatusOK, Window: time.Hour}}
+	var buf bytes.Buffer
+	writeText(&buf, rep)
+	if !strings.Contains(buf.String(), "Status: ok\n") {
+		t.Fatalf("clean report should end with Status: ok, got:\n%s", buf.String())
 	}
 }
