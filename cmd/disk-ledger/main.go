@@ -93,6 +93,10 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	// running session. Without a session store we fall back to "assume dead
 	// after grace", which is safe here because Reconcile only ever REPORTS.
 	leaks := diskledger.Reconcile(diskledger.OpenEntries(recs), nil, *grace)
+	// Runs that closed normally but left bytes behind are the common leak,
+	// and only their close records show it; open-entry reconciliation alone
+	// would report them as healthy.
+	leaks = append(leaks, diskledger.ClosedLeaks(recs)...)
 
 	bytesReclaimed := *reclaimed
 	if bytesReclaimed < 0 {

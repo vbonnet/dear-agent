@@ -1,6 +1,6 @@
 # Disk Ledger Specification
 
-<!-- Last audited at: 2026-09-08 -->
+<!-- Last audited at: 2026-12-08 -->
 
 Attributes disk growth to the agent run that caused it, and decides whether the
 reclaim path is actually reclaiming anything.
@@ -61,7 +61,7 @@ had roughly 70 GiB free.
 
 **DL-20** While no tracked root is over budget, the system shall report ok even when nothing was reclaimed.
 
-**DL-21** The system shall track by default the shared Go build caches, the module cache, the lint cache, and the preflight scratch root.
+**DL-21** The system shall track by default the shared Go build caches, the module cache, the lint cache, and the preflight scratch roots, resolving the lint and preflight roots under the same cache directory their producers write to.
 
 ### Reporting
 
@@ -75,10 +75,21 @@ had roughly 70 GiB free.
 
 **DL-26** The system shall not delete anything, because remediation belongs to the existing reapers and a defect in a detector must not destroy data.
 
+### Recovery
+
+**DL-27** When a run closed with leaked bytes, the system shall re-measure its path and attribute any growth beyond its baseline that is still present, unless a later open of the same path supersedes that close.
+
+**DL-28** When a close names a run whose open record was written by another process, the system shall take the baseline from that durable open record.
+
+**DL-29** If a close record cannot be written, then the system shall keep the run closable so the close can be retried.
+
+**DL-30** If a ledger line is malformed, then the system shall skip that line and keep every valid record after it.
+
+**DL-31** If the remaining bytes of an unclosed entry cannot be measured, then the system shall report that entry marked partial rather than as no leak.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/disk_ledger_guardrails.feature`
 - Test consequence: the feature enforces that both disk-ledger packages keep co-located SPEC coverage; a package that drops its SPEC fails the scenario.
-- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `budget_test.go`
+- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `ledger_recovery_test.go`, `budget_test.go`, `devkey_linux_test.go`
 - Command tests: `cmd/disk-ledger/main_test.go`
-- Consumer: `agm/internal/gclog` (DL-01 through DL-03 back `Entry.BytesReclaimed`)

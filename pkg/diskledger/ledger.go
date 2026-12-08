@@ -2,10 +2,12 @@ package diskledger
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -75,14 +77,19 @@ type Record struct {
 
 // Ledger appends run records to a JSONL file.
 //
-// It deliberately keeps the open baselines in memory as well as on disk: the
-// in-memory map serves Close within a process, and the on-disk log is what
-// Reconcile reads after a crash, when there is no memory left to consult.
+// It keeps the open baselines in memory as well as on disk: the in-memory map
+// serves Close within a process, and the on-disk log is what a Close from a
+// different process (an agent session commonly outlives the command that
+// opened it) and Reconcile after a crash fall back to.
 type Ledger struct {
 	path string
 
 	mu   sync.Mutex
 	open map[string]Record
+
+	// wmu serializes appends from this process so two records can never
+	// interleave on one line, independent of the OS's O_APPEND guarantees.
+	wmu sync.Mutex
 }
 
 // DefaultPath returns ~/.agm/logs/diskledger.jsonl.
@@ -130,13 +137,23 @@ func (l *Ledger) Open(run Run) error {
 		Kind: run.Kind, Path: run.Path, Usage: u,
 		BaselineBytes: u.AllocatedBytes,
 	}
+	// Durable first: a run becomes closable only once its open record is on
+	// disk, so a concurrent Close can never write its close line ahead of the
+	// open line, and a failed write leaves no phantom in-memory entry.
+	if err := l.append(rec); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	l.open[run.RunID] = rec
 	l.mu.Unlock()
-	return l.append(rec)
+	return nil
 }
 
 // Close re-measures the run's path and charges whatever remains as leaked.
+//
+// The baseline comes from this process's memory when the run was opened here,
+// and otherwise from the durable open record, so a run opened by one process
+// can be closed by another.
 func (l *Ledger) Close(runID string) error {
 	l.mu.Lock()
 	base, ok := l.open[runID]
@@ -145,6 +162,12 @@ func (l *Ledger) Close(runID string) error {
 	}
 	l.mu.Unlock()
 	if !ok {
+		var err error
+		if base, ok, err = l.persistedOpen(runID); err != nil {
+			return err
+		}
+	}
+	if !ok {
 		return fmt.Errorf("diskledger: close of unknown run %q", runID)
 	}
 
@@ -152,12 +175,38 @@ func (l *Ledger) Close(runID string) error {
 	if err != nil {
 		u.Partial = true
 	}
-	return l.append(Record{
+	if err := l.append(Record{
 		Op: OpClose, At: time.Now(), RunID: base.RunID, Owner: base.Owner,
 		Kind: base.Kind, Path: base.Path, Usage: u,
 		LeakedBytes:   u.AllocatedBytes,
 		BaselineBytes: base.BaselineBytes,
-	})
+	}); err != nil {
+		// The close is not durable, so the run is still open: keep it
+		// closable so the caller can retry (disk-full is the realistic cause
+		// here) instead of getting "unknown run" against a ledger that still
+		// shows it open.
+		l.mu.Lock()
+		if _, reopened := l.open[runID]; !reopened {
+			l.open[runID] = base
+		}
+		l.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// persistedOpen returns the still-open durable record for runID, if any.
+func (l *Ledger) persistedOpen(runID string) (Record, bool, error) {
+	recs, err := ReadRecords(l.path)
+	if err != nil {
+		return Record{}, false, fmt.Errorf("read ledger: %w", err)
+	}
+	for _, r := range OpenEntries(recs) {
+		if r.RunID == runID {
+			return r, true, nil
+		}
+	}
+	return Record{}, false, nil
 }
 
 // LogLeak appends a reconciliation-discovered leak.
@@ -174,13 +223,20 @@ func (l *Ledger) append(rec Record) error {
 	if err != nil {
 		return fmt.Errorf("marshal ledger record: %w", err)
 	}
+	l.wmu.Lock()
+	defer l.wmu.Unlock()
 	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("open ledger: %w", err)
 	}
-	defer f.Close()
 	if _, err := f.Write(append(data, '\n')); err != nil {
+		_ = f.Close() // the write error is the one worth reporting
 		return fmt.Errorf("write ledger: %w", err)
+	}
+	// Close can surface a deferred write error (NFS, quota); a record that
+	// did not reach the file must not be reported as written.
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close ledger: %w", err)
 	}
 	return nil
 }
@@ -195,16 +251,20 @@ func ReadRecords(path string) ([]Record, error) {
 		}
 		return nil, err
 	}
-	// A torn append (a crash mid-write) truncates the last record. Stop there
-	// and keep everything that parsed: refusing the whole file would blind the
-	// reconciler to every run recorded before the crash, which is exactly the
-	// history it needs after a crash.
+	// A torn append (a crash mid-write) leaves a fragment, and later runs keep
+	// appending after it, so the fragment can sit mid-file. Parse line by line
+	// and skip only the bad line: stopping at it would drop every open and
+	// close written afterwards, and refusing the whole file would blind the
+	// reconciler to the history it needs after a crash.
 	var out []Record
-	dec := json.NewDecoder(bytes.NewReader(data))
-	for dec.More() {
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
 		var r Record
-		if derr := dec.Decode(&r); derr != nil {
-			return out, nil //nolint:nilerr // partial parse is the intended outcome
+		if json.Unmarshal(line, &r) != nil {
+			continue
 		}
 		out = append(out, r)
 	}
@@ -251,8 +311,11 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 		if err != nil {
 			u.Partial = true
 		}
-		if u.Missing || u.AllocatedBytes == 0 {
+		if u.Missing || (u.AllocatedBytes == 0 && !u.Partial) {
 			// Already gone: the run leaked nothing even though it never closed.
+			// A zero from a failed or partial walk is NOT that: it means the
+			// size is unknown, and dropping it would let an unreadable leaked
+			// tree vanish from every report. It is kept, marked Partial.
 			continue
 		}
 		leaks = append(leaks, Record{
@@ -262,4 +325,73 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 		})
 	}
 	return leaks
+}
+
+// ClosedLeaks re-measures runs whose close record charged them leaked bytes.
+//
+// Reconcile only sees runs that never closed. A run that closed normally while
+// leaving bytes behind is the common leak, and its close record is the only
+// evidence; without this a report built from open entries alone shows it as
+// healthy. The path is re-measured rather than trusting the old close record,
+// so a leak that was cleaned up afterwards stops being reported, and only
+// growth beyond the run's baseline is charged, so a run that opened on a
+// pre-populated path is not blamed for what was already there. A close is
+// superseded by any later open of the same path: those bytes now belong to
+// the newer run's accounting.
+func ClosedLeaks(recs []Record) []Record {
+	type closed struct {
+		rec Record
+		idx int
+	}
+	lastOpen := make(map[string]int) // path -> index of the newest open
+	latest := make(map[string]closed)
+	for i, r := range recs {
+		switch r.Op {
+		case OpOpen:
+			lastOpen[r.Path] = i
+			delete(latest, r.RunID)
+		case OpClose:
+			latest[r.RunID] = closed{rec: r, idx: i}
+		case OpLeak:
+			delete(latest, r.RunID)
+		}
+	}
+
+	now := time.Now()
+	var leaks []Record
+	for _, c := range latest {
+		if i, ok := lastOpen[c.rec.Path]; ok && i > c.idx {
+			continue
+		}
+		if leak, ok := remeasureClosed(c.rec, now); ok {
+			leaks = append(leaks, leak)
+		}
+	}
+	slices.SortFunc(leaks, func(a, b Record) int { return cmp.Compare(a.RunID, b.RunID) })
+	return leaks
+}
+
+// remeasureClosed returns the leak still attributable to a close record, if
+// any. A failed or partial walk is kept (marked Partial) rather than read as
+// "nothing left", for the same reason Reconcile keeps it.
+func remeasureClosed(r Record, now time.Time) (Record, bool) {
+	if r.LeakedBytes <= 0 && !r.Usage.Partial {
+		return Record{}, false
+	}
+	u, err := Measure(r.Path)
+	if err != nil {
+		u.Partial = true
+	}
+	if u.Missing {
+		return Record{}, false
+	}
+	leaked := max(u.AllocatedBytes-r.BaselineBytes, 0)
+	if leaked == 0 && !u.Partial {
+		return Record{}, false
+	}
+	return Record{
+		Op: OpLeak, At: now, RunID: r.RunID, Owner: r.Owner, Kind: r.Kind,
+		Path: r.Path, Usage: u, LeakedBytes: leaked,
+		BaselineBytes: r.BaselineBytes,
+	}, true
 }

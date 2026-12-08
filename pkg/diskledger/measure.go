@@ -141,10 +141,7 @@ func statUsage(info os.FileInfo) (key inodeKey, allocated int64, ok bool) {
 	if !ok || st == nil {
 		return inodeKey{}, 0, false
 	}
-	// Dev/Ino widths differ per platform (int32 on darwin, uint64 on linux).
-	// The conversion is identity-preserving for an inode identity used only as
-	// a map key, so a sign-extended negative device number is still unique.
-	return inodeKey{dev: uint64(uint32(st.Dev)), ino: uint64(st.Ino)}, //nolint:gosec // identity key only, not arithmetic
+	return inodeKey{dev: devKey(st), ino: uint64(st.Ino)},
 		int64(st.Blocks) * blockSize,
 		true
 }
