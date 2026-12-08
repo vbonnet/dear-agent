@@ -22,6 +22,8 @@
 
 **REPO-SCRIPT-10** When a local preflight gate fails, the system shall record the failing gate name, and the names of the failing tests when that gate collected them, to the report file the calling tool reads, and shall determine test failure from the test command's own exit status rather than the enclosing pipeline's.
 
+**REPO-SCRIPT-11** When a harness PR-lifecycle adapter supplies a decoded Bash command, the canonical repository guard shall deny recognized raw `gh pr create`, `close`, `reopen`, and `merge` mutations while preserving read-only PR commands and unambiguous help or launcher-query modes.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/cross_language_implementation_guardrails.feature`
@@ -29,3 +31,4 @@
 - Feature: `tests/bats/isolated-preflight.bats` (REPO-SCRIPT-08)
 - Feature: `tests/bats/preflight-lease.bats` (REPO-SCRIPT-09)
 - Feature: `tests/bats/preflight-gate.bats` (REPO-SCRIPT-10)
+- Bats: `tests/bats/pretool-pr-guard.bats` (REPO-SCRIPT-11)
