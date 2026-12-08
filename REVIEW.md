@@ -280,6 +280,29 @@ The semantic reviewer must keep uncertain ownership separate from confirmed
 defects: incomplete or low-confidence semantic evidence is
 `needs-human-review`, not an invented canonical owner or a blocking conclusion.
 
+### Routine dependency updates
+
+The dependency-graph paths are a §3 trigger because the reviewer builds from
+them, but "the file changed at all" is the wrong boundary. It escalated every
+routine bump to a human, including the OpenTelemetry family bump in PR 1434
+and the `x/crypto` and `fast-uri` security patches in PR 1441, whose only
+finding was that `go.mod` had changed. A security patch that has to wait on a
+sleeping maintainer is a hazard, not a control.
+
+The plan therefore proves the delta rather than the filename. The canonical
+eligibility rule is `AIREV-33` in [`cmd/ai-review/SPEC.md`](cmd/ai-review/SPEC.md);
+this section does not restate it. In short, a version update of modules the
+manifest already required records no maintainer requirement, while anything
+the proof cannot establish keeps the fail-closed requirement and names the
+refused difference in the escalation itself.
+
+Routine updates take the ordinary path: green CI, the five-dimension review,
+and the vulnerability scans, with no human decision, unless the trusted
+workflow authenticates the update as the Dependabot case below. They are not
+exempt from review, only from mandatory escalation. Escalations from any other
+trigger are unaffected, so a dependency bump paired with a SPEC, policy, or
+workflow change still requires a human.
+
 ### Authenticated dependency automation
 
 A dependency version bump does not change a SPEC contract. The trusted review
