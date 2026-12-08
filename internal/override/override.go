@@ -39,6 +39,7 @@ package override
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -76,6 +77,9 @@ type Guard struct {
 	// auditSink is an override for the audit destination, used by tests.
 	// nil → the default JSONL file under the state dir.
 	auditSink func(auditEntry)
+	// durableAuditSink is the error-returning audit destination used by
+	// RequireAudited tests. Production callers use appendAuditDurable.
+	durableAuditSink func(auditEntry) error
 }
 
 // DeniedError is returned when an override is refused. It carries positive
@@ -111,6 +115,18 @@ func (e *DeniedError) Error() string {
 // It never executes the underlying operation — the caller does that only if
 // Require returns nil.
 func Require(ctx context.Context, g Guard, reason string) error {
+	return require(ctx, g, reason, false)
+}
+
+// RequireAudited is Require with a fail-closed durability boundary. The judge's
+// verdict does not authorize a bypass unless the complete audit entry is first
+// persisted. Safety-critical callers use this when an unrecorded allow would be
+// materially different from a denied override.
+func RequireAudited(ctx context.Context, g Guard, reason string) error {
+	return require(ctx, g, reason, true)
+}
+
+func require(ctx context.Context, g Guard, reason string, durableAudit bool) error {
 	judge := g.Judge
 	if judge == nil {
 		judge = defaultJudgeFor(g.Risk)
@@ -137,8 +153,29 @@ func Require(ctx context.Context, g Guard, reason string) error {
 	if jerr != nil {
 		entry.Verdict = "judge error: " + jerr.Error()
 	}
-	g.audit(entry)
+	denial := deniedFor(g, reason, verdict, jerr)
+	if durableAudit {
+		if err := g.auditDurable(ctx, entry); err != nil {
+			persistErr := fmt.Errorf("persist override audit before bypass decision: %w", err)
+			if denial != nil {
+				// Keep the corrective guidance a denied caller needs while still
+				// reporting that the decision could not be recorded.
+				return errors.Join(denial, persistErr)
+			}
+			return persistErr
+		}
+	} else {
+		g.audit(entry)
+	}
+	if denial != nil {
+		return denial
+	}
+	return nil
+}
 
+// deniedFor returns the refusal for a verdict, or nil when the judge allowed
+// the bypass.
+func deniedFor(g Guard, reason string, verdict JudgeVerdict, jerr error) *DeniedError {
 	if jerr != nil {
 		// Fail closed: if the judge could not render a verdict, refuse the bypass.
 		return &DeniedError{
@@ -175,4 +212,11 @@ func (g Guard) audit(e auditEntry) {
 		return
 	}
 	appendAudit(e)
+}
+
+func (g Guard) auditDurable(ctx context.Context, e auditEntry) error {
+	if g.durableAuditSink != nil {
+		return g.durableAuditSink(e)
+	}
+	return appendAuditDurable(ctx, e)
 }
