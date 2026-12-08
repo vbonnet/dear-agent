@@ -38,6 +38,7 @@ bin/
 /mergeloop
 /otel-local
 /safe-pr
+/stack-lint
 
 # Opaque generated artifacts. Source diagrams remain tracked as D2/SVG text.
 *.db

@@ -12,6 +12,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,9 +24,9 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/vbonnet/dear-agent/internal/stackguard"
-	"time"
 )
 
 const (
@@ -74,12 +75,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	pr, trunk, err := fetchPullRequest(ctx, repoDir, slug, number)
+	owner, name, err := resolveSlug(ctx, repoDir, slug)
 	if err != nil {
 		fmt.Fprintf(stderr, "stack-lint: %v\n", err)
 		return exitUsage
 	}
-	heads, bases, err := fetchOpenRefs(ctx, repoDir, slug)
+	pr, headOID, trunk, err := fetchPullRequest(ctx, repoDir, owner, name, number)
+	if err != nil {
+		fmt.Fprintf(stderr, "stack-lint: %v\n", err)
+		return exitUsage
+	}
+	heads, bases, err := fetchOpenRefs(ctx, repoDir, owner, name)
 	if err != nil {
 		fmt.Fprintf(stderr, "stack-lint: %v\n", err)
 		return exitUsage
@@ -89,7 +95,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Trunk:     trunk,
 		OpenHeads: heads,
 		OpenBases: bases,
-		Descends:  gitDescends(ctx, repoDir),
+		Descends:  gitDescends(ctx, repoDir, headOID),
 		Strict:    strict,
 	})
 	return report(stdout, stderr, number, findings, asJSON)
@@ -136,22 +142,18 @@ const pullRequestQuery = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     defaultBranchRef{name}
     pullRequest(number:$number){
-      number title body baseRefName headRefName
+      number title body baseRefName headRefName headRefOid isCrossRepository
       stackEntry{position}
       stack{number size entries(first:50){nodes{position pullRequest{number state}}}}
     }
   }
 }`
 
-// fetchPullRequest reads the pull request and the repository's default branch.
-// The stack fields are a preview surface, so a query that fails only on those
-// is retried without them and the pull request is marked registration-unread
-// rather than reported as unregistered.
-func fetchPullRequest(ctx context.Context, repoDir, slug string, number int) (stackguard.PullRequest, string, error) {
-	owner, name, err := resolveSlug(ctx, repoDir, slug)
-	if err != nil {
-		return stackguard.PullRequest{}, "", err
-	}
+// fetchPullRequest reads the pull request, the commit its head points at, and
+// the repository's default branch. The stack fields are a preview surface, so
+// a query that fails only on those is retried without them and the pull
+// request is marked registration-unread rather than reported as unregistered.
+func fetchPullRequest(ctx context.Context, repoDir, owner, name string, number int) (pr stackguard.PullRequest, headOID, trunk string, err error) {
 	raw, err := gh(ctx, repoDir, "api", "graphql",
 		"-f", "query="+pullRequestQuery,
 		"-F", "owner="+owner, "-F", "name="+name, "-F", fmt.Sprintf("number=%d", number))
@@ -165,7 +167,7 @@ func fetchPullRequest(ctx context.Context, repoDir, slug string, number int) (st
 			"-f", "query="+fallback,
 			"-F", "owner="+owner, "-F", "name="+name, "-F", fmt.Sprintf("number=%d", number))
 		if err != nil {
-			return stackguard.PullRequest{}, "", fmt.Errorf("reading pull request #%d: %w", number, err)
+			return stackguard.PullRequest{}, "", "", fmt.Errorf("reading pull request #%d: %w", number, err)
 		}
 		unread = true
 	}
@@ -186,8 +188,13 @@ func fetchPullRequest(ctx context.Context, repoDir, slug string, number int) (st
 					Body        string
 					BaseRefName string
 					HeadRefName string
-					StackEntry  *struct{ Position int } `json:"stackEntry"`
-					Stack       *struct {
+					// HeadRefOid is the exact head commit. A fork's head
+					// branch does not exist under origin, and a same-named
+					// branch there would be the wrong commit.
+					HeadRefOid        string
+					IsCrossRepository bool
+					StackEntry        *struct{ Position int } `json:"stackEntry"`
+					Stack             *struct {
 						Number, Size int
 						Entries      struct {
 							Nodes []struct {
@@ -204,22 +211,23 @@ func fetchPullRequest(ctx context.Context, repoDir, slug string, number int) (st
 		}
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return stackguard.PullRequest{}, "", fmt.Errorf("decoding pull request #%d: %w", number, err)
+		return stackguard.PullRequest{}, "", "", fmt.Errorf("decoding pull request #%d: %w", number, err)
 	}
 	if err := graphQLError(payload.Errors, number); err != nil {
-		return stackguard.PullRequest{}, "", err
+		return stackguard.PullRequest{}, "", "", err
 	}
 	node := payload.Data.Repository.PullRequest
 	if node.Number == 0 {
-		return stackguard.PullRequest{}, "", fmt.Errorf("pull request #%d was not found in %s/%s", number, owner, name)
+		return stackguard.PullRequest{}, "", "", fmt.Errorf("pull request #%d was not found in %s/%s", number, owner, name)
 	}
-	pr := stackguard.PullRequest{
+	pr = stackguard.PullRequest{
 		Number:             node.Number,
 		Title:              node.Title,
 		Body:               node.Body,
 		BaseRef:            node.BaseRefName,
 		HeadRef:            node.HeadRefName,
 		RegistrationUnread: unread,
+		HeadInFork:         node.IsCrossRepository,
 	}
 	if node.Stack != nil {
 		pr.StackNumber, pr.StackSize = node.Stack.Number, node.Stack.Size
@@ -235,52 +243,77 @@ func fetchPullRequest(ctx context.Context, repoDir, slug string, number int) (st
 			}
 		}
 	}
-	trunk := payload.Data.Repository.DefaultBranchRef.Name
+	trunk = payload.Data.Repository.DefaultBranchRef.Name
 	if trunk == "" {
 		trunk = "main"
 	}
-	return pr, trunk, nil
+	return pr, node.HeadRefOid, trunk, nil
 }
 
 // fetchOpenRefs returns every open pull request's head branch and, separately,
 // every branch that has an open pull request targeting it. The second map is
 // what distinguishes a genuine stack bottom from a lone claim on the trunk.
-func fetchOpenRefs(ctx context.Context, repoDir, slug string) (heads, bases map[string]int, err error) {
-	args := []string{"pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName"}
-	if slug != "" {
-		args = append(args, "--repo", slug)
-	}
-	raw, err := gh(ctx, repoDir, args...)
+//
+// The inventory is paginated to the end: a parent missing from a truncated
+// page would read as no parent at all and block a correct child. A head that
+// lives in a fork is left out of the head map, because a base ref always names
+// a branch of this repository and a same-named fork branch is not it.
+func fetchOpenRefs(ctx context.Context, repoDir, owner, name string) (heads, bases map[string]int, err error) {
+	raw, err := gh(ctx, repoDir, "api", "--paginate",
+		fmt.Sprintf("repos/%s/%s/pulls?state=open&per_page=100", owner, name),
+		"--jq", openRefsProjection)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing open pull requests: %w", err)
 	}
-	var list []struct {
-		Number      int
-		HeadRefName string
-		BaseRefName string
-	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, nil, fmt.Errorf("decoding open pull requests: %w", err)
-	}
-	heads = make(map[string]int, len(list))
-	bases = make(map[string]int, len(list))
-	for _, item := range list {
-		heads[item.HeadRefName] = item.Number
-		bases[item.BaseRefName] = item.Number
+	heads = map[string]int{}
+	bases = map[string]int{}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		var item openRef
+		err := decoder.Decode(&item)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("decoding open pull requests: %w", err)
+		}
+		if !item.Fork {
+			heads[item.Head] = item.Number
+		}
+		bases[item.Base] = item.Number
 	}
 	return heads, bases, nil
 }
 
-// gitDescends answers ancestry from the checkout's remote-tracking refs, which
-// are what the pull request's branches actually resolve to.
-func gitDescends(ctx context.Context, repoDir string) func(string, string) (bool, error) {
+// openRefsProjection emits one JSON object per open pull request, so every
+// page of a paginated listing decodes the same way. A deleted fork leaves
+// head.repo null, which compares unequal and is correctly treated as a fork.
+const openRefsProjection = `.[] | {number, head: .head.ref, base: .base.ref, fork: (.head.repo.full_name != .base.repo.full_name)}`
+
+type openRef struct {
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+	Base   string `json:"base"`
+	Fork   bool   `json:"fork"`
+}
+
+// gitDescends answers ancestry from the checkout. The base is always a branch
+// of this repository, so it resolves through its remote-tracking ref. The head
+// resolves to headOID, the exact commit GitHub reports for the pull request,
+// because a fork's head branch is absent under origin and a same-named branch
+// there is a different commit. Without an OID it falls back to origin/<head>.
+func gitDescends(ctx context.Context, repoDir, headOID string) func(string, string) (bool, error) {
 	return func(base, head string) (bool, error) {
-		for _, ref := range []string{base, head} {
-			if err := runGit(ctx, repoDir, "rev-parse", "--verify", "--quiet", "origin/"+ref+"^{commit}"); err != nil {
-				return false, fmt.Errorf("origin/%s is not present in this checkout (fetch it first): %w", ref, err)
+		baseRev, headRev := "origin/"+base, "origin/"+head
+		if headOID != "" {
+			headRev = headOID
+		}
+		for _, rev := range []string{baseRev, headRev} {
+			if err := runGit(ctx, repoDir, "rev-parse", "--verify", "--quiet", rev+"^{commit}"); err != nil {
+				return false, fmt.Errorf("%s is not present in this checkout (fetch it first): %w", rev, err)
 			}
 		}
-		err := runGit(ctx, repoDir, "merge-base", "--is-ancestor", "origin/"+base, "origin/"+head)
+		err := runGit(ctx, repoDir, "merge-base", "--is-ancestor", baseRev, headRev)
 		if err == nil {
 			return true, nil
 		}

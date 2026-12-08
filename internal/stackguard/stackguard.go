@@ -78,6 +78,12 @@ type PullRequest struct {
 	// RegistrationUnread records that the registration could not be read at
 	// all, which must not be reported as an absent registration.
 	RegistrationUnread bool
+
+	// HeadInFork records that the head branch lives in a fork. A base ref
+	// always names a branch of this repository, so no open pull request can
+	// target a fork's head, and a same-named branch here says nothing about
+	// whether this pull request has anything stacked on it.
+	HeadInFork bool
 }
 
 // Repository is the world the pull request is judged against.
@@ -110,7 +116,10 @@ type Finding struct {
 // "stack" to sit next to positional or dependency language, so that a call
 // stack or a stack trace is not read as a claim.
 var (
-	canonicalPattern   = regexp.MustCompile(`(?im)^\s*stack\s+(\d+)\s*/\s*(\d+)\s*\.\s*base:\s*` + "`?" + `([^\s.` + "`" + `]+)`)
+	// The declared base keeps its internal dots (release/1.2). Git forbids a
+	// ref ending in a dot, so trailing dots are always sentence punctuation
+	// and are trimmed after the match.
+	canonicalPattern   = regexp.MustCompile(`(?im)^\s*stack\s+(\d+)\s*/\s*(\d+)\s*\.\s*base:\s*` + "`?" + `([^\s` + "`" + `]+)`)
 	positionPattern    = regexp.MustCompile(`(?i)\bstack\s+(\d+)\s*/\s*(\d+)\b`)
 	ofStackPattern     = regexp.MustCompile(`(?i)\b(\d+)\s*/\s*(\d+)\s+of\s+(?:the\s+)?[^\n]{0,40}?(?:#\d+|stack)`)
 	dependencyPatterns = []*regexp.Regexp{
@@ -151,31 +160,39 @@ func ClaimsStack(text string) bool {
 }
 
 // quotableSpans strips the places a description shows a marker rather than
-// makes one: fenced code, inline code spans, markdown table rows, blockquotes,
-// and double-quoted text. A pull request that documents stacks, including this
-// package's own, is not claiming to be in one.
+// makes one: HTML comments, fenced code, inline code spans, markdown table
+// rows, blockquotes, and double-quoted text. A pull request that documents
+// stacks, including this package's own, is not claiming to be in one, and a
+// pull request template's hidden instructions are not visible content.
 var (
+	htmlComment    = regexp.MustCompile(`(?s)<!--.*?-->`)
 	fencedBlock    = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
 	inlineCode     = regexp.MustCompile("`[^`\n]*`")
 	tableOrQuote   = regexp.MustCompile(`(?m)^\s*(?:\||>).*$`)
 	doubleQuoted   = regexp.MustCompile(`"[^"\n]*"|“[^”\n]*”`)
-	claimStrippers = []*regexp.Regexp{fencedBlock, inlineCode, tableOrQuote, doubleQuoted}
+	claimStrippers = []*regexp.Regexp{htmlComment, fencedBlock, inlineCode, tableOrQuote, doubleQuoted}
+	// markerStrippers keeps inline code, because the canonical marker may
+	// write its base as a code span (Base: `parent`). The marker is anchored
+	// to the start of a line, so a marker shown inside a code span, which
+	// starts with a backtick, still cannot match.
+	markerStrippers = []*regexp.Regexp{htmlComment, fencedBlock, tableOrQuote, doubleQuoted}
 )
 
-func claimText(text string) string {
-	for _, stripper := range claimStrippers {
+func strip(text string, strippers []*regexp.Regexp) string {
+	for _, stripper := range strippers {
 		text = stripper.ReplaceAllString(text, " ")
 	}
 	return text
 }
 
 func parseClaim(raw string) claim {
-	text := claimText(raw)
-	if match := canonicalPattern.FindStringSubmatch(text); match != nil {
+	if match := canonicalPattern.FindStringSubmatch(strip(raw, markerStrippers)); match != nil {
 		position, _ := strconv.Atoi(match[1])
 		size, _ := strconv.Atoi(match[2])
-		return claim{present: true, kind: claimPositional, position: position, size: size, declaredBase: match[3]}
+		declaredBase := strings.TrimRight(match[3], ".")
+		return claim{present: true, kind: claimPositional, position: position, size: size, declaredBase: declaredBase}
 	}
+	text := strip(raw, claimStrippers)
 	if match := positionPattern.FindStringSubmatch(text); match != nil {
 		position, _ := strconv.Atoi(match[1])
 		size, _ := strconv.Atoi(match[2])
@@ -211,7 +228,9 @@ func Check(pr PullRequest, repo Repository) []Finding {
 	eval.onTrunk = pr.BaseRef == repo.Trunk
 	eval.parent, eval.parentIsPullRequest = repo.OpenHeads[pr.BaseRef]
 	eval.chained = !eval.onTrunk && eval.parentIsPullRequest
-	eval.child, eval.hasChild = repo.OpenBases[pr.HeadRef]
+	if !pr.HeadInFork {
+		eval.child, eval.hasChild = repo.OpenBases[pr.HeadRef]
+	}
 
 	var findings []Finding
 	for _, rule := range []func() []Finding{
@@ -303,7 +322,7 @@ func (e evaluation) claimContradictsBase() []Finding {
 // registeredMidStackOverTrunk refutes the claim from GitHub's own record rather
 // than from prose, which no wording can talk its way past.
 func (e evaluation) registeredMidStackOverTrunk() []Finding {
-	if e.pr.RegistrationUnread || e.pr.StackNumber == 0 || e.pr.StackPosition <= 1 || !e.onTrunk {
+	if !e.registeredAboveBottom() || !e.onTrunk {
 		return nil
 	}
 	// Nothing below is still open, so nothing can be orphaned.
@@ -322,8 +341,14 @@ func (e evaluation) orphanDetail(detail string) string {
 	return detail + ", so merging the tip would land it alone against the trunk and orphan the other pull requests, destroying their descriptions and review history when they are closed"
 }
 
+// registeredAboveBottom reports that GitHub records this pull request above
+// the bottom of a stack. That is a stack claim no description can withdraw.
+func (e evaluation) registeredAboveBottom() bool {
+	return !e.pr.RegistrationUnread && e.pr.StackNumber != 0 && e.pr.StackPosition > 1
+}
+
 func (e evaluation) parentNotAPullRequest() []Finding {
-	if !e.stated.present || e.onTrunk || e.parentIsPullRequest {
+	if !(e.stated.present || e.registeredAboveBottom()) || e.onTrunk || e.parentIsPullRequest {
 		return nil
 	}
 	return e.finding(CodeParentNotAPullRequest, true,

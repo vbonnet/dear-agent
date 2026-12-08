@@ -532,3 +532,117 @@ func TestCheckWithoutAncestryOracleFailsClosed(t *testing.T) {
 		t.Errorf("findings %+v do not include %s", findings, stackguard.CodeAncestryUnknown)
 	}
 }
+
+// Branch names may contain dots. Only the sentence-ending period after the
+// canonical marker's base is punctuation; git forbids a ref ending in a dot.
+func TestDeclaredBaseKeepsInternalDots(t *testing.T) {
+	pr := stackguard.PullRequest{
+		Number:  1500,
+		Body:    "Stack 2/2. Base: release/1.2.\n",
+		BaseRef: "release/1.2",
+		HeadRef: "fix/child",
+	}
+	repo := stackedOn(chain("main",
+		map[string]int{"release/1.2": 1499, "fix/child": 1500},
+		map[string]bool{"release/1.2..fix/child": true},
+	), "release/1.2", 1500)
+
+	for _, finding := range stackguard.Check(pr, repo) {
+		if finding.Code == stackguard.CodeDeclaredBaseMismatch {
+			t.Fatalf("a dotted base matching the base ref must not mismatch: %s", finding.Detail)
+		}
+	}
+}
+
+// The canonical marker may write its base as a code span. That span is the
+// claim's own base, not an inline example, so it must still be compared.
+func TestBacktickedDeclaredBaseIsCompared(t *testing.T) {
+	pr := stackguard.PullRequest{
+		Number:  1501,
+		Body:    "Stack 2/2. Base: `wrong-parent`.\n",
+		BaseRef: "fix/parent",
+		HeadRef: "fix/child",
+	}
+	repo := chain("main",
+		map[string]int{"fix/parent": 1500, "fix/child": 1501},
+		map[string]bool{"fix/parent..fix/child": true},
+	)
+
+	findings := stackguard.Check(pr, repo)
+	for _, finding := range findings {
+		if finding.Code == stackguard.CodeDeclaredBaseMismatch {
+			if !strings.Contains(finding.Detail, `"wrong-parent"`) {
+				t.Fatalf("mismatch should name the declared base, got %q", finding.Detail)
+			}
+			return
+		}
+	}
+	t.Fatalf("a backticked declared base that differs from the base ref must report %s, got %v",
+		stackguard.CodeDeclaredBaseMismatch, codes(findings))
+}
+
+// A marker shown as a whole code span at the start of a line is still an
+// example, even though the marker itself is no longer stripped of code spans.
+func TestCodeSpanMarkerIsStillNotAClaim(t *testing.T) {
+	if stackguard.ClaimsStack("`Stack 2/5. Base: refactor/parent.`\n") {
+		t.Fatalf("a marker inside a code span must not count as a claim")
+	}
+}
+
+// A pull request template's hidden instructions are not visible description
+// content, so a marker inside an HTML comment is not a claim.
+func TestMarkerInsideHTMLCommentIsNotAClaim(t *testing.T) {
+	pr := stackguard.PullRequest{
+		Number:  1502,
+		Body:    "Fixes the parser.\n\n<!--\nIf stacked, write:\nStack 2/5. Base: parent.\n-->\n",
+		BaseRef: "main",
+		HeadRef: "fix/parser",
+	}
+	repo := chain("main", map[string]int{"fix/parser": 1502}, nil)
+
+	if findings := stackguard.Check(pr, repo); len(findings) != 0 {
+		t.Fatalf("a hidden template marker must not read as a claim, got %v", codes(findings))
+	}
+}
+
+// GitHub's registration is a stack claim of its own. A pull request still
+// registered above the bottom, whose base carries no open pull request, has
+// lost the parent that had to merge first, whatever its description says.
+func TestRegisteredMemberWithMissingParentBlocksWithoutMarker(t *testing.T) {
+	pr := stackguard.PullRequest{
+		Number:        1503,
+		Body:          "Adds the retry budget.\n",
+		BaseRef:       "feat/closed-parent",
+		HeadRef:       "feat/child",
+		StackNumber:   1440,
+		StackPosition: 2,
+		StackSize:     2,
+	}
+	repo := chain("main", map[string]int{"feat/child": 1503},
+		map[string]bool{"feat/closed-parent..feat/child": true})
+
+	findings := stackguard.Check(pr, repo)
+	requireCodes(t, findings, stackguard.CodeParentNotAPullRequest)
+	if !stackguard.Blocking(findings) {
+		t.Fatalf("a registered member with no open parent must block")
+	}
+}
+
+// A fork's head branch can share its name with a branch here that something
+// targets. That branch is not this pull request's head, so it does not make
+// this pull request a stack bottom.
+func TestForkHeadIsNotMistakenForAStackBottom(t *testing.T) {
+	pr := stackguard.PullRequest{
+		Number:     1504,
+		Body:       "Stack 3/5. Base: feat/two.\n",
+		BaseRef:    "main",
+		HeadRef:    "feat/shared-name",
+		HeadInFork: true,
+	}
+	repo := stackedOn(chain("main", map[string]int{"feat/shared-name": 1490}, nil), "feat/shared-name", 1491)
+
+	findings := stackguard.Check(pr, repo)
+	if len(findings) == 0 || findings[0].Code != stackguard.CodeClaimContradictsBase || !findings[0].Blocking {
+		t.Fatalf("a fork pull request claiming 3/5 over the trunk must block, got %v", codes(findings))
+	}
+}

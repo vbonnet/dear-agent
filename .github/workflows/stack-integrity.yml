@@ -56,7 +56,14 @@ jobs:
           fetch-depth: 0
 
       - name: Fetch branch refs
-        run: git fetch origin --no-tags --prune "+refs/heads/*:refs/remotes/origin/*"
+        # The head is judged at the exact commit GitHub reports for the pull
+        # request. refs/pull/<n>/head carries it even when the head branch
+        # lives in a fork, which has no branch under origin.
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          git fetch origin --no-tags --prune "+refs/heads/*:refs/remotes/origin/*"
+          git fetch origin --no-tags "refs/pull/${PR_NUMBER}/head"
 
       - name: Set up Go
         uses: actions/setup-go@v7

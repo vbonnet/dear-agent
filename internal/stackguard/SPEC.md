@@ -38,7 +38,7 @@ overrides prose wherever the two disagree.
 
 **STACKGUARD-05** When every registered entry below the pull request has merged, the system shall report no base-ref finding.
 
-**STACKGUARD-06** When a stack is claimed and the base ref is neither the trunk nor the head of an open pull request, the system shall report a blocking finding.
+**STACKGUARD-06** When a stack is claimed, or the registration records the pull request above the bottom position, and the base ref is neither the trunk nor the head of an open pull request, the system shall report a blocking finding.
 
 **STACKGUARD-07** When the base ref is the head of an open pull request and the head does not descend from it, the system shall report a blocking stale-link finding.
 
@@ -56,7 +56,11 @@ overrides prose wherever the two disagree.
 
 **STACKGUARD-14** When the registration could not be read, the system shall suppress the registration findings and still evaluate every structural rule.
 
-**STACKGUARD-15** When a description shows a marker inside fenced code, an inline code span, a table row, a blockquote or double quotes, the system shall not read it as a claim, because a pull request that documents stacks is not claiming to be in one.
+**STACKGUARD-15** When a description shows a marker inside an HTML comment, fenced code, an inline code span, a table row, a blockquote or double quotes, the system shall not read it as a claim, because a pull request that documents stacks is not claiming to be in one.
+
+**STACKGUARD-16** When the canonical marker declares a base, the system shall read the whole branch name, keeping internal dots and accepting a code span, and shall trim only trailing sentence punctuation.
+
+**STACKGUARD-17** When the head branch lives in a fork, the system shall not treat an open pull request targeting a same-named branch of this repository as stacked on it.
 
 ## BDD Traceability
 

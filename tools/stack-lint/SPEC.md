@@ -41,6 +41,10 @@ registration rules, so an unavailable preview surface never turns into a false
 
 **STACKLINT-09** When open pull requests are listed, the command shall record both their head branches and their base branches, so a genuine stack bottom is distinguishable from a lone claim on the trunk.
 
+**STACKLINT-11** When open pull requests are listed, the command shall read every page of the inventory and shall leave heads that live in a fork out of the head map, because a base ref always names a branch of this repository.
+
+**STACKLINT-12** When ancestry is decided, the command shall judge the head at the commit GitHub reports for the pull request rather than at a same-named branch under origin.
+
 **STACKLINT-10** When a registered stack is read, the command shall record whether any entry below this pull request is still open, so a drained stack's tip is not reported as unstacked.
 
 **STACKLINT-05** When any finding is blocking, the command shall exit with the violation status.
@@ -75,8 +79,11 @@ but only while an entry below it is still open. Once every lower entry has
 merged the stack has drained, nothing is left to orphan, and the trunk base is
 correct (#1218 is the fixture for that).
 
-Markers shown rather than made are not claims: fenced code, inline code spans,
-table rows, blockquotes and double-quoted text are stripped before parsing. The
+Markers shown rather than made are not claims: HTML comments, fenced code,
+inline code spans, table rows, blockquotes and double-quoted text are stripped
+before parsing. The canonical marker keeps a code span written as its base
+(``Base: `parent`.``), and is anchored to the start of a line, so a marker shown
+inside a code span still cannot match. The
 defect was found by running the checker on its own pull request, #1439, whose
 body quotes markers in a table of examples.
 
