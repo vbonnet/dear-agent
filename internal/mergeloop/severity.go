@@ -220,29 +220,33 @@ func ClassifyCommentSeverity(body string) ThreadSeverity {
 		}
 	}
 
-	// Every badge-shaped marker must have been READ, not merely skipped. A
-	// priority outside the supported range, or a label this code does not know,
-	// still looks like a severity badge; if more of them are present than were
-	// parsed, the comment carries a marker this parser cannot interpret.
-	unread := len(codexBadgeShape.FindAllString(body, -1)) + len(geminiBadgeShape.FindAllString(body, -1))
-	parsed := len(codexBadgePattern.FindAllString(body, -1)) + len(geminiBadgePattern.FindAllString(body, -1))
-
-	// A text severity label (`**Severity: P1**`, `Priority: P0`) is a marker
-	// too, and this parser reads no text label at all. A readable advisory
-	// badge sitting beside one must not decide the verdict, or a P3 badge
-	// would hide an unread P1 label and both review-thread protections would
-	// clear it.
-	textual := textualSeverityShape.MatchString(body)
-
 	// A recognised blocking marker has already returned above, so reaching here
-	// with a mismatch, an unread badge or a text label means the strongest
-	// thing read was advisory or nothing. Withhold: an unreadable marker must
-	// never clear the gate, and it must not be rescued by a readable badge
-	// sitting beside it.
-	if !seen || mismatched || unread > parsed || textual {
+	// with a mismatch or an unread marker means the strongest thing read was
+	// advisory or nothing. Withhold: an unreadable marker must never clear the
+	// gate, and it must not be rescued by a readable badge sitting beside it.
+	if !seen || mismatched || hasUnreadMarker(body) {
 		return SeverityUnknown
 	}
 	return worst
+}
+
+// hasUnreadMarker reports whether a body carries a severity marker that
+// ClassifyCommentSeverity could not read.
+//
+// Every badge-shaped marker must have been READ, not merely skipped. A
+// priority outside the supported range, or a label this code does not know,
+// still looks like a severity badge; if more of them are present than were
+// parsed, the comment carries a marker this parser cannot interpret.
+//
+// A text severity label (`**Severity: P1**`, `Priority: P0`, `**[P1]**`) is a
+// marker too, and the classifier reads no text label at all. A readable
+// advisory badge sitting beside one must not decide the verdict, or a P3 badge
+// would hide an unread P1 label and both review-thread protections would clear
+// it.
+func hasUnreadMarker(body string) bool {
+	shaped := len(codexBadgeShape.FindAllString(body, -1)) + len(geminiBadgeShape.FindAllString(body, -1))
+	parsed := len(codexBadgePattern.FindAllString(body, -1)) + len(geminiBadgePattern.FindAllString(body, -1))
+	return shaped > parsed || textualSeverityShape.MatchString(body)
 }
 
 // ThreadSeverityOf reduces every comment body in one thread to a single verdict.
