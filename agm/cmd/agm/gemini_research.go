@@ -93,9 +93,11 @@ type geminiResearchOptions struct {
 // buildGeminiResearchArgs assembles the `agy --print` argument vector for a
 // one-shot research prompt. Slash/skill expansion is disabled so the prompt is
 // treated as literal research input, not a command. The model is expected to be
-// already resolved to an agy-native name.
+// already resolved to an agy-native name. The run uses AGY's read-only plan
+// mode, not --dangerously-skip-permissions: research reads untrusted web and
+// video content, and a one-shot has no AGM session for the permission gate.
 func buildGeminiResearchArgs(prompt string, o geminiResearchOptions) []string {
-	args := []string{"--print", "--dangerously-skip-permissions", "--disable-slash-commands"}
+	args := []string{"--print", "--mode", "plan", "--disable-slash-commands"}
 	if o.timeout > 0 {
 		args = append(args, "--print-timeout", o.timeout.String())
 	}

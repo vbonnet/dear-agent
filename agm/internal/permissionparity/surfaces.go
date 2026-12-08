@@ -56,9 +56,9 @@ func SurfaceForHarness(harness string) (Surface, bool) {
 		return Surface{
 			Harness:           "agy",
 			PolicySurface:     "AGM manifest permission_policy",
-			StartupSurface:    "agy --dangerously-skip-permissions for auto mode",
-			RuntimeSurface:    "manifest-only mode record",
-			NativeEnforcement: "AGY native auto bypass when requested",
+			StartupSurface:    "agy --dangerously-skip-permissions for auto mode, gated by AGM PreToolUse hook",
+			RuntimeSurface:    "AGM PreToolUse permission gate in AGY user hooks",
+			NativeEnforcement: "AGM allowlist enforced per tool call; AGY native prompts outside auto mode",
 		}, true
 	case "opencode-cli":
 		return Surface{

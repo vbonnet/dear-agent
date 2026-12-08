@@ -52,8 +52,11 @@ func TestPermissionSurfacesDocumentNativeLimits(t *testing.T) {
 	if !ok {
 		t.Fatal("agy surface missing")
 	}
-	if agy.StartupSurface != "agy --dangerously-skip-permissions for auto mode" {
-		t.Fatalf("agy startup surface = %q, want auto permission flag mapping", agy.StartupSurface)
+	if agy.StartupSurface != "agy --dangerously-skip-permissions for auto mode, gated by AGM PreToolUse hook" {
+		t.Fatalf("agy startup surface = %q, want gated auto permission flag mapping", agy.StartupSurface)
+	}
+	if agy.RuntimeSurface != "AGM PreToolUse permission gate in AGY user hooks" {
+		t.Fatalf("agy runtime surface = %q, want the AGM PreToolUse gate", agy.RuntimeSurface)
 	}
 
 	pi, ok := SurfaceForHarness("pi")

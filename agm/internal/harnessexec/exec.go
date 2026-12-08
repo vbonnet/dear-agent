@@ -228,7 +228,7 @@ var agyAllowedEnvironment = []string{
 	"CLOUDSDK_CONFIG", "GEMINI_API_KEY", "GOOGLE_API_KEY",
 	"AGM_HOME", "AGM_CONFIG_DIR", "AGM_DB_PATH", "AGM_SESSIONS_DIR",
 	"AGM_STATE_DIR", "AGM_TMUX_SOCKET", "AGM_BUS_SOCKET", "AGM_TEAM",
-	"WORKSPACE", "AGM_AUTONOMOUS",
+	"WORKSPACE", "AGM_AUTONOMOUS", "AGM_AGY_GATE_ROOT",
 }
 
 // paneRuntimeEnvironment names terminal state that belongs to the target pane,
@@ -310,6 +310,7 @@ type AgyLaunch struct {
 	ConversationID         string
 	Persistent             bool
 	DeferUntilProducerExit bool
+	PermissionAllow        []string // resolved AGM allowlist, enforced by the AGY gate; nil = defaults
 }
 
 // IsProtocol reports whether arg names one of the private launch protocols.
@@ -787,6 +788,9 @@ func runAgy(args []string) error {
 		return fmt.Errorf("enter AGY working directory: %w", err)
 	}
 	environ = overlayEnvironment(environ, []string{"PWD=" + request.WorkDir})
+	if err := guardAgyBypassLaunch(request.SessionName, request.Permission); err != nil {
+		return err
+	}
 	path, err := lookPathInEnvironment("agy", environ)
 	if err != nil {
 		return fmt.Errorf("resolve agy executable: %w", err)

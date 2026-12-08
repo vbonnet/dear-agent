@@ -342,6 +342,9 @@ func PrepareAgyCommand(launch AgyLaunch, parent []string) (PreparedCommand, erro
 	if err := validateText("private executable", executable); err != nil {
 		return PreparedCommand{}, fmt.Errorf("validate AGY pane command: %w", err)
 	}
+	if err := installAgyPermissionGate(launch, executable); err != nil {
+		return PreparedCommand{}, err
+	}
 	snapshot := removeEnvironment(AgyEnvironment(parent, launch.SessionName), paneRuntimeEnvironment)
 	handoffPath, err := stageHandoff(AgyProtocol, snapshot, launch.DeferUntilProducerExit, "")
 	if err != nil {
