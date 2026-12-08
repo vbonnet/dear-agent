@@ -2,11 +2,10 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"os/exec"
 	"os/user"
 	"regexp"
 	"time"
@@ -129,99 +128,64 @@ func DefaultKeychainIdentity(getenv func(string) string) KeychainID {
 }
 
 // CredentialStore is one place Claude Code may keep OAuth credentials.
+//
+// Read and Write take the caller's context because the keychain store spawns a
+// subprocess: a cancelled refresh or status check must terminate it rather than
+// leave it running until keychainTimeout.
 type CredentialStore interface {
-	Read() (fullCredentials, bool)
-	Write(fullCredentials) error
+	Read(ctx context.Context) (fullCredentials, bool)
+	Write(ctx context.Context, creds fullCredentials) error
 	Name() CredentialStoreKind
 }
 
 // KeychainStore reads and writes the macOS login-keychain credential item.
 type KeychainStore struct {
 	Identity KeychainID
-	// Run executes a `security` invocation. Nil uses the real binary; tests
-	// inject a stub so no test ever touches the operator's real keychain.
-	Run func(args []string) ([]byte, error)
+	// Run executes a `security` invocation, feeding stdin to the process when
+	// it is non-nil. Nil uses the real binary; tests inject a stub so no test
+	// ever touches the operator's real keychain.
+	Run func(ctx context.Context, args []string, stdin []byte) ([]byte, error)
 }
 
 // Name identifies this store.
 func (k KeychainStore) Name() CredentialStoreKind { return StoreKeychain }
 
-func (k KeychainStore) run(args []string) ([]byte, error) {
+func (k KeychainStore) run(ctx context.Context, args []string, stdin []byte) ([]byte, error) {
 	if k.Run != nil {
-		return k.Run(args)
+		return k.Run(ctx, args, stdin)
 	}
-	return runSecurity(args)
+	return runSecurity(ctx, args, stdin)
 }
 
 // Read returns the stored credentials, reporting false when the item is absent
 // or unparseable. Absence is meaningful: it is what makes the CLI fall through
 // to the file store.
-func (k KeychainStore) Read() (fullCredentials, bool) {
-	if k.Identity.Service == "" || k.Identity.Account == "" {
-		return fullCredentials{}, false
-	}
-	out, err := k.run([]string{
-		"find-generic-password",
-		"-a", k.Identity.Account,
-		"-s", k.Identity.Service,
-		"-w",
-	})
-	if err != nil {
+func (k KeychainStore) Read(ctx context.Context) (fullCredentials, bool) {
+	out, ok := k.readRaw(ctx)
+	if !ok {
 		return fullCredentials{}, false
 	}
 	var creds fullCredentials
-	if err := json.Unmarshal(bytes.TrimSpace(out), &creds); err != nil {
+	if err := json.Unmarshal(out, &creds); err != nil {
 		return fullCredentials{}, false
 	}
 	return creds, true
 }
 
-// Write upserts the credential item.
-//
-// The payload is hex-encoded and passed via -X because that is how the CLI
-// stores it: writing the JSON as a plaintext -w argument produces an item the
-// CLI reads back as garbage.
-//
-// Hex encoding is NOT a confidentiality measure. -X still places the encoded
-// credential in the argument vector, where any local process can read it from
-// the process list and trivially decode it (CWE-214). security(1) offers no
-// stdin path for this item, so closing that exposure means talking to Keychain
-// Services directly rather than shelling out. Tracked on the pull request;
-// until then this is a known local-attacker exposure, not a solved problem.
-func (k KeychainStore) Write(creds fullCredentials) error {
+// readRaw returns the item's stored payload, trimmed, or false when the item
+// is absent or the identity is incomplete.
+func (k KeychainStore) readRaw(ctx context.Context) ([]byte, bool) {
 	if k.Identity.Service == "" || k.Identity.Account == "" {
-		return fmt.Errorf("keychain identity incomplete (service=%q account=%q)",
-			k.Identity.Service, k.Identity.Account)
+		return nil, false
 	}
-	data, err := json.Marshal(creds)
-	if err != nil {
-		return fmt.Errorf("marshal credentials: %w", err)
-	}
-	if _, err := k.run([]string{
-		"add-generic-password",
-		"-U",
+	out, err := k.run(ctx, []string{
+		"find-generic-password",
 		"-a", k.Identity.Account,
 		"-s", k.Identity.Service,
-		"-X", hex.EncodeToString(data),
-	}); err != nil {
-		return fmt.Errorf("keychain upsert: %w", err)
-	}
-	return nil
-}
-
-// securityBinary is the absolute path to the system keychain tool.
-const securityBinary = "/usr/bin/security"
-
-// runSecurity invokes the macOS security(1) binary.
-func runSecurity(args []string) ([]byte, error) {
-	ctx, cancel := contextWithTimeout(keychainTimeout)
-	defer cancel()
-	// Absolute path: this subprocess carries credentials, so it must be the
-	// system binary and not whatever a mutated PATH resolves "security" to.
-	cmd := exec.CommandContext(ctx, securityBinary, args...)
-	out, err := cmd.Output()
+		"-w",
+	}, nil)
 	if err != nil {
-		return nil, err
+		return nil, false
 	}
-	return out, nil
+	return bytes.TrimSpace(out), true
 }

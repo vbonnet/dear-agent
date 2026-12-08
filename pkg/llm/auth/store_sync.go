@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -111,7 +112,7 @@ func (r OAuthResolver) keychainStoreFor() CredentialStore {
 // Reproducing the CLI's order is the point. A refresher that reads a different
 // store than the CLI refreshes a credential nobody presents, which is how this
 // host logged hundreds of successful refreshes through a multi-day outage.
-func (r OAuthResolver) resolveStores(keychain CredentialStore) StoreResolution {
+func (r OAuthResolver) resolveStores(ctx context.Context, keychain CredentialStore) StoreResolution {
 	fileCreds, _, fileOK := r.readFullCredentials()
 	res := StoreResolution{Primary: StoreNone}
 	if fileOK {
@@ -119,7 +120,7 @@ func (r OAuthResolver) resolveStores(keychain CredentialStore) StoreResolution {
 	}
 
 	if keychain != nil {
-		if kcCreds, ok := keychain.Read(); ok {
+		if kcCreds, ok := keychain.Read(ctx); ok {
 			res.Primary = StoreKeychain
 			res.Effective = kcCreds
 			res.Shadowed = res.FallbackUsable &&
@@ -135,9 +136,9 @@ func (r OAuthResolver) resolveStores(keychain CredentialStore) StoreResolution {
 }
 
 // ResolveStores reports the live store resolution for this process, using the
-// real keychain on macOS.
-func (r OAuthResolver) ResolveStores() StoreResolution {
-	return r.resolveStores(r.keychainStoreFor())
+// real keychain on macOS. Cancelling ctx terminates any keychain subprocess.
+func (r OAuthResolver) ResolveStores(ctx context.Context) StoreResolution {
+	return r.resolveStores(ctx, r.keychainStoreFor())
 }
 
 // mirrorCredentials writes one credential into every store the CLI might
@@ -148,7 +149,7 @@ func (r OAuthResolver) ResolveStores() StoreResolution {
 // independent writers diverge permanently and cannot reconverge on their own.
 // Writing both under the caller's existing cross-process lock removes the
 // divergence rather than trying to win the race.
-func (r OAuthResolver) mirrorCredentials(creds fullCredentials, keychain CredentialStore) error {
+func (r OAuthResolver) mirrorCredentials(ctx context.Context, creds fullCredentials, keychain CredentialStore) error {
 	if !usableCredential(creds) {
 		return ErrCredentialUnusable
 	}
@@ -157,7 +158,7 @@ func (r OAuthResolver) mirrorCredentials(creds fullCredentials, keychain Credent
 		errs = append(errs, fmt.Errorf("file store: %w", err))
 	}
 	if keychain != nil {
-		if err := keychain.Write(creds); err != nil {
+		if err := keychain.Write(ctx, creds); err != nil {
 			errs = append(errs, fmt.Errorf("keychain store: %w", err))
 		}
 	}
@@ -166,8 +167,8 @@ func (r OAuthResolver) mirrorCredentials(creds fullCredentials, keychain Credent
 
 // MirrorCredentials converges every credential store on the supplied
 // credential. Callers must already hold the credentials lock.
-func (r OAuthResolver) MirrorCredentials(creds fullCredentials) error {
-	return r.mirrorCredentials(creds, r.keychainStoreFor())
+func (r OAuthResolver) MirrorCredentials(ctx context.Context, creds fullCredentials) error {
+	return r.mirrorCredentials(ctx, creds, r.keychainStoreFor())
 }
 
 // mirrorToSecondaryStores propagates an already-persisted credential to every
@@ -176,7 +177,7 @@ func (r OAuthResolver) MirrorCredentials(creds fullCredentials) error {
 // It is deliberately separate from mirrorCredentials: the file write is the
 // durability gate for a rotated refresh token and has already succeeded, so
 // re-writing it here would be redundant work inside the lock.
-func (r OAuthResolver) mirrorToSecondaryStores(creds fullCredentials) error {
+func (r OAuthResolver) mirrorToSecondaryStores(ctx context.Context, creds fullCredentials) error {
 	if !usableCredential(creds) {
 		return ErrCredentialUnusable
 	}
@@ -184,7 +185,7 @@ func (r OAuthResolver) mirrorToSecondaryStores(creds fullCredentials) error {
 	if keychain == nil {
 		return nil
 	}
-	return keychain.Write(creds)
+	return keychain.Write(ctx, creds)
 }
 
 // preferFreshestCredential returns whichever store holds the newer refreshable
@@ -196,12 +197,12 @@ func (r OAuthResolver) mirrorToSecondaryStores(creds fullCredentials) error {
 // file, so a file-sourced refresh presents an already-dead token and the server
 // answers invalid_grant, killing the family that was just created. That is the
 // loop that produced 599 dead-family markers on this host.
-func (r OAuthResolver) preferFreshestCredential(fileCreds fullCredentials) fullCredentials {
+func (r OAuthResolver) preferFreshestCredential(ctx context.Context, fileCreds fullCredentials) fullCredentials {
 	keychain := r.keychainStoreFor()
 	if keychain == nil {
 		return fileCreds
 	}
-	kcCreds, ok := keychain.Read()
+	kcCreds, ok := keychain.Read(ctx)
 	if !ok || !usableCredential(kcCreds) {
 		return fileCreds
 	}

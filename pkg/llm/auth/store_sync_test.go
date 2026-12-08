@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -38,7 +39,7 @@ func TestResolveStorePrefersKeychainLikeTheCLI(t *testing.T) {
 	r := OAuthResolver{CredentialsPath: path}
 
 	kc := &stubStore{creds: credsWith("kc-access", "kc-refresh", 2), present: true}
-	res := r.resolveStores(kc)
+	res := r.resolveStores(context.Background(), kc)
 
 	if res.Primary != StoreKeychain {
 		t.Fatalf("Primary = %v, want StoreKeychain", res.Primary)
@@ -55,7 +56,7 @@ func TestResolveStoreFallsBackToFile(t *testing.T) {
 	path := writeCredsFile(t, dir, credsWith("file-access", "file-refresh", 1))
 	r := OAuthResolver{CredentialsPath: path}
 
-	res := r.resolveStores(&stubStore{present: false})
+	res := r.resolveStores(context.Background(), &stubStore{present: false})
 
 	if res.Primary != StoreFile {
 		t.Fatalf("Primary = %v, want StoreFile", res.Primary)
@@ -76,7 +77,7 @@ func TestResolveStoreDetectsShadowedFile(t *testing.T) {
 	r := OAuthResolver{CredentialsPath: path}
 
 	tombstone := credsWith("", "", 0)
-	res := r.resolveStores(&stubStore{creds: tombstone, present: true})
+	res := r.resolveStores(context.Background(), &stubStore{creds: tombstone, present: true})
 
 	if !res.Shadowed {
 		t.Fatal("Shadowed = false, want true: an unusable keychain item is hiding a refreshable file")
@@ -92,7 +93,7 @@ func TestResolveStoreHealthyPrimaryIsNotShadowed(t *testing.T) {
 	path := writeCredsFile(t, dir, credsWith("", "", 0))
 	r := OAuthResolver{CredentialsPath: path}
 
-	res := r.resolveStores(&stubStore{creds: credsWith("a", "r", 5), present: true})
+	res := r.resolveStores(context.Background(), &stubStore{creds: credsWith("a", "r", 5), present: true})
 	if res.Shadowed {
 		t.Fatal("Shadowed = true, want false: the primary itself is refreshable")
 	}
@@ -108,7 +109,7 @@ func TestMirrorCredentialsWritesBothStores(t *testing.T) {
 	kc := &stubStore{present: true, creds: credsWith("old", "old-refresh", 1)}
 	fresh := credsWith("new-access", "new-refresh", 999)
 
-	if err := r.mirrorCredentials(fresh, kc); err != nil {
+	if err := r.mirrorCredentials(context.Background(), fresh, kc); err != nil {
 		t.Fatalf("mirrorCredentials() error = %v", err)
 	}
 
@@ -134,7 +135,7 @@ func TestMirrorCredentialsRefusesUnusableCredential(t *testing.T) {
 	r := OAuthResolver{CredentialsPath: path}
 
 	kc := &stubStore{present: true}
-	if err := r.mirrorCredentials(credsWith("x", "", 0), kc); err == nil {
+	if err := r.mirrorCredentials(context.Background(), credsWith("x", "", 0), kc); err == nil {
 		t.Fatal("mirrorCredentials() error = nil, want refusal for a credential with no refresh token")
 	}
 	if kc.wroteAnything {
@@ -153,11 +154,11 @@ type stubStore struct {
 	wroteAnything bool
 }
 
-func (s *stubStore) Read() (fullCredentials, bool) { return s.creds, s.present }
+func (s *stubStore) Read(context.Context) (fullCredentials, bool) { return s.creds, s.present }
 
 func (s *stubStore) Name() CredentialStoreKind { return StoreKeychain }
 
-func (s *stubStore) Write(c fullCredentials) error {
+func (s *stubStore) Write(_ context.Context, c fullCredentials) error {
 	s.written = c
 	s.wroteAnything = true
 	return nil
@@ -177,7 +178,7 @@ func TestResolveStoreDetectsStalePrimaryHidingFresherFile(t *testing.T) {
 	r := OAuthResolver{CredentialsPath: path}
 
 	kc := &stubStore{present: true, creds: credsWith("kc-access", "kc-refresh", stale)}
-	res := r.resolveStores(kc)
+	res := r.resolveStores(context.Background(), kc)
 
 	if res.Primary != StoreKeychain {
 		t.Fatalf("Primary = %v, want StoreKeychain", res.Primary)
@@ -196,7 +197,7 @@ func TestResolveStoreConvergedStoresAreNotShadowed(t *testing.T) {
 	r := OAuthResolver{CredentialsPath: path}
 
 	kc := &stubStore{present: true, creds: credsWith("same", "same-refresh", exp)}
-	if res := r.resolveStores(kc); res.Shadowed {
+	if res := r.resolveStores(context.Background(), kc); res.Shadowed {
 		t.Fatal("Shadowed = true for converged stores, want false")
 	}
 }
@@ -220,7 +221,7 @@ func TestPreferFreshestCredentialTakesKeychainAfterRelogin(t *testing.T) {
 		CredentialsPath:  path,
 		keychainOverride: &stubStore{present: true, creds: credsWith("new-access", "live-refresh", fresh)},
 	}
-	got := r.preferFreshestCredential(fileCreds)
+	got := r.preferFreshestCredential(context.Background(), fileCreds)
 	if got.ClaudeAIOAuth.RefreshToken != "live-refresh" {
 		t.Fatalf("refreshToken = %q, want live-refresh (the file's token is dead)",
 			got.ClaudeAIOAuth.RefreshToken)
@@ -241,7 +242,7 @@ func TestPreferFreshestCredentialKeepsFileWhenKeychainIsStale(t *testing.T) {
 		CredentialsPath:  path,
 		keychainOverride: &stubStore{present: true, creds: credsWith("old", "dead-refresh", stale)},
 	}
-	if got := r.preferFreshestCredential(fileCreds); got.ClaudeAIOAuth.RefreshToken != "live-refresh" {
+	if got := r.preferFreshestCredential(context.Background(), fileCreds); got.ClaudeAIOAuth.RefreshToken != "live-refresh" {
 		t.Fatalf("refreshToken = %q, want live-refresh", got.ClaudeAIOAuth.RefreshToken)
 	}
 }
@@ -256,7 +257,7 @@ func TestPreferFreshestCredentialIgnoresUnusableKeychain(t *testing.T) {
 		CredentialsPath:  path,
 		keychainOverride: &stubStore{present: true, creds: credsWith("x", "", 1<<62)},
 	}
-	if got := r.preferFreshestCredential(fileCreds); got.ClaudeAIOAuth.RefreshToken != "live-refresh" {
+	if got := r.preferFreshestCredential(context.Background(), fileCreds); got.ClaudeAIOAuth.RefreshToken != "live-refresh" {
 		t.Fatalf("refreshToken = %q, want live-refresh", got.ClaudeAIOAuth.RefreshToken)
 	}
 }
@@ -281,7 +282,7 @@ func TestResolveStoreQuietWhenPrimaryOlderButStillFresh(t *testing.T) {
 	r := OAuthResolver{CredentialsPath: path}
 
 	kc := &stubStore{present: true, creds: credsWith("kc", "kc-refresh", time.Now().Add(time.Hour).UnixMilli())}
-	if res := r.resolveStores(kc); res.Shadowed {
+	if res := r.resolveStores(context.Background(), kc); res.Shadowed {
 		t.Fatal("Shadowed = true for a fresh, refreshable primary that is merely older than the file")
 	}
 }

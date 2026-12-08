@@ -62,6 +62,8 @@ provider credential handling.
 
 **CTR-28** While a resolver addresses a credentials path other than the canonical one, the system shall not consult the platform keychain, since that item is the peer of the canonical file alone.
 
+**CTR-29** When writing the keychain item, the system shall pass the credential to `security(1)` on stdin rather than in its argument vector, confirm the write by reading the item back, and fall back to the argument form only when the stdin route cannot carry or confirm the write.
+
 **CTR-09** When provider credentials are not Claude Code OAuth credentials, the system shall use the corresponding provider or harness credential surface instead of this adapter.
 
 ## BDD Traceability

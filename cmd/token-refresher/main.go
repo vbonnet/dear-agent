@@ -217,7 +217,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *check {
-		st := r.Status()
+		st := r.StatusContext(ctx)
 		span.SetAttributes(
 			attribute.String("mode", "check"),
 			attribute.Bool("fresh", st.Fresh),

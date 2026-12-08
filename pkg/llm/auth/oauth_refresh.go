@@ -179,7 +179,7 @@ func (r OAuthResolver) Refresh(ctx context.Context) (string, error) {
 		// credential. Claude Code writes re-logins into the keychain and leaves
 		// the file behind, so a file-only read here presents a dead token and
 		// invalid_grant kills the family the operator just created.
-		creds = r.preferFreshestCredential(creds)
+		creds = r.preferFreshestCredential(ctx, creds)
 		if creds.ClaudeAIOAuth.AccessToken != "" && r.fileTokenFresh(creds.ClaudeAIOAuth.ExpiresAt) {
 			token = creds.ClaudeAIOAuth.AccessToken
 			r.log("oauth.refresh.skipped", "reason", "another process already refreshed")
@@ -290,7 +290,7 @@ func (r OAuthResolver) Refresh(ctx context.Context) (string, error) {
 		// quarantine a credential that persisted correctly and turn a partial
 		// convergence into a self-inflicted outage. Check mode reports the
 		// unconverged state instead.
-		if merr := r.mirrorToSecondaryStores(updated); merr != nil {
+		if merr := r.mirrorToSecondaryStores(ctx, updated); merr != nil {
 			r.log("oauth.refresh.mirror_failed", "error", merr.Error())
 		}
 

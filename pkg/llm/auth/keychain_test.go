@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -51,11 +52,11 @@ func TestKeychainIdentityConfigDirSuffix(t *testing.T) {
 func TestKeychainStoreReadParsesRecord(t *testing.T) {
 	ks := KeychainStore{
 		Identity: KeychainID{Service: "svc", Account: "acct"},
-		Run: func(args []string) ([]byte, error) {
+		Run: func(_ context.Context, args []string, _ []byte) ([]byte, error) {
 			return []byte(`{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":123}}`), nil
 		},
 	}
-	creds, ok := ks.Read()
+	creds, ok := ks.Read(context.Background())
 	if !ok {
 		t.Fatal("Read() ok = false, want true")
 	}
@@ -69,39 +70,9 @@ func TestKeychainStoreReadParsesRecord(t *testing.T) {
 func TestKeychainStoreReadMissingItem(t *testing.T) {
 	ks := KeychainStore{
 		Identity: KeychainID{Service: "svc", Account: "acct"},
-		Run:      func(args []string) ([]byte, error) { return nil, errors.New("exit status 44") },
+		Run:      func(context.Context, []string, []byte) ([]byte, error) { return nil, errors.New("exit status 44") },
 	}
-	if _, ok := ks.Read(); ok {
+	if _, ok := ks.Read(context.Background()); ok {
 		t.Fatal("Read() ok = true for a missing item, want false")
-	}
-}
-
-// The CLI stores the blob hex-encoded via `add-generic-password -U ... -X`.
-// Writing any other way produces an item the CLI cannot parse.
-func TestKeychainStoreWriteUsesHexUpsert(t *testing.T) {
-	var got []string
-	ks := KeychainStore{
-		Identity: KeychainID{Service: "svc", Account: "acct"},
-		Run: func(args []string) ([]byte, error) {
-			got = args
-			return nil, nil
-		},
-	}
-	creds := fullCredentials{}
-	creds.ClaudeAIOAuth.AccessToken = "a"
-	creds.ClaudeAIOAuth.RefreshToken = "r"
-	if err := ks.Write(creds); err != nil {
-		t.Fatalf("Write() error = %v", err)
-	}
-	joined := strings.Join(got, " ")
-	for _, want := range []string{"add-generic-password", "-U", "-a acct", "-s svc", "-X"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("args %q missing %q", joined, want)
-		}
-	}
-	// The hex payload must decode back to the credentials JSON, and must never
-	// be passed as a plaintext -w argument.
-	if strings.Contains(joined, "-w") {
-		t.Fatalf("args %q used -w; the CLI expects hex via -X", joined)
 	}
 }

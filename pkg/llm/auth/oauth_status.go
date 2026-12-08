@@ -32,11 +32,18 @@ type TokenStatus struct {
 }
 
 // Status returns a snapshot of the on-disk credential state without performing
-// any network call or mutation.
+// any network call or mutation. Callers holding a context should prefer
+// StatusContext so a cancellation reaches the keychain subprocess.
 func (r OAuthResolver) Status() TokenStatus {
+	return r.StatusContext(context.Background())
+}
+
+// StatusContext is Status under the caller's context, which bounds the macOS
+// keychain lookup it performs.
+func (r OAuthResolver) StatusContext(ctx context.Context) TokenStatus {
 	// Report on the credential the CLI will actually present, not merely the
 	// one on disk: those differ exactly when auth is broken.
-	res := r.ResolveStores()
+	res := r.ResolveStores(ctx)
 	if res.Primary == StoreNone {
 		return TokenStatus{PrimaryStore: StoreNone}
 	}
