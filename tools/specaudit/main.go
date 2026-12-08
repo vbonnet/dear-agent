@@ -31,15 +31,12 @@ import (
 	gherkin "github.com/cucumber/gherkin/go/v26"
 	"github.com/cucumber/messages/go/v21"
 	"github.com/vbonnet/dear-agent/internal/earslint"
-	"mvdan.cc/sh/v3/syntax"
 )
 
 const schemaVersion = "spec-audit/v3"
 
 const gitEvidenceTrustDisclosure = "The collector trusts the PATH-selected Git executable, repository Git metadata, the common object store, and configured object alternates. It disables replacement objects and lazy fetching and resolves evidence from the pinned commit through Git; it does not independently authenticate source provenance or object-store integrity."
 const runtimeStatusUnverified = "UNVERIFIED"
-const authenticatedSpecauditCommand = `"<distribution-root>/bin/specaudit"`
-const reproducibleRepositoryPath = `"<repository-path>"`
 
 const (
 	activeHarnessUnavailableLimitation     = "Active harness inventory was unavailable at the pinned revision."
@@ -511,15 +508,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func usage(out io.Writer) {
-	fmt.Fprintln(out, "Usage:")
-	fmt.Fprintln(out, "  specaudit guard (-staged | -base <revision>) [-repo <path>]")
-	fmt.Fprintln(out, "  specaudit inventory -repo <path> -repository <owner/name> -revision <commit>")
-	fmt.Fprintln(out, "  specaudit validate -input <report.json> -inventory <inventory.json> -repo <path>")
-	fmt.Fprintln(out, "  specaudit render -input <report.json> -inventory <inventory.json> -repo <path>")
-	fmt.Fprintln(out, "Inventory JSON and rendered HTML are emitted only to stdout; use an authorized shell redirection to store them.")
-}
-
 func runInventory(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("inventory", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -685,12 +673,9 @@ func inventoryWithLimits(repoPath, repository, revision string, limits inventory
 	if limits.wallTime <= 0 {
 		return report{}, errors.New("SPEC audit inventory wall-time limit must be positive")
 	}
-	if repository == "" || strings.TrimSpace(repository) != repository {
-		return report{}, errors.New("repository label must be nonempty without surrounding whitespace")
-	}
-	quotedRepository, err := quoteReproductionArgument(repository)
+	quotedRepository, err := reproductionRepositoryArgument(repository)
 	if err != nil {
-		return report{}, fmt.Errorf("quote repository label for reproduction command: %w", err)
+		return report{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limits.wallTime)
 	defer cancel()
@@ -841,10 +826,6 @@ func inventoryWithLimits(repoPath, repository, revision string, limits inventory
 		NonCandidates: []finding{},
 		Limitations:   activeLimitations,
 	}, nil
-}
-
-func quoteReproductionArgument(value string) (string, error) {
-	return syntax.Quote(value, syntax.LangPOSIX)
 }
 
 func selectPinnedBlobs(treeOutput []byte, budget *corpusBudget) ([]pinnedBlob, error) {

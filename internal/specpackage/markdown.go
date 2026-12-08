@@ -65,7 +65,7 @@ var markdownApprovals = map[string]markdownApproval{
 		sha256: "5a32042aaac1995940136d9e1544bf995d1b74820ef199e89787f8c404680bac",
 	},
 	"skills/write-spec/references/contract-model.md": {
-		sha256: "772165307e8529c79da2d0860abec87c14a94d5a7941ca93991ba8d3bc3d5790",
+		sha256: "d4e75ef435580b3dacdf82f18d97c47e3efbd329826bd2772c1dc7c41f76ce38",
 	},
 	"skills/write-spec/references/ears-and-bdd.md": {
 		sha256: "9bfc20f0059501a96ac1704480795394c8fcbbaad9ab8aa8897863198b7e0d06",
