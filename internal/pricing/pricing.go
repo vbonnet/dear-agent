@@ -45,6 +45,10 @@ var table = []ModelPrice{
 	// only) is a second band this single-rate table does not express; see
 	// docs/model-registry.md.
 	{Model: "claude-opus-5-5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
+	// The public aliases need rows too: `agm session new` prices the alias the
+	// user typed, and both contain "opus".
+	{Model: "opus5.5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
+	{Model: "opus55", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
 
 	// OpenAI — GPT-6 Astra. Standard service tier, short-context band
 	// (<= 272k, the model's default context window). The long-context band

@@ -30,3 +30,26 @@ func TestOpus55ContextWindow(t *testing.T) {
 		t.Errorf("getModelContextWindow(claude-opus-5-5) = %d, want %d", got, extendedContextWindowTokens)
 	}
 }
+
+// TestOpus55FallbackCostEstimate covers the conversation-log fallback used by
+// non-interactive sessions. pricingTable is a longest-prefix map, and
+// "claude-opus-5-5" also starts with "claude-opus-5", so without its own entry
+// an Opus 5.5 transcript is costed at Opus 5's $5/$25 instead of $4/$20.
+func TestOpus55FallbackCostEstimate(t *testing.T) {
+	got, ok := getModelPricing("claude-opus-5-5")
+	if !ok {
+		t.Fatal("getModelPricing(claude-opus-5-5) reported unknown")
+	}
+	want := modelPricingFromCosttrack("claude-opus-5-5")
+	if want.InputPerM != 4.00 || want.CacheReadPerM != 0.20 {
+		t.Fatalf("costtrack claude-opus-5-5 = %+v, want $4 input and $0.20 cache read", want)
+	}
+	if got != want {
+		t.Errorf("fallback pricing for claude-opus-5-5 = %+v, want the costtrack rate %+v", got, want)
+	}
+
+	line := `{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1000000,"output_tokens":1000000}}}`
+	if cost := estimateCostFromUsage("claude-opus-5-5", line); cost != 24.00 {
+		t.Errorf("estimateCostFromUsage(claude-opus-5-5, 1M in + 1M out) = %.2f, want 24.00", cost)
+	}
+}

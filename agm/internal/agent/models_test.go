@@ -417,8 +417,10 @@ func TestOpus55RoutesThroughPiAndOpenRouter(t *testing.T) {
 	// Both spellings, on both aggregators. An alias that exists only under
 	// claude-code does not error here: ResolveModelFullName passes an unknown
 	// alias through verbatim, so "opus55" would reach the harness as the
-	// literal string "opus55" and be rejected there instead.
-	for _, harness := range []string{"pi-cli", "openrouter"} {
+	// literal string "opus55" and be rejected there instead. opencode-cli
+	// aggregates the other catalogs with pi-cli first, so it must land on the
+	// provider-qualified route too, not the unqualified claude-code id.
+	for _, harness := range []string{"pi-cli", "openrouter", "opencode-cli"} {
 		for _, alias := range []string{"opus5.5", "opus55"} {
 			if got := ResolveModelFullName(harness, alias); got != "anthropic/claude-opus-5-5" {
 				t.Errorf("ResolveModelFullName(%s, %s) = %q, want anthropic/claude-opus-5-5", harness, alias, got)

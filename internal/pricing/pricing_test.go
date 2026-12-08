@@ -171,3 +171,18 @@ func TestOpus55DoesNotInheritOpus4xRate(t *testing.T) {
 		t.Errorf("claude-opus-5-5 row is missing provenance: Source=%q AsOf=%q (PRICING-10)", got.Source, got.AsOf)
 	}
 }
+
+// TestOpus55AliasesPriceAtOpus55Rate covers the spawn warning in
+// `agm session new`, which hands the alias the user typed straight to Lookup.
+// "opus5.5" and "opus55" contain "opus", so without rows of their own the
+// substring scan reports the Claude 4.x $15/$75 rate for a $4/$20 model.
+func TestOpus55AliasesPriceAtOpus55Rate(t *testing.T) {
+	want := Lookup("claude-opus-5-5")
+	for _, alias := range []string{"opus5.5", "opus55"} {
+		got := Lookup(alias)
+		if got.InputPerMillion != want.InputPerMillion || got.OutputPerMillion != want.OutputPerMillion {
+			t.Errorf("Lookup(%q) = $%.2f/$%.2f, want the claude-opus-5-5 rate $%.2f/$%.2f",
+				alias, got.InputPerMillion, got.OutputPerMillion, want.InputPerMillion, want.OutputPerMillion)
+		}
+	}
+}

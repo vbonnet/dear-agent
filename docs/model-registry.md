@@ -75,10 +75,11 @@ silently. Closing this needs a real effort flag plumbed through `codexRequest`;
 | Cross-harness tier aliases | `agm/internal/agent/models.go` (`CrossHarnessAliases`) | Translating a tier alias when a spawn crosses harnesses |
 | Canonical rate card | `pkg/costtrack/pricing.go` | Input, output, cache-read, and cache-write rates keyed by exact model id |
 | Budget rate table | `internal/pricing/pricing.go` | Alias and substring pricing for cost reports |
-| Context windows | `agm/internal/session/context_detector.go` | Per-model context window for Pi direct and OpenRouter routes |
+| Context windows | `agm/internal/session/context_detector.go` | Per-model context window for Pi direct and OpenRouter routes, and the longest-prefix `pricingTable` used to estimate cost from the conversation log when the status line does not fire |
 | Context threshold catalog | `pkg/context/models.yaml` | Context pressure thresholds and provenance notes |
 | Research effort tiers | `engram/internal/harnesseffort/` | Which model each effort tier resolves to, and the OpenCode `provider/model` spelling |
 | Transcript cost estimator (Claude only) | `agm/internal/usage/usage.go` | Per-transcript cost for Claude tiers, dispatched by an ordered substring switch |
+| Shared provider capabilities | `pkg/llm/provider/anthropic.go`, `pkg/llm/provider/openrouter.go` | `SupportedModels` and the context window `Capabilities()` reports to clients that discover models through the provider API |
 | Role routing | `config/roles.yaml` | Primary, secondary, and tertiary model per role. Validation is lenient: this file needs no registration, only real ids |
 
 `agm/internal/usage/usage.go` is **not** a surface for OpenAI or Gemini models.

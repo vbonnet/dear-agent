@@ -842,6 +842,7 @@ type modelPricing struct {
 // doesn't fire. For interactive sessions, the exact cost comes from CC's
 // statusLine JSON (total_cost_usd) via agm-statusline-capture.
 var pricingTable = map[string]modelPricing{
+	"claude-opus-5-5": modelPricingFromCosttrack("claude-opus-5-5"),
 	"claude-opus-5":   modelPricingFromCosttrack("claude-opus-5"),
 	"claude-opus-4-8": {InputPerM: 5.0, OutputPerM: 25.0, CacheReadPerM: 0.50, CacheWritePerM: 6.25},
 	"claude-opus-4":   {InputPerM: 15.0, OutputPerM: 75.0, CacheReadPerM: 1.50, CacheWritePerM: 18.75},
