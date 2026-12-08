@@ -151,6 +151,16 @@ artifacts:
     optional: true
     remediation: make build-write-guards
 
+  # The supervisor role guard: refuses implementation work in VROOM supervisor
+  # sessions and passes worker sessions through untouched. Its settings.json
+  # registration is chezmoi-managed (cmd/pretool-supervisor-guard/SPEC.md).
+  - name: pretool-supervisor-guard
+    source: bin/pretool-supervisor-guard
+    deployed: ~/.config/claude-code/hooks/pretool-supervisor-guard
+    mode: "0755"
+    optional: true
+    remediation: make build-write-guards
+
   # --- Go binaries (version-stamp drift, not byte compare) -------------------
   # kind: binary entries are status-only. Their source of truth is the repo's
   # current commit, not a file in the tree: `dear-deploy status` reads the
