@@ -195,6 +195,11 @@ func watchMergeWithAttempt(
 		if errors.Is(err, errMergeHeadChanged) {
 			return err
 		}
+		// A denied credential answers every retry the same way, so rerunning
+		// the gates only repeats denied provider requests until the timeout.
+		if errors.Is(err, errProviderAuthDenied) {
+			return err
+		}
 		if watchCtx.Err() != nil {
 			return contextResult(err)
 		}

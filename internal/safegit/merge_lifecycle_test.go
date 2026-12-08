@@ -3,6 +3,7 @@ package safegit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,5 +169,29 @@ func TestWatchMergePreservesEarlierParentDeadline(t *testing.T) {
 	}
 	if attempts != 0 {
 		t.Fatalf("watchMergeWithAttempt() attempts = %d, want 0", attempts)
+	}
+}
+
+// A denied credential is terminal for the whole watch, not only for one
+// attempt: rerunning the gates would repeat the denied provider requests
+// until the watch timeout instead of surfacing the access failure.
+func TestWatchMergeStopsOnProviderAccessDenial(t *testing.T) {
+	attempts := 0
+	start := time.Now()
+	err := watchMergeWithAttempt(context.Background(), MergeConfig{
+		WatchTimeout:  time.Hour,
+		WatchInterval: time.Hour,
+	}, func(context.Context, MergeConfig) error {
+		attempts++
+		return fmt.Errorf("%w: HTTP 401: Bad credentials", errProviderAuthDenied)
+	})
+	if !errors.Is(err, errProviderAuthDenied) {
+		t.Fatalf("watchMergeWithAttempt() error = %v, want the access denial", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("watchMergeWithAttempt() attempts = %d, want 1", attempts)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("watch waited %s before surfacing the denial", elapsed)
 	}
 }

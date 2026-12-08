@@ -94,7 +94,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-39** When the bounded indeterminate probe observes that the pull request merged at a head other than the gated one, the system shall report that exact-head mismatch as the failure, since only a reported mismatch is terminal and substituting the provider command's error downgrades a safety violation into a retryable failure.
 
-**SAFEGIT-40** When a merge-completion read fails because the credential is expired, revoked, or lacks the required access, the system shall report that denial immediately rather than continue polling, since repeating a denied request cannot change its answer and only delays the actionable failure. A bare HTTP 403 or a rate-limit answer shall not count as a denial, and a denial found by the indeterminate probe shall be reported as the failure rather than the provider command's error.
+**SAFEGIT-40** When a merge-completion read fails because the credential is expired, revoked, or lacks the required access, the system shall report that denial immediately rather than continue polling, since repeating a denied request cannot change its answer and only delays the actionable failure. A bare HTTP 403 or a rate-limit answer shall not count as a denial, and a denial found by the indeterminate probe shall be reported as the failure rather than the provider command's error, and watch mode shall stop on it rather than rerun the gates.
 
 ## BDD Traceability
 
