@@ -41,6 +41,10 @@ complete. Completing a phase requires an in-progress phase, a meaningful
 artifact, and all phase-specific gates. BUILD additionally requires real
 implementation evidence and successful applicable checks.
 
+A project that has a `.bddcoverage.yml` beside its SPEC deliverable cannot start
+BUILD until every SPEC requirement has an identifier and is named by a tagged,
+non-empty scenario in the listed feature files (`internal/reqcoverage`).
+
 The stop hook reads the same canonical state. Invalid active state blocks
 stopping; absence of a session remains a no-op.
 
