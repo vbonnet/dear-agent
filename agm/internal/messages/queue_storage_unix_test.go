@@ -258,7 +258,7 @@ func TestQueueStorageExistingLeafSetRevalidatesAfterRootSeal(t *testing.T) {
 		0,
 	)
 	require.NoError(t, err)
-	defer closeQueueStorageLeafDescriptors(leaves)
+	defer func() { require.NoError(t, closeQueueStorageLeafDescriptors(leaves)) }()
 
 	linkedPath := filepath.Join(t.TempDir(), "raced-hard-link")
 	require.NoError(t, os.Link(dbPath, linkedPath))
@@ -410,6 +410,113 @@ func TestQueueStorageConcurrentFreshPreparationConverges(t *testing.T) {
 	}
 	dbPath := filepath.Join(homeDir, ".config", "agm", queueDatabaseLeaf)
 	assert.Equal(t, os.FileMode(0o600), queueStorageDirectoryMode(t, dbPath).Perm())
+}
+
+func TestQueueStorageErrorsPreserveOperatingSystemCause(t *testing.T) {
+	homeDir := filepath.Join(t.TempDir(), "missing-home")
+
+	storage, err := prepareMessageQueueStorage(homeDir)
+	if storage != nil {
+		require.NoError(t, storage.Close())
+	}
+	require.ErrorIs(t, err, ErrUnsafeQueueStorage)
+	require.ErrorIs(t, err, unix.ENOENT)
+	assert.NotContains(t, err.Error(), homeDir)
+}
+
+func TestQueueStorageRevalidationPropagatesTemporaryCloseFailure(t *testing.T) {
+	storage, err := prepareMessageQueueStorage(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+
+	restore := queueStorageCloseFD
+	t.Cleanup(func() { queueStorageCloseFD = restore })
+	queueStorageCloseFD = func(fd int) error {
+		if err := unix.Close(fd); err != nil {
+			return err
+		}
+		return unix.EIO
+	}
+
+	err = storage.revalidateDirectoryChain(false)
+	require.ErrorIs(t, err, unix.EIO)
+}
+
+func TestQueueStorageCreatedDirectoryRepairSkipsReplacement(t *testing.T) {
+	homeDir := t.TempDir()
+	configDir := filepath.Join(homeDir, ".config")
+	require.NoError(t, os.Mkdir(configDir, 0o700))
+	rootDir := filepath.Join(configDir, "agm")
+
+	restore := queueStorageAfterChildDirectoryCreate
+	t.Cleanup(func() { queueStorageAfterChildDirectoryCreate = restore })
+	queueStorageAfterChildDirectoryCreate = func(_ int, name string) {
+		if name != "agm" {
+			return
+		}
+		queueStorageAfterChildDirectoryCreate = nil
+		require.NoError(t, os.Remove(rootDir))
+		require.NoError(t, os.Mkdir(rootDir, 0o700))
+		require.NoError(t, os.Chmod(rootDir, 0o755))
+	}
+
+	storage, err := prepareMessageQueueStorage(homeDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+
+	assert.Equal(t, os.FileMode(0o755), queueStorageDirectoryMode(t, rootDir).Perm())
+}
+
+func TestQueueStorageExistingLeafSetRetriesReplacedSidecar(t *testing.T) {
+	homeDir := t.TempDir()
+	storage, err := prepareMessageQueueStorage(homeDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+
+	dbPath := storage.databasePath()
+	walPath := dbPath + "-wal"
+	require.NoError(t, os.WriteFile(dbPath, []byte("main"), 0o644))
+	require.NoError(t, os.WriteFile(walPath, []byte("first WAL"), 0o644))
+	require.NoError(t, os.Chmod(dbPath, 0o644))
+	before := queueStorageDirectoryFingerprintAt(t, dbPath)
+
+	leaves, mainPresent, retry, err := storage.classifyQueueStorageLeaves()
+	require.NoError(t, err)
+	require.True(t, mainPresent)
+	require.False(t, retry)
+
+	replacementPath := filepath.Join(storage.rootPath, "wal-replacement")
+	require.NoError(t, os.WriteFile(replacementPath, []byte("second WAL"), 0o644))
+	require.NoError(t, os.Rename(replacementPath, walPath))
+
+	retry, err = storage.admitAndRepairQueueStorageLeaves(leaves)
+	require.NoError(t, err)
+	require.True(t, retry)
+	assert.Equal(t, before, queueStorageDirectoryFingerprintAt(t, dbPath))
+}
+
+func TestQueueStorageExistingLeafSetRejectsReplacedMain(t *testing.T) {
+	homeDir := t.TempDir()
+	storage, err := prepareMessageQueueStorage(homeDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+
+	dbPath := storage.databasePath()
+	require.NoError(t, os.WriteFile(dbPath, []byte("first main"), 0o644))
+	leaves, mainPresent, retry, err := storage.classifyQueueStorageLeaves()
+	require.NoError(t, err)
+	require.True(t, mainPresent)
+	require.False(t, retry)
+
+	replacementPath := filepath.Join(storage.rootPath, "main-replacement")
+	require.NoError(t, os.WriteFile(replacementPath, []byte("second main"), 0o644))
+	require.NoError(t, os.Rename(replacementPath, dbPath))
+	before := queueStorageDirectoryFingerprintAt(t, dbPath)
+
+	retry, err = storage.admitAndRepairQueueStorageLeaves(leaves)
+	require.ErrorIs(t, err, ErrUnsafeQueueStorage)
+	require.False(t, retry)
+	assert.Equal(t, before, queueStorageDirectoryFingerprintAt(t, dbPath))
 }
 
 func queueStorageDirectoryMode(t *testing.T, path string) os.FileMode {
