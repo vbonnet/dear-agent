@@ -1,6 +1,7 @@
 package override
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 )
 
@@ -55,15 +55,15 @@ func appendAudit(e auditEntry) {
 // appendAuditDurable persists one complete audit entry before a safety-critical
 // override may proceed. It serializes writers, tightens existing permissions,
 // syncs the file, and syncs every directory entry needed to reach it.
-func appendAuditDurable(e auditEntry) error {
+func appendAuditDurable(ctx context.Context, e auditEntry) error {
 	e = completeAuditEntry(e)
 	b, err := marshalAuditEntry(e)
 	if err != nil {
 		return fmt.Errorf("marshal override audit entry: %w", err)
 	}
 
-	dir := auditDir()
-	if err := mkdirAuditDirDurable(dir); err != nil {
+	dir, private := auditDirLocation()
+	if err := mkdirAuditDirDurable(dir, private); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, "override-audit.jsonl")
@@ -71,14 +71,23 @@ func appendAuditDurable(e auditEntry) error {
 	if err != nil {
 		return err
 	}
-	openedInfo, err := persistAuditEntry(f, b)
+	openedInfo, err := persistAuditEntry(ctx, f, b)
 	if err != nil {
 		return err
 	}
 	return verifyPersistedAudit(path, dir, created, openedInfo)
 }
 
-func persistAuditEntry(f *os.File, b []byte) (os.FileInfo, error) {
+// auditWrite and auditDirSync are seams for fault-injection tests.
+var (
+	auditWrite   = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+	auditDirSync = syncAuditDir
+)
+
+// persistAuditEntry appends b under an exclusive advisory lock. Closing the
+// file releases the lock, so every return path drops it via the deferred or
+// explicit Close.
+func persistAuditEntry(ctx context.Context, f *os.File, b []byte) (os.FileInfo, error) {
 	closed := false
 	defer func() {
 		if !closed {
@@ -88,37 +97,32 @@ func persistAuditEntry(f *os.File, b []byte) (os.FileInfo, error) {
 	if err := f.Chmod(0o600); err != nil {
 		return nil, fmt.Errorf("secure override audit file: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockAuditFile(ctx, f); err != nil {
 		return nil, fmt.Errorf("lock override audit file: %w", err)
 	}
-	locked := true
-	defer func() {
-		if locked {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		}
-	}()
 	openedInfo, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("inspect opened override audit file: %w", err)
 	}
-	written, err := f.Write(b)
-	if err != nil {
-		return nil, fmt.Errorf("append override audit entry: %w", err)
+	written, err := auditWrite(f, b)
+	if err == nil && written != len(b) {
+		err = io.ErrShortWrite
 	}
-	if written != len(b) {
-		return nil, fmt.Errorf("append override audit entry: %w", io.ErrShortWrite)
+	if err != nil {
+		// Remove any partial tail while the lock is still held; otherwise the
+		// next record would be glued to unterminated JSON and lost to readers.
+		if truncErr := f.Truncate(openedInfo.Size()); truncErr != nil {
+			err = errors.Join(err, fmt.Errorf("roll back partial override audit entry: %w", truncErr))
+		}
+		return nil, fmt.Errorf("append override audit entry: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		return nil, fmt.Errorf("sync override audit file: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
-		return nil, fmt.Errorf("unlock override audit file: %w", err)
-	}
-	locked = false
+	closed = true
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("close override audit file: %w", err)
 	}
-	closed = true
 	return openedInfo, nil
 }
 
@@ -132,7 +136,7 @@ func verifyPersistedAudit(path, dir string, created bool, openedInfo os.FileInfo
 	}
 	// A newly created name needs the directory sync; syncing unconditionally also
 	// persists the tightened directory and file mode metadata on existing paths.
-	if err := syncAuditDir(dir); err != nil {
+	if err := auditDirSync(dir); err != nil {
 		return fmt.Errorf("sync override audit directory (created=%t): %w", created, err)
 	}
 	return nil
@@ -162,39 +166,45 @@ func marshalAuditEntry(e auditEntry) ([]byte, error) {
 	return b, nil
 }
 
-func mkdirAuditDirDurable(dir string) error {
+// mkdirAuditDirDurable creates dir owner-only and persists the directory entry
+// of every path component. The whole ancestry is synced on every call: a
+// previous attempt may have created components and then failed before syncing
+// their parents, and their mere presence does not prove they are durable.
+// private marks a fallback beneath a shared temporary directory, which must be
+// a real directory owned by the current user before its mode is changed.
+func mkdirAuditDirDurable(dir string, private bool) error {
 	clean := filepath.Clean(dir)
-	var missing []string
-	for current := clean; ; current = filepath.Dir(current) {
-		info, err := os.Stat(current)
-		if err == nil {
-			if !info.IsDir() {
-				return fmt.Errorf("override audit path component %s is not a directory", current)
-			}
-			break
-		}
-		if !os.IsNotExist(err) {
-			return fmt.Errorf("inspect override audit directory %s: %w", current, err)
-		}
-		missing = append(missing, current)
-		parent := filepath.Dir(current)
-		if parent == current {
-			return fmt.Errorf("no existing parent for override audit directory %s", clean)
-		}
-	}
 	if err := os.MkdirAll(clean, 0o700); err != nil {
 		return fmt.Errorf("create override audit directory: %w", err)
+	}
+	if private {
+		info, err := os.Lstat(clean)
+		if err != nil {
+			return fmt.Errorf("inspect override audit directory: %w", err)
+		}
+		if !info.IsDir() || !ownedByCurrentUser(info) {
+			return fmt.Errorf("override audit directory %s is not a directory owned by the current user", clean)
+		}
 	}
 	// #nosec G302 -- directories require execute bits; 0700 is owner-only.
 	if err := os.Chmod(clean, 0o700); err != nil {
 		return fmt.Errorf("secure override audit directory: %w", err)
 	}
-	for _, created := range slices.Backward(missing) {
-		if err := syncAuditDir(filepath.Dir(created)); err != nil {
-			return fmt.Errorf("persist override audit directory %s: %w", created, err)
+	var ancestry []string
+	for current := clean; ; current = filepath.Dir(current) {
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		ancestry = append(ancestry, parent)
+	}
+	// Persist from the root downward so each name is durable before its child.
+	for _, parent := range slices.Backward(ancestry) {
+		if err := auditDirSync(parent); err != nil {
+			return fmt.Errorf("persist override audit directory entry in %s: %w", parent, err)
 		}
 	}
-	if err := syncAuditDir(clean); err != nil {
+	if err := auditDirSync(clean); err != nil {
 		return fmt.Errorf("persist override audit directory permissions: %w", err)
 	}
 	return nil
@@ -253,12 +263,21 @@ func syncAuditDir(path string) error {
 // safe-merge's location (~/.local/state/dear-agent). Overridable via
 // OVERRIDE_AUDIT_DIR for tests and sandboxed runs.
 func auditDir() string {
+	dir, _ := auditDirLocation()
+	return dir
+}
+
+// auditDirLocation is auditDir plus whether the result is the per-user
+// fallback beneath the shared temporary directory. That fallback is a
+// dedicated child so durable auditing never changes the mode of the shared
+// temporary directory itself.
+func auditDirLocation() (string, bool) {
 	if d := os.Getenv("OVERRIDE_AUDIT_DIR"); d != "" {
-		return d
+		return d, false
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return os.TempDir()
+		return filepath.Join(os.TempDir(), fmt.Sprintf("dear-agent-override-audit-%d", os.Geteuid())), true
 	}
-	return filepath.Join(home, ".local", "state", "dear-agent")
+	return filepath.Join(home, ".local", "state", "dear-agent"), false
 }
