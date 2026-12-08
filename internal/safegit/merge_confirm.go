@@ -153,3 +153,33 @@ func waitForMergeCompletion(ctx context.Context, timeout, interval time.Duration
 		}
 	}
 }
+
+// maxMergeDiagnosticBytes bounds how much of the provider command's stderr is
+// kept for classification. Denials are short; the tail is where gh prints them.
+const maxMergeDiagnosticBytes = 4096
+
+// stderrTail keeps the last maxMergeDiagnosticBytes written to it while
+// reporting every byte as written, so the stream it shadows is never cut off.
+type stderrTail struct{ buf []byte }
+
+func (t *stderrTail) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - maxMergeDiagnosticBytes; over > 0 {
+		t.buf = t.buf[over:]
+	}
+	return len(p), nil
+}
+
+func (t *stderrTail) String() string { return string(t.buf) }
+
+// mutationAccessDenial classifies a failed merge command by its diagnostic.
+// It returns a terminal error carrying errProviderAuthDenied when the provider
+// explicitly refused the credential, and nil otherwise (including for rate
+// limits, which recover on their own).
+func mutationAccessDenial(runErr error, diagnostic string) error {
+	diagnostic = strings.TrimSpace(diagnostic)
+	if diagnostic == "" || !providerAuthDenied(errors.New(diagnostic)) {
+		return nil
+	}
+	return fmt.Errorf("%w: %w: %s", errProviderAuthDenied, runErr, diagnostic)
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -130,13 +131,20 @@ func runProviderMergeTransaction(
 	}
 	mergeCmd := exec.CommandContext(ctx, mergeArgs[0], mergeArgs[1:]...)
 	mergeCmd.Stdout = os.Stdout
-	mergeCmd.Stderr = os.Stderr
+	var mergeDiagnostic stderrTail
+	mergeCmd.Stderr = io.MultiWriter(os.Stderr, &mergeDiagnostic)
 	// A successful indeterminate probe is itself an exact-head confirmation, so
 	// it stands in for the confirmation below rather than being repeated: a
 	// second full poll can fail on a later provider read or an expiring caller
 	// deadline and turn an already-proven merge into a reported failure.
 	confirmed := false
 	if err := mergeCmd.Run(); err != nil {
+		// An explicit authorization rejection is an answer, not a lost one: a
+		// credential that may still read the PR would only watch it stay OPEN
+		// for the whole rescue window, then hand watch mode a retryable error.
+		if denial := mutationAccessDenial(err, mergeDiagnostic.String()); denial != nil {
+			return &providerMergeFailure{stage: providerMergeCommandStage, err: denial}
+		}
 		// A nonzero exit does not prove the provider rejected the mutation. The
 		// request can be accepted while the response is lost, which the async
 		// route makes likelier because it completes out of band. Ask the

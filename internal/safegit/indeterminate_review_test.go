@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -254,5 +255,60 @@ func TestRateLimited403IsNotAnAuthDenial(t *testing.T) {
 	})
 	if err != nil || calls != 3 {
 		t.Fatalf("waitForMergeCompletion() = %v after %d calls, want success after retrying the rate limit", err, calls)
+	}
+}
+
+// An explicit authorization rejection from the merge command is an answer,
+// not a lost response: it must stop before rescue polling, which would only
+// watch a still-readable PR stay OPEN, and keep the sentinel watch mode stops on.
+func TestMutationAccessDenialSkipsRescueProbe(t *testing.T) {
+	probed := false
+	failure := runProviderMergeTransaction(
+		context.Background(),
+		"",
+		[]string{"sh", "-c", "echo 'GraphQL: Resource not accessible by integration (mergePullRequest)' >&2; exit 1"},
+		func() error { return errors.New("confirm must not be reached") },
+		nil,
+		func() error { probed = true; return errMergePending },
+	)
+
+	if failure == nil {
+		t.Fatal("an explicit access denial must fail the transaction")
+	}
+	if probed {
+		t.Error("the rescue probe ran after an explicit access denial")
+	}
+	if !errors.Is(failure.err, errProviderAuthDenied) {
+		t.Errorf("failure.err = %v, want errProviderAuthDenied", failure.err)
+	}
+}
+
+// A rate-limited mutation is not a denial: it still gets the rescue probe.
+func TestRateLimitedMutationStillProbes(t *testing.T) {
+	probed := false
+	runProviderMergeTransaction(
+		context.Background(),
+		"",
+		[]string{"sh", "-c", "echo 'HTTP 403: API rate limit exceeded' >&2; exit 1"},
+		func() error { return nil },
+		nil,
+		func() error { probed = true; return nil },
+	)
+	if !probed {
+		t.Error("a rate-limited mutation must still be probed for an accepted merge")
+	}
+}
+
+func TestStderrTailKeepsOnlyTheBoundedTail(t *testing.T) {
+	var tail stderrTail
+	long := strings.Repeat("x", maxMergeDiagnosticBytes) + "bad credentials"
+	if n, err := tail.Write([]byte(long)); err != nil || n != len(long) {
+		t.Fatalf("Write = (%d, %v), want every byte reported written", n, err)
+	}
+	if got := len(tail.String()); got != maxMergeDiagnosticBytes {
+		t.Fatalf("kept %d bytes, want %d", got, maxMergeDiagnosticBytes)
+	}
+	if !strings.HasSuffix(tail.String(), "bad credentials") {
+		t.Error("the tail must keep the most recent output")
 	}
 }
