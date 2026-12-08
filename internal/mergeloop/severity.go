@@ -142,7 +142,9 @@ var (
 )
 
 // textualSeverityShape matches a severity or priority written as a text label
-// rather than a badge, such as `Severity: high` or `**Severity: P1**`.
+// rather than a badge, such as `Severity: high` or `**Severity: P1**`, or as a
+// bracketed priority such as `**[P1]**` or `[P2]`, the form the parent
+// implementation recognised.
 //
 // The classifier reads none of these, so they land in SeverityUnknown. Without
 // this shape they were also invisible to the marker-shape check, and so were
@@ -151,7 +153,7 @@ var (
 // whether anyone answered it, and the independent gate let the merge through.
 // A labelled severity is a finding this parser failed to read, so it must fail
 // closed like an unreadable badge.
-var textualSeverityShape = regexp.MustCompile(`(?i)\b(severity|priority)\b\**\s*[:=]`)
+var textualSeverityShape = regexp.MustCompile(`(?i)\b(severity|priority)\b\**\s*[:=]|\[\s*P\d+\s*\]`)
 
 // HasSeverityMarkerShape reports whether a body carries anything shaped like a
 // severity marker, a badge or a text label, readable or not.

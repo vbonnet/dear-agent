@@ -768,7 +768,7 @@ func TestMarkerlessBotProseIsNotAFinding(t *testing.T) {
 
 	// A severity written as a text label is a finding the parser cannot read,
 	// not routine prose: an earlier human reply must not clear it.
-	for _, body := range []string{"Severity: high\n\nThe probe can loop.", "**Severity: P1** new format"} {
+	for _, body := range []string{"Severity: high\n\nThe probe can loop.", "**Severity: P1** new format", "**[P1]** data loss"} {
 		comments[2].body = body
 		if _, ok := unaddressedUnknownBotComment(comments); !ok {
 			t.Errorf("textual severity marker %q after a human reply must still be reported", body)

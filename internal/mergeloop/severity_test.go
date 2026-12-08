@@ -137,7 +137,7 @@ func TestClassifyCommentSeverityUnsupportedPriorityIsUnknown(t *testing.T) {
 // check skipped it, clearing both protections over an unread P1.
 func TestClassifyCommentSeverityTextLabelBesideAdvisoryBadgeIsUnknown(t *testing.T) {
 	p3 := "![P3 Badge](https://img.shields.io/badge/P3-yellow?style=flat)"
-	for _, label := range []string{"**Severity: P1**", "Severity: high", "Priority: P0", "**Severity**: critical"} {
+	for _, label := range []string{"**Severity: P1**", "Severity: high", "Priority: P0", "**Severity**: critical", "**[P1]**", "[P2]"} {
 		body := p3 + "  Title\n\n" + label + " the probe can loop."
 		if got := ClassifyCommentSeverity(body); got != SeverityUnknown {
 			t.Errorf("ClassifyCommentSeverity(P3 badge + %q) = %v, want %v", label, got, SeverityUnknown)
@@ -476,6 +476,8 @@ func TestHasSeverityMarkerShapeRecognisesTextLabels(t *testing.T) {
 		"severity = critical",
 		"Priority: P0",
 		"**Severity**: medium",
+		"**[P1]** data loss",
+		"[P2] the probe can loop",
 	} {
 		if !HasSeverityMarkerShape(body) {
 			t.Errorf("HasSeverityMarkerShape(%q) = false, want true", body)
@@ -485,6 +487,7 @@ func TestHasSeverityMarkerShapeRecognisesTextLabels(t *testing.T) {
 		"Thanks, that addresses it.",
 		"The severity of this is unclear to me.",
 		"No priority change needed.",
+		"See [Phase 2] of the plan.",
 	} {
 		if HasSeverityMarkerShape(body) {
 			t.Errorf("HasSeverityMarkerShape(%q) = true, want false for markerless prose", body)
