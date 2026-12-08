@@ -8,10 +8,9 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, edited]
     branches: [main, develop]
 
+# Read-only by default; each job that writes declares exactly what it needs.
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 concurrency:
   group: pr-size-scope-${{ github.event.pull_request.number }}
@@ -35,11 +34,25 @@ jobs:
     # so the step's continue-on-error would not preserve the advisory behavior.
     # crap-lint bounds its own coverage run well inside this budget.
     timeout-minutes: 20
+    # Read-only: this job checks out the PR head and runs its tests, so it
+    # must hold no write-scoped token. The comment job below does the write.
+    permissions:
+      contents: read
     outputs:
       should_comment: ${{ steps.scope.outputs.should_comment }}
       mixed_concern: ${{ steps.concern.outputs.mixed_concern }}
       crap_flagged: ${{ steps.crap.outputs.crap_flagged }}
       crap_unknown: ${{ steps.crap.outputs.crap_unknown }}
+      changed_lines: ${{ steps.scope.outputs.changed_lines }}
+      changed_files: ${{ steps.scope.outputs.changed_files }}
+      top_level_areas: ${{ steps.scope.outputs.top_level_areas }}
+      reasons: ${{ steps.scope.outputs.reasons }}
+      concern_reason: ${{ steps.concern.outputs.reason }}
+      crap_report: ${{ steps.crap.outputs.crap_report }}
+      crap_summary: ${{ steps.crap.outputs.crap_summary }}
+      scope_outcome: ${{ steps.scope.outcome }}
+      concern_outcome: ${{ steps.concern.outcome }}
+      crap_outcome: ${{ steps.crap.outcome }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -53,10 +66,11 @@ jobs:
           # unaffected: they name base and head as explicit revisions and never
           # read the working tree.
           #
-          # Checking out PR head code is safe here because this job holds no
-          # secret beyond the default GITHUB_TOKEN and never runs on
-          # pull_request_target. The tests it runs are the PR's own, which the
-          # ordinary CI workflow already runs on the same code.
+          # Checking out PR head code is safe here because this job's
+          # GITHUB_TOKEN is read-only (see permissions above), it holds no
+          # other secret, and it never runs on pull_request_target. The tests
+          # it runs are the PR's own, which the ordinary CI workflow already
+          # runs on the same code.
           ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Compute PR scope
@@ -235,108 +249,106 @@ jobs:
             -head "${{ github.event.pull_request.head.sha }}" \
             -github-output >> "$GITHUB_OUTPUT"
 
-      - name: Update PR size, scope, and code-health comment
-        # tools/pr-size-comment now returns a distinct non-zero status when a
-        # gh operation it depends on fails, instead of always returning 0 —
-        # so this step can genuinely fail for the first time. continue-on-error
-        # keeps that advisory (a lost comment update never blocks the merge,
-        # this step isn't in the required-checks list), but the step itself
-        # still shows red in the run: that visible failure is exactly the
-        # signal this fix exists to expose, where before there was none.
-        continue-on-error: true
-        # A pull_request run from a fork, or one opened by Dependabot (whose
-        # workflow runs also get a read-only GITHUB_TOKEN even though the head
-        # branch lives in this repo), can't post/delete comments; skip rather
-        # than error out.
-        #
-        # Gate on the PR *author*, not github.actor: actor is whoever triggered
-        # this particular run, so a human pushing to (or reopening) a Dependabot
-        # PR flips actor to that human while the token stays read-only — the
-        # step would then run and fail. The author is stable across every event
-        # on the PR.
-        #
-        # The decision (update the comment, delete a stale one, or do
-        # nothing), the prior-section recovery across a crap run that could
-        # not re-measure, and the comment body itself all live in
-        # tools/pr-size-comment now: this used to be two bash steps, and the
-        # second one had grown well past what a workflow step should carry —
-        # API reads, prior-section recovery, rendering, and patch/create/
-        # dedupe selection.
-        #
-        # !cancelled(), not the bare expression: an `if:` with no status
-        # function implies success(), so a failure in "Install gocyclo" or
-        # "Verify complexity parity" — upstream of this step, neither
-        # continue-on-error — would skip this step entirely despite its own
-        # continue-on-error, silently losing the already-computed size and
-        # mixed-concern results and leaving the sticky comment unable to
-        # recover or self-correct on the next push.
-        if: (!cancelled()) && (!github.event.pull_request.head.repo.fork) && github.event.pull_request.user.login != 'dependabot[bot]'
-        # Every value below arrives via env, not interpolated directly into
-        # this script: several (CRAP_REPORT, REASONS, a diff-derived file
-        # path in TOP_LEVEL_AREAS) come from repository content a PR author
-        # controls, and splicing "${{ ... }}" straight into a run: block is
-        # the classic Actions script-injection shape. An env var's value is
-        # never re-parsed as shell syntax, no matter what it contains.
-        #
-        # Security: this step runs with a write-scoped GH_TOKEN (issues:
-        # write, pull-requests: write). The checkout above is the PR's own
-        # HEAD, so for a same-repository PR (not just a fork — the fork
-        # guard above does not cover this) the PR author can modify
-        # tools/pr-size-comment itself. `go run ./tools/pr-size-comment`
-        # would then compile and execute that candidate-controlled code
-        # with this job's write token in its environment, letting a
-        # crafted PR perform arbitrary GitHub API calls as this workflow.
-        # Build the binary from the PR's BASE revision instead — code
-        # already on the protected branch, never the candidate — so no
-        # PR-controlled code ever runs with GH_TOKEN present. A PR that
-        # introduces or changes this tool (like this one) has no trusted
-        # prior copy to build from yet; skip posting rather than fall back
-        # to the untrusted head in that case; the workflow behaves normally
-        # again on every PR after this one merges.
+  # The comment update runs in its own job, never as a step of size-scope.
+  # size-scope checks out the PR head and runs the candidate's own tests (the
+  # crap-lint coverage run), and anything those tests leave behind in that
+  # runner's Git config (core.hooksPath, core.fsmonitor, an include.path),
+  # module cache, or temp files would otherwise be in reach of the one step
+  # that holds a write-scoped GH_TOKEN. A fresh job shares no filesystem, Git
+  # state, or caches with the candidate job; only the declared outputs above
+  # cross over, and they arrive as env values that are never re-parsed as
+  # shell syntax. size-scope itself is therefore read-only.
+  comment:
+    name: Update size, scope, and code-health comment
+    needs: size-scope
+    # always(), not the bare expression: an `if:` with no status function
+    # implies success(), so a failed size-scope job (a red "Verify complexity
+    # parity", say) would skip this job and lose the already-computed size
+    # and mixed-concern results. tools/pr-size-comment recovers each section
+    # whose detector did not confirm success, so a partial run is still
+    # published accurately.
+    #
+    # A pull_request run from a fork, or one opened by Dependabot (whose
+    # workflow runs also get a read-only GITHUB_TOKEN even though the head
+    # branch lives in this repo), can't post/delete comments; skip rather
+    # than error out. Gate on the PR *author*, not github.actor: actor is
+    # whoever triggered this particular run, so a human pushing to a
+    # Dependabot PR flips actor while the token stays read-only.
+    if: |
+      always() && needs.size-scope.result != 'cancelled' &&
+      !github.event.pull_request.head.repo.fork &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # tools/pr-size-comment returns a distinct non-zero status when a gh
+    # operation fails. continue-on-error keeps that advisory (a lost comment
+    # update never blocks the merge), while the job still shows red.
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # The BASE revision, never the PR head: this job holds a write-scoped
+      # token, and building tools/pr-size-comment from the head would run
+      # candidate-controlled code with it. fetch-depth 0 so the head commit is
+      # present for the interface check below; persist-credentials false so
+      # nothing later in the job can read the token back out of .git/config.
+      - name: Checkout the base revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # cache: false. The size-scope job saves the Go module and build cache
+      # after running candidate tests, which could have rewritten files in
+      # it; Go does not re-verify an extracted module on use, so restoring
+      # that cache here would compile candidate-altered dependency code into
+      # the binary that holds the write token.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Every input arrives via env, which tools/pr-size-comment reads as its
+      # flag defaults: several values (CRAP_REPORT, REASONS, a diff-derived
+      # path in TOP_LEVEL_AREAS) come from repository content a PR author
+      # controls, and an env var's value is never re-parsed as shell syntax.
+      #
+      # Skip, rather than run an incompatible binary, when the tool does not
+      # exist at the base yet or when this PR changes it: the head workflow
+      # may pass inputs the base binary does not understand, and a
+      # behavior-only fix would otherwise be silently evaluated with the old
+      # implementation. A failed diff (head commit unreachable) also skips.
+      - name: Update the comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          SHOULD_COMMENT: ${{ steps.scope.outputs.should_comment }}
-          MIXED_CONCERN: ${{ steps.concern.outputs.mixed_concern }}
-          CRAP_FLAGGED: ${{ steps.crap.outputs.crap_flagged }}
-          CRAP_UNKNOWN: ${{ steps.crap.outputs.crap_unknown }}
-          CRAP_OUTCOME: ${{ steps.crap.outcome }}
-          CHANGED_LINES: ${{ steps.scope.outputs.changed_lines }}
-          CHANGED_FILES: ${{ steps.scope.outputs.changed_files }}
-          TOP_LEVEL_AREAS: ${{ steps.scope.outputs.top_level_areas }}
-          REASONS: ${{ steps.scope.outputs.reasons }}
-          CONCERN_REASON: ${{ steps.concern.outputs.reason }}
-          CRAP_REPORT: ${{ steps.crap.outputs.crap_report }}
-          CRAP_SUMMARY: ${{ steps.crap.outputs.crap_summary }}
-          SCOPE_OUTCOME: ${{ steps.scope.outcome }}
-          CONCERN_OUTCOME: ${{ steps.concern.outcome }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SHOULD_COMMENT: ${{ needs.size-scope.outputs.should_comment }}
+          MIXED_CONCERN: ${{ needs.size-scope.outputs.mixed_concern }}
+          CRAP_FLAGGED: ${{ needs.size-scope.outputs.crap_flagged }}
+          CRAP_UNKNOWN: ${{ needs.size-scope.outputs.crap_unknown }}
+          CHANGED_LINES: ${{ needs.size-scope.outputs.changed_lines }}
+          CHANGED_FILES: ${{ needs.size-scope.outputs.changed_files }}
+          TOP_LEVEL_AREAS: ${{ needs.size-scope.outputs.top_level_areas }}
+          REASONS: ${{ needs.size-scope.outputs.reasons }}
+          CONCERN_REASON: ${{ needs.size-scope.outputs.concern_reason }}
+          CRAP_REPORT: ${{ needs.size-scope.outputs.crap_report }}
+          CRAP_SUMMARY: ${{ needs.size-scope.outputs.crap_summary }}
+          SCOPE_OUTCOME: ${{ needs.size-scope.outputs.scope_outcome }}
+          CONCERN_OUTCOME: ${{ needs.size-scope.outputs.concern_outcome }}
+          CRAP_OUTCOME: ${{ needs.size-scope.outputs.crap_outcome }}
         run: |
-          trusted_dir=$(mktemp -d)
-          git worktree add --detach --quiet "$trusted_dir" "$BASE_SHA"
-          if [ ! -f "$trusted_dir/tools/pr-size-comment/main.go" ]; then
-            echo "::notice::tools/pr-size-comment does not exist at this PR's base revision yet; skipping the comment update rather than building candidate-controlled code with a write-scoped token."
+          if [ ! -f tools/pr-size-comment/main.go ] || ! git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- tools/pr-size-comment; then
+            echo "::notice::tools/pr-size-comment is absent at the base revision or changed by this PR; skipping the comment update rather than running a mismatched or candidate-controlled updater with a write-scoped token."
             exit 0
           fi
-          go build -C "$trusted_dir" -o /tmp/pr-size-comment ./tools/pr-size-comment
-          /tmp/pr-size-comment \
-            -repo "$REPO" \
-            -pr "$PR_NUMBER" \
-            -should-comment="$SHOULD_COMMENT" \
-            -mixed-concern="$MIXED_CONCERN" \
-            -crap-flagged="$CRAP_FLAGGED" \
-            -crap-unknown="$CRAP_UNKNOWN" \
-            -crap-outcome="$CRAP_OUTCOME" \
-            -changed-lines="$CHANGED_LINES" \
-            -changed-files="$CHANGED_FILES" \
-            -top-level-areas="$TOP_LEVEL_AREAS" \
-            -reasons="$REASONS" \
-            -concern-reason="$CONCERN_REASON" \
-            -crap-report="$CRAP_REPORT" \
-            -crap-summary="$CRAP_SUMMARY" \
-            -scope-outcome="$SCOPE_OUTCOME" \
-            -concern-outcome="$CONCERN_OUTCOME"
+          go run ./tools/pr-size-comment
 
   # ---------------------------------------------------------------------------
   # The deterministic job above states THAT a PR is too big. It cannot say what

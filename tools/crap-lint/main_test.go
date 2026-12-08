@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -237,5 +238,28 @@ func TestWriteGitHubOutputCrapSummaryCannotInjectOutputs(t *testing.T) {
 	after := strings.Join(lines[closeIdx+1:], "\n")
 	if strings.Contains(after, "crap_unknown=false") {
 		t.Errorf("the injected package path's crap_unknown=false escaped the heredoc as a real output line: %q", after)
+	}
+}
+
+// An arbitrarily large diff can leave arbitrarily many packages unmeasured.
+// The summary must name a bounded number of them and disclose the rest, as
+// Report.Render already does, so crap_summary cannot outgrow the GitHub
+// output or comment size limit.
+func TestUnflaggedSummaryBoundsUnknownPackagePaths(t *testing.T) {
+	var unknown []string
+	for i := range 50 {
+		unknown = append(unknown, fmt.Sprintf("pkg/p%02d", i))
+	}
+	for _, r := range []craplens.Report{
+		{Threshold: 30, Changed: 50, Unknown: unknown},
+		{Threshold: 30, Changed: 51, Scored: 1, Unknown: unknown},
+	} {
+		got := unflaggedSummary(r)
+		if strings.Contains(got, "pkg/p10") || !strings.Contains(got, "pkg/p09") {
+			t.Errorf("summary must name exactly the first %d paths: %q", maxSummaryPaths, got)
+		}
+		if !strings.Contains(got, "and 40 more") {
+			t.Errorf("summary must disclose the omitted count: %q", got)
+		}
 	}
 }

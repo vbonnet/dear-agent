@@ -12,6 +12,9 @@
 //
 //	pr-size-comment -repo <owner/repo> -pr <n> [flags...]
 //
+// Every flag defaults to an environment variable (REPO, PR_NUMBER, and so
+// on; -h lists them), which is how the workflow invokes it.
+//
 // It is advisory by construction, matching the signals it reports: every
 // failure mode here is a best-effort comment update, never a build failure.
 package main
@@ -66,22 +69,30 @@ func run(ctx context.Context, args []string, _, stderr io.Writer) int {
 	// other than exactly "true" is treated as false, matching how the
 	// workflow's own `== 'true'` conditions already read these values.
 	var shouldComment, mixedConcern, crapFlagged, crapUnknown string
-	fs.StringVar(&repo, "repo", "", "GitHub repo as owner/repo")
-	fs.StringVar(&pr, "pr", "", "pull request number")
-	fs.StringVar(&in.changedLines, "changed-lines", "", "")
-	fs.StringVar(&in.changedFiles, "changed-files", "", "")
-	fs.StringVar(&in.topLevelAreas, "top-level-areas", "", "")
-	fs.StringVar(&in.reasons, "reasons", "", "")
-	fs.StringVar(&in.concernReason, "concern-reason", "", "")
-	fs.StringVar(&in.crapReport, "crap-report", "", "")
-	fs.StringVar(&in.crapSummary, "crap-summary", "", "")
-	fs.StringVar(&in.crapOutcome, "crap-outcome", "", "the crap-lint step's own outcome (success, failure, skipped, ...)")
-	fs.StringVar(&in.scopeOutcome, "scope-outcome", "", "the scope-detector step's own outcome")
-	fs.StringVar(&in.concernOutcome, "concern-outcome", "", "the mixed-concern-detector step's own outcome")
-	fs.StringVar(&shouldComment, "should-comment", "", "")
-	fs.StringVar(&mixedConcern, "mixed-concern", "", "")
-	fs.StringVar(&crapFlagged, "crap-flagged", "", "")
-	fs.StringVar(&crapUnknown, "crap-unknown", "", "")
+	// Every flag defaults to the environment variable named beside it, so
+	// the workflow passes its inputs through env: and invokes the command
+	// with no arguments. That keeps the calling run: block under the
+	// workflow directory's 20-line shell cap, and an env var's value is
+	// never re-parsed as shell syntax. An explicit flag still wins.
+	str := func(p *string, name, env, usage string) {
+		fs.StringVar(p, name, os.Getenv(env), usage+" (default $"+env+")")
+	}
+	str(&repo, "repo", "REPO", "GitHub repo as owner/repo")
+	str(&pr, "pr", "PR_NUMBER", "pull request number")
+	str(&in.changedLines, "changed-lines", "CHANGED_LINES", "changed line count")
+	str(&in.changedFiles, "changed-files", "CHANGED_FILES", "changed file count")
+	str(&in.topLevelAreas, "top-level-areas", "TOP_LEVEL_AREAS", "top-level area count")
+	str(&in.reasons, "reasons", "REASONS", "size and scope reasons")
+	str(&in.concernReason, "concern-reason", "CONCERN_REASON", "mixed-concern reason")
+	str(&in.crapReport, "crap-report", "CRAP_REPORT", "rendered code-health report")
+	str(&in.crapSummary, "crap-summary", "CRAP_SUMMARY", "one-line code-health summary")
+	str(&in.crapOutcome, "crap-outcome", "CRAP_OUTCOME", "the crap-lint step's own outcome (success, failure, skipped, ...)")
+	str(&in.scopeOutcome, "scope-outcome", "SCOPE_OUTCOME", "the scope-detector step's own outcome")
+	str(&in.concernOutcome, "concern-outcome", "CONCERN_OUTCOME", "the mixed-concern-detector step's own outcome")
+	str(&shouldComment, "should-comment", "SHOULD_COMMENT", "size or scope tripped")
+	str(&mixedConcern, "mixed-concern", "MIXED_CONCERN", "mixed concern tripped")
+	str(&crapFlagged, "crap-flagged", "CRAP_FLAGGED", "code health flagged")
+	str(&crapUnknown, "crap-unknown", "CRAP_UNKNOWN", "code health could not be measured")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -148,24 +159,20 @@ func decide(in inputs) action {
 	if in.crapOutcome == "success" && in.scopeOutcome == "success" && in.concernOutcome == "success" {
 		return actionDelete
 	}
-	if in.crapOutcome == "failure" || in.scopeOutcome == "failure" || in.concernOutcome == "failure" {
-		// Nothing about this revision currently flags size, mixed concern,
-		// or code health, but at least one detector ran and operationally
-		// failed (continue-on-error swallows it into the workflow's own
-		// exit code, not this one). We cannot safely delete on an
-		// unconfirmed result, but doing nothing is wrong too: whichever
-		// detectors DID succeed are still fresh, so if an earlier, larger
-		// revision left a comment claiming this PR is oversized, that
-		// comment may now be stale and must be refreshed to the current,
-		// accurate scope check. Refresh only if a marker comment already
-		// exists — there is nothing worth posting for the first time over
-		// a mere detector hiccup on an otherwise unremarkable PR.
-		return actionRefreshIfExists
-	}
-	// Any other outcome (cancelled, skipped, or genuinely absent — the
-	// step never ran) carries no confirmed signal either way; matches the
-	// long-standing no-op behavior for that ambiguity.
-	return actionNone
+	// Nothing about this revision currently flags size, mixed concern, or
+	// code health, but at least one detector did not confirm success: it
+	// failed (continue-on-error swallows that into the workflow's own exit
+	// code, not this one), was skipped because an upstream step such as
+	// "Set up Go" failed, or never reported an outcome at all. We cannot
+	// safely delete on an unconfirmed result, but doing nothing is wrong
+	// too: whichever detectors DID succeed are still fresh, so if an
+	// earlier, larger revision left a comment claiming this PR is
+	// oversized, that comment may now be stale and must be refreshed, with
+	// the unconfirmed detectors' sections recovered (PRSIZECOMMENT-07).
+	// Refresh only if a marker comment already exists — there is nothing
+	// worth posting for the first time over a detector hiccup on an
+	// otherwise unremarkable PR.
+	return actionRefreshIfExists
 }
 
 // recoveredSectionOpen and recoveredSectionClose bracket a recovered
@@ -202,6 +209,7 @@ func unwrapRecoveredSection(s string) string {
 // being overwritten already said about code health; it is used only when
 // this run has nothing fresher to report.
 func composeBody(in inputs, priorCrapSection string, priorSizeScope ...string) string { //nolint:gocyclo // renders four independently recoverable signal states
+	in = neutralizeInputs(in)
 	priorCrapSection = unwrapRecoveredSection(priorCrapSection)
 
 	var b strings.Builder
@@ -263,6 +271,25 @@ func composeBody(in inputs, priorCrapSection string, priorSizeScope ...string) s
 		fmt.Fprintln(&b, in.crapSummary)
 	}
 	return b.String()
+}
+
+// neutralizeInputs defuses every HTML-comment opener in the text this run
+// renders, so repository-controlled content cannot forge a section marker.
+//
+// The detectors' reports quote repository paths, and a path may legally
+// contain the literal text of crapSectionMarker or concernSectionMarker.
+// Rendered verbatim, that text would sit before the real delimiter, and the
+// next run's first-match recovery would start in the middle of the path,
+// republishing size or concern prose as the prior code-health finding.
+// Inserting a zero-width space between the two dashes of "<!--" leaves the
+// text reading the same in a code span while making it impossible for it to
+// match any marker; none of the detectors emits an HTML comment of its own.
+func neutralizeInputs(in inputs) inputs {
+	n := func(s string) string { return strings.ReplaceAll(s, "<!--", "<!-\u200b-") }
+	in.changedLines, in.changedFiles, in.topLevelAreas = n(in.changedLines), n(in.changedFiles), n(in.topLevelAreas)
+	in.reasons, in.concernReason = n(in.reasons), n(in.concernReason)
+	in.crapReport, in.crapSummary = n(in.crapReport), n(in.crapSummary)
+	return in
 }
 
 // needsCrapRecovery reports whether this run's own crap result is not fresh
@@ -399,7 +426,12 @@ func upsertComment(ctx context.Context, repo, pr string, in inputs, onlyIfExists
 			fmt.Fprintf(stderr, "pr-size-comment: could not read the existing comment to recover: %v\n", err)
 			return exitFailedOperation
 		}
-		prior = extractCrapSection(body)
+		// CRAP recovers on its own outcome too: a fresh, clean CRAP
+		// verdict must not be replaced by the prior finding just because
+		// the size or concern detector is the one that failed.
+		if needsCrapRecovery(in) {
+			prior = extractCrapSection(body)
+		}
 		// Each detector recovers on its own outcome. Gating both on
 		// "either failed" is what let a fresh result from one erase the
 		// other's last known result.

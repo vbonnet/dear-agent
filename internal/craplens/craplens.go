@@ -99,6 +99,10 @@ type Function struct {
 	// Coverage is the fraction of the function's statements exercised by the
 	// package's tests, in the range 0 to 1, or CoverageUnknown.
 	Coverage float64
+	// lineRemapped reports that the function's file carries a //line
+	// directive, so profile blocks cannot be matched to it by physical
+	// position and its coverage is unknown. See hasLineDirective.
+	lineRemapped bool
 }
 
 // CRAP returns the function's change risk anti-pattern score, or
@@ -184,6 +188,10 @@ func Analyze(ctx context.Context, repoDir, base, head string, threshold float64)
 	}
 
 	funcs := changedFunctions(ctx, repoDir, head, touched)
+	dropUnattributedDeletions(touched, funcs)
+	if len(touched) == 0 {
+		return Report{Threshold: threshold}, nil
+	}
 	pkgs := packagesOf(touched)
 
 	// Coverage is measured against the checkout while spans and complexity
@@ -201,6 +209,7 @@ func Analyze(ctx context.Context, repoDir, base, head string, threshold float64)
 	}
 
 	cov := collectCoverage(ctx, repoDir, pkgs)
+	markSymlinkedPackagesUnknown(cov, touched)
 	applyCoverage(funcs, cov)
 
 	report := Report{Threshold: threshold, Changed: len(funcs)}
@@ -209,12 +218,42 @@ func Analyze(ctx context.Context, repoDir, base, head string, threshold float64)
 	return report, nil
 }
 
+// dropUnattributedDeletions removes a file whose only changes were pure
+// deletions that fell inside no function: a deleted whole function, say, or
+// a removed import. Such a file changed no function this signal scores, and
+// keeping it would put its package under measurement and could report an
+// untouched package as untested.
+func dropUnattributedDeletions(touched touchedSet, funcs []Function) {
+	withFunc := map[string]bool{}
+	for _, f := range funcs {
+		withFunc[f.File] = true
+	}
+	for p, f := range touched {
+		if len(f.Ranges) == 0 && !f.Symlink && !withFunc[p] {
+			delete(touched, p)
+		}
+	}
+}
+
+// markSymlinkedPackagesUnknown reports a package as unmeasured when the diff
+// touched a symlinked Go file in it. The head tree stores a link's target
+// name, not the source the toolchain compiles through it, so its functions
+// cannot be found or scored; a measured verdict for the package would be a
+// clean result for code this signal never read.
+func markSymlinkedPackagesUnknown(cov coverageData, touched touchedSet) {
+	for _, f := range touched {
+		if f.Symlink {
+			cov.packages[dirOf(f.Path)] = packageCoverage{coverage: CoverageUnknown}
+		}
+	}
+}
+
 // applyCoverage attaches each function's measured coverage, leaving it unknown
 // when its package could not be measured.
 func applyCoverage(funcs []Function, cov coverageData) {
 	for i := range funcs {
 		pkgCov, ok := cov.packages[funcs[i].Package]
-		if !ok || pkgCov.coverage == CoverageUnknown {
+		if !ok || pkgCov.coverage == CoverageUnknown || funcs[i].lineRemapped {
 			funcs[i].Coverage = CoverageUnknown
 			continue
 		}

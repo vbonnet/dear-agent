@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"sort"
+	"strings"
 )
 
 // changedFunctions returns every function declaration in the touched files
@@ -32,10 +33,11 @@ func changedFunctions(ctx context.Context, repoDir, head string, files touchedSe
 			continue
 		}
 		fset := token.NewFileSet()
-		parsed, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution)
+		parsed, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			continue
 		}
+		remapped := hasLineDirective(parsed)
 
 		for _, decl := range parsed.Decls {
 			for _, cand := range declaredFuncs(decl) {
@@ -45,18 +47,20 @@ func changedFunctions(ctx context.Context, repoDir, head string, files touchedSe
 				// miss the changed function entirely.
 				startPos := fset.PositionFor(cand.node.Pos(), false)
 				endPos := fset.PositionFor(cand.node.End(), false)
-				if !overlaps(tf.Ranges, startPos.Line, endPos.Line) {
+				if !overlaps(tf.Ranges, startPos.Line, endPos.Line) &&
+					!deletedWithin(tf.Deletions, startPos.Line, endPos.Line) {
 					continue
 				}
 				out = append(out, Function{
-					Package:    dirOf(rel),
-					File:       rel,
-					Name:       cand.name,
-					Line:       startPos.Line,
-					StartCol:   startPos.Column,
-					EndLine:    endPos.Line,
-					EndCol:     endPos.Column,
-					Complexity: complexity(cand.node),
+					Package:      dirOf(rel),
+					File:         rel,
+					Name:         cand.name,
+					Line:         startPos.Line,
+					StartCol:     startPos.Column,
+					EndLine:      endPos.Line,
+					EndCol:       endPos.Column,
+					Complexity:   complexity(cand.node),
+					lineRemapped: remapped,
 				})
 			}
 		}
@@ -69,6 +73,26 @@ func changedFunctions(ctx context.Context, repoDir, head string, files touchedSe
 		return out[i].Line < out[j].Line
 	})
 	return out
+}
+
+// hasLineDirective reports whether a file carries a //line or /*line
+// directive. The coverage profile records such a file's blocks under the
+// directive's logical filename and line numbers, while this package keys
+// functions by their physical path and lines, so none of the file's blocks
+// would be found and a branchy, untested function would read as having no
+// statements at all: fully covered. Its functions are reported as unmeasured
+// instead. Any comment of that shape counts, including one the compiler
+// would ignore for its position, because a false "unmeasured" costs only an
+// unscored function while a false "covered" hides one.
+func hasLineDirective(f *ast.File) bool {
+	for _, group := range f.Comments {
+		for _, c := range group.List {
+			if strings.HasPrefix(c.Text, "//line ") || strings.HasPrefix(c.Text, "/*line ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // candidate is one scorable function body found at the top level of a file.

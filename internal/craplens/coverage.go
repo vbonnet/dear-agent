@@ -22,7 +22,7 @@ import (
 // package unknown, which downgrades the signal rather than failing the job.
 // coverageTimeout must stay well inside the enclosing CI job's own budget
 // (20 minutes for the size-scope job). If the job is cancelled instead of the
-// step timing out, the comment steps never run and the advisory signal is lost
+// step timing out, the comment job never runs and the advisory signal is lost
 // entirely rather than degraded.
 const coverageTimeout = 10 * time.Minute
 
@@ -191,6 +191,13 @@ func collectCoverage(ctx context.Context, repoDir string, pkgDirs []string) cove
 	if !populateCompiledFiles(ctx, repoDir, pkgDirs, data) {
 		return data
 	}
+	// The module path is snapshotted before the tests run for the same
+	// reason: a test that edits go.mod (one exercising module-editing
+	// behaviour, say) would otherwise change the path parseProfile treats as
+	// authoritative, every profile entry compiled under the original path
+	// would be rejected, and the package would read as statement-free and
+	// fully covered.
+	modPath := modulePath(ctx, repoDir)
 
 	cmd := exec.CommandContext(ctx, "go", argv...)
 	cmd.Dir = repoDir
@@ -216,8 +223,6 @@ func collectCoverage(ctx context.Context, repoDir string, pkgDirs []string) cove
 		fmt.Fprintf(os.Stderr, "craplens: coverage run could not start: %v\n%s\n", err, stderr.String())
 		return data
 	}
-
-	modPath := modulePath(ctx, repoDir)
 
 	raw, err := os.ReadFile(profilePath)
 	if err != nil {

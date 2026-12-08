@@ -31,9 +31,19 @@ type touchedFile struct {
 	// Added reports whether the file is new in this diff, which is how a
 	// wholly-new package is distinguished from an edited one.
 	Added bool
-	// Ranges are the head-side line spans the diff touched. Empty for a pure
-	// deletion, which is filtered out before this point.
+	// Ranges are the head-side line spans the diff touched. Empty when every
+	// hunk in the file was a pure deletion.
 	Ranges []lineRange
+	// Deletions are the head-side lines after which a pure-deletion hunk
+	// removed base lines: `@@ -a,b +c,0 @@` deletes between head lines c and
+	// c+1. A function containing both neighbours lost lines from its body and
+	// is changed even though no head line was written. See deletedWithin.
+	Deletions []int
+	// Symlink reports that the head-side path is a symbolic link. `git show`
+	// returns its target name rather than the source Go compiles through it,
+	// so neither its functions nor its line ranges can be read from the head
+	// tree, and its package is reported as unmeasured instead.
+	Symlink bool
 }
 
 // touched is the set of changed Go files, keyed by path.
@@ -126,10 +136,12 @@ func parseUnifiedDiff(out string) (touchedSet, error) {
 		return nil, fmt.Errorf("reading diff: %w", err)
 	}
 
-	// A file whose every hunk was a pure deletion has no head-side lines left
-	// to score.
+	// A file whose every hunk was a pure deletion stays in the set with its
+	// deletion points: removing an error branch from an untested function is
+	// a behaviour change this signal must see. Analyze drops such a file
+	// again when none of its deletion points falls inside a function.
 	for p, f := range files {
-		if len(f.Ranges) == 0 {
+		if len(f.Ranges) == 0 && len(f.Deletions) == 0 && !f.Symlink {
 			delete(files, p)
 		}
 	}
@@ -141,6 +153,9 @@ type diffScanState struct {
 	files   touchedSet
 	current *touchedFile
 	newFile bool
+	// symlink is set by a header line naming mode 120000, which, like the
+	// added-file marker, arrives before the path it describes.
+	symlink bool
 	// inHeader is true between a `diff --git` line and the first hunk. It is
 	// what tells a `+++ ` file header apart from an ADDED SOURCE LINE whose
 	// content begins with `++ `, which git also emits as a line starting
@@ -155,7 +170,11 @@ func (st *diffScanState) consume(line string) {
 	case strings.HasPrefix(line, "diff --git "):
 		st.current = nil
 		st.newFile = false
+		st.symlink = false
 		st.inHeader = true
+	case st.inHeader && isSymlinkModeLine(line):
+		st.symlink = true
+		st.newFile = st.newFile || strings.HasPrefix(line, "new file mode")
 	case st.inHeader && strings.HasPrefix(line, "new file mode"):
 		st.newFile = true
 	case st.inHeader && strings.HasPrefix(line, "rename to "):
@@ -188,6 +207,19 @@ func (st *diffScanState) startFile(raw string) {
 	if st.newFile {
 		st.current.Added = true
 	}
+	if st.symlink {
+		st.current.Symlink = true
+	}
+}
+
+// isSymlinkModeLine reports whether a diff header line gives the head-side
+// mode as 120000, a symbolic link: `new file mode 120000` for an added or
+// type-changed link, `new mode 120000` for a mode change, and
+// `index <a>..<b> 120000` for a link whose target changed.
+func isSymlinkModeLine(line string) bool {
+	header := strings.HasPrefix(line, "new file mode ") || strings.HasPrefix(line, "new mode ") ||
+		strings.HasPrefix(line, "index ")
+	return header && strings.HasSuffix(line, " 120000")
 }
 
 // addHunk records a hunk header's head-side span against the current file.
@@ -195,7 +227,12 @@ func (st *diffScanState) addHunk(line string) {
 	if st.current == nil {
 		return
 	}
-	if r, ok := parseHunkHeader(line); ok {
+	r, deletedAfter, ok := parseHunkHeader(line)
+	switch {
+	case !ok:
+	case deletedAfter >= 0:
+		st.current.Deletions = append(st.current.Deletions, deletedAfter)
+	default:
 		st.current.Ranges = append(st.current.Ranges, r)
 	}
 }
@@ -238,6 +275,12 @@ func isScorableGoFile(p string) bool {
 	if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 		return false
 	}
+	// `go help packages`: the go tool ignores files whose names begin with
+	// "." or "_", so a change confined to one compiles nothing and must not
+	// make its directory a touched package.
+	if base := path.Base(p); strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_") {
+		return false
+	}
 	for part := range strings.SplitSeq(p, "/") {
 		switch part {
 		case "vendor", "testdata", "node_modules", ".worktrees":
@@ -274,11 +317,13 @@ func isGeneratedSource(src []byte) bool {
 
 // parseHunkHeader reads the head-side span from a unified-diff hunk header of
 // the form `@@ -a,b +c,d @@`. A hunk with a zero head-side count is a pure
-// deletion and touches no head line.
-func parseHunkHeader(line string) (lineRange, bool) {
+// deletion: it touches no head line, and deletedAfter reports the head line c
+// after which the base lines were removed. deletedAfter is -1 for any other
+// hunk.
+func parseHunkHeader(line string) (r lineRange, deletedAfter int, ok bool) {
 	_, rest, found := strings.Cut(line, "+")
 	if !found {
-		return lineRange{}, false
+		return lineRange{}, -1, false
 	}
 	if end := strings.IndexAny(rest, " @"); end >= 0 {
 		rest = rest[:end]
@@ -286,19 +331,19 @@ func parseHunkHeader(line string) (lineRange, bool) {
 	startStr, countStr, hasCount := strings.Cut(rest, ",")
 	start, err := strconv.Atoi(startStr)
 	if err != nil {
-		return lineRange{}, false
+		return lineRange{}, -1, false
 	}
 	count := 1
 	if hasCount {
 		count, err = strconv.Atoi(countStr)
 		if err != nil {
-			return lineRange{}, false
+			return lineRange{}, -1, false
 		}
 	}
 	if count == 0 {
-		return lineRange{}, false
+		return lineRange{}, start, true
 	}
-	return lineRange{start: start, end: start + count - 1}, true
+	return lineRange{start: start, end: start + count - 1}, -1, true
 }
 
 // packagesOf returns the distinct package directories the diff touched, as
@@ -320,6 +365,20 @@ func packagesOf(files touchedSet) []string {
 func overlaps(ranges []lineRange, start, end int) bool {
 	for _, r := range ranges {
 		if r.start <= end && start <= r.end {
+			return true
+		}
+	}
+	return false
+}
+
+// deletedWithin reports whether a pure deletion removed lines from inside a
+// function spanning head lines start to end. A deletion after head line d
+// sits between d and d+1, so it is inside the function only when both
+// neighbours are: deleting a whole function leaves its neighbours' bodies
+// intact, and must not mark either of them changed.
+func deletedWithin(deletions []int, start, end int) bool {
+	for _, d := range deletions {
+		if start <= d && d+1 <= end {
 			return true
 		}
 	}

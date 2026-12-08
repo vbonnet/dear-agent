@@ -29,11 +29,17 @@ this command swallowing the error itself.
 
 **PRSIZECOMMENT-02** When any of the size, mixed-concern, or code-health-flagged signal is true, or the code-health step reports an unknown result, the command shall update the existing marker comment in place or post a new one.
 
-**PRSIZECOMMENT-03** When the code-health step's own outcome was not successful, or it reports an unknown result, and this run has no fresh code-health report, the command shall recover the code-health section from the comment it is about to overwrite rather than erase it.
+**PRSIZECOMMENT-03** When the code-health step's own outcome was not successful, or it reports an unknown result, and this run has no fresh code-health report, the command shall recover the code-health section from the comment it is about to overwrite rather than erase it; it shall not recover that section on the strength of a different detector's failure.
 
 **PRSIZECOMMENT-04** When there is no fresh code-health report to show and nothing to recover, and the code-health step reports an unknown result with a summary, the command shall render that summary so an unknown-only run is not silently invisible.
 
 **PRSIZECOMMENT-07** When the size detector's own outcome was not successful, the command shall recover the size section from the comment it is about to overwrite, and when the mixed-concern detector's own outcome was not successful, the command shall recover the concern section, each gated on that detector alone. A recovered section shall be labeled as recovered and not from this revision. The two detectors fail independently, so recovering them together lets a fresh result from either erase the other's last known result, or lets a run where both are blank republish a half-stale block as current.
+
+**PRSIZECOMMENT-08** When a detector's own outcome was anything other than successful, including skipped or not supplied, and no signal requires an update, the command shall refresh an existing marker comment, recovering each unconfirmed section, rather than leave it unchanged or delete it.
+
+**PRSIZECOMMENT-09** When the comment body is composed, the command shall neutralize every HTML-comment opener in repository-controlled text, so that a path quoting a section marker cannot move where a later run recovers a section from.
+
+**PRSIZECOMMENT-10** When an input flag is not given, the command shall read it from the environment variable named in its usage, so the calling workflow passes repository-controlled values through `env:` and its shell block stays within the workflow directory's line cap.
 
 **PRSIZECOMMENT-05** When more than one marker comment exists, the command shall update or delete only the oldest and remove the rest.
 

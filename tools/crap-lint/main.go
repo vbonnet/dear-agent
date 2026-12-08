@@ -109,12 +109,24 @@ func unflaggedSummary(r craplens.Report) string {
 	return summary + "\n"
 }
 
+// maxSummaryPaths bounds the package paths one summary names, matching the
+// bound Report.Render already puts on its unknown-package list. An
+// arbitrarily large diff can leave arbitrarily many packages unmeasured, and
+// an unbounded list could push crap_summary past the GitHub output or
+// comment size limit exactly when the advisory signal matters most.
+const maxSummaryPaths = 10
+
 func joinCodePaths(paths []string) string {
-	encoded := make([]string, len(paths))
-	for i, p := range paths {
+	shown := paths[:min(len(paths), maxSummaryPaths)]
+	encoded := make([]string, len(shown))
+	for i, p := range shown {
 		encoded[i] = craplens.MarkdownCode(p)
 	}
-	return strings.Join(encoded, ", ")
+	joined := strings.Join(encoded, ", ")
+	if omitted := len(paths) - len(shown); omitted > 0 {
+		joined += fmt.Sprintf(", and %d more", omitted)
+	}
+	return joined
 }
 
 // writeGitHubOutput emits the values the workflow consumes. Every value that

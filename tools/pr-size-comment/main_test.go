@@ -48,9 +48,14 @@ func TestDecide(t *testing.T) {
 			want: actionRefreshIfExists,
 		},
 		{
-			name: "crap succeeded but scope/concern outcomes were never supplied: not a confirmed-clean delete",
+			name: "crap succeeded but scope/concern outcomes were never supplied: not a confirmed-clean delete, refresh a stale comment",
 			in:   inputs{crapOutcome: "success"},
-			want: actionNone,
+			want: actionRefreshIfExists,
+		},
+		{
+			name: "concern skipped because Set up Go failed: refresh the successful detectors and recover the skipped one",
+			in:   inputs{crapOutcome: "success", scopeOutcome: "success", concernOutcome: "skipped"},
+			want: actionRefreshIfExists,
 		},
 	}
 
@@ -235,9 +240,11 @@ func TestComposeBodyDoesNotNestRecoveredSectionsAcrossConsecutiveRecoveries(t *t
 // empty string in the expression that becomes this flag's value. A real
 // fs.BoolVar would reject "-crap-flagged=" outright ("invalid boolean
 // value"); this exercises the whole flag set at once and confirms parsing
-// succeeds and lands on the no-op path (crapOutcome isn't "success", so this
-// never reaches the network) rather than crashing the step.
+// succeeds and lands on the refresh-if-exists path (crapOutcome isn't
+// "success") rather than crashing the step. The fake gh lists no marker
+// comment, so nothing is posted and the network is never reached.
 func TestRunTreatsUnsetBooleanFlagsAsFalse(t *testing.T) {
+	installFakeGh(t, 0)
 	var stdout, stderr bytes.Buffer
 	got := run(t.Context(), []string{
 		"-repo", "vbonnet/dear-agent", "-pr", "1",

@@ -126,25 +126,29 @@ func TestChangedGoFilesIncludesTypeChanges(t *testing.T) {
 // wrong head-side span attributes changes to the wrong function.
 func TestParseHunkHeader(t *testing.T) {
 	tests := []struct {
-		name   string
-		line   string
-		want   lineRange
-		wantOK bool
+		name        string
+		line        string
+		want        lineRange
+		wantDeleted int
+		wantOK      bool
 	}{
-		{name: "explicit count", line: "@@ -10,3 +20,5 @@ func x()", want: lineRange{20, 24}, wantOK: true},
-		{name: "implicit single line", line: "@@ -10 +20 @@", want: lineRange{20, 20}, wantOK: true},
-		{name: "pure deletion has no head lines", line: "@@ -10,3 +20,0 @@", wantOK: false},
-		{name: "malformed", line: "@@ nonsense @@", wantOK: false},
+		{name: "explicit count", line: "@@ -10,3 +20,5 @@ func x()", want: lineRange{20, 24}, wantDeleted: -1, wantOK: true},
+		{name: "implicit single line", line: "@@ -10 +20 @@", want: lineRange{20, 20}, wantDeleted: -1, wantOK: true},
+		{name: "pure deletion has no head lines but a deletion point", line: "@@ -10,3 +20,0 @@", wantDeleted: 20, wantOK: true},
+		{name: "malformed", line: "@@ nonsense @@", wantDeleted: -1, wantOK: false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := parseHunkHeader(tc.line)
+			got, deleted, ok := parseHunkHeader(tc.line)
 			if ok != tc.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
 			}
 			if ok && got != tc.want {
 				t.Errorf("range = %+v, want %+v", got, tc.want)
+			}
+			if ok && deleted != tc.wantDeleted {
+				t.Errorf("deletedAfter = %d, want %d", deleted, tc.wantDeleted)
 			}
 		})
 	}
@@ -162,6 +166,10 @@ func TestIsScorableGoFile(t *testing.T) {
 		"api/service.pb.go":            false,
 		"pkg/x_generated.go":           false,
 		"README.md":                    false,
+		// `go help packages`: the go tool ignores these names entirely.
+		"pkg/_scratch.go":       false,
+		"pkg/.generated.go":     false,
+		"pkg/mid_underscore.go": true,
 	}
 
 	for path, want := range tests {
@@ -240,7 +248,7 @@ func TestParseUnifiedDiffTracksRenamedDestinationsAsAdded(t *testing.T) {
 
 // TestParseUnifiedDiffDropsPureDeletions pins that a file whose every hunk
 // removed lines is not reported: it has no head-side line left to score.
-func TestParseUnifiedDiffDropsPureDeletions(t *testing.T) {
+func TestParseUnifiedDiffKeepsPureDeletionPoints(t *testing.T) {
 	out := strings.Join([]string{
 		"diff --git a/pkg/x/y.go b/pkg/x/y.go",
 		"--- a/pkg/x/y.go",
@@ -252,8 +260,81 @@ func TestParseUnifiedDiffDropsPureDeletions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseUnifiedDiff: %v", err)
 	}
-	if len(files) != 0 {
-		t.Errorf("parsed %v, want nothing for a pure deletion", sortedKeys(files))
+	f := files["pkg/x/y.go"]
+	if f == nil {
+		t.Fatalf("parsed %v, want pkg/x/y.go kept for its deletion point", sortedKeys(files))
+	}
+	if len(f.Ranges) != 0 || len(f.Deletions) != 1 || f.Deletions[0] != 4 {
+		t.Errorf("ranges = %v, deletions = %v, want no ranges and a deletion after head line 4", f.Ranges, f.Deletions)
+	}
+}
+
+// TestDeletedWithin pins which function a pure deletion belongs to: one whose
+// body contains both head-side neighbours of the deletion point.
+func TestDeletedWithin(t *testing.T) {
+	tests := []struct {
+		name       string
+		deletion   int
+		start, end int
+		want       bool
+	}{
+		{name: "statement removed from the middle of a body", deletion: 12, start: 10, end: 20, want: true},
+		{name: "first statement removed, right after the signature", deletion: 10, start: 10, end: 20, want: true},
+		{name: "last statement removed, right before the closing brace", deletion: 19, start: 10, end: 20, want: true},
+		{name: "whole following function removed after the closing brace", deletion: 20, start: 10, end: 20, want: false},
+		{name: "whole preceding function removed before the signature", deletion: 9, start: 10, end: 20, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deletedWithin([]int{tc.deletion}, tc.start, tc.end); got != tc.want {
+				t.Errorf("deletedWithin(%d, %d..%d) = %v, want %v", tc.deletion, tc.start, tc.end, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestParseUnifiedDiffMarksSymlinks pins that every header shape naming mode
+// 120000 marks the file as a symlink, so its package is reported unmeasured
+// rather than scored from a link target's name.
+func TestParseUnifiedDiffMarksSymlinks(t *testing.T) {
+	out := strings.Join([]string{
+		"diff --git a/p/b.go b/p/b.go",
+		"new file mode 120000",
+		"index 0000000..66df565",
+		"--- /dev/null",
+		"+++ b/p/b.go",
+		"@@ -0,0 +1 @@",
+		"+a.go",
+		"diff --git a/p/c.go b/p/c.go",
+		"index 1111111..2222222 120000",
+		"--- a/p/c.go",
+		"+++ b/p/c.go",
+		"@@ -1 +1 @@",
+		"-a.go",
+		"+d.go",
+		"diff --git a/p/d.go b/p/d.go",
+		"index 1111111..2222222 100644",
+		"--- a/p/d.go",
+		"+++ b/p/d.go",
+		"@@ -3 +3 @@",
+		"-x",
+		"+y",
+	}, "\n")
+	files, err := parseUnifiedDiff(out)
+	if err != nil {
+		t.Fatalf("parseUnifiedDiff: %v", err)
+	}
+	for p, want := range map[string]bool{"p/b.go": true, "p/c.go": true, "p/d.go": false} {
+		f := files[p]
+		if f == nil {
+			t.Fatalf("parsed %v, missing %s", sortedKeys(files), p)
+		}
+		if f.Symlink != want {
+			t.Errorf("%s Symlink = %v, want %v", p, f.Symlink, want)
+		}
+	}
+	if !files["p/b.go"].Added {
+		t.Error("a new symlink is still an added file")
 	}
 }
 

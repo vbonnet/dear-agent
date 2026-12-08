@@ -95,8 +95,10 @@ the workflow is a hard gate and fails when installation or verification fails.
 
 That signal owns exactly one thing: complexity no test exercises. Discarded
 error returns are owned by `errcheck` and raw complexity by `gocyclo`, both
-already enabled in `.golangci.yml` with `new-from-merge-base` and therefore
-already diff-scoped and already hard-gating; packages that ship no test files
+already enabled in `.golangci.yml` with `new-from-merge-base: origin/main`
+and therefore already diff-scoped for a `main`-targeted PR and already
+hard-gating (a `develop`-targeted PR is linted against everything `develop`
+already differs from `main` by, not only its own diff); packages that ship no test files
 are owned by the `zero-test` scan in `cmd/structural-health`. Reviewers should
 not ask `crap-lint` to cover those, and should not treat its silence as
 evidence about them. A package it reports as *unknown* rather than untested is one whose coverage
