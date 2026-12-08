@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // The SPEC reviewer builds from the repository's Go dependency graph, so a
@@ -25,14 +25,12 @@ import (
 // fail-closed maintainer requirement it has today.
 
 // reviewerDependencyReasonPrefix is the stable leading text of every
-// dependency-graph escalation. onlyReviewerDependencyReasons and the trusted
-// workflow classify by it, so the path and cause may only follow it.
+// dependency-graph escalation, so the path and cause may only follow it.
 const reviewerDependencyReasonPrefix = "SPEC reviewer dependency graph change requires maintainer review ("
 
 // reviewerDependencyReason names the refused path and, when the delta proof
-// found one, the specific difference that requires maintainer judgment. The
-// leading text is a stable contract: onlyReviewerDependencyReasons and the
-// trusted workflow both classify by it.
+// found one, the specific difference that requires maintainer judgment,
+// always after reviewerDependencyReasonPrefix.
 func reviewerDependencyReason(path, cause string) string {
 	if cause == "" {
 		return reviewerDependencyReasonPrefix + path + ")"
@@ -40,18 +38,24 @@ func reviewerDependencyReason(path, cause string) string {
 	return reviewerDependencyReasonPrefix + path + ": " + cause + ")"
 }
 
-// onlyReviewerDependencyReasons reports whether every human reason is a
-// dependency-graph escalation, classified by reviewerDependencyReasonPrefix.
-func onlyReviewerDependencyReasons(reasons []string) bool {
-	if len(reasons) == 0 {
-		return false
+// withDependencyAutomationCandidate marks the AIREV-24 dependency-automation
+// candidate on a plan that needs no governance review. Every AIREV-24
+// candidate is also an AIREV-33 routine delta, so the candidate is evaluated
+// only once the proof has cleared the dependency paths: a refused delta keeps
+// its recorded cause instead of being re-parsed into a plan error, and a
+// routine Dependabot update still reaches the trusted workflow's
+// authenticated non-model path.
+func withDependencyAutomationCandidate(ctx context.Context, plan reviewPlan, base, mergeBase, head string) (reviewPlan, error) {
+	if !plan.DependencyGraphDelta.Routine || mergeBase != base || plan.ReviewNeeded ||
+		len(plan.EscalationTriggers) != 0 || len(plan.HumanReasons) != 0 || len(plan.Changes) != 0 {
+		return plan, nil
 	}
-	for _, reason := range reasons {
-		if !strings.HasPrefix(reason, reviewerDependencyReasonPrefix) {
-			return false
-		}
+	candidate, err := dependabotModuleOnlyCandidate(ctx, mergeBase, head)
+	if err != nil {
+		return reviewPlan{}, fmt.Errorf("evaluate Dependabot module-only candidate: %w", err)
 	}
-	return true
+	plan.DependabotModuleOnlyCandidate = candidate
+	return plan, nil
 }
 
 // dependencyGraphDelta is the dependency-graph slice of one authenticated diff.
@@ -132,8 +136,13 @@ func classifyDependencyGraphDelta(ctx context.Context, mergeBase, head string, s
 		return delta, nil
 	}
 	// The proof is whole-delta: a routine manifest bump does not clear a
-	// workspace or vendored path that was already refused above.
-	delta.Routine = !slices.ContainsFunc(delta.Causes, func(cause string) bool { return cause != "" })
+	// workspace or vendored path that was already refused above, and each
+	// manifest that rode along names the refusal it shares.
+	if refused := slices.IndexFunc(delta.Causes, func(cause string) bool { return cause != "" }); refused >= 0 {
+		markUnprovenDependencyPaths(&delta, "is proven only together with "+delta.Paths[refused]+", which was refused")
+		return delta, nil
+	}
+	delta.Routine = true
 	return delta, nil
 }
 
@@ -145,6 +154,11 @@ func dependencyManifestCause(path, status string) string {
 	identity := normalizedPathIdentity(path)
 	if identity != "go.mod" && identity != "go.sum" {
 		return "is a workspace or vendored build input rather than a module manifest"
+	}
+	// A case-fold alias can materialize as the build's manifest on a
+	// case-insensitive checkout while escaping the exact-name checks below.
+	if path != identity {
+		return "is a noncanonical alias of the root " + identity
 	}
 	if status != "M" {
 		return "is added, deleted, or retyped rather than modified"
@@ -170,13 +184,20 @@ type dependencyManifestPair struct {
 
 // dependencyManifestBlobs reads both revisions of the proven manifest paths.
 // A nil pair means a path was absent or not a regular text blob, which the
-// caller turns into a refusal rather than an error.
+// caller turns into a refusal rather than an error; Git and bounds failures
+// remain errors.
 func dependencyManifestBlobs(ctx context.Context, mergeBase, head string, paths []string) (*dependencyManifestPair, error) {
 	baseBlobs, err := gitRegularTextBlobsBounded(ctx, mergeBase, paths, maxDependabotModuleBlobBytes, len(paths)*maxDependabotModuleBlobBytes)
+	if errors.Is(err, errGitBlobNonTextual) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read merge-base dependency manifests: %w", err)
 	}
 	headBlobs, err := gitRegularTextBlobsBounded(ctx, head, paths, maxDependabotModuleBlobBytes, len(paths)*maxDependabotModuleBlobBytes)
+	if errors.Is(err, errGitBlobNonTextual) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read head dependency manifests: %w", err)
 	}

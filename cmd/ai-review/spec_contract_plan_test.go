@@ -467,13 +467,18 @@ func TestBuildReviewPlanClearsRoutineDependencyUpdates(t *testing.T) {
 	if plan.needsHuman() || plan.ReviewNeeded || plan.ReviewRelevant {
 		t.Fatalf("routine dependency update still forces governance review: %#v", plan)
 	}
+	// AIREV-24: clearing the maintainer requirement must not hide the
+	// dependency-automation candidate the trusted workflow authenticates.
+	if !plan.DependabotModuleOnlyCandidate {
+		t.Fatalf("routine module-only update lost its AIREV-24 candidate: %#v", plan)
+	}
 
 	// An explicit escalation marker is independent of the dependency proof.
 	marked, err := buildReviewPlanWithPRBody(context.Background(), base, head, "HUMAN REVIEW REQUIRED")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(marked.EscalationTriggers) == 0 || !marked.ReviewRelevant {
+	if len(marked.EscalationTriggers) == 0 || !marked.ReviewRelevant || marked.DependabotModuleOnlyCandidate {
 		t.Fatalf("explicit escalation was cleared by the dependency proof: %#v", marked)
 	}
 }
@@ -503,12 +508,15 @@ func TestBuildReviewPlanEscalatesFoundationalDependencyChangesWithCause(t *testi
 	if len(plan.HumanReasons) != 1 || plan.HumanReasons[0] != want {
 		t.Fatalf("HumanReasons = %v, want exactly %q", plan.HumanReasons, want)
 	}
-	if !onlyReviewerDependencyReasons(plan.HumanReasons) {
-		t.Fatalf("cause-bearing reason lost its stable classification prefix: %v", plan.HumanReasons)
+	if !strings.HasPrefix(plan.HumanReasons[0], reviewerDependencyReasonPrefix) || plan.DependabotModuleOnlyCandidate {
+		t.Fatalf("cause-bearing reason lost its stable classification prefix: %#v", plan)
 	}
 }
 
-func TestBuildReviewPlanSurfacesDependabotCandidateEvidenceErrors(t *testing.T) {
+// AIREV-33 turns an unparsable manifest into a recorded, cause-bearing
+// maintainer requirement; the automation candidate must not re-parse it into a
+// generic plan construction failure.
+func TestBuildReviewPlanRecordsUnparsableManifestRefusal(t *testing.T) {
 	repo := newReviewRepo(t)
 	writeReviewFile(t, repo, "go.mod", dependabotCandidateBaseGoMod)
 	gittest.Run(t, repo, "add", "go.mod")
@@ -521,9 +529,13 @@ func TestBuildReviewPlanSurfacesDependabotCandidateEvidenceErrors(t *testing.T) 
 	head := strings.TrimSpace(gittest.Run(t, repo, "rev-parse", "HEAD"))
 	chdir(t, repo)
 
-	_, err := buildReviewPlan(context.Background(), base, head)
-	if err == nil || !strings.Contains(err.Error(), "evaluate Dependabot module-only candidate") || !strings.Contains(err.Error(), "parse head go.mod") {
-		t.Fatalf("buildReviewPlan() error = %v, want wrapped malformed candidate evidence", err)
+	plan, err := buildReviewPlan(context.Background(), base, head)
+	if err != nil {
+		t.Fatalf("buildReviewPlan() error = %v, want a recorded refusal", err)
+	}
+	want := reviewerDependencyReasonPrefix + "go.mod: does not parse as a Go module manifest)"
+	if !plan.ReviewNeeded || len(plan.HumanReasons) != 1 || plan.HumanReasons[0] != want || plan.DependabotModuleOnlyCandidate {
+		t.Fatalf("buildReviewPlan() = %#v, want exactly %q", plan, want)
 	}
 }
 

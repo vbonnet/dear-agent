@@ -160,8 +160,11 @@ func moduleRequirementDeltaCause(base, head map[string]moduleRequirement) string
 		baseRequirement := base[path]
 		headRequirement, retained := head[path]
 		if !retained {
-			if !baseRequirement.indirect || len(baseRequirement.annotations) != 0 {
+			if !baseRequirement.indirect {
 				return fmt.Sprintf("removes direct requirement %s", path)
+			}
+			if len(baseRequirement.annotations) != 0 {
+				return fmt.Sprintf("removes annotated indirect requirement %s", path)
 			}
 			continue
 		}
@@ -182,9 +185,14 @@ func moduleRequirementDeltaCause(base, head map[string]moduleRequirement) string
 	}
 	for _, path := range slices.Sorted(maps.Keys(head)) {
 		headRequirement := head[path]
-		if _, existed := base[path]; !existed &&
-			(!headRequirement.indirect || len(headRequirement.annotations) != 0) {
+		if _, existed := base[path]; existed {
+			continue
+		}
+		if !headRequirement.indirect {
 			return fmt.Sprintf("adds direct requirement %s", path)
+		}
+		if len(headRequirement.annotations) != 0 {
+			return fmt.Sprintf("adds annotated indirect requirement %s", path)
 		}
 	}
 	if !versionChanged {

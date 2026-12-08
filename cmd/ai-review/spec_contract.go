@@ -428,7 +428,7 @@ func buildReviewPlanWithPRBody(ctx context.Context, base, head, prBody string) (
 	plan.EscalationTriggers = triggers
 	plan.ReviewRelevant = plan.ReviewNeeded || len(plan.EscalationTriggers) > 0
 	if !plan.ReviewNeeded {
-		return plan, nil
+		return withDependencyAutomationCandidate(ctx, plan, base, mergeBase, head)
 	}
 	if mergeBase != base {
 		plan.HumanReasons = append(plan.HumanReasons, "reviewed head does not contain the current protected base; update the branch before SPEC governance review")
@@ -437,14 +437,6 @@ func buildReviewPlanWithPRBody(ctx context.Context, base, head, prBody string) (
 		}
 		return plan, nil
 	}
-	dependabotCandidate, err := dependabotModuleOnlyCandidate(ctx, mergeBase, head)
-	if err != nil {
-		return reviewPlan{}, fmt.Errorf("evaluate Dependabot module-only candidate: %w", err)
-	}
-	plan.DependabotModuleOnlyCandidate = dependabotCandidate &&
-		len(plan.Changes) == 0 &&
-		len(plan.EscalationTriggers) == 0 &&
-		onlyReviewerDependencyReasons(plan.HumanReasons)
 	if plan.needsHuman() && len(plan.Changes) == 0 {
 		if err := normalizeHumanReasons(&plan); err != nil {
 			return reviewPlan{}, err

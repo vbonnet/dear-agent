@@ -252,3 +252,83 @@ func changedStatusesForTest(t *testing.T, base, head string) map[string]string {
 	}
 	return statuses
 }
+
+// A case-fold alias of a manifest materializes as the build's go.sum on a
+// case-insensitive checkout, so it must never ride along a routine proof
+// without the checksum check the canonical spelling gets.
+func TestClassifyDependencyGraphDeltaRefusesManifestCaseFoldAliases(t *testing.T) {
+	patched := strings.Replace(securityPatchGoMod, "golang.org/x/crypto v0.44.0", "golang.org/x/crypto v0.45.0", 1)
+	delta := evaluateDependencyGraphDelta(t,
+		map[string]string{"go.mod": securityPatchGoMod, "GO.SUM": dependencySumLine("golang.org/x/mod", "v0.29.0", "mod-base")},
+		map[string]string{"go.mod": patched, "GO.SUM": dependencySumLine("golang.org/x/mod", "v0.29.0", "mod-tampered")},
+	)
+	if delta.Routine {
+		t.Fatalf("classifyDependencyGraphDelta() Routine = true with a rewritten GO.SUM alias: %#v", delta)
+	}
+	if got := delta.cause("GO.SUM"); got != "is a noncanonical alias of the root go.sum" {
+		t.Fatalf("GO.SUM cause = %q", got)
+	}
+}
+
+// AIREV-33 requires every dependency path of a refused delta to name a
+// refused difference, including a manifest whose own bump was routine.
+func TestClassifyDependencyGraphDeltaNamesWholeDeltaRefusalOnEveryPath(t *testing.T) {
+	patched := strings.Replace(securityPatchGoMod, "golang.org/x/crypto v0.44.0", "golang.org/x/crypto v0.45.0", 1)
+	delta := evaluateDependencyGraphDelta(t,
+		map[string]string{"go.mod": securityPatchGoMod, "go.work": "go 1.26.5\n\nuse .\n"},
+		map[string]string{"go.mod": patched, "go.work": "go 1.26.5\n\nuse (\n\t.\n\t./tools\n)\n"},
+	)
+	if delta.Routine {
+		t.Fatalf("classifyDependencyGraphDelta() Routine = true beside a workspace change")
+	}
+	for _, path := range delta.Paths {
+		if delta.cause(path) == "" {
+			t.Fatalf("dependency path %s of a refused delta has no cause: %#v", path, delta)
+		}
+	}
+	if got, want := delta.cause("go.mod"), "is proven only together with go.work, which was refused"; got != want {
+		t.Fatalf("go.mod cause = %q, want %q", got, want)
+	}
+}
+
+// A manifest that is not text is an unreadable manifest, which AIREV-33 turns
+// into a recorded refusal rather than a plan construction failure.
+func TestClassifyDependencyGraphDeltaRefusesNonTextManifests(t *testing.T) {
+	delta := evaluateDependencyGraphDelta(t,
+		map[string]string{"go.mod": securityPatchGoMod},
+		map[string]string{"go.mod": securityPatchGoMod + "// \x00\n"},
+	)
+	if delta.Routine || delta.cause("go.mod") != "is not a regular text blob in both revisions" {
+		t.Fatalf("classifyDependencyGraphDelta() = %#v, want a non-text refusal", delta)
+	}
+}
+
+// An indirect requirement carrying another annotation is still indirect, so
+// its cause must not claim that a direct requirement moved.
+func TestClassifyDependencyGraphDeltaNamesAnnotatedIndirectMembershipChanges(t *testing.T) {
+	annotated := strings.Replace(securityPatchGoMod, "golang.org/x/crypto v0.44.0 // indirect", "golang.org/x/crypto v0.44.0 // indirect; pinned", 1)
+	bumped := strings.Replace(annotated, "golang.org/x/mod v0.29.0", "golang.org/x/mod v0.29.1", 1)
+	for _, test := range []struct {
+		name, base, head, want string
+	}{
+		{
+			name: "removed",
+			base: annotated,
+			head: strings.Replace(bumped, "\tgolang.org/x/crypto v0.44.0 // indirect; pinned\n", "", 1),
+			want: "removes annotated indirect requirement golang.org/x/crypto",
+		},
+		{
+			name: "added",
+			base: strings.Replace(securityPatchGoMod, "\tgolang.org/x/crypto v0.44.0 // indirect\n", "", 1),
+			head: bumped,
+			want: "adds annotated indirect requirement golang.org/x/crypto",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			delta := evaluateDependencyGraphDelta(t, map[string]string{"go.mod": test.base}, map[string]string{"go.mod": test.head})
+			if delta.Routine || delta.cause("go.mod") != test.want {
+				t.Fatalf("classifyDependencyGraphDelta() = %#v, want cause %q", delta, test.want)
+			}
+		})
+	}
+}

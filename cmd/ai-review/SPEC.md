@@ -88,9 +88,11 @@ This requirement classifies changed workflow YAML blobs only. Direct reusable-ca
 - The command decides the AIREV-33 reviewer-dependency trigger from the parsed
   `go.mod` and `go.sum` delta, not from the fact that a dependency file
   changed. A routine version update of already-required modules records no
-  maintainer requirement and takes the ordinary review path; every other
-  dependency-graph change keeps the requirement and names the refused
-  difference. The proof is local to this trigger and suppresses no other.
+  maintainer requirement and takes the ordinary review path, or the AIREV-24
+  neutral path when the trusted workflow authenticates it as Dependabot's;
+  every other dependency-graph change keeps the requirement and names the
+  refused difference. The proof is local to this trigger and suppresses no
+  other.
 - The command classifies only the Git shape of a possible
   dependency-version-led module update. The trusted workflow separately
   resolves the current PR revision from GitHub's API and authenticates
