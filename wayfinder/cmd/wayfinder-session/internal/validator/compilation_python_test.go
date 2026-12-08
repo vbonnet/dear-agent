@@ -91,3 +91,30 @@ func TestRunBuildCompilesPythonBelowTheRoot(t *testing.T) {
 		t.Fatalf("the compiler diagnostic did not reach the operator: %q", res.Output)
 	}
 }
+
+// TestPythonSourcesResolvesASymlinkedRoot covers an explicitly configured
+// project directory that is itself a symlink: WalkDir does not traverse a
+// symlinked root, so without resolving it nothing would be compiled and BUILD
+// would pass. Symlinks below the root are still not followed.
+func TestPythonSourcesResolvesASymlinkedRoot(t *testing.T) {
+	target := t.TempDir()
+	writeTree(t, target, map[string]string{"src/pkg/mod.py": "x = 1\n"})
+	outside := t.TempDir()
+	writeTree(t, outside, map[string]string{"elsewhere.py": ""})
+	if err := os.Symlink(outside, filepath.Join(target, "linked")); err != nil {
+		t.Fatalf("symlink below root: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "project")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink root: %v", err)
+	}
+
+	got, err := pythonSources(link)
+	if err != nil {
+		t.Fatalf("pythonSources: %v", err)
+	}
+	want := []string{filepath.Join("src", "pkg", "mod.py")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("pythonSources() = %v, want %v", got, want)
+	}
+}
