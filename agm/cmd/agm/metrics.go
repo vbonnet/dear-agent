@@ -151,6 +151,11 @@ func printMetricsText(m *ops.MetricsResult) {
 	fmt.Printf("  Memory: %d MB / %d MB (%.1f%% used)\n",
 		m.Resources.Memory.UsedMB, m.Resources.Memory.TotalMB, m.Resources.Memory.UsedPercent)
 	for _, d := range m.Resources.Disk {
+		if d.OverflowErr != "" {
+			// Zero counters here mean "not measured", not "empty disk".
+			fmt.Printf("  Disk %s: unavailable (%s)\n", d.Mount, d.OverflowErr)
+			continue
+		}
 		fmt.Printf("  Disk %s: %.1f GB / %.1f GB (%.1f%% used)\n",
 			d.Mount, d.UsedGB, d.TotalGB, d.UsedPercent)
 	}

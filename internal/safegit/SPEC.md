@@ -96,9 +96,12 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-40** When a merge-completion read fails because the credential is expired, revoked, or lacks the required access, the system shall report that denial immediately rather than continue polling, since repeating a denied request cannot change its answer and only delays the actionable failure. A bare HTTP 403 or a rate-limit answer shall not count as a denial, and a denial found by the indeterminate probe shall be reported as the failure rather than the provider command's error, and watch mode shall stop on it rather than rerun the gates. When the merge command itself exits with an explicit denial on its diagnostic output, the system shall report that denial without starting the indeterminate probe.
 
+**SAFEGIT-41** When a name-only consumer requests effective required-check contexts for a branch, the system shall return a non-nil complete set after every policy layer resolves and shall fail closed for incomplete discovery, required workflows, or integration-scoped identities.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
+- Feature: `agm/test/bdd/features/agm_supervision_recovery_guardrails.feature`
 
 ## Test Traceability
 
