@@ -36,6 +36,20 @@ var table = []ModelPrice{
 	// Anthropic — Claude Fable (Mythos-class, most capable; 1M context, 128k max output)
 	{Model: "fable", InputPerMillion: 10.00, OutputPerMillion: 50.00},
 
+	// Anthropic — Claude Opus 5.5. Needs its own row: Lookup falls back to a
+	// substring scan and "claude-opus-5-5" contains "opus", so without this it
+	// resolves to the Claude 4.x Opus row and prices at $15/$75 — not a zero a
+	// caller could detect, but a confident number ~3.75x the real input rate.
+	// Opus 5.5 is cheaper than Opus 5 ($4/$20 against $5/$25) despite being
+	// newer, so it cannot inherit that row either. Fast mode ($8/$40, Claude API
+	// only) is a second band this single-rate table does not express; see
+	// docs/model-registry.md.
+	{Model: "claude-opus-5-5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
+	// The public aliases need rows too: `agm session new` prices the alias the
+	// user typed, and both contain "opus".
+	{Model: "opus5.5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
+	{Model: "opus55", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
+
 	// OpenAI — GPT-6 Astra. Standard service tier, short-context band
 	// (<= 272k, the model's default context window). The long-context band
 	// prices at $20/$75 and the "fast" speed tier at $20/$100; this table has

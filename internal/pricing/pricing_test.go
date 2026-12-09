@@ -146,3 +146,43 @@ func TestAstraAliasResolves(t *testing.T) {
 		t.Errorf("Lookup(astra) = %+v, want the $10.00 input rate", got)
 	}
 }
+
+// TestOpus55DoesNotInheritOpus4xRate covers PRICING-12. Lookup falls back to a
+// substring scan, and "claude-opus-5-5" contains "opus", so without its own row
+// it silently resolves to the Claude 4.x Opus rate of $15/$75 — not a zero that
+// a caller can detect as missing, but a confident number that is nearly four
+// times the real input price. A wrong-but-plausible rate is worse than an
+// unknown one because nothing downstream flags it.
+func TestOpus55DoesNotInheritOpus4xRate(t *testing.T) {
+	got := Lookup("claude-opus-5-5")
+
+	if got == UnknownModel {
+		t.Fatal("claude-opus-5-5 is unpriced; it needs its own rate row")
+	}
+	if got.InputPerMillion != 4.00 || got.OutputPerMillion != 20.00 {
+		t.Errorf("claude-opus-5-5 = $%.2f/$%.2f per Mtok, want $4.00/$20.00",
+			got.InputPerMillion, got.OutputPerMillion)
+	}
+	if opus4x := Lookup("claude-opus-4-8"); got.InputPerMillion == opus4x.InputPerMillion {
+		t.Errorf("claude-opus-5-5 resolved to the Claude 4.x Opus row ($%.2f input); the substring scan swallowed it",
+			opus4x.InputPerMillion)
+	}
+	if got.Source == "" || got.AsOf == "" {
+		t.Errorf("claude-opus-5-5 row is missing provenance: Source=%q AsOf=%q (PRICING-10)", got.Source, got.AsOf)
+	}
+}
+
+// TestOpus55AliasesPriceAtOpus55Rate covers the spawn warning in
+// `agm session new`, which hands the alias the user typed straight to Lookup.
+// "opus5.5" and "opus55" contain "opus", so without rows of their own the
+// substring scan reports the Claude 4.x $15/$75 rate for a $4/$20 model.
+func TestOpus55AliasesPriceAtOpus55Rate(t *testing.T) {
+	want := Lookup("claude-opus-5-5")
+	for _, alias := range []string{"opus5.5", "opus55"} {
+		got := Lookup(alias)
+		if got.InputPerMillion != want.InputPerMillion || got.OutputPerMillion != want.OutputPerMillion {
+			t.Errorf("Lookup(%q) = $%.2f/$%.2f, want the claude-opus-5-5 rate $%.2f/$%.2f",
+				alias, got.InputPerMillion, got.OutputPerMillion, want.InputPerMillion, want.OutputPerMillion)
+		}
+	}
+}

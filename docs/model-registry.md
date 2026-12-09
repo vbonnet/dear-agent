@@ -1,7 +1,7 @@
 # Model registry
 
 - **Status:** authoritative
-- **Last updated:** 2026-09-09
+- **Last updated:** 2026-09-23
 
 Where a model identifier has to be registered before the fleet can select it,
 and how to verify an identifier before wiring it. Adding a model to one of
@@ -75,9 +75,11 @@ silently. Closing this needs a real effort flag plumbed through `codexRequest`;
 | Cross-harness tier aliases | `agm/internal/agent/models.go` (`CrossHarnessAliases`) | Translating a tier alias when a spawn crosses harnesses |
 | Canonical rate card | `pkg/costtrack/pricing.go` | Input, output, cache-read, and cache-write rates keyed by exact model id |
 | Budget rate table | `internal/pricing/pricing.go` | Alias and substring pricing for cost reports |
-| Context windows | `agm/internal/session/context_detector.go` | Per-model context window for Pi direct and OpenRouter routes |
+| Context windows | `agm/internal/session/context_detector.go` | Per-model context window for Pi direct and OpenRouter routes, and the longest-prefix `pricingTable` used to estimate cost from the conversation log when the status line does not fire |
 | Context threshold catalog | `pkg/context/models.yaml` | Context pressure thresholds and provenance notes |
 | Research effort tiers | `engram/internal/harnesseffort/` | Which model each effort tier resolves to, and the OpenCode `provider/model` spelling |
+| Transcript cost estimator (Claude only) | `agm/internal/usage/usage.go` | Per-transcript cost for Claude tiers, dispatched by an ordered substring switch |
+| Shared provider capabilities | `pkg/llm/provider/anthropic.go`, `pkg/llm/provider/openrouter.go` | `SupportedModels` and the context window `Capabilities()` reports to clients that discover models through the provider API |
 | Role routing | `config/roles.yaml` | Primary, secondary, and tertiary model per role. Validation is lenient: this file needs no registration, only real ids |
 
 `agm/internal/usage/usage.go` is **not** a surface for OpenAI or Gemini models.
@@ -94,6 +96,14 @@ the generic one.
 - `gpt-6-astra` shares no substring with any `gpt-5.x` row, so before it was
   registered it matched nothing and priced at **zero**. A zero on the most
   expensive tier we route to understates spend exactly where it hurts most.
+- `claude-opus-5-5` contains both `opus` and `opus-5`. Before it had its own
+  rows, `Lookup` resolved it to the Claude 4.x Opus row ($15/$75, 3.75x its real
+  input price) and `usage.PriceFor` matched the Opus 5 arm (25% over). Unlike a
+  zero, a wrong-but-plausible rate is not flagged by anything downstream.
+- `pkg/context.GetModel` normalizes only case and underscores, so a point
+  release or a provider-qualified spelling (`anthropic/claude-opus-5-5`) that
+  has no row of its own falls through to the 200K `default` row and every
+  context percentage is computed from the wrong window.
 - `ValidateModel` is deliberately forward-compatible: an unknown but
   syntactically safe id passes through with a warning on stderr rather than an
   error. That is why an unregistered model still launches, and why "it worked"
@@ -105,12 +115,68 @@ the generic one.
 | --- | --- | --- | --- |
 | GPT-6 Astra | `gpt-6-astra`, alias `astra` | 272K default / 872K max | $10 in, $50 out, $1.00 cache read |
 | Claude Opus 5 | `claude-opus-5` | 1M | $5 in, $25 out |
+| Claude Opus 5.5 | `claude-opus-5-5`, aliases `opus5.5`, `opus55` | 1M | $4 in, $20 out, $0.20 cache read |
 
 These are wired in the sense that `internal/pricing.Lookup` and
 `pkg/costtrack.GetPricingOrDefault` both return a rate for them. The GPT-5.6
 identifiers below are deliberately not in that table, so they are listed
 separately rather than here: claiming cost coverage the tables do not provide
 is what makes a zero-valued cost report look like a cheap run.
+
+## Claude Opus 5.5
+
+**Model id: `claude-opus-5-5`.** Not `claude-opus-5.5`; the dotted spelling is
+not an accepted identifier, and AGM hands `FullName` to the harness unchanged.
+
+| Property | Value |
+| --- | --- |
+| Context window | 1,000,000 tokens (same as Opus 5) |
+| Max output | 128K tokens |
+| Standard rate | $4.00 in / $20.00 out per MTok |
+| Cache read | $0.20 per MTok (0.05x input, not the usual 0.1x) |
+| Fast mode | $8.00 / $40.00 per MTok, Claude API only |
+| Default reasoning effort | `medium` (Opus 5 defaults to `high`) |
+
+Source: Anthropic published pricing, read 2026-09-23.
+
+Opus 5.5 is **cheaper than Opus 5** ($4/$20 against $5/$25) despite being the
+newer model, so a rate row copied from Opus 5 overstates cost by 25%. Both
+rate tables carry the standard band only; fast mode is a second band that a
+single-rate table cannot express.
+
+Aliases: `opus5.5` and `opus55` under `claude-code`, `pi-cli`, and `openrouter`.
+The two aggregators address it as `anthropic/claude-opus-5-5`, which needs its
+own `models.yaml` row because `GetModel` normalizes only case and underscores
+and cannot reach the unqualified row from a provider-qualified spelling.
+
+### Behavioral differences that are not wired here
+
+These change how a caller must *use* the model and are recorded so the next
+change does not rediscover them. Nothing in this repository depends on them yet:
+
+- Thinking cannot be disabled. `{type: "disabled"}` and `budget_tokens` both
+  return 400 at every effort level; effort is the only depth control.
+- Forced tool choice (`tool_choice` `any` or `tool`) returns 400. Use `auto`
+  with `strict: true`, or structured outputs.
+- Computer use is only available through `computer_toolset_20260801`.
+
+### Selecting it
+
+Opus 5.5 is registered as an available option, not as anyone's default. No
+harness default, effort tier, or cross-harness abstract tier was repointed at
+it. `latest-opus` still resolves to `claude-opus-4` and the `deep` tier still
+names it; repointing those is a routing decision with its own cost profile and
+belongs in its own change.
+
+### Runtime verification status
+
+Registration was made from the published identifier and rate card, not from a
+live call. Claude authentication for detached agents is currently broken (the
+keychain-versus-file credential split), so `agm`- and CLI-driven verification of
+`claude-opus-5-5` cannot run and is not evidence either way. The locally
+installed Claude Code build (2.1.273) predates the model and does not carry the
+id, so it will reject the alias until it is updated; that is a client-version
+floor, not a registration defect.
 
 ## Published but not wired
 
