@@ -114,17 +114,7 @@ func GetSession(ctx *OpContext, req *GetSessionRequest) (*GetSessionResult, erro
 
 // findByName searches for a session by name or tmux session name.
 func findByName(ctx *OpContext, name string) (*manifest.Manifest, error) {
-	return findByNameWithFilter(ctx, name, nil)
-}
-
-// findActiveByName excludes retired identities before resolving a reusable
-// manifest or tmux name for a live operation such as message delivery.
-func findActiveByName(ctx *OpContext, name string) (*manifest.Manifest, error) {
-	return findByNameWithFilter(ctx, name, &dolt.SessionFilter{ExcludeArchived: true})
-}
-
-func findByNameWithFilter(ctx *OpContext, name string, filter *dolt.SessionFilter) (*manifest.Manifest, error) {
-	manifests, err := ctx.Storage.ListSessions(filter)
+	manifests, err := ctx.Storage.ListSessions(nil)
 	if err != nil {
 		return nil, ErrStorageError("find_by_name", err)
 	}
@@ -136,6 +126,29 @@ func findByNameWithFilter(ctx *OpContext, name string, filter *dolt.SessionFilte
 	}
 
 	return nil, ErrSessionNotFound(name)
+}
+
+// findActiveRecipient resolves a delivery recipient that is not a full
+// session ID, among non-archived sessions only, so a retired session can
+// never receive a message through a name a live one has since reused.
+//
+// Matching is matchSessionTarget's, the definition alert routing uses too:
+// name, tmux session name, case-insensitive name, or a UUID prefix. A
+// recipient naming more than one session is refused as invalid input rather
+// than delivered to whichever was listed first.
+func findActiveRecipient(ctx *OpContext, recipient string) (*manifest.Manifest, error) {
+	manifests, err := ctx.Storage.ListSessions(&dolt.SessionFilter{ExcludeArchived: true})
+	if err != nil {
+		return nil, ErrStorageError("find_recipient", err)
+	}
+	m, err := matchSessionTarget(recipient, manifests)
+	if err != nil {
+		return nil, ErrInvalidInput("recipient", err.Error()+". Use the session's full ID or exact name.")
+	}
+	if m == nil {
+		return nil, ErrSessionNotFound(recipient)
+	}
+	return m, nil
 }
 
 func toSessionDetail(m *manifest.Manifest, status string) SessionDetail {
