@@ -37,13 +37,15 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-14** When the shared effective required-check policy is authoritatively empty, the command shall classify every reported check instead of treating the pull request as green.
 
-**MLC-15** When a bot review thread is withheld from auto-resolution on severity grounds, the command shall record a distinct audit event naming the withheld count, so the withholding is observable rather than silent.
+**MLC-15** When listing open pull requests, the command shall act only on pull requests whose head branch is in the repository itself and whose author is the repository owner or Dependabot; a pull request from a fork, from any other author, or with no reported author shall be left alone.
 
-**MLC-16** When a green pull request is about to be merged, the command shall independently re-read that pull request's review threads and shall refuse the merge if any bot thread carries a blocking severity marker and has no human reply, regardless of whether that thread is already marked resolved.
+**MLC-16** When a bot review thread is withheld from auto-resolution on severity grounds, the command shall record a distinct audit event naming the withheld count, so the withholding is observable rather than silent.
 
-**MLC-17** When the independent review-thread merge gate cannot be evaluated, the command shall refuse the merge and audit the refusal, and shall never treat an unavailable gate as an absence of findings.
+**MLC-17** When a green pull request is about to be merged, the command shall independently re-read that pull request's review threads and shall refuse the merge if any bot thread carries a blocking severity marker and has no human reply, regardless of whether that thread is already marked resolved.
 
-**MLC-18** When invoked with the `threads` mode, the command shall report how one pull request's review threads classify and whether the independent review-thread gate would refuse, shall not report a verdict for the state, CI, soak, reviewer or base-freshness gates that safe-merge applies separately, and shall perform no mutation.
+**MLC-18** When the independent review-thread merge gate cannot be evaluated, the command shall refuse the merge and audit the refusal, and shall never treat an unavailable gate as an absence of findings.
+
+**MLC-19** When invoked with the `threads` mode, the command shall report how one pull request's review threads classify and whether the independent review-thread gate would refuse, shall not report a verdict for the state, CI, soak, reviewer or base-freshness gates that safe-merge applies separately, and shall perform no mutation.
 
 ## BDD Traceability
 
