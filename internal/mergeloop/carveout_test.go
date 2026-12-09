@@ -45,6 +45,23 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"control surface — safe-push", "cmd/safe-push/main.go"},
 		{"control surface — alert router", "agm/internal/ops/alert_router.go"},
 		{"control surface — completion watcher", "agm/internal/ops/completion_watcher.go"},
+
+		{"control surface — CI workflow", ".github/workflows/ci.yml"},
+		{"control surface — code owners", "CODEOWNERS"},
+		{"control surface — safe-merge approval policy", ".safe-merge.yml"},
+		{"control surface — deploy manifest", "deploy/manifest.yaml"},
+		{"control surface — recovery-loop jobs", "deploy/recovery-loop/jobs.json"},
+		{"control surface — absence-alarm pulses", "deploy/absence-alarm/pulses.json"},
+		{"control surface — write guard command", "cmd/pretool-bash-write-guard/main.go"},
+		{"control surface — token refresher", "cmd/token-refresher/main.go"},
+		{"control surface — credential monitor", "cmd/credential-monitor/main.go"},
+		{"control surface — babysit-prs", "cmd/babysit-prs/main.go"},
+		{"control surface — pr-blockers", "cmd/pr-blockers/main.go"},
+		{"control surface — merge audit", "cmd/merge-audit/main.go"},
+		{"control surface — override ledger", "cmd/override-ledger-append/main.go"},
+		{"control surface — review thread resolver", "cmd/resolve-review-threads/main.go"},
+		{"control surface — permission parity", "agm/internal/permissionparity/SPEC.md"},
+		{"control surface — supervisor auto-approve allowlist", "agm/internal/ops/cross_check.go"},
 	}
 
 	policy := NewPolicy()

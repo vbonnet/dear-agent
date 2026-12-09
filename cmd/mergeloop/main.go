@@ -12,7 +12,13 @@
 // Usage:
 //
 //	mergeloop tick [--repo owner/name] [--cap N] [--max-attempts N] [--dry-run] [--enable-agents]
-//	               [--rebase-cooldown D]
+//	               [--rebase-cooldown D] [--max-merges-per-tick N] [--max-merges-per-day N]
+//	               [--pause-file PATH] [--pause-variable NAME]
+//
+// Kill switch: the loop does nothing while the pause file exists (default
+// $DEAR_AGENT_STATE_DIR/mergeloop.paused) or while the repo Actions variable
+// MERGELOOP_PAUSED is true. If the switch cannot be read, the tick fails closed.
+//
 //	mergeloop run  [--interval 10m] [...same flags]
 package main
 
@@ -49,6 +55,11 @@ type options struct {
 	enableAgents   bool
 	agentHarness   string
 	agentModel     string
+
+	maxMergesPerTick int
+	maxMergesPerDay  int
+	pauseFile        string
+	pauseVariable    string
 }
 
 func run(argv []string) error {
@@ -124,6 +135,11 @@ func run(argv []string) error {
 		Metrics: mergeloop.NewMetrics(),
 	}
 
+	budget, err := mergeloop.LoadMergeBudget(repo, "")
+	if err != nil {
+		return fmt.Errorf("loading merge budget: %w", err)
+	}
+
 	driver := &mergeloop.Driver{
 		Repo:           repo,
 		Policy:         policy,
@@ -133,6 +149,14 @@ func run(argv []string) error {
 		DryRun:         opts.dryRun,
 		StallThreshold: opts.stallThreshold,
 		RebaseCooldown: opts.rebaseCooldown,
+
+		Pause: mergeloop.AnyPause{
+			mergeloop.FilePause{Path: opts.pauseFile},
+			newRepoVariablePause(repo, opts.pauseVariable),
+		},
+		MaxMergesPerTick: opts.maxMergesPerTick,
+		MaxMergesPerDay:  opts.maxMergesPerDay,
+		Budget:           budget,
 	}
 
 	switch opts.mode {
@@ -156,6 +180,10 @@ func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
 	fs.BoolVar(&opts.enableAgents, "enable-agents", false, "spawn AGM agents to fix CI/conflicts; off → defer those PRs")
 	fs.StringVar(&opts.agentHarness, "agent-harness", "claude-code", "AGM harness for repair agents")
 	fs.StringVar(&opts.agentModel, "agent-model", "", "optional AGM model or model-family alias for repair agents")
+	fs.IntVar(&opts.maxMergesPerTick, "max-merges-per-tick", mergeloop.DefaultMaxMergesPerTick, "merges started per tick; further green PRs wait for the next tick (0 = no cap)")
+	fs.IntVar(&opts.maxMergesPerDay, "max-merges-per-day", mergeloop.DefaultMaxMergesPerDay, "merges in any rolling 24h, counted across ticks (0 = no cap)")
+	fs.StringVar(&opts.pauseFile, "pause-file", mergeloop.DefaultPauseFile(), "kill switch: while this file exists the loop does nothing (empty disables)")
+	fs.StringVar(&opts.pauseVariable, "pause-variable", DefaultPauseVariable, "kill switch: repo Actions variable that pauses the loop when true (empty disables)")
 	return fs
 }
 
@@ -194,6 +222,10 @@ func doRun(d *mergeloop.Driver, repo string, interval time.Duration) error {
 }
 
 func printSummary(repo string, res mergeloop.TickResult, dur time.Duration) {
+	if res.Paused {
+		fmt.Printf("mergeloop %s: PAUSED (%s), no action taken\n", repo, res.PauseReason)
+		return
+	}
 	fmt.Printf("mergeloop %s: %d open | merged=%d rebased=%d agents=%d escalated=%d stalled=%d skipped=%d",
 		repo, res.OpenPRs, res.Merged, res.Rebased, res.AgentsSpawn, res.Escalated, res.Stalled, res.Skipped)
 	if dur > 0 {
