@@ -96,21 +96,7 @@ func run(argv []string) error {
 		}
 	}
 
-	// Telemetry: tracer (spans) + meter (metrics). Both degrade to no-ops when
-	// no OTLP endpoint is configured, so this is always safe to call.
-	shutdownTracer := otelsetup.InitTracer("mergeloop")
-	defer func() {
-		if err := shutdownTracer(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, "mergeloop: tracer shutdown: %v\n", err)
-		}
-	}()
-	if _, err := telemetry.InitMeter("mergeloop"); err == nil {
-		defer func() {
-			if err := telemetry.Shutdown(context.Background()); err != nil {
-				fmt.Fprintf(os.Stderr, "mergeloop: meter shutdown: %v\n", err)
-			}
-		}()
-	}
+	defer initTelemetry()()
 
 	driver, err := newDriver(repo, opts)
 	if err != nil {
@@ -124,6 +110,25 @@ func run(argv []string) error {
 		return doRun(driver, repo, opts.interval)
 	}
 	return nil
+}
+
+// initTelemetry starts the tracer (spans) and meter (metrics) and returns the
+// function that flushes them. Both degrade to no-ops when no OTLP endpoint is
+// configured, so this is always safe to call.
+func initTelemetry() (shutdown func()) {
+	shutdownTracer := otelsetup.InitTracer("mergeloop")
+	_, meterErr := telemetry.InitMeter("mergeloop")
+	return func() {
+		// Meter first, then tracer: the order the deferred calls ran in before.
+		if meterErr == nil {
+			if err := telemetry.Shutdown(context.Background()); err != nil {
+				fmt.Fprintf(os.Stderr, "mergeloop: meter shutdown: %v\n", err)
+			}
+		}
+		if err := shutdownTracer(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "mergeloop: tracer shutdown: %v\n", err)
+		}
+	}
 }
 
 // newDriver loads the repo-scoped tracker and merge budget and assembles the
