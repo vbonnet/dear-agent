@@ -112,9 +112,26 @@ func run(argv []string) error {
 		}()
 	}
 
+	driver, err := newDriver(repo, opts)
+	if err != nil {
+		return err
+	}
+
+	switch opts.mode {
+	case "tick":
+		return doTick(context.Background(), driver, repo)
+	case "run":
+		return doRun(driver, repo, opts.interval)
+	}
+	return nil
+}
+
+// newDriver loads the repo-scoped tracker and merge budget and assembles the
+// driver with its real gh/safe-* adapters and kill switches.
+func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 	tracker, err := mergeloop.LoadTracker(repo, "")
 	if err != nil {
-		return fmt.Errorf("loading tracker: %w", err)
+		return nil, fmt.Errorf("loading tracker: %w", err)
 	}
 
 	policy := mergeloop.NewPolicy()
@@ -137,10 +154,10 @@ func run(argv []string) error {
 
 	budget, err := mergeloop.LoadMergeBudget(repo, "")
 	if err != nil {
-		return fmt.Errorf("loading merge budget: %w", err)
+		return nil, fmt.Errorf("loading merge budget: %w", err)
 	}
 
-	driver := &mergeloop.Driver{
+	return &mergeloop.Driver{
 		Repo:           repo,
 		Policy:         policy,
 		Tracker:        tracker,
@@ -157,15 +174,7 @@ func run(argv []string) error {
 		MaxMergesPerTick: opts.maxMergesPerTick,
 		MaxMergesPerDay:  opts.maxMergesPerDay,
 		Budget:           budget,
-	}
-
-	switch opts.mode {
-	case "tick":
-		return doTick(context.Background(), driver, repo)
-	case "run":
-		return doRun(driver, repo, opts.interval)
-	}
-	return nil
+	}, nil
 }
 
 func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {

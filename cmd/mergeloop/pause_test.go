@@ -69,3 +69,22 @@ func TestMergeLoopFlagDefaults(t *testing.T) {
 		t.Errorf("pause defaults = %q, %q", opts.pauseVariable, opts.pauseFile)
 	}
 }
+
+func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
+	t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
+	var opts options
+	fs := newMergeLoopFlagSet("tick", &opts)
+	if err := fs.Parse([]string{"--max-merges-per-day", "4", "--pause-variable", ""}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := newDriver("o/r", opts)
+	if err != nil {
+		t.Fatalf("newDriver: %v", err)
+	}
+	if d.MaxMergesPerTick != 1 || d.MaxMergesPerDay != 4 || d.Budget == nil || d.Pause == nil {
+		t.Errorf("driver caps=%d/%d budget=%v pause=%v", d.MaxMergesPerTick, d.MaxMergesPerDay, d.Budget, d.Pause)
+	}
+	if paused, _, err := d.Pause.Paused(context.Background()); paused || err != nil {
+		t.Errorf("fresh state dir: paused=%v err=%v, want running", paused, err)
+	}
+}
