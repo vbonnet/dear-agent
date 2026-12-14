@@ -1,0 +1,55 @@
+# Jaeger v2 all-in-one config - local dev.
+# OTLP gRPC on 127.0.0.1:4317, HTTP on 127.0.0.1:4318, UI on 127.0.0.1:16686.
+# In-memory storage (memstore) - traces lost on restart.
+#
+# Every listener is pinned to loopback (JAEGER-CFG-01/02). This collector runs
+# as an always-on launch agent on a laptop that joins untrusted networks, and it
+# authenticates nothing: a 0.0.0.0 bind would let any peer on the current LAN
+# inject traces, exhaust the bounded memstore, or read the locally collected
+# trace contents through the query API.
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [jaeger_storage_exporter]
+
+extensions:
+  jaeger_storage:
+    backends:
+      memstore:
+        memory:
+          max_traces: 100000
+
+  jaeger_query:
+    storage:
+      traces: memstore
+    http:
+      endpoint: 127.0.0.1:16686
+    grpc:
+      endpoint: 127.0.0.1:16685
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  # memory_limiter bounds the collector's heap (JAEGER-CFG-03). max_traces caps
+  # how many traces memstore keeps but not how large each one is or how much
+  # sits in the batch buffer; past the soft limit the receiver refuses new data
+  # instead of letting one runaway producer take the laptop's memory. It must be
+  # the first processor in the pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: memstore
