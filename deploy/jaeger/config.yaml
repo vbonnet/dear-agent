@@ -12,7 +12,7 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [jaeger_storage_exporter]
 
 extensions:
@@ -39,6 +39,15 @@ receivers:
         endpoint: 127.0.0.1:4318
 
 processors:
+  # memory_limiter bounds the collector's heap (JAEGER-CFG-03). max_traces caps
+  # how many traces memstore keeps but not how large each one is or how much
+  # sits in the batch buffer; past the soft limit the receiver refuses new data
+  # instead of letting one runaway producer take the laptop's memory. It must be
+  # the first processor in the pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
   batch:
 
 exporters:

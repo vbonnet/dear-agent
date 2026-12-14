@@ -19,7 +19,7 @@ cannot own this file's observable behavior. These requirements do.
 
 **JAEGER-CFG-02** When the local collector exposes its query API and UI, the collector configuration shall bind those endpoints to a loopback address so that locally collected trace contents are not readable from the network the host is attached to.
 
-**JAEGER-CFG-03** When the collector stores traces, the collector configuration shall declare a bounded in-memory backend with a maximum trace count so that an unbounded producer cannot exhaust host memory.
+**JAEGER-CFG-03** When the collector stores traces, the collector configuration shall declare a bounded in-memory backend with a maximum trace count, and shall run a memory limiter as the first processor of every trace pipeline, so that neither many traces nor a few very large ones can exhaust host memory.
 
 **JAEGER-CFG-04** When the collector configuration changes in source, the deployment gate shall report drift against the deployed copy rather than allowing the running collector to diverge silently.
 

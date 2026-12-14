@@ -136,6 +136,20 @@ func TestJaegerStorageIsBounded(t *testing.T) {
 	if !ok || n <= 0 {
 		t.Fatalf("memstore max_traces = %#v, want a positive integer (JAEGER-CFG-03)", v)
 	}
+	// A trace count bounds how many traces are kept, not how large they are or
+	// how much sits in the batch buffer, so the heap needs its own limit.
+	limit, ok := dig(cfg, "processors", "memory_limiter", "limit_mib")
+	if !ok {
+		t.Fatal("collector declares no memory_limiter processor with limit_mib (JAEGER-CFG-03)")
+	}
+	if n, ok := limit.(int); !ok || n <= 0 {
+		t.Fatalf("memory_limiter limit_mib = %#v, want a positive integer (JAEGER-CFG-03)", limit)
+	}
+	procs, ok := dig(cfg, "service", "pipelines", "traces", "processors")
+	list, isList := procs.([]any)
+	if !ok || !isList || len(list) == 0 || list[0] != "memory_limiter" {
+		t.Fatalf("traces pipeline processors = %#v, want memory_limiter first (JAEGER-CFG-03)", procs)
+	}
 }
 
 // TestJaegerArtifactsAreDeployManaged covers JAEGER-CFG-04. Both the collector
