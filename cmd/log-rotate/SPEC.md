@@ -9,7 +9,7 @@ size, age, count, and optional compression.
 
 ## EARS Requirements
 
-**LRC-01** When no targets are supplied, the command shall sweep the default VROOM and dear-agent state log patterns.
+**LRC-01** When no targets are supplied, the command shall sweep the default VROOM, AGM (including the daemon and astrocyte subdirectories), and dear-agent state log patterns.
 
 **LRC-02** When explicit target patterns are supplied, the command shall expand home references, globs, regular files, deduplication, and lexical order deterministically.
 
@@ -24,6 +24,12 @@ size, age, count, and optional compression.
 **LRC-07** When one target fails, the command shall continue processing other files and directories and shall return the runtime-failure exit code.
 
 **LRC-08** When size, duration, or glob syntax is invalid, the command shall return the usage exit code without rotating files.
+
+**LRC-09** When a matched target is a symbolic link or any other non-regular file, the command shall skip it without rotating, truncating, or pruning through it.
+
+**LRC-10** When the default sweep matches a state-bearing log such as the disk run ledger, the command shall leave it unrotated; an explicitly named target shall still be rotated.
+
+**LRC-11** When no targets are supplied and the home directory cannot be resolved, the command shall return the usage exit code without rotating files.
 
 ## BDD Traceability
 
