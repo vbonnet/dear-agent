@@ -499,6 +499,23 @@ provider instead of stopping at documentation or harness-only aliases.
 configuration, delegation, and role-routing contracts remaining explicit across
 providers instead of becoming incidental behavior in individual tests.
 
+### Claude Sandbox Trust
+
+**File:** [`claude_sandbox_trust.feature`](../test/bdd/features/claude_sandbox_trust.feature)
+
+**Drives:** `agm/internal/claudetrust` against a throwaway Claude Code config.
+
+**Key scenarios:**
+- AGM trusts exactly the sandbox it created and declines that sandbox's own
+  `.mcp.json` servers.
+- AGM refuses to trust a directory outside its sandboxes and leaves the config
+  untouched.
+- Reaping a sandbox removes its trust entry.
+
+**Why this matters:** Unattended Claude Code sessions stall at the folder
+trust dialog in every new sandbox, and the fix must not widen trust to a
+parent directory or let a cloned repository start MCP servers.
+
 ### Sandbox Provider Guardrails
 
 **File:** [`sandbox_provider_guardrails.feature`](../test/bdd/features/sandbox_provider_guardrails.feature)

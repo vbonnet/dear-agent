@@ -19,11 +19,13 @@ package ops
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/claudetrust"
 	"github.com/vbonnet/dear-agent/agm/internal/gclog"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/sandboxgc"
@@ -192,6 +194,7 @@ func sandboxGCWithChecker(req *SandboxGCRequest, base string, checker *sandboxgc
 			continue
 		}
 
+		forgetClaudeSandboxTrust(dir)
 		result.Reaped++
 		result.Entries = append(result.Entries, SandboxGCEntry{Name: name, Action: "reaped"})
 		logGCEntry(gclog.Entry{
@@ -266,4 +269,29 @@ func refusalReason(err error) string {
 func isProbeFailure(err error) bool {
 	var ref *sandboxgc.RefusalError
 	return errors.As(err, &ref) && ref.ProbeFailure
+}
+
+// forgetClaudeSandboxTrust drops Claude Code's project entries for a sandbox
+// that has just been reaped, so ~/.claude.json does not keep growing with
+// trust records for paths that no longer exist. It is best effort: the
+// sandbox is already gone and a stale entry grants nothing.
+func forgetClaudeSandboxTrust(sandboxDir string) {
+	configPath, err := claudetrust.ConfigPath()
+	if err != nil {
+		return
+	}
+	if err := claudetrust.ForgetSandbox(configPath, sandboxDir); err != nil {
+		slog.Debug("Could not remove Claude Code trust for reaped sandbox", "path", sandboxDir, "error", err)
+	}
+}
+
+// ensureClaudeSandboxTrust records Claude Code trust for exactly one AGM
+// sandbox working directory before a resume. It refuses paths outside
+// .agm/sandboxes, so it never grants trust to a user's own directory.
+func ensureClaudeSandboxTrust(workDir string) error {
+	configPath, err := claudetrust.ConfigPath()
+	if err != nil {
+		return err
+	}
+	return claudetrust.TrustSandbox(configPath, workDir)
 }

@@ -416,3 +416,30 @@ func TestSandboxGCResultOmitsTheRefusalWhenItReaped(t *testing.T) {
 		t.Errorf("a completed sweep published a refusal: %s", out)
 	}
 }
+
+func TestSandboxGCReapForgetsClaudeTrust(t *testing.T) {
+	base := sandboxTestBase(t)
+	dead := mkSandbox(t, base, "deadbeef", 24*time.Hour)
+	liveDir := mkSandbox(t, base, "cafe0001", 24*time.Hour)
+	config := filepath.Join(t.TempDir(), ".claude.json")
+	t.Setenv("AGM_CLAUDE_CONFIG_FILE", config)
+	seed := `{"projects":{"` + filepath.Join(dead, "merged") + `":{"hasTrustDialogAccepted":true},"` +
+		filepath.Join(liveDir, "merged") + `":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(config, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checker := newTestChecker(base, map[string]bool{"cafe0001": true}, nil)
+	if _, err := sandboxGCWithChecker(&SandboxGCRequest{Reap: true}, base, checker); err != nil {
+		t.Fatalf("sandboxGCWithChecker: %v", err)
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), dead) {
+		t.Errorf("reaped sandbox still trusted in Claude config: %s", data)
+	}
+	if !strings.Contains(string(data), liveDir) {
+		t.Errorf("live sandbox trust was removed: %s", data)
+	}
+}
