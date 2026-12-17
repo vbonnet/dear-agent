@@ -375,7 +375,7 @@ func modeRestartInstruction(harness, targetMode string) string {
 		case "plan":
 			return "restart with agy --mode plan"
 		case "auto":
-			return "restart with agy --dangerously-skip-permissions"
+			return "restart through agm so AGY runs without prompts behind the AGM permission gate"
 		default:
 			return "restart with agy using its default permission mode"
 		}

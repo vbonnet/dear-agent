@@ -31,7 +31,7 @@ harness can represent.
 
 **APP-07** When AGM starts Codex CLI, the system shall preserve the resolved policy in the manifest and launch Codex with `workspace-write` sandboxing.
 
-**APP-08** When AGM starts AGY with `permission_mode=auto`, the system shall launch AGY with `--dangerously-skip-permissions` and preserve the resolved policy in the manifest.
+**APP-08** When AGM starts AGY with `permission_mode=auto` or `dangerously-skip-permissions`, the system shall launch AGY with `--dangerously-skip-permissions` only after it has written the session's resolved allowlist to owner-only AGM storage and registered the AGM permission gate as the first `PreToolUse` hook in AGY's user-level hooks file, shall refuse the launch if either step fails or no longer holds when the private executor runs, and shall preserve the resolved policy in the manifest.
 
 **APP-09** When AGM starts OpenCode, the system shall preserve the resolved policy in the manifest and record OpenCode's permission surface as server-policy plus manifest coordination.
 
@@ -48,6 +48,12 @@ harness can represent.
 **APP-15** When AGM approves a Pi working directory, the system shall treat project-resource trust, tool availability, per-call authorization, runtime isolation, and repository guardrails as independent enforcement layers.
 
 **APP-16** When a Pi project hook errors, times out, terminates by signal, or exits nonzero after emitting stderr or advisory context, the system shall fail closed and report the execution failure ahead of partial hook output instead of presenting that output as the rejection reason.
+
+**APP-17** When the AGM permission gate receives an AGY tool call in a gated session, the system shall allow read-only tools and calls that match the resolved allowlist with Pi's matching semantics, and shall block every other call, including unknown tools, compound shell commands, unreadable payloads and a missing or foreign policy, because a gated AGY session has no interactive user to ask.
+
+**APP-18** When the AGM permission gate runs outside an AGM-launched AGY session, the system shall make no decision, so a user's own AGY use is unaffected.
+
+**APP-19** When AGM runs a one-shot AGY print prompt for research or PR review, the system shall use AGY's read-only plan mode instead of `--dangerously-skip-permissions`.
 
 ## BDD Traceability
 

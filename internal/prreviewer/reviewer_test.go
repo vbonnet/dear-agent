@@ -595,7 +595,7 @@ func TestDefaultSecondaryProviderUsesAgyPrintMode(t *testing.T) {
 	if err := cfg.setDefaults(); err != nil {
 		t.Fatalf("setDefaults() error = %v", err)
 	}
-	want := []string{"agy", "--print", "--dangerously-skip-permissions", "--disable-slash-commands", "-p", PromptPlaceholder}
+	want := []string{"agy", "--print", "--mode", "plan", "--disable-slash-commands", "-p", PromptPlaceholder}
 	if !slices.Equal(cfg.GeminiCmd, want) {
 		t.Fatalf("default GeminiCmd = %#v, want %#v", cfg.GeminiCmd, want)
 	}

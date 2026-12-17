@@ -2,6 +2,7 @@
 # RELATED-SPEC: agm/internal/manifest/SPEC.md
 # RELATED-SPEC: agm/internal/rbac/SPEC.md
 # RELATED-SPEC: agm/internal/permissionparity/piadapter/SPEC.md
+# RELATED-SPEC: agm/internal/permissionparity/agygate/SPEC.md
 # RELATED-SPEC: .pi/SPEC.md
 Feature: Agent permission parity
   AGM should resolve one agent permission policy and carry it through every
@@ -35,6 +36,19 @@ Feature: Agent permission parity
       | default | Bash(git:*)     | bash  | git status; rm -rf /tmp/nope | ask |
       | default |                  | write | /tmp/x     | ask      |
       | auto    |                  | write | /tmp/x     | allow    |
+
+  Scenario Outline: AGY sessions without prompts pass every tool call through the AGM gate
+    Given AGY launched by AGM in permission mode "<mode>" with policy "<policy>"
+    When AGY requests tool "<tool>" with input "<input>"
+    Then the AGM gate should "<decision>" the AGY tool call
+
+    Examples:
+      | mode | policy      | tool              | input                       | decision |
+      | auto | Bash(git:*) | run_shell_command | git status                  | allow    |
+      | auto | Bash(git:*) | run_shell_command | git status; rm -rf /tmp/nope | deny     |
+      | auto |             | write_file        | /tmp/x                      | deny     |
+      | auto |             | read_file         | /tmp/x                      | allow    |
+      | default |          | write_file        | /tmp/x                      | allow    |
 
   Scenario Outline: Pi existing pane resume is exact and fail closed
     Given an existing Pi pane with exact process "<exact>" and liveness "<liveness>"

@@ -558,6 +558,8 @@ policy persistence.
 - Every active harness has a permission policy target.
 - Resolved permission policy includes default and profile permissions.
 - The manifest records the resolved policy as the shared source of truth.
+- AGY sessions launched without prompts pass every tool call through AGM's
+  permission gate (`agm/internal/permissionparity/agygate`).
 
 **Why this matters:** Harnesses have different native permission features, so
 AGM must preserve one durable policy contract across them.
