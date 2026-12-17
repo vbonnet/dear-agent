@@ -181,6 +181,34 @@ state why.
 
 **FSG-41** When a path falls under `~/.agm/vroom/` or `~/.agm/sandboxes/`, the system shall allow the write because these are VROOM supervisor runtime-state directories (heartbeat files, trail logs, dispatch ledger, worker sandbox trees), and the carveout shall remain namespaced so `~/.agm/vroomX/` or `~/.agm/sandboxesX/` prefix lookalikes are still blocked.
 
+
+### Supervisor Role Policy (`DetectSupervisor`, `CheckSupervisor*`)
+
+This layer answers a different question from the rest of the package. The path
+policy asks "may this path be written?"; the role policy asks "may this session
+perform implementation work at all?". A VROOM supervisor coordinates workers and
+must never do the work itself: a detached supervisor cannot answer a permission
+prompt, so a modal raised by its own tool call wedges it and stalls dispatch for
+the whole mesh, and implementation detail consumes the context window the
+coordination role depends on.
+
+**FSG-70** When `AGM_SUPERVISOR_ID` is non-empty and `AGM_SESSION_NAME` is empty or equals it case-insensitively, the system shall classify the session as a supervisor and return that value as the identity, including a value that is not canonical, because that variable is set only for supervisors. When `AGM_SESSION_NAME` names a different, non-supervisor session, the system shall not trust `AGM_SUPERVISOR_ID`, because `harnessexec.ClaudeEnvironment` passes it through to every child and a worker a supervisor spawns inherits it under its own session name.
+
+**FSG-71** When `AGM_SESSION_NAME` matches a canonical VROOM supervisor identity or compact alias, case-insensitively and as an exact match rather than a prefix, the system shall classify the session as a supervisor. Both markers are checked because `agm supervisor run` sets the first while `vroom-dispatch` spawns through `agm session new` and sets only the second.
+
+**FSG-72** When neither marker identifies a supervisor, the system shall classify the session as a worker, and no role rule shall apply to it.
+
+**FSG-73** When a supervisor invokes a file-mutation tool, the system shall allow the write only when the resolved target lies under a control-plane root (`/dev`, the temp directories, or `~/.agm`) and outside the protected AGM paths (`~/.agm/vroom/skills`, `~/.agm/sandboxes`, `~/.agm/bin`, `~/.agm/hooks`, `~/.agm/gemini-hooks`, `~/.agm/openai-hooks`, `~/.agm/config.yaml`), and shall block every other target with delegation guidance. The protected paths hold the role instructions every tick rereads, repository checkouts, and the executables and configuration that enforce policy, none of which is runtime state.
+
+**FSG-74** When a supervisor's write target cannot be resolved to an absolute path, or is empty, the system shall block it. The role policy fails CLOSED, unlike path classification, because a supervisor has no legitimate write outside the control-plane set.
+
+**FSG-75** When a supervisor runs a Bash command, the system shall evaluate it through the shared segment walker, so runner stripping, shell nesting, redirections, and `cd` tracking behave exactly as they do for the path policy.
+
+**FSG-76** When a supervisor runs a read-only git subcommand, the system shall allow it unless an option makes it write after all (`--output` and its abbreviations for the diff family, `-O` / `--open-files-in-pager` for `grep`); when the subcommand has both a read and a write mode (`branch`, `remote`, `worktree`, `tag`, `config`, `stash`), the system shall allow it only when every flag is one of that subcommand's own read flags and every positional is licensed by a leading read verb of that subcommand or by a listing flag (`git branch --list <pattern>`, `git tag -l <pattern>`); and the system shall block every other git subcommand wherever it runs, including inside a worktree, because producing the commit is the worker's job. Read flags are per subcommand because the same flag differs across them: `--all` lists branches but is an implicit `stash push`. Global options that take a separate value (`-c <name>=<value>`, `-C`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source`, `--config-env`) are consumed before the subcommand is identified.
+
+**FSG-77** When a supervisor's Bash command cannot be tokenised, the system shall fail open, matching `InspectCommand`, so a guard defect can never brick a supervisor's read and dispatch path.
+
+**FSG-78** The role policy shall have no graduated enforcement. Every refusal is a hard block, because an `ask` decision would raise the very modal the policy exists to prevent.
 ---
 
 ## Key Invariants
