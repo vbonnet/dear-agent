@@ -25,7 +25,7 @@ provider what it actually serves:
   public catalog.
 
 These differ in an important way. Anthropic and OpenAI ids are the wire strings
-(`claude-opus-5`, `gpt-6-astra`). AGY's `--model` takes the **display label**,
+(`claude-opus-5`, `claude-fable-5-1`, `gpt-6-astra`). AGY's `--model` takes the **display label**,
 not the slug (`Gemini 3.5 Flash (Medium)`), which is what `AGP-20` pins and why
 the AGY rows in `HarnessModels` store labels containing spaces and parentheses.
 
@@ -75,6 +75,7 @@ silently. Closing this needs a real effort flag plumbed through `codexRequest`;
 | Cross-harness tier aliases | `agm/internal/agent/models.go` (`CrossHarnessAliases`) | Translating a tier alias when a spawn crosses harnesses |
 | Canonical rate card | `pkg/costtrack/pricing.go` | Input, output, cache-read, and cache-write rates keyed by exact model id |
 | Budget rate table | `internal/pricing/pricing.go` | Alias and substring pricing for cost reports |
+| Transcript cost estimator (Claude only) | `agm/internal/usage/usage.go` | Substring dispatch from a Claude Code transcript's model field to a Claude rate tier |
 | Context windows | `agm/internal/session/context_detector.go` | Per-model context window for Pi direct and OpenRouter routes |
 | Context threshold catalog | `pkg/context/models.yaml` | Context pressure thresholds and provenance notes |
 | Research effort tiers | `engram/internal/harnesseffort/` | Which model each effort tier resolves to, and the OpenCode `provider/model` spelling |
@@ -85,15 +86,26 @@ It parses Claude Code's own JSONL transcripts under `~/.claude/projects`, so
 only Claude tiers ever reach its dispatch. Adding a GPT row there would be dead
 code that implies coverage the package does not have.
 
-## Two traps in the substring matchers
+## Traps in the substring matchers
 
-`internal/pricing.Lookup` falls back to substring matching, so a point release
-silently inherits its predecessor's rate unless a more specific entry precedes
-the generic one.
+`internal/pricing.Lookup` and `agm/internal/usage.PriceFor` both fall back to
+substring matching, so a point release silently inherits its predecessor's rate
+unless a more specific entry precedes the generic one.
 
+- `claude-fable-5-1` contains `fable`. Fable 5.1 prices cache reads at 0.025x
+  input where Fable 5 uses 0.1x, so the specific case must be matched first or
+  cache reads are overcharged fourfold.
+- `gemini-3.8-flash` does not contain `3-flash` or `2.5-flash`, so it does not
+  collide with the older Gemini entries. It also does not match anything, which
+  is why it needs its own row rather than inheriting one.
 - `gpt-6-astra` shares no substring with any `gpt-5.x` row, so before it was
   registered it matched nothing and priced at **zero**. A zero on the most
   expensive tier we route to understates spend exactly where it hurts most.
+- AGY persists its display label (`Gemini 3.8 Flash (Medium)`), which contains
+  no hyphenated slug for a substring to hit. `internal/pricing.Lookup`
+  (PRICING-14) and `pkg/context.Registry.GetModel` (CONTEXT-16) fold a label to
+  its slug form (`gemini-3.8-flash`) before giving up, so an AGY model needs
+  no per-label row in either table.
 - `ValidateModel` is deliberately forward-compatible: an unknown but
   syntactically safe id passes through with a warning on stderr rather than an
   error. That is why an unregistered model still launches, and why "it worked"
@@ -105,12 +117,19 @@ the generic one.
 | --- | --- | --- | --- |
 | GPT-6 Astra | `gpt-6-astra`, alias `astra` | 272K default / 872K max | $10 in, $50 out, $1.00 cache read |
 | Claude Opus 5 | `claude-opus-5` | 1M | $5 in, $25 out |
+| Claude Fable 5.1 | `claude-fable-5-1` | 1M in / 128K out | $10 in, $50 out, $0.25 cache read |
+| Claude Fable 5 | `claude-fable-5` | 1M in / 128K out | $10 in, $50 out, $1.00 cache read |
+| Gemini 3.8 Flash | `gemini-3.8-flash`, labels `Gemini 3.8 Flash (Low\|Medium\|High)` | 1M in / 65K out | $0.75 in, $3.75 out through 2026-12-31 |
 
 These are wired in the sense that `internal/pricing.Lookup` and
 `pkg/costtrack.GetPricingOrDefault` both return a rate for them. The GPT-5.6
 identifiers below are deliberately not in that table, so they are listed
 separately rather than here: claiming cost coverage the tables do not provide
 is what makes a zero-valued cost report look like a cheap run.
+
+Gemini 3.8 Flash introductory pricing ends 2026-12-31 and doubles to
+$1.50 / $7.50 on 2027-01-01. The rate rows in `pkg/costtrack/pricing.go` and
+`internal/pricing/pricing.go` carry that reminder.
 
 ## Published but not wired
 
@@ -140,6 +159,10 @@ The `gpt-5.6` rate comment in `agm/internal/agent/models.go` still reads
 now $4/$20, $2/$12, and $0.20/$1.20. That correction is deliberately not
 bundled into the Astra change; it is a separate rate-card fix.
 
+`gemini-3.5-flash` has a canonical rate in `pkg/costtrack/pricing.go` but no
+row in `internal/pricing/pricing.go`, so `Lookup` reports it as `UnknownModel`.
+It is therefore left out of the wired table above until that row is added.
+
 `harness-effort-defaults.yaml` still names retired o-series models (`o3`,
 `o4-mini`) in its lookup, operational, and analysis tiers. Only the `deep` tier
 moved to Astra here, because that is the tier whose purpose matches Astra's
@@ -152,3 +175,5 @@ moved to Astra here, because that is the tier whose purpose matches Astra's
   already serves.
 - One rate row per model per table. If a model has banded pricing, wire the band
   the fleet actually uses and document the others here rather than averaging.
+- The Fable 5 free window for Pro, Max, and Team ended 2026-06-23. Both Fable
+  generations bill at list price now; no free-window logic remains.
