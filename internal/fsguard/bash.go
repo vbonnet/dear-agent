@@ -549,13 +549,22 @@ func parseSed(rest []string) (inPlace, scriptViaOpt bool, positionals []string) 
 	return inPlace, scriptViaOpt, positionals
 }
 
+// gitGlobalOptsWithValue are git's global options (those before the
+// subcommand) that take their value as the following word. Not consuming the
+// value makes it read as the subcommand: `git -c k=v push` would otherwise be
+// the subcommand "k=v", and the push behind it would go unseen.
+var gitGlobalOptsWithValue = map[string]bool{
+	"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
+	"--namespace": true, "--config-env": true, "--super-prefix": true,
+}
+
 // parseGit splits a git invocation's arguments (everything after the literal
 // "git") into the -C directory override (if any), the subcommand, and its
 // arguments.
 func parseGit(args []string) (cFlag, sub string, subArgs []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if (a == "-C" || a == "--git-dir" || a == "--work-tree") && i+1 < len(args) {
+		if gitGlobalOptsWithValue[a] && i+1 < len(args) {
 			if a == "-C" {
 				cFlag = args[i+1]
 			}
