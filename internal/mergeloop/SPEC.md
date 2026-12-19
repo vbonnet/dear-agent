@@ -41,6 +41,14 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-16** When effective required-check projection fails deterministically due to policy constraints, the classifier shall block and escalate the pull request rather than leaving it in pending.
 
+**MLP-17** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
+
+**MLP-18** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
+
+**MLP-19** When a pass has already started the configured maximum number of merges, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+
+**MLP-20** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes, shall hold green pull requests once the cap is reached, shall hold them when no merge history is available, and shall not spend the cap in a dry run.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`

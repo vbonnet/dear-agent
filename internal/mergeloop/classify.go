@@ -98,15 +98,40 @@ var DefaultSensitiveGlobs = []string{
 	// merge, push, or be told about.
 	"**/mergeloop/**",
 
-	// The launchd templates that CONFIGURE those control surfaces. These are
-	// not covered by the globs above: "**/mergeloop/**" needs a path segment
-	// named mergeloop, and the template is
+	// The host-job configuration that CONFIGURES those control surfaces:
+	// launchd templates, the recovery-loop job list, absence-alarm pulses and
+	// the deploy manifest. "**/mergeloop/**" needs a path segment named
+	// mergeloop, and the loop's own template is
 	// deploy/launchd/com.dear-agent.mergeloop.plist, where the name appears
 	// only inside the filename. Without this entry a PR touching only that
 	// file classified green, so the loop could autonomously merge a change to
 	// the backpressure cap that decides how much work it accepts, to its own
-	// schedule, or to the arguments it runs with.
-	"deploy/launchd/**",
+	// schedule, or to the arguments it runs with. The rest of deploy/ decides
+	// which watchdogs run and what they restart, which is the same surface.
+	"deploy/**",
+
+	// CI and review machinery. The required checks ARE the merge gate, so a
+	// change to a workflow, to who must review, or to the safe-merge approval
+	// taxonomy changes what every later autonomous merge is judged by.
+	".github/workflows/**",
+	"CODEOWNERS",
+	".github/CODEOWNERS",
+	".safe-merge.yml",
+
+	// Guard, credential and merge-tooling commands not covered by the
+	// segment globs above.
+	"cmd/pretool-*/**",
+	"cmd/token-refresher/**",
+	"cmd/credential-monitor/**",
+	"cmd/babysit-prs/**",
+	"cmd/pr-blockers/**",
+	"cmd/merge-audit/**",
+	"cmd/override-ledger-append/**",
+	"cmd/resolve-review-threads/**",
+
+	// Unattended-permission controls: what an agent may run without a prompt.
+	"**/permissionparity/**",
+	"**/cross_check*.go",
 	"**/safegit/**",
 	"**/fsguard/**",
 	"cmd/safe-merge/**",
