@@ -138,6 +138,13 @@ type Deps struct {
 // rebasing again.
 const DefaultRebaseCooldown = 30 * time.Minute
 
+// DefaultRebaseFailureBackoff is the default wait before retrying a rebase
+// that failed. It doubles per consecutive failure, capped at
+// maxRebaseFailureBackoffFactor times this value.
+const DefaultRebaseFailureBackoff = 5 * time.Minute
+
+const maxRebaseFailureBackoffFactor = 8
+
 // Driver drives one repo's open PRs toward MERGED.
 type Driver struct {
 	Repo           string
@@ -159,6 +166,12 @@ type Driver struct {
 	// The cooldown must therefore exceed the slowest required check. Zero
 	// disables it and restores the previous rebase-every-tick behaviour.
 	RebaseCooldown time.Duration
+
+	// RebaseFailureBackoff is the wait before retrying a rebase that failed.
+	// A failed rebase started no CI run, so it must not trigger the CI-sized
+	// RebaseCooldown; it gets its own short, doubling, capped backoff so a
+	// deterministic failure cannot be retried every tick. Zero disables it.
+	RebaseFailureBackoff time.Duration
 
 	// DryRun means classify and report, writing nothing durable. The refusal
 	// paths still audit and still count, because observing what WOULD happen is
@@ -479,22 +492,46 @@ func (d *Driver) rebaseCoolingDown(rec *PRRecord, now time.Time) bool {
 	return now.Sub(rec.LastRebaseAt) < d.RebaseCooldown
 }
 
+// rebaseFailureWait is the backoff owed after rec's consecutive rebase
+// failures: RebaseFailureBackoff doubled per further failure, capped.
+func (d *Driver) rebaseFailureWait(rec *PRRecord) time.Duration {
+	if d.RebaseFailureBackoff <= 0 || rec == nil || rec.RebaseFailures <= 0 {
+		return 0
+	}
+	wait := d.RebaseFailureBackoff
+	limit := d.RebaseFailureBackoff * maxRebaseFailureBackoffFactor
+	for i := 1; i < rec.RebaseFailures && wait < limit; i++ {
+		wait *= 2
+	}
+	return min(wait, limit)
+}
+
 func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickResult) {
 	if d.Deps.Rebaser == nil {
 		return
 	}
-	if d.rebaseCoolingDown(d.Tracker.Get(pr.Number, now), now) {
+	rec := d.Tracker.Get(pr.Number, now)
+	if d.rebaseCoolingDown(rec, now) {
 		res.Skipped++
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_cooldown",
 			Detail: fmt.Sprintf("rebased less than %s ago; letting CI settle", d.RebaseCooldown)})
 		return
 	}
+	if wait := d.rebaseFailureWait(rec); wait > 0 && now.Sub(rec.LastRebaseFailAt) < wait {
+		res.Skipped++
+		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_backoff",
+			Detail: fmt.Sprintf("%d consecutive rebase failure(s); retrying %s after the last", rec.RebaseFailures, wait)})
+		return
+	}
 	err := d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
-	d.Tracker.RecordAction(pr.Number, StateBehind, now)
 	if err != nil {
+		// A failed rebase is not progress: it starts no CI run, so it neither
+		// starts the CI cooldown nor resets the stall clock.
+		d.Tracker.RecordRebaseFailure(pr.Number, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_error", Detail: err.Error()})
 		return
 	}
+	d.Tracker.RecordAction(pr.Number, StateBehind, now)
 	res.Rebased++
 	d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebased"})
 }

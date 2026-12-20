@@ -41,6 +41,8 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-16** When effective required-check projection fails deterministically due to policy constraints, the classifier shall block and escalate the pull request rather than leaving it in pending.
 
+**MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
