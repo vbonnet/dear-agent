@@ -5,6 +5,7 @@
 // Usage:
 //
 //	safe-rebase [-C <repo-dir>] [--base <branch>] [--auto] [--dry-run]
+//	safe-rebase --pr <number> --repo <owner/repo> [--dry-run]
 //
 // Examples:
 //
@@ -12,11 +13,15 @@
 //	safe-rebase --base develop           # rebase onto develop
 //	safe-rebase --auto                   # rebase + force-push + preflight
 //	safe-rebase -C ~/worktrees/foo/bar   # operate on a specific worktree
+//	safe-rebase --pr 42 --repo o/r       # rebase PR #42 on GitHub, head-guarded
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/vbonnet/dear-agent/internal/safegit"
@@ -29,8 +34,21 @@ func main() {
 	}
 }
 
-func parseRebaseArgs(argv []string) (*safegit.RebaseConfig, bool, error) {
-	cfg := safegit.RebaseConfig{}
+// rebaseArgs is either a local worktree rebase or, with --pr, a server-side
+// rebase of one pull request.
+type rebaseArgs struct {
+	local safegit.RebaseConfig
+	pr    int
+	repo  string
+	// localOnly records a flag that only makes sense for a local rebase.
+	localOnly string
+}
+
+func (a *rebaseArgs) prMode() bool { return a.pr != 0 || a.repo != "" }
+
+func parseRebaseArgs(argv []string) (*rebaseArgs, bool, error) {
+	args := rebaseArgs{}
+	cfg := &args.local
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
 		switch arg {
@@ -42,15 +60,34 @@ func parseRebaseArgs(argv []string) (*safegit.RebaseConfig, bool, error) {
 				return nil, false, fmt.Errorf("-C requires a repository directory argument")
 			}
 			cfg.RepoDir = argv[i+1]
+			args.localOnly = "-C"
 			i++
 		case "--base":
 			if i+1 >= len(argv) {
 				return nil, false, fmt.Errorf("--base requires a branch name argument")
 			}
 			cfg.BaseBranch = argv[i+1]
+			args.localOnly = "--base"
 			i++
 		case "--auto":
 			cfg.Auto = true
+			args.localOnly = "--auto"
+		case "--pr":
+			if i+1 >= len(argv) {
+				return nil, false, fmt.Errorf("--pr requires a pull request number")
+			}
+			n, err := strconv.Atoi(argv[i+1])
+			if err != nil || n <= 0 {
+				return nil, false, fmt.Errorf("invalid --pr %q: want a positive number", argv[i+1])
+			}
+			args.pr = n
+			i++
+		case "--repo":
+			if i+1 >= len(argv) {
+				return nil, false, fmt.Errorf("--repo requires OWNER/REPO")
+			}
+			args.repo = argv[i+1]
+			i++
 		case "--dry-run":
 			cfg.DryRun = true
 		case "--timeout":
@@ -67,11 +104,19 @@ func parseRebaseArgs(argv []string) (*safegit.RebaseConfig, bool, error) {
 			return nil, false, fmt.Errorf("unknown flag %q — see safe-rebase --help", arg)
 		}
 	}
-	return &cfg, false, nil
+	if args.prMode() {
+		if args.pr == 0 || args.repo == "" {
+			return nil, false, errors.New("--pr and --repo must be given together")
+		}
+		if args.localOnly != "" {
+			return nil, false, fmt.Errorf("%s does not apply with --pr: the PR is rebased on GitHub onto its own base", args.localOnly)
+		}
+	}
+	return &args, false, nil
 }
 
 func run(argv []string) error {
-	cfg, help, err := parseRebaseArgs(argv)
+	args, help, err := parseRebaseArgs(argv)
 	if err != nil {
 		return err
 	}
@@ -79,7 +124,20 @@ func run(argv []string) error {
 		return nil
 	}
 
-	result, err := safegit.SafeRebase(*cfg)
+	if args.prMode() {
+		res, err := safegit.SafeRebasePR(context.Background(), safegit.PRRebaseConfig{
+			Repo: args.repo, PR: args.pr, DryRun: args.local.DryRun, Timeout: args.local.Timeout,
+		}, nil)
+		if err != nil {
+			return err
+		}
+		if res.Updated {
+			fmt.Fprintf(os.Stderr, "\nsafe-rebase: done — PR #%d (%s) rebased onto %s on GitHub\n", args.pr, res.HeadRef, res.BaseRef)
+		}
+		return nil
+	}
+
+	result, err := safegit.SafeRebase(args.local)
 	if err != nil {
 		if result != nil && len(result.Conflicts) > 0 {
 			fmt.Fprintf(os.Stderr, "\nConflicting files:\n")
@@ -109,11 +167,14 @@ enforces that invariant by refusing to operate on protected branches.
 
 Usage:
   safe-rebase [-C <repo-dir>] [--base <branch>] [--auto] [--dry-run]
+  safe-rebase --pr <number> --repo <owner/repo> [--dry-run] [--timeout <dur>]
 
 Flags:
   -C <repo-dir>     operate on this repository / worktree
   --base <branch>   branch to rebase onto (default: main)
   --auto            after clean rebase: force-push + run make preflight
+  --pr <number>     rebase this pull request on GitHub (needs --repo)
+  --repo <o/r>      repository of --pr
   --dry-run         report what would happen without doing it
   --timeout <dur>   timeout for network ops (default 30s)
   -h, --help        show this help
@@ -124,6 +185,12 @@ Behavior:
   3. On conflict: aborts the rebase, reports conflicting files, exits non-zero
   4. On clean rebase: reports success
   5. With --auto: force-pushes (--force-with-lease) + runs make preflight
+
+PR mode (--pr):
+  GitHub rebases the PR head onto its base with the head SHA read first as
+  the expected head, so a push that lands in between is refused. Closed PRs,
+  fork heads and protected head branches are refused. Conflicts are refused
+  by GitHub and reported, never resolved. No local checkout is touched.
 
 Safety:
   - REFUSES to operate on protected branches (main, master, develop, release)
