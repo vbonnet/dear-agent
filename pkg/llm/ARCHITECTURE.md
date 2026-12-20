@@ -184,6 +184,38 @@ type Provider interface {
 
 **Test Coverage**: 5.4% (8 tests, integration tests require credentials)
 
+### 5. Claude CLI Runner (`pkg/llm/claudecli`)
+
+Runs one-shot prompts with a JSON Schema through the unmodified `claude -p`
+binary, on the login Claude Code already has. Its contract is in
+`claudecli/SPEC.md`; this is how it is wired.
+
+**Invocation and environment**: the flag set is built by `Client.args`, the
+options `Available` checks in `claude --help` are `requiredFlags`, and the
+child environment allowlist is `allowedEnv`, all in `claudecli/claudecli.go`.
+Two choices there are worth knowing. `--setting-sources project` with an
+empty cwd means no settings file the user controls is read, so an
+`apiKeyHelper` or `env` block in user settings cannot pick the credential,
+endpoint or model, while the login still works; admin-managed (policy)
+settings and managed-plugin hooks still apply. `--bare` is not used because
+it ignores the subscription login and `CLAUDE_CODE_OAUTH_TOKEN`.
+
+**Process handling**: the prompt, system prompt, stdout and stderr are files
+in a private temp dir outside the cwd, not pipes, so a background process the
+CLI leaves running cannot hold the call open. On Unix the CLI runs in its own
+process group: a timeout sends SIGINT to the group, the direct child is
+killed after the grace period, and the group gets SIGKILL after every run.
+
+**Errors and retries**: subtype `error_max_turns` is `ErrMaxTurns`; a
+message naming a usage limit or a reset time is `ErrUsageLimit` and is not
+retried; status 429 or 529, or a rate-limit or overload message, is
+`ErrRateLimited` and is retried with doubling backoff, releasing the
+concurrency slot while waiting.
+
+`pkg/llm/delegation.HeadlessStrategy` also runs `claude -p`, without these
+controls. Moving it onto this package needs a no-schema (plain text) mode
+first.
+
 ## Data Flow
 
 ### Typical Request Flow

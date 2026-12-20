@@ -45,12 +45,13 @@ func PersonaStage(persona PersonaType) ReviewStage {
 	return StageCodeQuality
 }
 
-// antiSycophancyClause is prepended to every persona prompt. Research on
+// AntiSycophancyClause is prepended to every persona prompt, here and in the
+// validator's claude-cli gate backend. Research on
 // multi-step agent review (superpowers/supermemory landscape, OSS dispatch
 // ID-002) found that workers reviewing a prior step tend to validate it rather
 // than scrutinize it. This directive instructs the reviewing worker to stay
 // independent and flag disagreements instead of rubber-stamping the prior step.
-const antiSycophancyClause = `ANTI-SYCOPHANCY DIRECTIVE (read this first):
+const AntiSycophancyClause = `ANTI-SYCOPHANCY DIRECTIVE (read this first):
 You are an INDEPENDENT reviewer, not a collaborator. Your job is to find problems,
 not to validate or agree with the prior step.
 - Do NOT assume the work is correct just because a previous worker (or another
@@ -69,7 +70,7 @@ func composeReviewPrompt(persona PersonaType, body string) string {
 	if PersonaStage(persona) == StageSpecCompliance {
 		stage = "STAGE 1 of 2 — SPEC COMPLIANCE"
 	}
-	return antiSycophancyClause + "\n\nREVIEW STAGE: " + stage + "\n\n" + body
+	return AntiSycophancyClause + "\n\nREVIEW STAGE: " + stage + "\n\n" + body
 }
 
 // Confidence represents the confidence level of a review result
