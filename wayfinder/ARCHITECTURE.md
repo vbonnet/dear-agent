@@ -41,6 +41,12 @@ complete. Completing a phase requires an in-progress phase, a meaningful
 artifact, and all phase-specific gates. BUILD additionally requires real
 implementation evidence and successful applicable checks.
 
+Gates that cannot run (no recognized language, no test command, no review
+credentials) do not block, but they are recorded as skipped in a per-completion
+ledger. `complete-phase` writes that ledger to the history log and to a
+`Wayfinder-Verified` commit trailer, with `none` when no gate passed, so
+unverified completions can be found by query.
+
 The stop hook reads the same canonical state. Invalid active state blocks
 stopping; absence of a session remains a no-op.
 

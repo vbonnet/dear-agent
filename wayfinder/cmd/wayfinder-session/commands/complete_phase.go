@@ -129,9 +129,14 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 		fmt.Fprintf(os.Stderr, "Warning: failed to publish wayfinder.phase.completed event: %v\n", err)
 	}
 
+	// WAY-24: say which verification gates ran and which were skipped, so a
+	// skip never reads as a pass. "none" marks a completion no gate verified.
+	verification := v.Ledger().Stamp()
+
 	// Log phase completed to history
 	completedData := map[string]interface{}{
-		"outcome": phaseOutcome,
+		"outcome":      phaseOutcome,
+		"verification": verification,
 	}
 	if err := hist.AppendEvent(history.EventTypePhaseCompleted, phaseName, completedData); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to log wayfinder.phase.completed to history: %v\n", err)
@@ -152,6 +157,7 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 
 	// Create git commit if in a git repository
 	gitIntegrator := git.New(projectDir)
+	gitIntegrator.SetVerificationStamp(verification)
 	if gitIntegrator.IsGitRepo() {
 		committed, err := gitIntegrator.CommitPhaseCompletion(phaseName, phaseOutcome, phaseContext)
 		switch {
@@ -165,6 +171,7 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 	}
 
 	fmt.Printf("✅ Phase %s completed (%s)\n", phaseName, phaseOutcome)
+	fmt.Printf("🔎 Verified: %s\n", verification)
 	if advancedTo != phaseName {
 		fmt.Printf("➡️  Current waypoint: %s\n", advancedTo)
 	} else {

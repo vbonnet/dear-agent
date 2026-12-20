@@ -167,3 +167,35 @@ func TestAdvanceWaypointRejectsUnknownWaypoint(t *testing.T) {
 		t.Fatal("advanceWaypoint accepted an unknown current waypoint")
 	}
 }
+
+// TestRunCompletePhaseRecordsVerificationStamp pins WAY-24: the completion
+// event says which verification gates ran, and "none" when none did.
+func TestRunCompletePhaseRecordsVerificationStamp(t *testing.T) {
+	projectDir := t.TempDir()
+	previousProjectDir, previousOutcome := projectDirectory, phaseOutcome
+	projectDirectory = projectDir
+	phaseOutcome = status.OutcomeSuccess
+	t.Cleanup(func() { projectDirectory, phaseOutcome = previousProjectDir, previousOutcome })
+
+	st := status.NewStatusV2("complete-phase-stamp", "feature", "M")
+	st.UpdatePhase(status.WaypointV2Charter, status.PhaseStatusInProgress, "")
+	st.SetCurrentWaypoint(status.WaypointV2Charter)
+	if err := status.WriteV2ToDir(st, projectDir); err != nil {
+		t.Fatalf("seed status file: %v", err)
+	}
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	if err := runCompletePhase(cmd, []string{status.WaypointV2Charter}); err != nil {
+		t.Fatalf("runCompletePhase: %v", err)
+	}
+
+	events, err := history.New(projectDir).GetEventsByType(history.EventTypePhaseCompleted)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("want one completion event, got %d (err %v)", len(events), err)
+	}
+	// CHARTER in an empty project: the only gate that applies finds no code.
+	if got, want := events[0].Data["verification"], "none; code-verification=skipped (no code files)"; got != want {
+		t.Errorf("verification = %v, want %q", got, want)
+	}
+}

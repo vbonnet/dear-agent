@@ -45,6 +45,8 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
+**WAY-24** When a phase is completed, the system shall record in the history log and in a `Wayfinder-Verified` commit trailer each verification gate that passed or was skipped with its reason, and shall record `none` when no verification gate passed.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
