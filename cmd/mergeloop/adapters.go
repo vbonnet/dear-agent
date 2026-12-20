@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -249,23 +250,45 @@ type agmSpawner struct {
 }
 
 func (a *agmSpawner) ActiveSession(ctx context.Context, _ string, pr int) (bool, error) {
-	// Best-effort: query agm for an active session with our deterministic name.
+	// Query agm for an active session with our deterministic name. Any failure
+	// is returned, never read as "no session": an unknown inventory must defer
+	// spawning rather than risk a duplicate worker.
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "agm", "session", "list", "--all", "--output", "json")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
-		return false, nil // agm unavailable → assume no active session
+		return false, fmt.Errorf("agm session list: %w", err)
 	}
-	var sessions []struct {
+	return activeSessionFromList(stdout.Bytes(), mergeloop.SessionName(pr))
+}
+
+// agmSessionList is the envelope `agm session list --output json` prints
+// (agm/internal/ops.ListSessionsResult). Sessions is a pointer so a payload
+// without the field is distinguishable from an empty inventory.
+type agmSessionList struct {
+	Sessions *[]struct {
 		Name   string `json:"name"`
 		Status string `json:"status"`
+	} `json:"sessions"`
+	Total int `json:"total"`
+}
+
+// activeSessionFromList reports whether want is a non-terminal session in an
+// agm session-list payload. A malformed or partial inventory is an error.
+func activeSessionFromList(data []byte, want string) (bool, error) {
+	var list agmSessionList
+	if err := json.Unmarshal(bytes.TrimSpace(data), &list); err != nil {
+		return false, fmt.Errorf("decode agm session list: %w", err)
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &sessions); err != nil {
-		return false, nil
+	if list.Sessions == nil {
+		return false, errors.New("decode agm session list: payload has no sessions field")
 	}
-	want := mergeloop.SessionName(pr)
+	sessions := *list.Sessions
+	if list.Total > len(sessions) {
+		return false, fmt.Errorf("agm session list is partial: %d of %d sessions", len(sessions), list.Total)
+	}
 	for _, s := range sessions {
 		if s.Name == want && !isTerminalStatus(s.Status) {
 			return true, nil

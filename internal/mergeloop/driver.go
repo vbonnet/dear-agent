@@ -271,9 +271,16 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	now := d.now()
 	rec := d.Tracker.Get(pr.Number, now)
 
+	// An inventory error is not "no agent": it is carried to the spawn path,
+	// which defers instead of risking a duplicate worker. Rebase and merge do
+	// not depend on it and proceed as before.
 	agentActive := false
+	var inventoryErr error
 	if d.Deps.Spawner != nil {
-		if active, err := d.Deps.Spawner.ActiveSession(ctx, d.Repo, pr.Number); err == nil {
+		active, err := d.Deps.Spawner.ActiveSession(ctx, d.Repo, pr.Number)
+		if err != nil {
+			inventoryErr = err
+		} else {
 			agentActive = active
 		}
 	}
@@ -326,7 +333,7 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	// generic one, which is strictly less actionable for whoever is paged.
 	escalatedBefore := res.Escalated
 
-	state, refusalActive := d.act(ctx, pr, cls, now, res)
+	state, refusalActive := d.act(ctx, pr, cls, now, res, inventoryErr)
 
 	progressed := res.Merged+res.Rebased+res.AgentsSpawn != progressBefore
 	if progressed {
@@ -365,7 +372,10 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 // act performs the one action this PR's classified state calls for. The bool
 // reports that the merge gate refused this tick, whether or not that refusal
 // was a fresh escalation or a duplicate of one already on record.
-func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult) (State, bool) {
+//
+// inventoryErr is a failure to read the agent-session inventory this tick; a
+// spawn is deferred while it is set.
+func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult, inventoryErr error) (State, bool) {
 	switch cls.State {
 	case StateDraft, StateAgentInFlight, StateCIPending:
 		res.Skipped++
@@ -386,11 +396,11 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 		return cls.State, false
 
 	case StateConflicted:
-		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res)
+		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res, inventoryErr)
 		return cls.State, false
 
 	case StateCIFailing:
-		d.doSpawn(ctx, pr, AgentFixCI, failureSignature(pr), now, res)
+		d.doSpawn(ctx, pr, AgentFixCI, failureSignature(pr), now, res, inventoryErr)
 		return cls.State, false
 
 	case StateGreen:
@@ -640,8 +650,13 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 	return false
 }
 
-func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig string, now time.Time, res *TickResult) {
+func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig string, now time.Time, res *TickResult, inventoryErr error) {
 	if d.Deps.Spawner == nil {
+		return
+	}
+	if inventoryErr != nil {
+		// Unknown inventory: an agent may already be driving this PR.
+		d.deferSpawn(ctx, pr, fmt.Errorf("agent session inventory unavailable: %w", inventoryErr), now, res)
 		return
 	}
 	req := AgentRequest{
@@ -656,10 +671,7 @@ func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig str
 	session, err := d.Deps.Spawner.Spawn(ctx, req)
 	if err != nil {
 		if isSpawnUnavailable(err) {
-			// Defer-don't-block: record a handoff, escalate, keep going.
-			d.recordEscalation(ctx, pr.Number, "agent substrate unavailable: "+err.Error(), "spawn_unavailable", now)
-			res.Escalated++
-			d.audit(AuditEvent{PR: pr.Number, Action: "spawn_deferred", Detail: err.Error()})
+			d.deferSpawn(ctx, pr, err, now, res)
 			return
 		}
 		d.audit(AuditEvent{PR: pr.Number, Action: "spawn_error", Detail: err.Error()})
@@ -675,6 +687,13 @@ func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig str
 // recordEscalation persists an escalation and emits its metric, unless this is
 // a dry run. Auditing and counting stay unconditional: a dry run is supposed to
 // show what the loop WOULD do, and hiding the refusal would defeat that.
+// deferSpawn is defer-don't-block: record a handoff, escalate, keep going.
+func (d *Driver) deferSpawn(ctx context.Context, pr PR, err error, now time.Time, res *TickResult) {
+	d.recordEscalation(ctx, pr.Number, "agent substrate unavailable: "+err.Error(), "spawn_unavailable", now)
+	res.Escalated++
+	d.audit(AuditEvent{PR: pr.Number, Action: "spawn_deferred", Detail: err.Error()})
+}
+
 func (d *Driver) recordEscalation(ctx context.Context, pr int, reason, kind string, now time.Time) {
 	d.Tracker.RecordEscalation(pr, reason, kind, now)
 	d.metrics().recordEscalation(ctx, pr, kind)
