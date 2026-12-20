@@ -28,6 +28,12 @@ Path-root recognition is privacy-first for diagnostic text: whitespace and commo
 
 **WAYFINDER-HISTORY-09** If the home-directory root cannot be resolved while event data is being sanitized, the system shall reject the append before opening the history file rather than persist data under a weakened privacy guarantee.
 
+**WAYFINDER-HISTORY-10** When an archive of history logs is summarized, the system shall count each byte-identical history log once, skip Git internals and symbolic links, and count undecodable lines without failing the summary.
+
+**WAYFINDER-HISTORY-11** When an archive of history logs is summarized, the system shall report, for each canonical phase in order, the sessions that completed it, the quartiles of its open-to-complete time, its gate rejections, and the rewinds that targeted it.
+
+**WAYFINDER-HISTORY-12** When a gate rejects a completion while a phase is open and that phase later completes, the system shall record the time from the first such rejection to completion as one rejection recovery.
+
 ## Test Traceability
 
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/history/history_test.go`

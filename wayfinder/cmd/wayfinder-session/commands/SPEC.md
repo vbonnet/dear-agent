@@ -7,7 +7,7 @@
 
 ## EARS requirements
 
-**WFCMD-01** When the session command tree is built, the system shall register start, status, next-phase, start-phase, complete-phase, rewind-to, end, lifecycle, task, coordination, and sandbox commands.
+**WFCMD-01** When the session command tree is built, the system shall register start, status, next-phase, start-phase, complete-phase, rewind-to, end, lifecycle, task, coordination, sandbox, and archive-stats commands.
 
 **WFCMD-02** When a command receives a phase, the system shall accept only a named canonical phase.
 
@@ -44,6 +44,8 @@
 **WFCMD-18** When a phase completes and the session pointer is on that phase, the system shall advance `current_waypoint` to the next waypoint the profile runs, and shall move a `planning` session to `in-progress`. On the final waypoint the pointer shall be held rather than advanced.
 
 **WFCMD-19** When a phase completion is written, the system shall re-read the canonical status and shall fail rather than report success if the completion or the pointer advance did not persist.
+
+**WFCMD-20** When `session archive-stats` runs, the system shall read the history logs under the given root without writing to it and shall print the archive summary as text or, with `--json`, as JSON.
 
 ## Traceability
 
