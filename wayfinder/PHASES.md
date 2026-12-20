@@ -14,6 +14,10 @@ Wayfinder has one active phase sequence.
 | 8 | BUILD | Implement and record reproducible validation and delivery evidence | `BUILD-evidence.md` |
 | 9 | RETRO | Record outcomes, deviations, lessons, and remaining work | `RETRO-retrospective.md` |
 
+At risk level L or XL, BUILD evidence must also include a `## Rollback`
+section: how to undo the change, and the observable signal that should
+trigger it, specific enough to act on without a meeting.
+
 The generic deliverable rule is `<PHASE>-*.md`. Some gates require the exact
 names above. `SETUP` may be skipped only when the session was started with
 `--skip-roadmap`.

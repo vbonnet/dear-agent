@@ -220,6 +220,9 @@ func (v *Validator) runDeliverableValidations(projectDir, phaseName string) erro
 		if err := validateBuildImplementation(projectDir); err != nil {
 			return err
 		}
+		if err := validateRollbackPlan(projectDir, v.status); err != nil {
+			return err
+		}
 	}
 	return nil
 }

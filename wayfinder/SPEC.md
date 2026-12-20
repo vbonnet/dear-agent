@@ -45,6 +45,8 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
+**WAY-27** When BUILD is completed for a session at risk level L or XL, the system shall require a BUILD deliverable with a Rollback section that names how to undo the change and what triggers it.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
