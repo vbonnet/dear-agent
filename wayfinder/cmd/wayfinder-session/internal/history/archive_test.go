@@ -17,6 +17,12 @@ func line(base time.Time, offset int, typ, phase string) string {
 	return `{"timestamp":"` + ts + `","type":"` + typ + `","phase":"` + phase + `"}`
 }
 
+// lineData renders one history record carrying a JSON data object.
+func lineData(base time.Time, offset int, typ, phase, data string) string {
+	ts := base.Add(time.Duration(offset) * time.Second).UTC().Format(time.RFC3339Nano)
+	return `{"timestamp":"` + ts + `","type":"` + typ + `","phase":"` + phase + `","data":` + data + `}`
+}
+
 func writeHistory(t *testing.T, dir string, lines ...string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -55,6 +61,9 @@ func TestScanArchive(t *testing.T) {
 	writeHistory(t, filepath.Join(root, "wf", "a"), sessionA...)
 	// A byte-identical copy (e.g. an archived duplicate) is counted once.
 	writeHistory(t, filepath.Join(root, ".archived", "a"), sessionA...)
+	// A rewind snapshot is a prefix of the live log; it is project metadata,
+	// not another session.
+	writeHistory(t, filepath.Join(root, "wf", "a", ".wayfinder", "archives", "CHARTER-1"), sessionA[:3]...)
 
 	// Session B: older event names, a refused start (not counted as a
 	// recovery), a slow recovery on PROBLEM, and one corrupt line.
@@ -63,7 +72,11 @@ func TestScanArchive(t *testing.T) {
 		line(base, 20, "phase.completed", "CHARTER"),
 		line(base, 25, "validation.failed", "RESEARCH"),
 		line(base, 30, "phase.started", "PROBLEM"),
-		line(base, 40, "validation.failed", "PROBLEM"),
+		// Refused restarts of the open phase, current and legacy form;
+		// neither is a refused completion.
+		lineData(base, 33, "validation.failed", "PROBLEM", `{"operation":"start","error":"phase already in progress"}`),
+		lineData(base, 36, "validation.failed", "PROBLEM", `{"error":"cannot start PROBLEM: phase already in progress"}`),
+		lineData(base, 40, "validation.failed", "PROBLEM", `{"operation":"complete","error":"deliverable missing"}`),
 		line(base, 60, "validation.failed", "PROBLEM"),
 		line(base, 340, "phase.completed", "PROBLEM"),
 		`{not json`,
@@ -93,11 +106,16 @@ func TestScanArchive(t *testing.T) {
 	if r.UnreadableLines != 1 {
 		t.Errorf("unreadable lines = %d, want 1", r.UnreadableLines)
 	}
-	if r.Rejections != 4 || r.SessionsWithRejection != 2 {
-		t.Errorf("rejections = %d in %d sessions; want 4 in 2", r.Rejections, r.SessionsWithRejection)
+	if r.Rejections != 6 || r.SessionsWithRejection != 2 {
+		t.Errorf("rejections = %d in %d sessions; want 6 in 2", r.Rejections, r.SessionsWithRejection)
 	}
 	if r.RejectionRecovery.Count != 2 || r.QuickRecoveries != 1 {
 		t.Errorf("recoveries = %d (quick %d); want 2 (quick 1)", r.RejectionRecovery.Count, r.QuickRecoveries)
+	}
+	// Recoveries are 30s (A) and 300s (B, timed from the refused completion
+	// at +40s, not the refused restarts at +33s and +36s).
+	if r.RejectionRecovery.Median != 300*time.Second {
+		t.Errorf("recovery median = %s, want 5m0s", r.RejectionRecovery.Median)
 	}
 	if r.Rewinds != 1 || phaseSummary(t, r, "CHARTER").RewindsTo != 1 {
 		t.Errorf("rewinds = %d (to CHARTER %d); want 1 (1)", r.Rewinds, phaseSummary(t, r, "CHARTER").RewindsTo)
@@ -112,8 +130,8 @@ func TestScanArchive(t *testing.T) {
 	if problem.Duration.Median != 310*time.Second {
 		t.Errorf("PROBLEM median = %s, want 5m10s", problem.Duration.Median)
 	}
-	if problem.Rejections != 2 {
-		t.Errorf("PROBLEM rejections = %d, want 2", problem.Rejections)
+	if problem.Rejections != 4 {
+		t.Errorf("PROBLEM rejections = %d, want 4", problem.Rejections)
 	}
 	if len(r.Phases) != 9 || r.Phases[0].Phase != "CHARTER" || r.Phases[8].Phase != "RETRO" {
 		t.Errorf("phases not in canonical order: %+v", r.Phases)

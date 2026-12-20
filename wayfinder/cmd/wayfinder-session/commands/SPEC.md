@@ -46,6 +46,7 @@
 **WFCMD-19** When a phase completion is written, the system shall re-read the canonical status and shall fail rather than report success if the completion or the pointer advance did not persist.
 
 **WFCMD-20** When `session archive-stats` runs, the system shall read the history logs under the given root without writing to it and shall print the archive summary as text or, with `--json`, as JSON.
+**WFCMD-21** When a phase start or completion is refused by validation, the system shall record the refused operation as `start` or `complete` in the `validation.failed` history event.
 
 ## Traceability
 

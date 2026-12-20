@@ -62,7 +62,8 @@ type ArchiveReport struct {
 // ScanArchive walks root, reads every history log once (byte-identical copies
 // are counted as duplicates and skipped), and aggregates the canonical-phase
 // events. Lines that are not valid events are counted, not fatal, because an
-// archive spans schema generations. Symbolic links are not followed.
+// archive spans schema generations. Symbolic links, Git internals and each
+// project's .wayfinder metadata (which holds rewind snapshots) are skipped.
 func ScanArchive(root string) (ArchiveReport, error) {
 	report := ArchiveReport{Root: root}
 	agg := newArchiveAggregate()
@@ -79,7 +80,10 @@ func ScanArchive(root string) (ArchiveReport, error) {
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			// .git holds no sessions. .wayfinder holds a project's internal
+			// metadata, including rewind snapshots that copy the live history
+			// as a prefix; counting them would score one session several times.
+			if d.Name() == ".git" || d.Name() == ".wayfinder" {
 				return fs.SkipDir
 			}
 			return nil
@@ -197,9 +201,9 @@ func (a *archiveAggregate) addSession(events []Event) {
 			a.rejections[e.Phase]++
 			a.rejectAll++
 			sessionRejections++
-			// Only a rejection while the phase is open measures recovery;
-			// a refused start (wrong order) never reaches completion work.
-			if _, open := started[e.Phase]; open {
+			// Only a refused completion while the phase is open measures
+			// recovery; a refused start never reaches completion work.
+			if _, open := started[e.Phase]; open && rejectedOperation(e) == OperationComplete {
 				if _, seen := firstRejection[e.Phase]; !seen {
 					firstRejection[e.Phase] = e.Timestamp
 				}
@@ -219,6 +223,20 @@ func (a *archiveAggregate) addSession(events []Event) {
 	for phase := range completed {
 		a.completed[phase]++
 	}
+}
+
+// rejectedOperation names the transition a validation.failed event refused.
+// Events written since the operation field exists carry it; older events are
+// read from their error text, whose "cannot start" prefix marks a refused
+// start. Anything else is taken as a refused completion.
+func rejectedOperation(e Event) string {
+	if op, ok := e.Data["operation"].(string); ok && op != "" {
+		return op
+	}
+	if msg, ok := e.Data["error"].(string); ok && strings.HasPrefix(msg, "cannot start") {
+		return OperationStart
+	}
+	return OperationComplete
 }
 
 func (a *archiveAggregate) fill(r *ArchiveReport) {

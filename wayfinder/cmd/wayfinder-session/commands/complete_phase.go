@@ -86,7 +86,8 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 		currentHistory := filepath.Join(projectDir, history.HistoryFilename)
 		if _, statErr := os.Stat(currentHistory); statErr == nil {
 			failureData := map[string]any{
-				"error": err.Error(),
+				"error":     err.Error(),
+				"operation": history.OperationComplete,
 			}
 			if logErr := hist.AppendEvent(history.EventTypeValidationFailed, phaseName, failureData); logErr != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to log validation failure: %v\n", logErr)
