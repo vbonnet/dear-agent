@@ -69,10 +69,10 @@ func TestScanArchive(t *testing.T) {
 		`{not json`,
 	)
 
-	// A log with only retired phase names is not a session of the current model.
+	// A log naming no canonical phase is not a session of the current model.
 	writeHistory(t, filepath.Join(root, "wf", "legacy"),
-		line(base, 0, "phase.started", "D1"),
-		line(base, 5, "phase.completed", "D1"),
+		line(base, 0, "phase.started", "UNMAPPED"),
+		line(base, 5, "phase.completed", "UNMAPPED"),
 	)
 
 	// Git internals are never scanned.
