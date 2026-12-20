@@ -33,6 +33,16 @@ var CompletePhaseCmd = &cobra.Command{
 	Short: "Mark a phase as completed",
 	Long: `Update WAYFINDER-STATUS.md, publish wayfinder.phase.completed event, and optionally commit to git.
 
+Completing SPEC, PLAN, SETUP or BUILD runs the multi-persona review gate
+(PLAN blocks on it; the others warn). It runs only when a review backend is
+available:
+  WAYFINDER_REVIEW_BACKEND  unset or multi-persona-review: needs ANTHROPIC_API_KEY
+                            or Vertex AI, otherwise the gate is skipped.
+                            claude-cli: reviews with your Claude Code login
+                            (uses subscription quota).
+  WAYFINDER_REVIEW_MODEL    claude-cli model (default sonnet)
+  WAYFINDER_REVIEW_EFFORT   claude-cli effort (default medium)
+
 Example:
   wayfinder session complete-phase PROBLEM --outcome success
   wayfinder session complete-phase PROBLEM --outcome success --context "Completed user research interviews"`,

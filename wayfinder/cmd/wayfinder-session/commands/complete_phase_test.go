@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/history"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/validator"
 )
 
 func TestRunCompletePhaseLeavesLegacyHistoryUntouchedWhenTrackerSetupFails(t *testing.T) {
@@ -165,5 +167,17 @@ func TestAdvanceWaypointRejectsUnknownWaypoint(t *testing.T) {
 
 	if _, err := advanceWaypoint(st, "NOT-A-WAYPOINT"); err == nil {
 		t.Fatal("advanceWaypoint accepted an unknown current waypoint")
+	}
+}
+
+// The review gate opt-in must be discoverable from complete-phase --help.
+func TestCompletePhaseHelpNamesReviewBackend(t *testing.T) {
+	for _, want := range []string{
+		validator.ReviewBackendEnv, validator.BackendClaudeCLI, validator.BackendMultiPersonaReview,
+		validator.ReviewModelEnv, validator.ReviewEffortEnv,
+	} {
+		if !strings.Contains(CompletePhaseCmd.Long, want) {
+			t.Errorf("complete-phase help does not mention %s", want)
+		}
 	}
 }

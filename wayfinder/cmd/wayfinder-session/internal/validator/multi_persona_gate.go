@@ -1,16 +1,27 @@
 package validator
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
+	"github.com/vbonnet/dear-agent/pkg/llm/claudecli"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
+
+// gateReviewTimeout bounds all persona reviews of one gate. A claude-cli
+// call is bounded at 5 minutes and runs two at a time, so the largest gate
+// (three personas, two rounds) fits with room for a retry.
+const gateReviewTimeout = 15 * time.Minute
 
 // GateTier represents the enforcement level of a gate
 type GateTier int
@@ -69,17 +80,6 @@ func NewMultiPersonaGate(projectDir string, st *status.StatusV2) *MultiPersonaGa
 // ValidateGate checks if a phase transition passes the Multi-Persona Review Gate
 // Returns ValidationError if gate is BLOCKED or CONDITIONAL
 func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
-	// Skip multi-persona gate in test environments without API keys or Vertex AI config
-	hasAnthropicKey := os.Getenv("ANTHROPIC_API_KEY") != ""
-	hasVertexConfig := os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID") != "" &&
-		os.Getenv("CLOUD_ML_REGION") != "" &&
-		os.Getenv("CLAUDE_CODE_USE_VERTEX") == "1"
-
-	if !hasAnthropicKey && !hasVertexConfig {
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate (no ANTHROPIC_API_KEY or Vertex AI configuration)\n")
-		return nil
-	}
-
 	gate := NewMultiPersonaGate(projectDir, st)
 
 	// Get gate configuration for this phase
@@ -90,18 +90,54 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
 		return nil
 	}
 
+	reviewer, skipReason, err := selectReviewer(os.Getenv)
+	if err != nil {
+		return NewValidationError(
+			"complete "+phaseName,
+			"multi-persona review backend unavailable: "+err.Error(),
+			"Install or update Claude Code and log in, or unset "+ReviewBackendEnv+" to use the default backend",
+		)
+	}
+	if reviewer == nil {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate (%s)\n", skipReason)
+		return nil
+	}
+	return gate.run(phaseName, config, reviewer, gateReviewTimeout)
+}
+
+// run reviews the deliverable with reviewer, bounded by timeout, and
+// enforces the gate decision.
+func (g *MultiPersonaGate) run(phaseName string, config *GateConfig, reviewer personaReviewer, timeout time.Duration) error {
 	// Check if Lateral Thinking required
 	if config.LateralThinkingRequired {
-		if err := gate.validateLateralThinking(phaseName); err != nil {
+		if err := g.validateLateralThinking(phaseName); err != nil {
 			return err
 		}
 	}
 
-	// Execute Multi-Persona Review
-	result := gate.executeReview(phaseName, config)
+	// Execute Multi-Persona Review. Ctrl-C or SIGTERM cancels the reviews
+	// (and so stops their CLI processes) and fails the completion; the time
+	// limit stops outstanding reviews, which then record no vote.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fmt.Fprintf(os.Stderr, "Running multi-persona review of %s: %d persona(s) via %s, up to %s...\n",
+		phaseName, len(config.RequiredPersonas), reviewer.name(), timeout)
+	result := g.executeReview(ctx, phaseName, config, reviewer)
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		return NewValidationError(
+			"complete "+phaseName,
+			"multi-persona review interrupted",
+			"Re-run complete-phase to review the deliverable",
+		)
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		fmt.Fprintf(os.Stderr, "⚠️  Multi-persona review stopped after %s; unfinished reviews recorded no vote\n", timeout)
+	}
 
 	// Enforce gate decision rules
-	return gate.enforceGate(result, config)
+	return g.enforceGate(result, config)
 }
 
 // getGateConfig returns the gate configuration for a given phase
@@ -173,7 +209,7 @@ func (g *MultiPersonaGate) validateLateralThinking(phaseName string) error {
 }
 
 // executeReview invokes personas to review the deliverable
-func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *GateResult {
+func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, config *GateConfig, reviewer personaReviewer) *GateResult {
 	// Build deliverable path
 	deliverablePath := filepath.Join(g.projectDir, phaseName+"-"+strings.ToLower(strings.Replace(phaseName, "S", "step", 1))+".md")
 
@@ -189,18 +225,48 @@ func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *
 		deliverablePath = filepath.Join(g.projectDir, filename)
 	}
 
-	// Collect votes from personas
+	// Collect votes from personas, at most reviewer.concurrency() at a time.
+	// Votes keep the RequiredPersonas order; a failed review records no vote.
+	// A usage limit stops the remaining reviews: they would fail the same way.
+	personas := config.RequiredPersonas
+	results := make([]*Vote, len(personas))
+	slots := make(chan struct{}, max(1, reviewer.concurrency()))
+	reviewCtx, stopReviews := context.WithCancel(ctx)
+	defer stopReviews()
+	var usageLimit sync.Once
+	var wg sync.WaitGroup
+	for i, persona := range personas {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if reviewCtx.Err() != nil && ctx.Err() == nil {
+				return // stopped after a usage limit
+			}
+			vote, err := reviewer.review(reviewCtx, persona, deliverablePath, phaseName)
+			switch {
+			case err == nil:
+				results[i] = vote
+			case errors.Is(err, claudecli.ErrUsageLimit):
+				usageLimit.Do(func() {
+					fmt.Fprintf(os.Stderr, "⚠️  Claude usage limit reached; stopping the remaining persona reviews: %v\n", err)
+					stopReviews()
+				})
+			case reviewCtx.Err() != nil && ctx.Err() == nil:
+				// Cancelled after a usage limit; already reported.
+			default:
+				// If persona review fails, treat as abstain
+				fmt.Fprintf(os.Stderr, "⚠️  Persona %s review failed: %v\n", persona, err)
+			}
+		})
+	}
+	wg.Wait()
+
 	var votes []Vote
 	var blockers []string
-
-	for _, persona := range config.RequiredPersonas {
-		vote, err := invokePersonaReview(persona, deliverablePath, phaseName)
-		if err != nil {
-			// If persona review fails, treat as abstain
-			fmt.Fprintf(os.Stderr, "⚠️  Persona %s review failed: %v\n", persona, err)
+	for _, vote := range results {
+		if vote == nil {
 			continue
 		}
-
 		votes = append(votes, *vote)
 
 		// Collect blockers from NO-GO votes
@@ -235,10 +301,14 @@ func (g *MultiPersonaGate) enforceGate(result *GateResult, config *GateConfig) e
 
 	case GateTierAdvisory:
 		// Tier 2: Majority GO recommended (non-blocking warning)
-		if result.Status == "CAUTION" {
+		// Advisory gates are non-blocking by default (warning only)
+		switch result.Status {
+		case "CAUTION":
 			fmt.Fprintf(os.Stderr, "⚠️  Gate CAUTION: %s\n", result.Message)
 			fmt.Fprintf(os.Stderr, "Recommended: resolve concerns before proceeding.\n")
-			// Advisory gates are non-blocking by default (warning only)
+		case "CONDITIONAL":
+			fmt.Fprintf(os.Stderr, "⚠️  Gate CONDITIONAL: no persona reviews completed (%s)\n", result.Message)
+			fmt.Fprintf(os.Stderr, "The advisory gate did not check this deliverable.\n")
 		}
 
 	case GateTierNone:
@@ -364,7 +434,7 @@ func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, confi
 // invokePersonaReview calls multi-persona-review CLI to get persona vote
 //
 //nolint:gocyclo // reason: linear multi-persona gate with one branch per persona
-func invokePersonaReview(persona, deliverablePath, phaseName string) (*Vote, error) {
+func invokePersonaReview(ctx context.Context, persona, deliverablePath, phaseName string) (*Vote, error) {
 	// Build command arguments
 	args := []string{
 		deliverablePath,
@@ -420,7 +490,7 @@ func invokePersonaReview(persona, deliverablePath, phaseName string) (*Vote, err
 	}
 
 	// Call multi-persona-review CLI
-	cmd := exec.Command("multi-persona-review", args...) //nolint:gosec // G702: command name is hardcoded; args built from validated config
+	cmd := exec.CommandContext(ctx, "multi-persona-review", args...) //nolint:gosec // G702: command name is hardcoded; args built from validated config
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
