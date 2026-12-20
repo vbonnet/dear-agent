@@ -46,73 +46,89 @@ type rebaseArgs struct {
 
 func (a *rebaseArgs) prMode() bool { return a.pr != 0 || a.repo != "" }
 
+// flagNeeds is the error each value-taking flag reports when its value is
+// missing, kept word for word from the original parser.
+var flagNeeds = map[string]string{
+	"-C":        "-C requires a repository directory argument",
+	"--base":    "--base requires a branch name argument",
+	"--timeout": "--timeout requires a duration argument (e.g. 30s)",
+	"--pr":      "--pr requires a pull request number",
+	"--repo":    "--repo requires OWNER/REPO",
+}
+
 func parseRebaseArgs(argv []string) (*rebaseArgs, bool, error) {
 	args := rebaseArgs{}
-	cfg := &args.local
-	for i := 0; i < len(argv); i++ {
-		arg := argv[i]
-		switch arg {
-		case "-h", "--help":
+	for rest := argv; len(rest) > 0; {
+		flag := rest[0]
+		rest = rest[1:]
+		if flag == "-h" || flag == "--help" {
 			fmt.Print(usage)
 			return nil, true, nil
-		case "-C":
-			if i+1 >= len(argv) {
-				return nil, false, fmt.Errorf("-C requires a repository directory argument")
+		}
+		var value string
+		if need, takesValue := flagNeeds[flag]; takesValue {
+			if len(rest) == 0 {
+				return nil, false, errors.New(need)
 			}
-			cfg.RepoDir = argv[i+1]
-			args.localOnly = "-C"
-			i++
-		case "--base":
-			if i+1 >= len(argv) {
-				return nil, false, fmt.Errorf("--base requires a branch name argument")
-			}
-			cfg.BaseBranch = argv[i+1]
-			args.localOnly = "--base"
-			i++
-		case "--auto":
-			cfg.Auto = true
-			args.localOnly = "--auto"
-		case "--pr":
-			if i+1 >= len(argv) {
-				return nil, false, fmt.Errorf("--pr requires a pull request number")
-			}
-			n, err := strconv.Atoi(argv[i+1])
-			if err != nil || n <= 0 {
-				return nil, false, fmt.Errorf("invalid --pr %q: want a positive number", argv[i+1])
-			}
-			args.pr = n
-			i++
-		case "--repo":
-			if i+1 >= len(argv) {
-				return nil, false, fmt.Errorf("--repo requires OWNER/REPO")
-			}
-			args.repo = argv[i+1]
-			i++
-		case "--dry-run":
-			cfg.DryRun = true
-		case "--timeout":
-			if i+1 >= len(argv) {
-				return nil, false, fmt.Errorf("--timeout requires a duration argument (e.g. 30s)")
-			}
-			d, err := time.ParseDuration(argv[i+1])
-			if err != nil {
-				return nil, false, fmt.Errorf("invalid --timeout %q: %w", argv[i+1], err)
-			}
-			cfg.Timeout = d
-			i++
-		default:
-			return nil, false, fmt.Errorf("unknown flag %q — see safe-rebase --help", arg)
+			value, rest = rest[0], rest[1:]
+		}
+		if err := args.apply(flag, value); err != nil {
+			return nil, false, err
 		}
 	}
-	if args.prMode() {
-		if args.pr == 0 || args.repo == "" {
-			return nil, false, errors.New("--pr and --repo must be given together")
-		}
-		if args.localOnly != "" {
-			return nil, false, fmt.Errorf("%s does not apply with --pr: the PR is rebased on GitHub onto its own base", args.localOnly)
-		}
+	if err := args.validate(); err != nil {
+		return nil, false, err
 	}
 	return &args, false, nil
+}
+
+// apply records one flag and its value (empty for boolean flags).
+func (a *rebaseArgs) apply(flag, value string) error {
+	cfg := &a.local
+	switch flag {
+	case "-C":
+		cfg.RepoDir = value
+		a.localOnly = flag
+	case "--base":
+		cfg.BaseBranch = value
+		a.localOnly = flag
+	case "--auto":
+		cfg.Auto = true
+		a.localOnly = flag
+	case "--dry-run":
+		cfg.DryRun = true
+	case "--timeout":
+		d, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("invalid --timeout %q: %w", value, err)
+		}
+		cfg.Timeout = d
+	case "--pr":
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("invalid --pr %q: want a positive number", value)
+		}
+		a.pr = n
+	case "--repo":
+		a.repo = value
+	default:
+		return fmt.Errorf("unknown flag %q — see safe-rebase --help", flag)
+	}
+	return nil
+}
+
+// validate rejects flag combinations PR mode cannot honour (SAFE-REBASE-08).
+func (a *rebaseArgs) validate() error {
+	if !a.prMode() {
+		return nil
+	}
+	if a.pr == 0 || a.repo == "" {
+		return errors.New("--pr and --repo must be given together")
+	}
+	if a.localOnly != "" {
+		return fmt.Errorf("%s does not apply with --pr: the PR is rebased on GitHub onto its own base", a.localOnly)
+	}
+	return nil
 }
 
 func run(argv []string) error {
