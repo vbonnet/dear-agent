@@ -45,6 +45,10 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
+**WAY-25** When RESEARCH is completed, the system shall validate the RESEARCH evidence and require a decision of reuse, adapt, build, redirect, or delay.
+
+**WAY-26** When a phase after RESEARCH is started and RESEARCH decided to redirect or delay, the system shall reject the start and name how to close the session or rewind to RESEARCH.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
