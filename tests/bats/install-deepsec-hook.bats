@@ -4,14 +4,17 @@
 # that records its arguments and exits with $SCAN_RC.
 
 setup() {
+    unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_TEMPLATE_DIR
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
     TEST_DIR="$(mktemp -d)"
+    export GIT_TEMPLATE_DIR="$TEST_DIR/git-template"
+    mkdir -p "$GIT_TEMPLATE_DIR"
     SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/scripts/install-deepsec-hook.sh"
     export CALLS="$TEST_DIR/calls"
     export SCAN_RC=0
     unset DEEPSEC_SKIP
     mkdir -p "$TEST_DIR/repo/scripts"
-    git init -q --template= "$TEST_DIR/repo"
+    git init -q "$TEST_DIR/repo"
     cd "$TEST_DIR/repo"
     HOOK=".git/hooks/pre-push"
     cat > scripts/deepsec-incremental.sh <<'STUB'

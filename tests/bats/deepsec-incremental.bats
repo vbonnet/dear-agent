@@ -4,8 +4,11 @@
 # PATH that records its arguments and exits with $DEEPSEC_RC.
 
 setup() {
+    unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_TEMPLATE_DIR
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
     TEST_DIR="$(mktemp -d)"
+    export GIT_TEMPLATE_DIR="$TEST_DIR/git-template"
+    mkdir -p "$GIT_TEMPLATE_DIR"
     SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/scripts/deepsec-incremental.sh"
     # The script falls back to a workspace under $HOME, so point it elsewhere.
     export HOME="$TEST_DIR/home"
