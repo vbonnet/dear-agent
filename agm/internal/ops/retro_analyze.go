@@ -355,8 +355,31 @@ var recurrenceKeywords = []string{
 	"second time", "every merge", "every pr", "yet again", "once more",
 }
 
+// priorReferenceRe marks a line or heading that points at an EARLIER
+// occurrence. A retro also names its own bead and its follow-up beads; those
+// are not prior incidents, so only bead IDs in this context count.
+var priorReferenceRe = regexp.MustCompile(`(?i)\b(prior|previous|previously|earlier|last (time|week|month|quarter)|same root|happened before|again|duplicate of|regression of|recurrence of|see also incident)\b`)
+
+// priorInstanceBeads returns the bead IDs that refer to earlier occurrences:
+// those on a line that says so, or under a heading that does. Follow-up and
+// tracking beads elsewhere in the retro are not counted.
+func priorInstanceBeads(content string) []string {
+	var ids []string
+	inPriorSection := false
+	for line := range strings.SplitSeq(content, "\n") {
+		if m := headingRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			inPriorSection = priorReferenceRe.MatchString(m[1])
+			continue
+		}
+		if inPriorSection || priorReferenceRe.MatchString(line) {
+			ids = append(ids, beadRe.FindAllString(line, -1)...)
+		}
+	}
+	return uniqueSorted(ids)
+}
+
 // analyzeRecurrence scores how often this pattern has appeared. PriorInstances
-// are bead IDs referenced in the retro (candidate earlier occurrences).
+// are bead IDs the retro cites as earlier occurrences (see priorInstanceBeads).
 func analyzeRecurrence(content string) *RecurrenceLens {
 	lens := &RecurrenceLens{PriorInstances: []string{}, Signals: []string{}}
 
@@ -369,7 +392,7 @@ func analyzeRecurrence(content string) *RecurrenceLens {
 		}
 	}
 
-	lens.PriorInstances = uniqueSorted(beadRe.FindAllString(content, -1))
+	lens.PriorInstances = priorInstanceBeads(content)
 
 	// Scoring: 0 novel, 1 seen-once, 2 recurring.
 	//   - Strong recurrence language OR ≥2 prior bead references → 2
