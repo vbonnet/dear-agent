@@ -362,16 +362,12 @@ func submitSupervisorLaunch(
 // instead of a resource refusal. The admission precheck comes last; the caller
 // separately commits the returned one-shot admission immediately before Run.
 //
-// credsPath overrides the OAuth credentials-file location (empty means the real
-// ~/.claude/.credentials.json), matching checkSupervisorEnv, so tests do not
-// depend on the host's auth.
-//
 // admit is the host admission gate. A supervisor is a persistent claude process
 // that consumes the same CPU, RAM, and disk as any worker, so it goes through
 // the same gates as `agm session new` — this path was entirely ungated while
 // the mesh saturated the host on 2026-07-18 (ce-93lw.18).
-func supervisorPreflight(env supervisorEnv, skipOAuthCheck bool, credsPath string, admit func() error) (string, error) {
-	if err := checkSupervisorEnv(env, skipOAuthCheck, credsPath); err != nil {
+func supervisorPreflight(env supervisorEnv, skipOAuthCheck bool, admit func() error) (string, error) {
+	if err := checkSupervisorEnv(env, skipOAuthCheck); err != nil {
 		return "", err
 	}
 	bin, err := env.LookPath(supervisorClaudeBin)
@@ -391,7 +387,7 @@ func runSupervisorRun(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("supervisor run: %w", err)
 	}
 	var admission *circuitBreakerAdmission
-	bin, err := supervisorPreflight(realSupervisorEnv{}, supervisorSkipOAuthCheck, "", func() error {
+	bin, err := supervisorPreflight(realSupervisorEnv{}, supervisorSkipOAuthCheck, func() error {
 		var admissionErr error
 		admission, admissionErr = enforceCircuitBreakers(supervisorID)
 		return admissionErr
@@ -494,23 +490,19 @@ func buildSupervisorClaudeLaunch(
 }
 
 // checkSupervisorEnv runs the two pre-launch guards. Exported for testing
-// via the supervisorEnv interface so callers can fake os.Getenv. credsPath
-// overrides the OAuth credentials-file location (empty → the real
-// ~/.claude/.credentials.json) so tests don't depend on the host's auth.
+// via the supervisorEnv interface so callers can fake os.Getenv.
 //
-// The OAuth presence guard accepts a token from EITHER the
-// CLAUDE_CODE_OAUTH_TOKEN env var OR the live credentials file (ce-dzhz): the
-// env var goes stale after Claude Code auto-refreshes the file, so requiring
-// the env var alone would wrongly refuse a supervisor that has valid
-// file-based auth.
-func checkSupervisorEnv(env supervisorEnv, skipOAuthCheck bool, credsPath string) error {
+// The OAuth presence guard requires CLAUDE_CODE_OAUTH_TOKEN, set to a
+// long-lived subscription token from `claude setup-token`. agm does not read
+// or refresh Claude Code's own credentials file (see pkg/llm/auth).
+func checkSupervisorEnv(env supervisorEnv, skipOAuthCheck bool) error {
 	if env.Getenv("ANTHROPIC_API_KEY") != "" {
 		return errToSRefusal
 	}
 	if !skipOAuthCheck {
-		resolver := auth.OAuthResolver{Getenv: env.Getenv, CredentialsPath: credsPath}
+		resolver := auth.OAuthResolver{Getenv: env.Getenv}
 		if resolver.Resolve() == "" {
-			return errors.New("supervisor refused: no Claude OAuth token available — set CLAUDE_CODE_OAUTH_TOKEN or run `claude setup-token` to populate ~/.claude/.credentials.json; pass --skip-oauth-check for dev")
+			return errors.New("supervisor refused: no Claude OAuth token available — set CLAUDE_CODE_OAUTH_TOKEN to a token from `claude setup-token`; pass --skip-oauth-check for dev")
 		}
 	}
 	return nil
