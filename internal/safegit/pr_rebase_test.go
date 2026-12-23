@@ -34,7 +34,7 @@ func (f *fakeGH) mutations() [][]string {
 
 const rebasablePRJSON = `{"node_id":"PR_x","state":"open",
  "head":{"ref":"fix/thing","sha":"abc1234def","repo":{"full_name":"vbonnet/dear-agent"}},
- "base":{"ref":"main"}}`
+ "base":{"ref":"main","repo":{"default_branch":"main"}}}`
 
 // SAFE-REBASE-06: the rebase is requested on GitHub with the head SHA that was
 // read, so a concurrent push makes GitHub refuse it.
@@ -73,6 +73,11 @@ func TestSafeRebasePR_RefusesUnsafePRs(t *testing.T) {
 		"protected": strings.Replace(rebasablePRJSON, `"ref":"fix/thing"`, `"ref":"master"`, 1),
 		"head=base": strings.Replace(rebasablePRJSON, `"ref":"fix/thing"`, `"ref":"main"`, 1),
 		"no sha":    strings.Replace(rebasablePRJSON, `"abc1234def"`, `""`, 1),
+		// A repository whose default is trunk: a PR from trunk into a release
+		// branch must not have trunk rewritten.
+		"default head": strings.NewReplacer(`"ref":"fix/thing"`, `"ref":"trunk"`, `"ref":"main"`, `"ref":"release/1.0"`,
+			`"default_branch":"main"`, `"default_branch":"trunk"`).Replace(rebasablePRJSON),
+		"unknown default": strings.Replace(rebasablePRJSON, `"repo":{"default_branch":"main"}`, `"repo":null`, 1),
 	}
 	for name, view := range cases {
 		t.Run(name, func(t *testing.T) {

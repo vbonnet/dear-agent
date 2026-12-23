@@ -28,7 +28,7 @@ handling stay centralized.
 
 **SAFE-REBASE-06** When invoked with `--pr` and `--repo`, the system shall ask GitHub to rebase that pull request onto its base with the head SHA it read as the expected head, without touching a local checkout.
 
-**SAFE-REBASE-07** If the pull request is not open, its head is in another repository, its head branch is protected or equals its base, or GitHub returned it incompletely, then the system shall refuse without requesting a rebase.
+**SAFE-REBASE-07** If the pull request is not open, its head is in another repository, its head branch is main, master or the repository's default branch, the default branch is not reported, or its head branch equals its base, or GitHub returned it incompletely, then the system shall refuse without requesting a rebase.
 
 **SAFE-REBASE-08** If `--pr` is combined with `-C`, `--base` or `--auto`, or given without `--repo`, then the system shall reject the command before contacting GitHub.
 

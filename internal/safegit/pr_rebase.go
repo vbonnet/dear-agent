@@ -47,7 +47,10 @@ type prView struct {
 		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
+		Ref  string `json:"ref"`
+		Repo *struct {
+			DefaultBranch string `json:"default_branch"`
+		} `json:"repo"`
 	} `json:"base"`
 }
 
@@ -60,7 +63,8 @@ const updateBranchRebaseMutation = `mutation($pr:ID!,$sha:GitObjectID!){` +
 // Guards, in order:
 //   - the PR must be open and its head must live in the same repository (a
 //     fork's branch is not ours to rewrite);
-//   - the head branch must not be a protected name or the base itself;
+//   - the head branch must not be main, master, the repository's default
+//     branch (which must be known) or the base itself;
 //   - the rebase carries the head SHA read here, so a push that lands in
 //     between makes GitHub refuse instead of rewriting work it has not seen;
 //   - conflicts are never resolved: GitHub refuses a conflicting rebase and the
@@ -121,7 +125,15 @@ func checkPRRebasable(cfg PRRebaseConfig, pr prView) error {
 	if pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, cfg.Repo) {
 		return fmt.Errorf("refusing to rebase PR #%d: head branch is not in %s (fork or deleted repository)", cfg.PR, cfg.Repo)
 	}
-	if pr.Head.Ref == pr.Base.Ref || slices.Contains(alwaysProtected, pr.Head.Ref) {
+	// The repository's real default branch is protected too, as in the local
+	// path's ProtectedTargets: a repository defaulting to trunk or develop
+	// would otherwise let a PR from that branch have its history rewritten.
+	// Fail closed when GitHub does not say which branch that is.
+	if pr.Base.Repo == nil || pr.Base.Repo.DefaultBranch == "" {
+		return fmt.Errorf("refusing to rebase PR #%d: GitHub did not report the repository's default branch", cfg.PR)
+	}
+	if pr.Head.Ref == pr.Base.Ref || pr.Head.Ref == pr.Base.Repo.DefaultBranch ||
+		slices.Contains(alwaysProtected, pr.Head.Ref) {
 		return fmt.Errorf("refusing to rebase PR #%d: head branch %q is protected", cfg.PR, pr.Head.Ref)
 	}
 	return nil
