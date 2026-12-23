@@ -10,7 +10,7 @@ def stripNewline (line : String) : String :=
   let cs := line.toList
   let cs := if cs.getLast? == some '\n' then cs.dropLast else cs
   let cs := if cs.getLast? == some '\r' then cs.dropLast else cs
-  String.mk cs
+  String.ofList cs
 
 partial def loop (stdin stdout : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
