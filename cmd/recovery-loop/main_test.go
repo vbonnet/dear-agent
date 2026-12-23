@@ -26,11 +26,10 @@ func testHostOps() (recoveryloop.HostOps, *[]string) {
 		},
 		LaunchdList: func(ctx context.Context) (map[string]recoveryloop.LaunchdJobInfo, error) {
 			return map[string]recoveryloop.LaunchdJobInfo{
-				"com.dear-agent.mergeloop":       {Loaded: true, Status: 0, PID: 100},
-				"com.dear-agent.disk-watchdog":   {Loaded: true, Status: 0, PID: 101},
-				"com.dear-agent.sandbox-gc":      {Loaded: true, Status: 0, PID: 102},
-				"com.dear-agent.token-refresher": {Loaded: true, Status: 0, PID: 103},
-				"com.dear-agent.absence-alarm":   {Loaded: true, Status: 0, PID: 104},
+				"com.dear-agent.mergeloop":     {Loaded: true, Status: 0, PID: 100},
+				"com.dear-agent.disk-watchdog": {Loaded: true, Status: 0, PID: 101},
+				"com.dear-agent.sandbox-gc":    {Loaded: true, Status: 0, PID: 102},
+				"com.dear-agent.absence-alarm": {Loaded: true, Status: 0, PID: 104},
 			}, nil
 		},
 		LaunchctlBootout: func(ctx context.Context, label string) error {
