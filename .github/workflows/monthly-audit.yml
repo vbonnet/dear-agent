@@ -133,6 +133,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Create the label first: `gh issue create --label` fails outright when it
+          # does not exist, and then this alert never reaches anyone.
+          timeout 30 gh label create monthly-audit --repo "$REPO" --force \
+            --color fbca04 --description "Monthly documentation and complexity findings"
           title="monthly-audit: findings $(date -u '+%Y-%m')"
           body=$(cat monthly-audit-report.md)
           existing=$(timeout 30 gh issue list \

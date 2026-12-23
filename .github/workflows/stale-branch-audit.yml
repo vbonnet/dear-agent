@@ -167,6 +167,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Create the label first: `gh issue create --label` fails outright when it
+          # does not exist, and then this alert never reaches anyone.
+          timeout 30 gh label create stale-branch-audit --repo "$REPO" --force \
+            --color fbca04 --description "Stale branches that need a decision"
           title="stale-branch-audit: branches needing review $(date -u '+%Y-%m')"
           body=$(cat stale-branch-report.md)
           existing=$(timeout 30 gh issue list \
