@@ -136,6 +136,7 @@ type pullRequest struct {
 	Number      int    `json:"number"`
 	HeadRefName string `json:"headRefName"`
 	Title       string `json:"title"`
+	Body        string `json:"body"`
 	MergedAt    string `json:"mergedAt"`
 }
 
@@ -167,7 +168,7 @@ var queryOpenPRs = func(ctx context.Context, repo string) ([]pullRequest, error)
 		"--repo", repo,
 		"--state", "open",
 		"--limit", "200",
-		"--json", "number,headRefName,title")
+		"--json", "number,headRefName,title,body")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, wrapExecErr("gh pr list", err)
@@ -192,7 +193,7 @@ var queryMergedPRs = func(ctx context.Context, repo string) ([]pullRequest, erro
 		"--repo", repo,
 		"--state", "merged",
 		"--limit", "200",
-		"--json", "number,headRefName,title,mergedAt")
+		"--json", "number,headRefName,title,body,mergedAt")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("gh pr list --state merged: %w", err)
@@ -365,15 +366,62 @@ func mentionsID(text, id string) bool {
 	return mentionsIDRe(id).MatchString(text)
 }
 
-// inFlightInPR reports whether any open PR already covers this bead, matching the
-// id against each PR's branch name and title.
+// inFlightInPR reports whether any open PR already covers this bead (see
+// prCoversBead).
 func inFlightInPR(id string, prs []pullRequest) bool {
 	for _, pr := range prs {
-		if mentionsID(pr.HeadRefName, id) || mentionsID(pr.Title, id) {
+		if prCoversBead(pr, id) {
 			return true
 		}
 	}
 	return false
+}
+
+// prCoversBead reports whether pr is this bead's PR: its title names the
+// bead, its branch is the bead's branch, or its body carries the "Closes <id>"
+// line safe-pr stamps. Worker branches use the session-normalized id
+// (ce-6as.10 -> workers/ce-6as-10/change), so the branch is matched on both
+// spellings, and a parent never matches a child's branch.
+func prCoversBead(pr pullRequest, id string) bool {
+	return mentionsID(pr.Title, id) || branchCoversBead(pr.HeadRefName, id) || bodyClosesBead(pr.Body, id)
+}
+
+func branchCoversBead(branch, id string) bool {
+	for _, form := range uniqueForms(id, normalizeSessionID(id)) {
+		if branchIDRe(form).MatchString(branch) {
+			return true
+		}
+	}
+	return false
+}
+
+func uniqueForms(a, b string) []string {
+	if a == b {
+		return []string{a}
+	}
+	return []string{a, b}
+}
+
+// branchIDRe matches id as a whole segment of a branch name. Unlike
+// mentionsID, a following "-<digit>" is rejected too: in a normalized branch
+// that is a child bead (ce-6as-10 is ce-6as.10), not this bead.
+func branchIDRe(id string) *regexp.Regexp {
+	return cachedRe("branch:"+id, `(^|[^A-Za-z0-9])`+regexp.QuoteMeta(id)+`([^A-Za-z0-9.-]|-[^0-9]|$)`)
+}
+
+func bodyClosesBead(body, id string) bool {
+	return body != "" && cachedRe("closes:"+id, `(?mi)^\s*closes\s+`+regexp.QuoteMeta(id)+`\s*$`).MatchString(body)
+}
+
+func cachedRe(key, pattern string) *regexp.Regexp {
+	mentionsIDMu.Lock()
+	defer mentionsIDMu.Unlock()
+	if re, ok := mentionsIDCache[key]; ok {
+		return re
+	}
+	re := regexp.MustCompile(pattern)
+	mentionsIDCache[key] = re
+	return re
 }
 
 // priorityLabel renders bd's numeric priority (0,1,2,3) as the P0/P1/... label
