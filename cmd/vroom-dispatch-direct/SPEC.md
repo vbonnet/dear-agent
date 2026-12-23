@@ -22,6 +22,8 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-03** When a worker session is spawned for a bead, the system shall derive the session name from the tmux-safe form of the bead id (dots, colons, and spaces normalized to dashes) so agm's tmux-safety check never falls into an interactive prompt.
 
+**VDD-32** When the system renders a worker prompt, it shall tell the worker when to stop testing and by when to have a pull request open, and shall say that no delivery gate may be skipped to meet that time, since a worker given neither re-runs passing checks and picks work it cannot finish.
+
 **VDD-04** When worker-name deduplication compares bead ids against `agm session list` output, the system shall normalize both sides of the comparison so a sanitized session name dedups its dotted bead id and a legacy dotted session name dedups the same bead.
 
 **VDD-05** If a spawn fails with a deterministic per-bead error (unsafe or invalid session name, invalid bead, or an interactive prompt with no TTY), then the system shall log the failure, skip that bead, and continue dispatching the remaining candidates.
@@ -75,5 +77,3 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 **VDD-29** When `-max-dispatch` is 0 or unset, the system shall preserve unlimited dispatch (every eligible candidate, bounded only by spawn backpressure), and when it is negative the system shall exit with an error rather than treating the misconfigured cap as unlimited.
 
 **VDD-30** While determining whether a bead is human-gated, the system shall consult the shared `internal/vroomgate` list rather than a command-local copy.
-
-**VDD-32** When the system renders a worker prompt, it shall tell the worker when to stop testing and by when to have a pull request open, and shall say that no delivery gate may be skipped to meet that time, since a worker given neither re-runs passing checks and picks work it cannot finish.
