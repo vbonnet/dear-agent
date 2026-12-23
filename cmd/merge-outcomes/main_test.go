@@ -1,0 +1,216 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// history builds a throwaway repository one squash merge at a time.
+type history struct {
+	t   *testing.T
+	dir string
+}
+
+// testNow is the moment every report in these tests is taken. With the default
+// flags the current cohort is Nov 1 to Dec 1 and the previous one Oct 2 to Nov 1.
+var testNow = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+
+func on(month time.Month, day int) time.Time {
+	return time.Date(2026, month, day, 12, 0, 0, 0, time.UTC)
+}
+
+func newHistory(t *testing.T) *history {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	h := &history{t: t, dir: t.TempDir()}
+	h.git(nil, "init", "-q", "-b", "main")
+	h.merge(on(time.January, 1), "Ada", "chore: start", map[string]string{"README.md": "start\n"})
+	return h
+}
+
+func (h *history) git(env []string, args ...string) {
+	h.t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", h.dir}, args...)...)
+	cmd.Env = append(os.Environ(), env...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		h.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func (h *history) merge(at time.Time, author, subject string, files map[string]string) {
+	h.t.Helper()
+	for name, content := range files {
+		path := filepath.Join(h.dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			h.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	stamp := at.Format(time.RFC3339)
+	h.git(nil, "add", "-A")
+	h.git([]string{
+		"GIT_AUTHOR_NAME=" + author, "GIT_AUTHOR_EMAIL=a@example.com", "GIT_AUTHOR_DATE=" + stamp,
+		"GIT_COMMITTER_NAME=GitHub", "GIT_COMMITTER_EMAIL=noreply@example.com", "GIT_COMMITTER_DATE=" + stamp,
+	}, "commit", "-q", "--allow-empty", "-m", subject)
+}
+
+func (h *history) report() Report {
+	h.t.Helper()
+	var stdout, stderr bytes.Buffer
+	if code := run(h.t.Context(), []string{"--repo", h.dir, "--ref", "main", "--json"}, testNow, &stdout, &stderr); code != exitOK {
+		h.t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var r Report
+	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+		h.t.Fatal(err)
+	}
+	return r
+}
+
+// fixedBy returns which fixes the report holds against each pull request.
+func fixedBy(c Cohort) map[int][]int {
+	got := make(map[int][]int)
+	for _, f := range c.Followups {
+		got[f.PR] = f.FixedBy
+	}
+	return got
+}
+
+func TestFixOfAMergedLineCountsOnceForTheMerge(t *testing.T) {
+	h := newHistory(t)
+	h.merge(on(time.November, 5), "Ada", "feat: add retries (#1)", map[string]string{"a.go": "one\ntwo\nthree\n"})
+	h.merge(on(time.November, 6), "Ada", "feat: something else (#2)", map[string]string{"b.go": "other\n"})
+	h.merge(on(time.November, 7), "Ada", "fix(retry): correct two (#3)", map[string]string{"a.go": "one\nTWO\nthree\n"})
+	h.merge(on(time.November, 9), "Ada", `Revert "feat: add retries" (#4)`, map[string]string{"a.go": "one\nTWO\n"})
+
+	got := h.report().Current
+	if got.Merged != 4 || got.Rate == nil || *got.Rate != 0.25 {
+		t.Fatalf("cohort = %+v, want 1 of 4 followed up", got)
+	}
+	if want := []int{3, 4}; !slices.Equal(fixedBy(got)[1], want) {
+		t.Errorf("#1 fixed by %v, want %v", fixedBy(got)[1], want)
+	}
+	if got.Followups[0].DaysToFix != 2 {
+		t.Errorf("first fix after %g days, want 2", got.Followups[0].DaysToFix)
+	}
+}
+
+func TestChangesThatAreNotFollowupFixes(t *testing.T) {
+	tests := []struct {
+		name    string
+		subject string
+		at      time.Time
+		files   map[string]string
+	}{
+		{"a feature rewriting the line", "feat: rework (#9)", on(time.November, 7), map[string]string{"a.go": "one\nTWO\nthree\n"}},
+		{"a fix that lands after the settle time", "fix: late (#9)", on(time.November, 20), map[string]string{"a.go": "one\nTWO\nthree\n"}},
+		{"a fix with no pull request", "fix: direct push", on(time.November, 7), map[string]string{"a.go": "one\nTWO\nthree\n"}},
+		{"a fix that only adds lines", "fix: more (#9)", on(time.November, 7), map[string]string{"a.go": "one\ntwo\nthree\nfour\n"}},
+		{"a fix to a comment", "fix: wording (#9)", on(time.November, 7), map[string]string{"c.go": "// new words\n"}},
+		{"a fix to a test", "fix: flake (#9)", on(time.November, 7), map[string]string{"a_test.go": "changed\n"}},
+		{"a fix to prose", "fix: typo (#9)", on(time.November, 7), map[string]string{"docs/a.md": "changed\n"}},
+		{"a sweeping fix that brushes past it", "fix: rename everywhere (#9)", on(time.November, 7),
+			map[string]string{"a.go": "one\nTWO\nthree\n", "old.go": strings.Repeat("renamed\n", 9)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHistory(t)
+			h.merge(on(time.January, 2), "Ada", "feat: old code (#8)", map[string]string{"old.go": strings.Repeat("name\n", 9)})
+			h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{
+				"a.go": "one\ntwo\nthree\n", "c.go": "// words\n", "a_test.go": "test\n", "docs/a.md": "prose\n",
+			})
+			h.merge(tt.at, "Ada", tt.subject, tt.files)
+			if got := fixedBy(h.report().Current); len(got) != 0 {
+				t.Fatalf("follow-ups = %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestCohortsLeaveOutUnsettledAndBotMerges(t *testing.T) {
+	h := newHistory(t)
+	h.merge(on(time.October, 10), "Ada", "feat: earlier (#1)", map[string]string{"a.go": "one\n"})
+	h.merge(on(time.October, 11), "Ada", "fix: earlier (#2)", map[string]string{"a.go": "ONE\n"})
+	h.merge(on(time.November, 5), "dependabot[bot]", "deps: bump (#3)", map[string]string{"dep.go": "v1\n"})
+	h.merge(on(time.November, 6), "Ada", "fix: undo the bump (#4)", map[string]string{"dep.go": "v0\n"})
+	h.merge(on(time.December, 5), "Ada", "feat: too recent (#5)", map[string]string{"new.go": "one\n"})
+	h.merge(on(time.December, 6), "Ada", "fix: too recent (#6)", map[string]string{"new.go": "ONE\n"})
+
+	r := h.report()
+	if r.Current.Merged != 1 || len(r.Current.Followups) != 0 {
+		t.Errorf("current = %+v, want only #4 and no follow-ups", r.Current)
+	}
+	if want := []int{2}; r.Previous.Merged != 2 || !slices.Equal(fixedBy(r.Previous)[1], want) {
+		t.Errorf("previous = %+v, want #1 fixed by #2", r.Previous)
+	}
+}
+
+func TestReadsPathsWithSpacesAndRenames(t *testing.T) {
+	h := newHistory(t)
+	body := "one\ntwo\nthree\nfour\nfive\nsix\n"
+	h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{"dir é/a b.go": body})
+	h.git(nil, "mv", "dir é/a b.go", "moved.go")
+	h.merge(on(time.November, 6), "Ada", "fix: move and correct (#2)", map[string]string{"moved.go": strings.Replace(body, "two", "TWO", 1)})
+	if want := []int{2}; !slices.Equal(fixedBy(h.report().Current)[1], want) {
+		t.Fatalf("#1 fixed by %v, want %v", fixedBy(h.report().Current)[1], want)
+	}
+}
+
+func TestMarkdownStatesTheRateAndAnEmptyPeriod(t *testing.T) {
+	h := newHistory(t)
+	h.merge(on(time.November, 5), "Ada", "feat: a|b (#1)", map[string]string{"a.go": "one\n"})
+	h.merge(on(time.November, 6), "Ada", "fix: a (#2)", map[string]string{"a.go": "ONE\n"})
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--repo", h.dir, "--ref", "main"}, testNow, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	for _, want := range []string{
+		"1 of the 2 pull requests merged from Nov 1 to Dec 1 (50%) needed a follow-up fix within 14 days.",
+		"Before that: No pull requests merged from Oct 2 to Nov 1.",
+		`| feat: a\|b (#1) | #2 | 1.0 days |`,
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestUnreadableHistoryAndUsageErrors(t *testing.T) {
+	h := newHistory(t)
+	h.merge(on(time.November, 5), "Ada", "feat: a (#1)", map[string]string{"a.go": "one\n"})
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	h.git(nil, "clone", "-q", "--depth=1", "file://"+h.dir, shallow)
+
+	tests := []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"shallow clone", []string{"--repo", shallow, "--ref", "main"}, exitDown, "shallow"},
+		{"not a repository", []string{"--repo", t.TempDir()}, exitDown, "not a git repository"},
+		{"unknown ref", []string{"--repo", h.dir, "--ref", "nope"}, exitDown, "nope"},
+		{"zero window", []string{"--window", "0"}, exitUsage, "must be positive"},
+		{"stray argument", []string{"main"}, exitUsage, "positional"},
+		{"unknown flag", []string{"--since", "1h"}, exitUsage, "since"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), tt.args, testNow, &stdout, &stderr)
+			if code != tt.code || !strings.Contains(stderr.String(), tt.want) || stdout.Len() != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d and %q", code, stdout.String(), stderr.String(), tt.code, tt.want)
+			}
+		})
+	}
+}
