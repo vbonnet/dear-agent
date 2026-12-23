@@ -160,6 +160,12 @@ type Driver struct {
 	// disables it and restores the previous rebase-every-tick behaviour.
 	RebaseCooldown time.Duration
 
+	// CIPendingThreshold bounds how long a PR may wait in CI_PENDING before a
+	// human is told. Pending is deliberately not a stall (the loop has nothing
+	// to do), but a required check that never starts, or never finishes, keeps
+	// a PR pending forever with nothing escalated. Zero disables the bound.
+	CIPendingThreshold time.Duration
+
 	// DryRun means classify and report, writing nothing durable. The refusal
 	// paths still audit and still count, because observing what WOULD happen is
 	// the entire point, but they must not persist an escalation or emit the
@@ -303,6 +309,7 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	// one on a draft and delay a later escalation. A dry run must not move the
 	// clock it is only reporting on.
 	d.Tracker.NoteActionable(pr.Number, actionableState(cls.State), now)
+	pendingSince := d.notePending(pr.Number, cls.State, now)
 
 	// Stall detection is EVALUATED here, against the record as it stands before
 	// this tick acts, but it is not reported until after the action. A PR that
@@ -327,6 +334,7 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	escalatedBefore := res.Escalated
 
 	state, refusalActive := d.act(ctx, pr, cls, now, res)
+	d.checkPendingAge(ctx, pr, cls, pendingSince, now, res)
 
 	progressed := res.Merged+res.Rebased+res.AgentsSpawn != progressBefore
 	if progressed {
