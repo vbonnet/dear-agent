@@ -41,7 +41,7 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-16** When effective required-check projection fails deterministically due to policy constraints, the classifier shall block and escalate the pull request rather than leaving it in pending.
 
-**MLP-17** If the agent-session inventory cannot be read or decoded completely, then the driver shall defer and escalate any repair spawn for that pull request instead of treating the inventory as empty, and shall continue rebasing and merging independent pull requests.
+**MLP-17** If the agent-session inventory cannot be read or decoded completely (every page of `agm session list`, since its `total` counts only the returned page), then the driver shall defer and escalate any repair spawn for that pull request instead of treating the inventory as empty, and shall continue rebasing and merging independent pull requests.
 
 ## BDD Traceability
 

@@ -250,51 +250,83 @@ type agmSpawner struct {
 }
 
 func (a *agmSpawner) ActiveSession(ctx context.Context, _ string, pr int) (bool, error) {
-	// Query agm for an active session with our deterministic name. Any failure
-	// is returned, never read as "no session": an unknown inventory must defer
-	// spawning rather than risk a duplicate worker.
+	// Any failure is returned, never read as "no session": an unknown
+	// inventory must defer spawning rather than risk a duplicate worker.
+	return activeSessionInInventory(ctx, runAGMSessionPage, mergeloop.SessionName(pr))
+}
+
+// agmSessionPageSize is agm session list's largest page (its --limit cap).
+const agmSessionPageSize = 1000
+
+// agmMaxSessionPages bounds the walk so a misbehaving agm that always returns
+// full pages cannot keep a tick busy forever; hitting it is an error.
+const agmMaxSessionPages = 50
+
+// sessionPageFunc returns one `agm session list` JSON page at offset.
+type sessionPageFunc func(ctx context.Context, offset int) ([]byte, error)
+
+func runAGMSessionPage(ctx context.Context, offset int) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "agm", "session", "list", "--all", "--output", "json")
+	cmd := exec.CommandContext(cctx, "agm", "session", "list", "--all", "--stable-order",
+		"--output", "json", "--limit", strconv.Itoa(agmSessionPageSize), "--offset", strconv.Itoa(offset))
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
-		return false, fmt.Errorf("agm session list: %w", err)
+		return nil, err
 	}
-	return activeSessionFromList(stdout.Bytes(), mergeloop.SessionName(pr))
+	return stdout.Bytes(), nil
+}
+
+// activeSessionInInventory reports whether want is a non-terminal session,
+// reading every page. agm's "total" counts only the returned page, so a full
+// page is the only sign that more may follow; the walk stops at a short page.
+func activeSessionInInventory(ctx context.Context, page sessionPageFunc, want string) (bool, error) {
+	for n := range agmMaxSessionPages {
+		offset := n * agmSessionPageSize
+		data, err := page(ctx, offset)
+		if err != nil {
+			return false, fmt.Errorf("agm session list (offset %d): %w", offset, err)
+		}
+		sessions, err := decodeSessionPage(data)
+		if err != nil {
+			return false, err
+		}
+		for _, s := range sessions {
+			if s.Name == want && !isTerminalStatus(s.Status) {
+				return true, nil
+			}
+		}
+		if len(sessions) < agmSessionPageSize {
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("agm session list: more than %d pages; inventory treated as unknown", agmMaxSessionPages)
+}
+
+type agmSessionRow struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 // agmSessionList is the envelope `agm session list --output json` prints
 // (agm/internal/ops.ListSessionsResult). Sessions is a pointer so a payload
-// without the field is distinguishable from an empty inventory.
+// without the field is distinguishable from an empty page.
 type agmSessionList struct {
-	Sessions *[]struct {
-		Name   string `json:"name"`
-		Status string `json:"status"`
-	} `json:"sessions"`
-	Total int `json:"total"`
+	Sessions *[]agmSessionRow `json:"sessions"`
 }
 
-// activeSessionFromList reports whether want is a non-terminal session in an
-// agm session-list payload. A malformed or partial inventory is an error.
-func activeSessionFromList(data []byte, want string) (bool, error) {
+// decodeSessionPage decodes one page. A malformed or field-less payload is an
+// error, never an empty inventory.
+func decodeSessionPage(data []byte) ([]agmSessionRow, error) {
 	var list agmSessionList
 	if err := json.Unmarshal(bytes.TrimSpace(data), &list); err != nil {
-		return false, fmt.Errorf("decode agm session list: %w", err)
+		return nil, fmt.Errorf("decode agm session list: %w", err)
 	}
 	if list.Sessions == nil {
-		return false, errors.New("decode agm session list: payload has no sessions field")
+		return nil, errors.New("decode agm session list: payload has no sessions field")
 	}
-	sessions := *list.Sessions
-	if list.Total > len(sessions) {
-		return false, fmt.Errorf("agm session list is partial: %d of %d sessions", len(sessions), list.Total)
-	}
-	for _, s := range sessions {
-		if s.Name == want && !isTerminalStatus(s.Status) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return *list.Sessions, nil
 }
 
 func isTerminalStatus(s string) bool {
