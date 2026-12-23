@@ -78,6 +78,10 @@ current code, and repair or quarantine the stale living document in scope.
   known work, accept empty results, and stop only at its explicit boundaries.
 - Supervisor and user redirects are commands. Acknowledge promptly, preserve
   work in a commit, and comply.
+- An objection from another agent is a claim to check, not a veto. So is a rule
+  you cannot find in this file or a policy it links. Check it against the source:
+  act on it if it holds, and otherwise say why it doesn't and carry on. This never
+  waives a failing gate, an open review thread, or a denied permission.
 
 ## Repository map
 
