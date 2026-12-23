@@ -396,6 +396,12 @@ func firstParagraph(desc string) string {
 	return strings.Join(strings.Fields(desc), " ")
 }
 
+// workerTimeTarget is how soon a worker should have its pull request open. It is
+// a target the worker plans around, not a limit anything enforces. In a sample of 27
+// bead pull requests merged since August 2026, three in four opened within 75
+// minutes of their first commit, so two hours leaves room for the work before it.
+const workerTimeTarget = "2 hours"
+
 // renderPrompt produces the harness-neutral work contract sent to a worker.
 // Harness/model selection belongs to workerLaunchConfig, not prompt prose.
 func renderPrompt(b bead) string {
@@ -435,6 +441,12 @@ You are a worker session assigned to bead %s (%s): %s
 - Commit incrementally after each sub-task — uncommitted work is nonexistent work.
 - Open the PR with: safe-pr create --wayfinder <wf-dir>. Address CI and automated
   review feedback. Use only the repository's safe rebase/merge wrappers.
+- Test what you change as you go, and run the full checks once on the final commit.
+  Do not repeat a check that passed unless something it covers has changed since.
+  Once every gate below has evidence, stop checking and write your final note.
+- Aim to have the PR open within %s, and choose an approach that fits. If it will
+  not fit, record in a bead note what is done and what is left, then carry on.
+  Never skip a gate to save time.
 - If stuck after 2 retries on the same error: STOP, report failure with two concrete
   alternatives. Permission/access errors: 0 retries — report immediately.
 
@@ -485,7 +497,7 @@ yourself; write the note and stop.
 - Do NOT create unrelated beads or broaden scope
 
 Bead details: run bd --db ~/beads/context-engine/.beads --dolt-auto-commit on show %s
-`, b.ID, b.Title, b.ID, prio, summary, goal, b.ID, b.ID, b.ID, b.ID)
+`, b.ID, b.Title, b.ID, prio, summary, goal, b.ID, b.ID, workerTimeTarget, b.ID, b.ID)
 }
 
 // selectCandidates filters ready beads down to those eligible for direct
