@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 // history builds a throwaway repository one squash merge at a time.
@@ -28,18 +29,17 @@ func on(month time.Month, day int) time.Time {
 
 func newHistory(t *testing.T) *history {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	h := &history{t: t, dir: t.TempDir()}
 	h.git(nil, "init", "-q", "-b", "main")
+	gittest.HardenRepo(t, h.dir)
 	h.merge(on(time.January, 1), "Ada", "chore: start", map[string]string{"README.md": "start\n"})
 	return h
 }
 
 func (h *history) git(env []string, args ...string) {
 	h.t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", h.dir}, args...)...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd := gittest.Command(h.t, h.dir, args...)
+	cmd.Env = append(cmd.Env, env...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		h.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
