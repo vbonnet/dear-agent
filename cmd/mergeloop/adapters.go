@@ -19,8 +19,13 @@ import (
 
 type requiredCheckProjector func(context.Context, int, string) ([]safegit.RequiredCheck, error)
 
+// changedFilesFetcher returns every path a pull request touches, counting both
+// sides of a rename or copy, and whether the provider capped the list.
+type changedFilesFetcher func(ctx context.Context, pr int, repo string) (files []string, truncated bool, err error)
+
 type ghLister struct {
 	project requiredCheckProjector
+	files   changedFilesFetcher
 }
 
 // ghPR mirrors the gh pr list --json schema we request.
@@ -36,9 +41,6 @@ type ghPR struct {
 	Labels           []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
-	Files []struct {
-		Path string `json:"path"`
-	} `json:"files"`
 	Author struct {
 		Login string `json:"login"`
 	} `json:"author"`
@@ -58,14 +60,15 @@ func trustedPRAuthor(r ghPR, repo string) bool {
 	return login != "" && (strings.EqualFold(login, owner) || login == "app/dependabot")
 }
 
-// ghChangedFilePageSize is the page size gh hard-codes for a pull request's
-// `files` connection. A response at exactly this size may be truncated.
-const ghChangedFilePageSize = 100
+// restChangedFileCap is the most files GitHub's REST pull-request files
+// endpoint returns, however it is paginated. A list of this size may be
+// incomplete.
+const restChangedFileCap = 3000
 
 func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
 	args := []string{
 		"pr", "list", "--state", "open",
-		"--json", "number,title,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,files,author,isCrossRepository",
+		"--json", "number,title,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
 		"--limit", strconv.Itoa(maxOpen + 1),
 	}
 	if repo != "" {
@@ -101,8 +104,21 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	if project == nil {
 		project = safegit.ProjectRequiredChecks
 	}
+	fetchFiles := g.files
+	if fetchFiles == nil {
+		fetchFiles = ghChangedFiles
+	}
 	for _, r := range raw {
 		pr := toPR(r, nil)
+		files, truncated, err := fetchFiles(ctx, r.Number, repo)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("listing changed files for PR #%d: %w", r.Number, ctx.Err())
+			}
+			pr.ChangedFilesError = fmt.Sprintf("listing changed files: %v", err)
+		}
+		pr.ChangedFiles = files
+		pr.ChangedFilesTruncated = truncated
 		projectionCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		required, err := project(projectionCtx, r.Number, repo)
 		cancel()
@@ -141,14 +157,57 @@ func toPR(r ghPR, required []mergeloop.Check) mergeloop.PR {
 	for _, l := range r.Labels {
 		pr.Labels = append(pr.Labels, l.Name)
 	}
-	for _, f := range r.Files {
-		pr.ChangedFiles = append(pr.ChangedFiles, f.Path)
-	}
-	// gh generates `files(first: 100)` for this connection and never paginates
-	// it, so a full page means the list may be incomplete. Report that rather
-	// than letting classification treat a partial list as exhaustive.
-	pr.ChangedFilesTruncated = len(r.Files) >= ghChangedFilePageSize
 	return pr
+}
+
+// restChangedFile mirrors the fields of GitHub's REST pull-request files
+// endpoint that classification needs.
+type restChangedFile struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename"`
+}
+
+// ghChangedFiles lists a pull request's changed files through the REST API.
+//
+// `gh pr list --json files` reports a renamed file by its destination path
+// alone, so a PR that moved a file out of a sensitive directory showed only
+// the new, unprotected path and could classify green. The REST endpoint
+// carries `previous_filename`, and both sides are returned, the same contract
+// cmd/changed-paths keeps for CI path scoping.
+func ghChangedFiles(ctx context.Context, pr int, repo string) ([]string, bool, error) {
+	if repo == "" {
+		return nil, false, fmt.Errorf("repository is required to list changed files")
+	}
+	args := []string{"api", "--paginate", "--slurp", fmt.Sprintf("repos/%s/pulls/%d/files?per_page=100", repo, pr)}
+	out, err := ghJSON(ctx, 60*time.Second, args)
+	if err != nil {
+		return nil, false, err
+	}
+	var pages [][]restChangedFile
+	if err := json.Unmarshal(out, &pages); err != nil {
+		return nil, false, fmt.Errorf("parsing changed files: %w", err)
+	}
+	return flattenChangedFiles(pages)
+}
+
+// flattenChangedFiles returns every path on either side of each change and
+// whether the list reached the provider's cap.
+func flattenChangedFiles(pages [][]restChangedFile) ([]string, bool, error) {
+	var paths []string
+	count := 0
+	for _, page := range pages {
+		for _, f := range page {
+			count++
+			if f.Filename == "" {
+				return nil, false, fmt.Errorf("changed file %d has no filename", count)
+			}
+			paths = append(paths, f.Filename)
+			if f.PreviousFilename != "" && f.PreviousFilename != f.Filename {
+				paths = append(paths, f.PreviousFilename)
+			}
+		}
+	}
+	return paths, count >= restChangedFileCap, nil
 }
 
 func mergeLoopChecks(effective []safegit.RequiredCheck) ([]mergeloop.Check, error) {

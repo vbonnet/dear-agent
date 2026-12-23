@@ -41,6 +41,18 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-16** When effective required-check projection fails deterministically due to policy constraints, the classifier shall block and escalate the pull request rather than leaving it in pending.
 
+**MLP-17** If a pull request carries a block label, has a truncated or unreadable changed-file list, touches a path matching a sensitive glob on either side of a rename or copy, or has a changes-requested review, then the classifier shall not classify it green.
+
+**MLP-18** When the changed-file list of a pull request cannot be read, the classifier shall keep that pull request pending without preventing later independent pull requests from being driven.
+
+## Verification
+
+MLP-17 is proved for a Lean model of the classifier in
+[`verify/mergeloop`](../../verify/mergeloop/README.md), whose pinned theorem
+statements are human-owned. `TestLeanGlobVectors` checks `matchGlob` against
+the Lean glob semantics, and `TestClassifyGreenImpliesCarveOutClear` checks
+MLP-17 on the Go code with property-based tests.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
