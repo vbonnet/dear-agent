@@ -76,10 +76,10 @@ jobs:
       # and simultaneous incidents are picked up one per sweep instead of all
       # but the first being dropped.
       #
-      # The queue label is NOT dropped here. It is cleared by the triage job
-      # once the agent has actually run, so every way that job can end without
-      # running leaves the incident queued for the next sweep instead of
-      # stranding it open and unqueued forever.
+      # The queue label is NOT dropped here. The triage job clears it once the
+      # agent's diagnosis is on the brief, so every way that job can end without
+      # one leaves the incident queued for a later sweep instead of stranding it
+      # open and unqueued forever.
       incident: ${{ steps.sweep.outputs.incident }}
       incident_number: ${{ steps.sweep.outputs.incident_number }}
     steps:
@@ -161,6 +161,21 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Built before the agent runs, so the step that judges the dispatch is the
+      # reviewed code on main and not whatever is in the checkout afterwards.
+      - name: Prepare the acknowledgement
+        id: dispatch
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/ci-escape-analysis" ./tools/ci-escape-analysis
+          echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch triage agent
         id: triage
@@ -245,24 +260,27 @@ jobs:
             and stop rather than guessing.
 
       # Acknowledging the dispatch, and the ONLY place the queue label comes
-      # off. The earlier design dropped the label in the sweep and put it back
-      # here on failure, which made recovery depend on this step being reached
-      # after the job had already gone wrong — including after the job hit its
-      # own `timeout-minutes`. Whether a terminated job still schedules its
-      # `cancelled()` steps is a runner detail, and an alert that survives a
-      # timeout should not be resting on one. Clearing the label only after the
-      # agent has run removes the question: a timeout, a cancellation, a failed
-      # step, or a dead runner all leave the incident queued, whatever the
-      # runner does with the rest of the job, and the next sweep dispatches it
-      # again.
+      # off. It is judged by outcome, not by the agent's exit status: an agent
+      # whose tool calls are all denied still exits successfully, and clearing
+      # the label on that alone left seven incidents open for months with no
+      # diagnosis and nothing left to queue them. So the label goes only when the
+      # agent's comment is on the brief. Without one, the attempt is recorded and
+      # the incident stays queued.
+      #
+      # Runs after a failed agent step too, so a dispatch that errors every time
+      # is counted and passed over instead of holding the queue. A timeout or a
+      # dead runner may never reach this step; the label is still on then, and
+      # the next sweep dispatches the incident again.
       #
       # Safe against double dispatch: the workflow-level concurrency group
       # covers this job too, so no sweep runs while this one is still going.
       - name: Acknowledge the dispatch
-        if: steps.triage.outcome == 'success'
+        if: ${{ !cancelled() && steps.triage.outcome != 'skipped' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NUMBER: ${{ needs.sweep.outputs.incident_number }}
+          DISPATCHED_AT: ${{ steps.dispatch.outputs.at }}
         run: |
           set -euo pipefail
-          gh issue edit "$NUMBER" --repo "${{ github.repository }}" --remove-label main-health-queued
+          "$RUNNER_TEMP/ci-escape-analysis" --repo "${{ github.repository }}" \
+            --acknowledge "$NUMBER" --dispatched-at "$DISPATCHED_AT"

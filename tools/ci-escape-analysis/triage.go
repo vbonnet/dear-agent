@@ -1,0 +1,191 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+// The triage agent's exit status says that it ran, not that it produced
+// anything. Between August and November 2026 its tool calls were denied, it
+// exited successfully after a few turns, and the queue label came off incidents
+// nobody had diagnosed. Seven of them then sat open for up to four months under
+// more than a thousand "Still red" comments each. So the queue is driven by the
+// one outcome that matters: a diagnosis on the brief.
+
+const (
+	// triageLogin is the account the triage agent comments as.
+	triageLogin = "claude[bot]"
+	// sweepLogin is the account this command comments as in the workflow.
+	// Markers and run links count only from here, because anyone can comment on
+	// a public issue.
+	sweepLogin = "github-actions[bot]"
+
+	// noDiagnosisMarker records one dispatch that ended without a diagnosis.
+	noDiagnosisMarker = "<!-- main-health-triage: no-diagnosis -->"
+
+	// diagnosisShelfLife is how long a diagnosis stands for an incident that is
+	// still red. After it, the logs it cites have moved on and the incident is
+	// queued again.
+	diagnosisShelfLife = 30 * 24 * time.Hour
+
+	// An incident whose dispatches keep ending without a diagnosis is passed
+	// over after maxUndiagnosedDispatches in undiagnosedWindow, so it cannot
+	// hold the queue against the incidents behind it.
+	maxUndiagnosedDispatches = 3
+	undiagnosedWindow        = 7 * 24 * time.Hour
+)
+
+// issueComment is the part of an incident comment the queue decisions read.
+type issueComment struct {
+	Login     string    `json:"login"`
+	CreatedAt time.Time `json:"created_at"`
+	Body      string    `json:"body"`
+}
+
+// commentsSince reads an incident's comments from one point in time on. The
+// second return value is false when they could not be read, which callers must
+// not treat as "there are none".
+func commentsSince(repo string, number int, since time.Time, stderr io.Writer) ([]issueComment, bool) {
+	out, ok := gh(stderr, "api", "--paginate",
+		fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100&since=%s", repo, number, since.UTC().Format(time.RFC3339)),
+		"--jq", ".[] | {login: .user.login, created_at, body}")
+	if !ok {
+		return nil, false
+	}
+	comments, err := decodeComments(out)
+	if err != nil {
+		fmt.Fprintf(stderr, "ci-escape-analysis: decoding comments on #%d: %v\n", number, err)
+		return nil, false
+	}
+	return comments, true
+}
+
+// decodeComments reads the stream of JSON objects gh prints, one per comment
+// across every page.
+func decodeComments(out []byte) ([]issueComment, error) {
+	var comments []issueComment
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var c issueComment
+		err := decoder.Decode(&c)
+		if errors.Is(err, io.EOF) {
+			return comments, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		comments = append(comments, c)
+	}
+}
+
+// diagnosedSince reports whether the triage agent commented at or after since.
+func diagnosedSince(comments []issueComment, since time.Time) bool {
+	for _, c := range comments {
+		if c.Login == triageLogin && !c.CreatedAt.Before(since) {
+			return true
+		}
+	}
+	return false
+}
+
+// runReported reports whether the sweep already commented about this run.
+func runReported(comments []issueComment, runURL string) bool {
+	for _, c := range comments {
+		if c.Login == sweepLogin && runURL != "" && strings.Contains(c.Body, "("+runURL+")") {
+			return true
+		}
+	}
+	return false
+}
+
+// undiagnosedDispatches counts dispatches since a point in time that ended
+// without a diagnosis.
+func undiagnosedDispatches(comments []issueComment, since time.Time) int {
+	count := 0
+	for _, c := range comments {
+		if c.Login == sweepLogin && !c.CreatedAt.Before(since) && strings.Contains(c.Body, noDiagnosisMarker) {
+			count++
+		}
+	}
+	return count
+}
+
+// updateOpenIncident brings an incident that is still red up to date. It queues
+// one nobody has diagnosed recently, and comments only when there is a failing
+// run the incident does not mention yet: the sweep runs several times a day, and
+// a comment per sweep buries the diagnosis it exists to collect.
+func updateOpenIncident(repo string, number int, class string, run mainRun, stderr io.Writer) error {
+	now := time.Now()
+	comments, known := commentsSince(repo, number, now.Add(-diagnosisShelfLife), stderr)
+
+	if known && !diagnosedSince(comments, now.Add(-diagnosisShelfLife)) {
+		if err := runGH("queueing undiagnosed incident", stderr, "issue", "edit", fmt.Sprint(number),
+			"--repo", repo, "--add-label", queuedLabel); err != nil {
+			return err
+		}
+	}
+	// Unreadable comments are not proof that this run was reported, and a
+	// repeated comment costs less than a lost one.
+	if known && runReported(comments, run.URL) {
+		return nil
+	}
+	body := fmt.Sprintf("Still red at [`%s`](%s). Classification: `%s`.", shortSHA(run.HeadSHA), run.URL, class)
+	return runGH("commenting on incident", stderr, "issue", "comment", fmt.Sprint(number), "--repo", repo, "--body", body)
+}
+
+// queuedIncident is an open incident waiting for the triage agent.
+type queuedIncident struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+}
+
+// nextIncident returns the first queued incident that has not used up its
+// undiagnosed dispatches. attempts reports ok=false when it cannot tell, and
+// that incident stays eligible.
+func nextIncident(queued []queuedIncident, attempts func(number int) (count int, ok bool), stdout io.Writer) (queuedIncident, bool) {
+	for _, incident := range queued {
+		if count, ok := attempts(incident.Number); ok && count >= maxUndiagnosedDispatches {
+			fmt.Fprintf(stdout, "Passing over #%d: %d dispatches without a diagnosis in the last week\n", incident.Number, count)
+			continue
+		}
+		return incident, true
+	}
+	return queuedIncident{}, false
+}
+
+// acknowledge closes out one triage dispatch by its outcome. A diagnosis takes
+// the incident off the queue. Anything else leaves it queued and records the
+// attempt.
+func acknowledge(repo string, number int, dispatchedAt time.Time, stdout, stderr io.Writer) error {
+	comments, known := commentsSince(repo, number, dispatchedAt, stderr)
+	if !known {
+		return fmt.Errorf("could not read #%d, so it stays queued", number)
+	}
+	if diagnosedSince(comments, dispatchedAt) {
+		return runGH("clearing the queue label", stderr, "issue", "edit", fmt.Sprint(number),
+			"--repo", repo, "--remove-label", queuedLabel)
+	}
+	fmt.Fprintf(stdout, "::warning::The triage agent posted no diagnosis on #%d, so the incident stays queued.\n", number)
+	body := fmt.Sprintf("%s\nThe triage agent finished without posting a diagnosis, so this incident stays queued. After %d of these in a week it waits until older ones age out, so other incidents get their turn.",
+		noDiagnosisMarker, maxUndiagnosedDispatches)
+	return runGH("recording the undiagnosed dispatch", stderr, "issue", "comment", fmt.Sprint(number), "--repo", repo, "--body", body)
+}
+
+// runAcknowledge is the command-line form of acknowledge.
+func runAcknowledge(repo string, number int, dispatchedAt string, stdout, stderr io.Writer) int {
+	at, err := time.Parse(time.RFC3339, dispatchedAt)
+	if err != nil {
+		fmt.Fprintf(stderr, "ci-escape-analysis: -acknowledge needs -dispatched-at as an RFC 3339 time: %v\n", err)
+		return 2
+	}
+	if err := acknowledge(repo, number, at, stdout, stderr); err != nil {
+		fmt.Fprintf(stderr, "ci-escape-analysis: %v\n", err)
+		return 1
+	}
+	return 0
+}

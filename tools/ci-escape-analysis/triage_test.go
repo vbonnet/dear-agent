@@ -1,0 +1,189 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vbonnet/dear-agent/pkg/cihealth"
+)
+
+const (
+	testRepo   = "o/r"
+	testRunURL = "https://github.com/o/r/actions/runs/42"
+)
+
+func stamp(ago time.Duration) string {
+	return time.Now().Add(-ago).UTC().Format(time.RFC3339)
+}
+
+func commentJSON(login, body string, ago time.Duration) string {
+	return `{"login":"` + login + `","created_at":"` + stamp(ago) + `","body":"` + body + `"}` + "\n"
+}
+
+// fakeGH puts a gh on PATH that answers comment reads with comments, answers
+// issue lists with list, and logs every call. A comments value of "FAIL" makes
+// the read fail.
+func fakeGH(t *testing.T, comments, list string) (calls func() string) {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls.log")
+	write := func(name, content string, mode os.FileMode) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("comments", comments, 0o600)
+	write("list", list, 0o600)
+	write("gh", `#!/bin/sh
+dir=$(dirname "$0")
+echo "$*" | tr '\n' ' ' >> "$dir/calls.log"; echo >> "$dir/calls.log"
+case "$1 $2" in
+  "api --paginate") grep -q '^FAIL' "$dir/comments" && exit 1; cat "$dir/comments" ;;
+  "issue list") cat "$dir/list" ;;
+esac
+`, 0o700)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() string {
+		out, err := os.ReadFile(log)
+		if err != nil {
+			return ""
+		}
+		return string(out)
+	}
+}
+
+func TestUpdateOpenIncident(t *testing.T) {
+	run := mainRun{HeadSHA: "0123456789", URL: testRunURL}
+	reported := commentJSON(sweepLogin, "Still red at [`0123456`]("+testRunURL+").", time.Hour)
+	diagnosis := commentJSON(triageLogin, "## Diagnosis", 24*time.Hour)
+
+	tests := []struct {
+		name        string
+		comments    string
+		wantQueued  bool
+		wantComment bool
+	}{
+		{"new run on a diagnosed incident only comments", diagnosis, false, true},
+		{"known run on a diagnosed incident changes nothing", diagnosis + reported, false, false},
+		{"known run nobody diagnosed is queued again without a comment", reported, true, false},
+		{"new run nobody diagnosed is queued and commented", "", true, true},
+		{"a stranger posting the run link does not silence the sweep", diagnosis + commentJSON("someone", "("+testRunURL+")", time.Hour), false, true},
+		{"unreadable comments still comment and leave the queue alone", "FAIL", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeGH(t, tt.comments, "")
+			if err := updateOpenIncident(testRepo, 7, string(cihealth.ClassPostMergeOnly), run, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(calls(), "--add-label "+queuedLabel); got != tt.wantQueued {
+				t.Errorf("queued = %v, want %v\n%s", got, tt.wantQueued, calls())
+			}
+			if got := strings.Contains(calls(), "issue comment 7"); got != tt.wantComment {
+				t.Errorf("commented = %v, want %v\n%s", got, tt.wantComment, calls())
+			}
+		})
+	}
+}
+
+func TestDiagnosisExpires(t *testing.T) {
+	now := time.Now()
+	comments := []issueComment{{Login: triageLogin, CreatedAt: now.Add(-diagnosisShelfLife - time.Hour)}}
+	if diagnosedSince(comments, now.Add(-diagnosisShelfLife)) {
+		t.Fatal("a diagnosis older than its shelf life still counts")
+	}
+}
+
+func TestAcknowledge(t *testing.T) {
+	dispatched := time.Now().Add(-10 * time.Minute)
+	tests := []struct {
+		name        string
+		comments    string
+		wantCleared bool
+		wantMarker  bool
+		wantErr     bool
+	}{
+		{"a diagnosis clears the queue label", commentJSON(triageLogin, "## Diagnosis", 5*time.Minute), true, false, false},
+		{"an older diagnosis does not count for this dispatch", commentJSON(triageLogin, "## Diagnosis", time.Hour), false, true, false},
+		{"another commenter is not a diagnosis", commentJSON("someone", "## Diagnosis", 5*time.Minute), false, true, false},
+		{"silence keeps it queued and records the attempt", "", false, true, false},
+		{"unreadable comments keep it queued and fail the step", "FAIL", false, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeGH(t, tt.comments, "")
+			err := acknowledge(testRepo, 7, dispatched, io.Discard, io.Discard)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tt.wantErr)
+			}
+			if got := strings.Contains(calls(), "--remove-label "+queuedLabel); got != tt.wantCleared {
+				t.Errorf("cleared = %v, want %v\n%s", got, tt.wantCleared, calls())
+			}
+			if got := strings.Contains(calls(), noDiagnosisMarker); got != tt.wantMarker {
+				t.Errorf("recorded = %v, want %v\n%s", got, tt.wantMarker, calls())
+			}
+		})
+	}
+}
+
+func TestNextIncidentPassesOverExhaustedOnes(t *testing.T) {
+	queued := []queuedIncident{{Number: 1}, {Number: 2}, {Number: 3}}
+	counts := map[int]int{1: maxUndiagnosedDispatches, 2: maxUndiagnosedDispatches - 1}
+	got, found := nextIncident(queued, func(n int) (int, bool) { return counts[n], true }, io.Discard)
+	if !found || got.Number != 2 {
+		t.Fatalf("got #%d (found %v), want #2", got.Number, found)
+	}
+
+	// Not knowing is not the same as exhausted.
+	got, found = nextIncident(queued[:1], func(int) (int, bool) { return 0, false }, io.Discard)
+	if !found || got.Number != 1 {
+		t.Fatalf("got #%d (found %v), want #1 when its attempts are unreadable", got.Number, found)
+	}
+}
+
+func TestAnnounceQueuedIncident(t *testing.T) {
+	attempt := commentJSON(sweepLogin, noDiagnosisMarker, time.Hour)
+	forged := commentJSON("someone", noDiagnosisMarker, time.Hour)
+	aged := commentJSON(sweepLogin, noDiagnosisMarker, undiagnosedWindow+time.Hour)
+	list := `[{"number":9,"title":"main red — A / b"}]`
+
+	tests := []struct {
+		name     string
+		comments string
+		list     string
+		want     string
+	}{
+		{"oldest queued incident", "", list, "NEW INCIDENT: main red — A / b\nNEW INCIDENT NUMBER: 9\n"},
+		{"nothing queued", "", "[]", ""},
+		{"used up its attempts", strings.Repeat(attempt, maxUndiagnosedDispatches), list,
+			"Passing over #9: 3 dispatches without a diagnosis in the last week\n"},
+		{"markers from anyone else do not count", strings.Repeat(forged, maxUndiagnosedDispatches), list,
+			"NEW INCIDENT: main red — A / b\nNEW INCIDENT NUMBER: 9\n"},
+		{"attempts age out", strings.Repeat(aged, maxUndiagnosedDispatches), list,
+			"NEW INCIDENT: main red — A / b\nNEW INCIDENT NUMBER: 9\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeGH(t, tt.comments, tt.list)
+			var out bytes.Buffer
+			if err := announceQueuedIncident(testRepo, &out, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tt.want {
+				t.Errorf("announced %q, want %q", out.String(), tt.want)
+			}
+		})
+	}
+}
+
+func TestAcknowledgeNeedsADispatchTime(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := run([]string{"-repo", testRepo, "-acknowledge", "7"}, io.Discard, &stderr); code != 2 {
+		t.Fatalf("exit = %d, want 2; stderr %q", code, stderr.String())
+	}
+}
