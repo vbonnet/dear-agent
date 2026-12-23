@@ -29,17 +29,23 @@ providers without secrets, and redacts keys before they can be logged.
 
 **LLM-AUTH-10** When an API key is sanitized, the system shall fully mask short keys and shall preserve only the first eight and last four characters for longer keys.
 
-**LLM-AUTH-11** When a Claude OAuth refresh succeeds remotely but rotated credentials cannot be persisted, the system shall quarantine the on-disk refresh token before returning, and every shared resolver entry point shall honor that quarantine.
+**LLM-AUTH-14** When a Claude subscription token is resolved for forwarding to Claude Code, the system shall read only the `CLAUDE_CODE_OAUTH_TOKEN` environment variable and shall return an empty value when it is unset.
 
-**LLM-AUTH-12** While a credential-scoped refresh-stop marker exists, the system shall allow reads of an already-fresh access token but shall refuse every network refresh until the operator explicitly clears the stop.
+**LLM-AUTH-15** The system shall not read, refresh, or write Claude Code's own sign-in credentials, including `~/.claude/.credentials.json`, and shall not contact Anthropic's OAuth token endpoint.
 
-**LLM-AUTH-13** When a spent or possibly spent refresh token cannot be quarantined, the system shall attempt to persist the credential-scoped refresh-stop marker before returning.
+## Retired requirement IDs
+
+`LLM-AUTH-11`, `LLM-AUTH-12` and `LLM-AUTH-13`, and every `CTR-*` (`cmd/token-refresher`) and `CRM-*` (`cmd/credential-monitor`) ID, described dear-agent refreshing and monitoring Claude Code's own OAuth credential file. Anthropic does not permit tools to collect, store, or intermediate Claude.ai credentials or session tokens, so that behaviour was removed rather than renamed. A long-lived subscription token from `claude setup-token`, read from `CLAUDE_CODE_OAUTH_TOKEN`, replaces it.
+
+| Retired | Replaced by | Note |
+| --- | --- | --- |
+| `LLM-AUTH-11`, `LLM-AUTH-12`, `LLM-AUTH-13` | `LLM-AUTH-14`, `LLM-AUTH-15` | Refresh quarantine and refresh-stop markers no longer exist because nothing refreshes. |
+| `CTR-01` to `CTR-11` | `LLM-AUTH-15` | `cmd/token-refresher` and its LaunchAgent are removed. |
+| `CRM-01` to `CRM-08` | none | `cmd/credential-monitor` is removed; `claude auth status --text` reports when a Claude sign-in ends. |
 
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/llm_runtime_guardrails.feature`
 - Package tests: `pkg/llm/auth/hierarchy_test.go`
 - Package tests: `pkg/llm/auth/apikey_test.go`
-- Package tests: `pkg/llm/auth/oauth_refresh_test.go`
-- Package tests: `pkg/llm/auth/oauth_refresh_extra_test.go`
-- Package tests: `pkg/llm/auth/oauth_refresh_stop_test.go`
+- Package tests: `pkg/llm/auth/oauth_test.go`
