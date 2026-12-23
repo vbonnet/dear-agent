@@ -347,3 +347,65 @@ func TestRun_BoundedTailScanDiscardsPartialLine(t *testing.T) {
 		t.Errorf("stdout = %q, want HEALTHY", out)
 	}
 }
+
+// An aborted sweep writes reap receipts for removals it completed before the
+// cancellation, then a terminal sandbox_gc_error and no completion record. The
+// pre-heartbeat compatibility fallback must not read those receipts as proof
+// that a sweep completed (SWEEP-10).
+func TestRun_CompatibilityReapNotNewerThanErrorIsDegraded(t *testing.T) {
+	now := fixedTime()
+	for _, tc := range []struct {
+		name     string
+		errorAge time.Duration
+	}{
+		{name: "error newer than reap", errorAge: 30 * time.Minute},
+		{name: "error at reap timestamp", errorAge: time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := writeLog(t,
+				fmt.Sprintf(`{"timestamp":"%s","operation":"sandbox_gc_reap","session_id":"a"}`,
+					now.Add(-1*time.Hour).Format(time.RFC3339)),
+				fmt.Sprintf(`{"timestamp":"%s","operation":"sandbox_gc_error","reason":"sweep_failed","error":"sandbox gc context ended: context canceled"}`,
+					now.Add(-tc.errorAge).Format(time.RFC3339)),
+			)
+
+			d := defaultDeps()
+			d.now = fixedTime
+
+			out := captureStdout(func() {
+				code := run([]string{"--log", logPath, "--lookback", "6h"}, d)
+				if code != 1 {
+					t.Fatalf("run() = %d, want 1", code)
+				}
+			})
+
+			if !strings.Contains(out, "DEGRADED") || !strings.Contains(out, "context canceled") {
+				t.Errorf("stdout = %q, want DEGRADED naming the newer GC error", out)
+			}
+		})
+	}
+}
+
+func TestRun_CompatibilityReapNewerThanErrorIsHealthy(t *testing.T) {
+	now := fixedTime()
+	logPath := writeLog(t,
+		fmt.Sprintf(`{"timestamp":"%s","operation":"sandbox_gc_error","reason":"sweep_failed","error":"old failure"}`,
+			now.Add(-3*time.Hour).Format(time.RFC3339)),
+		fmt.Sprintf(`{"timestamp":"%s","operation":"sandbox_gc_reap","session_id":"a"}`,
+			now.Add(-1*time.Hour).Format(time.RFC3339)),
+	)
+
+	d := defaultDeps()
+	d.now = fixedTime
+
+	out := captureStdout(func() {
+		code := run([]string{"--log", logPath, "--lookback", "6h"}, d)
+		if code != 0 {
+			t.Fatalf("run() = %d, want 0", code)
+		}
+	})
+
+	if !strings.Contains(out, "HEALTHY") {
+		t.Errorf("stdout = %q, want HEALTHY when the reap supersedes an older error", out)
+	}
+}

@@ -21,7 +21,7 @@ reaping, or file modifications.
 
 ## Shared absence-probe contract
 
-The status vocabulary, exit codes, and JSON envelope in SWEEP-01..SWEEP-09 implement
+The status vocabulary, exit codes, and JSON envelope in SWEEP-01..SWEEP-10 implement
 the generic absence-alarm probe interface defined in `pkg/absencealarm/SPEC.md`.
 
 ## EARS Requirements
@@ -44,7 +44,10 @@ the generic absence-alarm probe interface defined in `pkg/absencealarm/SPEC.md`.
 
 **SWEEP-09** When scanning the sandbox GC log, the sweep-health probe shall bound record reading to a maximum tail window to prevent stalling on oversized log files.
 
+**SWEEP-10** When the scanned sandbox GC log contains no completion record and the probe would infer liveness from per-sandbox reap records, the sweep-health probe shall accept a reap record only when it is strictly newer than every sandbox GC error record in the scanned window, and otherwise shall report degraded with that error, so that the removal receipts of an aborted sweep never read as a completed sweep.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
 - Package tests: `cmd/sweep-health/main_test.go`
+- SWEEP-10 evidence: `cmd/sweep-health/main_test.go::TestRun_CompatibilityReapNotNewerThanErrorIsDegraded` (a reap receipt at or before a GC error is degraded) and `::TestRun_CompatibilityReapNewerThanErrorIsHealthy` (an older, superseded error keeps the legacy fallback healthy).
