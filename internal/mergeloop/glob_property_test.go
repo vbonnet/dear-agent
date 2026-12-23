@@ -15,7 +15,7 @@ import (
 // matchGlob, so agreement between the two is evidence, not tautology.
 func referenceGlob(pattern, path string) bool {
 	var segs []string
-	for _, s := range strings.Split(pattern, "/") {
+	for s := range strings.SplitSeq(pattern, "/") {
 		if s == "**" && len(segs) > 0 && segs[len(segs)-1] == "**" {
 			continue // consecutive "**" mean the same as one
 		}
