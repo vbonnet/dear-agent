@@ -144,10 +144,10 @@ func prFromSeeds(s []int) PR {
 		ChangedFilesTruncated: s[7]%7 == 0,
 		ChangedFilesError:     pick([]string{"", "", "", "", "HTTP 502"}, s[8]),
 	}
-	for i := 0; i < s[9]%3; i++ {
+	for i := range s[9] % 3 {
 		pr.Labels = append(pr.Labels, pick(labels, s[10]+i))
 	}
-	for i := 0; i < s[11]%4; i++ {
+	for i := range s[11] % 4 {
 		pr.ChangedFiles = append(pr.ChangedFiles, pick(carveOutSamplePaths, s[12]+7*i))
 	}
 	return pr
