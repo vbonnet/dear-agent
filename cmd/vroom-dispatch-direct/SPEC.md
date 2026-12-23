@@ -22,8 +22,6 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-03** When a worker session is spawned for a bead, the system shall derive the session name from the tmux-safe form of the bead id (dots, colons, and spaces normalized to dashes) so agm's tmux-safety check never falls into an interactive prompt.
 
-**VDD-32** When the system renders a worker prompt, it shall tell the worker when to stop testing and by when to have a pull request open, and shall say that no delivery gate may be skipped to meet that time, since a worker given neither re-runs passing checks and picks work it cannot finish.
-
 **VDD-04** When worker-name deduplication compares bead ids against `agm session list` output, the system shall normalize both sides of the comparison so a sanitized session name dedups its dotted bead id and a legacy dotted session name dedups the same bead.
 
 **VDD-05** If a spawn fails with a deterministic per-bead error (unsafe or invalid session name, invalid bead, or an interactive prompt with no TTY), then the system shall log the failure, skip that bead, and continue dispatching the remaining candidates.
@@ -41,6 +39,8 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 **VDD-11** When the system renders a worker prompt, the prompt shall remain harness-neutral and shall route the worker through the canonical Wayfinder V2 lifecycle.
 
 **VDD-12** When the system renders a worker completion contract, the prompt shall require evidence that the change is merged, deployed when applicable, and verified, and shall require the worker to record exactly one terminal outcome (DONE, DONE_WITH_CONCERNS, or FAILED) as the first token of its final bead note.
+
+**VDD-32** When the system renders a worker prompt, it shall tell the worker when to stop testing and by when to have a pull request open, and shall say that no delivery gate may be skipped to meet that time, since a worker given neither re-runs passing checks and picks work it cannot finish.
 
 **VDD-13** If a fail-closed ground-truth query (`bd ready`, `agm session list`, `gh pr list`) fails, then the system shall retry it with backoff before treating the failure as fatal.
 
