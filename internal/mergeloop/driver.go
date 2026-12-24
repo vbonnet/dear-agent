@@ -138,6 +138,13 @@ type Deps struct {
 // rebasing again.
 const DefaultRebaseCooldown = 30 * time.Minute
 
+// DefaultRebaseFailureBackoff is the default wait before retrying a rebase
+// that failed. It doubles per consecutive failure, capped at
+// maxRebaseFailureBackoffFactor times this value.
+const DefaultRebaseFailureBackoff = 5 * time.Minute
+
+const maxRebaseFailureBackoffFactor = 8
+
 // Driver drives one repo's open PRs toward MERGED.
 type Driver struct {
 	Repo           string
@@ -159,6 +166,12 @@ type Driver struct {
 	// The cooldown must therefore exceed the slowest required check. Zero
 	// disables it and restores the previous rebase-every-tick behaviour.
 	RebaseCooldown time.Duration
+
+	// RebaseFailureBackoff is the wait before retrying a rebase that failed.
+	// A failed rebase started no CI run, so it must not trigger the CI-sized
+	// RebaseCooldown; it gets its own short, doubling, capped backoff so a
+	// deterministic failure cannot be retried every tick. Zero disables it.
+	RebaseFailureBackoff time.Duration
 
 	// DryRun means classify and report, writing nothing durable. The refusal
 	// paths still audit and still count, because observing what WOULD happen is
@@ -271,9 +284,16 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	now := d.now()
 	rec := d.Tracker.Get(pr.Number, now)
 
+	// An inventory error is not "no agent": it is carried to the spawn path,
+	// which defers instead of risking a duplicate worker. Rebase and merge do
+	// not depend on it and proceed as before.
 	agentActive := false
+	var inventoryErr error
 	if d.Deps.Spawner != nil {
-		if active, err := d.Deps.Spawner.ActiveSession(ctx, d.Repo, pr.Number); err == nil {
+		active, err := d.Deps.Spawner.ActiveSession(ctx, d.Repo, pr.Number)
+		if err != nil {
+			inventoryErr = err
+		} else {
 			agentActive = active
 		}
 	}
@@ -326,7 +346,7 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	// generic one, which is strictly less actionable for whoever is paged.
 	escalatedBefore := res.Escalated
 
-	state, refusalActive := d.act(ctx, pr, cls, now, res)
+	state, refusalActive := d.act(ctx, pr, cls, now, res, inventoryErr)
 
 	progressed := res.Merged+res.Rebased+res.AgentsSpawn != progressBefore
 	if progressed {
@@ -365,7 +385,10 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 // act performs the one action this PR's classified state calls for. The bool
 // reports that the merge gate refused this tick, whether or not that refusal
 // was a fresh escalation or a duplicate of one already on record.
-func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult) (State, bool) {
+//
+// inventoryErr is a failure to read the agent-session inventory this tick; a
+// spawn is deferred while it is set.
+func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult, inventoryErr error) (State, bool) {
 	switch cls.State {
 	case StateDraft, StateAgentInFlight, StateCIPending:
 		res.Skipped++
@@ -386,11 +409,11 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 		return cls.State, false
 
 	case StateConflicted:
-		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res)
+		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res, inventoryErr)
 		return cls.State, false
 
 	case StateCIFailing:
-		d.doSpawn(ctx, pr, AgentFixCI, failureSignature(pr), now, res)
+		d.doSpawn(ctx, pr, AgentFixCI, failureSignature(pr), now, res, inventoryErr)
 		return cls.State, false
 
 	case StateGreen:
@@ -479,22 +502,46 @@ func (d *Driver) rebaseCoolingDown(rec *PRRecord, now time.Time) bool {
 	return now.Sub(rec.LastRebaseAt) < d.RebaseCooldown
 }
 
+// rebaseFailureWait is the backoff owed after rec's consecutive rebase
+// failures: RebaseFailureBackoff doubled per further failure, capped.
+func (d *Driver) rebaseFailureWait(rec *PRRecord) time.Duration {
+	if d.RebaseFailureBackoff <= 0 || rec == nil || rec.RebaseFailures <= 0 {
+		return 0
+	}
+	wait := d.RebaseFailureBackoff
+	limit := d.RebaseFailureBackoff * maxRebaseFailureBackoffFactor
+	for i := 1; i < rec.RebaseFailures && wait < limit; i++ {
+		wait *= 2
+	}
+	return min(wait, limit)
+}
+
 func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickResult) {
 	if d.Deps.Rebaser == nil {
 		return
 	}
-	if d.rebaseCoolingDown(d.Tracker.Get(pr.Number, now), now) {
+	rec := d.Tracker.Get(pr.Number, now)
+	if d.rebaseCoolingDown(rec, now) {
 		res.Skipped++
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_cooldown",
 			Detail: fmt.Sprintf("rebased less than %s ago; letting CI settle", d.RebaseCooldown)})
 		return
 	}
+	if wait := d.rebaseFailureWait(rec); wait > 0 && now.Sub(rec.LastRebaseFailAt) < wait {
+		res.Skipped++
+		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_backoff",
+			Detail: fmt.Sprintf("%d consecutive rebase failure(s); retrying %s after the last", rec.RebaseFailures, wait)})
+		return
+	}
 	err := d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
-	d.Tracker.RecordAction(pr.Number, StateBehind, now)
 	if err != nil {
+		// A failed rebase is not progress: it starts no CI run, so it neither
+		// starts the CI cooldown nor resets the stall clock.
+		d.Tracker.RecordRebaseFailure(pr.Number, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_error", Detail: err.Error()})
 		return
 	}
+	d.Tracker.RecordAction(pr.Number, StateBehind, now)
 	res.Rebased++
 	d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebased"})
 }
@@ -640,8 +687,13 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 	return false
 }
 
-func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig string, now time.Time, res *TickResult) {
+func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig string, now time.Time, res *TickResult, inventoryErr error) {
 	if d.Deps.Spawner == nil {
+		return
+	}
+	if inventoryErr != nil {
+		// Unknown inventory: an agent may already be driving this PR.
+		d.deferSpawn(ctx, pr, fmt.Errorf("agent session inventory unavailable: %w", inventoryErr), now, res)
 		return
 	}
 	req := AgentRequest{
@@ -656,10 +708,7 @@ func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig str
 	session, err := d.Deps.Spawner.Spawn(ctx, req)
 	if err != nil {
 		if isSpawnUnavailable(err) {
-			// Defer-don't-block: record a handoff, escalate, keep going.
-			d.recordEscalation(ctx, pr.Number, "agent substrate unavailable: "+err.Error(), "spawn_unavailable", now)
-			res.Escalated++
-			d.audit(AuditEvent{PR: pr.Number, Action: "spawn_deferred", Detail: err.Error()})
+			d.deferSpawn(ctx, pr, err, now, res)
 			return
 		}
 		d.audit(AuditEvent{PR: pr.Number, Action: "spawn_error", Detail: err.Error()})
@@ -675,6 +724,13 @@ func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig str
 // recordEscalation persists an escalation and emits its metric, unless this is
 // a dry run. Auditing and counting stay unconditional: a dry run is supposed to
 // show what the loop WOULD do, and hiding the refusal would defeat that.
+// deferSpawn is defer-don't-block: record a handoff, escalate, keep going.
+func (d *Driver) deferSpawn(ctx context.Context, pr PR, err error, now time.Time, res *TickResult) {
+	d.recordEscalation(ctx, pr.Number, "agent substrate unavailable: "+err.Error(), "spawn_unavailable", now)
+	res.Escalated++
+	d.audit(AuditEvent{PR: pr.Number, Action: "spawn_deferred", Detail: err.Error()})
+}
+
 func (d *Driver) recordEscalation(ctx context.Context, pr int, reason, kind string, now time.Time) {
 	d.Tracker.RecordEscalation(pr, reason, kind, now)
 	d.metrics().recordEscalation(ctx, pr, kind)
