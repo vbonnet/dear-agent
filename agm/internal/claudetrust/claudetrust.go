@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -51,24 +52,21 @@ func ConfigPath() (string, error) {
 	return filepath.Join(home, ".claude.json"), nil
 }
 
-// SandboxRoot returns the AGM sandbox directory that contains path: the
-// ancestor directly under a directory named .agm/sandboxes. It refuses any
-// path that is not inside such a sandbox.
-func SandboxRoot(path string) (string, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", fmt.Errorf("sandbox path %q must be absolute and clean", path)
+// sandboxesDirName is the directory AGM keeps every sandbox in, whatever its
+// configured storage root is.
+const sandboxesDirName = "sandboxes"
+
+// requireSandboxDir refuses a path that cannot be the root of an AGM sandbox.
+// The caller supplies the root from AGM's own sandbox record; this only guards
+// against passing a sandbox's child, its parent or an unclean path.
+func requireSandboxDir(sandboxDir string) error {
+	if !filepath.IsAbs(sandboxDir) || filepath.Clean(sandboxDir) != sandboxDir {
+		return fmt.Errorf("sandbox path %q must be absolute and clean", sandboxDir)
 	}
-	suffix := string(filepath.Separator) + filepath.Join(".agm", "sandboxes")
-	for current := path; ; {
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", fmt.Errorf("%q is not inside an AGM sandbox", path)
-		}
-		if strings.HasSuffix(parent, suffix) {
-			return current, nil
-		}
-		current = parent
+	if filepath.Base(filepath.Dir(sandboxDir)) != sandboxesDirName {
+		return fmt.Errorf("%q is not directly inside an AGM %q directory", sandboxDir, sandboxesDirName)
 	}
+	return nil
 }
 
 // ProjectMCPServers returns the server names declared in workDir/.mcp.json.
@@ -99,21 +97,23 @@ func ProjectMCPServers(workDir string) ([]string, error) {
 // resolveInSandbox returns the symlink-free path Claude Code keys workDir by.
 // It refuses a workDir whose links lead out of its own sandbox, so a cloned
 // repository cannot point AGM's trust at a directory AGM did not create.
-func resolveInSandbox(workDir string) (string, error) {
-	root, err := SandboxRoot(workDir)
-	if err != nil {
+func resolveInSandbox(sandboxDir, workDir string) (string, error) {
+	if err := requireSandboxDir(sandboxDir); err != nil {
 		return "", err
 	}
-	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if !filepath.IsAbs(workDir) || filepath.Clean(workDir) != workDir {
+		return "", fmt.Errorf("sandbox working directory %q must be absolute and clean", workDir)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(sandboxDir)
 	if err != nil {
-		return "", fmt.Errorf("resolve sandbox %q: %w", root, err)
+		return "", fmt.Errorf("resolve sandbox %q: %w", sandboxDir, err)
 	}
 	resolved, err := filepath.EvalSymlinks(workDir)
 	if err != nil {
 		return "", fmt.Errorf("resolve sandbox working directory %q: %w", workDir, err)
 	}
 	if !within(resolved, resolvedRoot) {
-		return "", fmt.Errorf("sandbox working directory %q resolves to %q, outside its sandbox", workDir, resolved)
+		return "", fmt.Errorf("sandbox working directory %q resolves to %q, outside sandbox %q", workDir, resolved, sandboxDir)
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
@@ -138,10 +138,11 @@ func resolved(path string) string {
 
 // TrustSandbox marks exactly workDir, as Claude Code resolves it, as trusted
 // in Claude Code's config and declines every server in workDir/.mcp.json for
-// that project. workDir must be an existing directory inside an AGM sandbox
-// and must still be inside that sandbox once symlinks are followed.
-func TrustSandbox(configPath, workDir string) error {
-	workDir, err := resolveInSandbox(workDir)
+// that project. sandboxDir is the root of the sandbox AGM recorded for the
+// session; workDir must be an existing directory inside it once symlinks are
+// followed.
+func TrustSandbox(configPath, sandboxDir, workDir string) error {
+	workDir, err := resolveInSandbox(sandboxDir, workDir)
 	if err != nil {
 		return err
 	}
@@ -203,12 +204,8 @@ func trustedEntry(document map[string]any, dir string) bool {
 // sandbox is already gone by then, so its resolved name is rebuilt from the
 // parent directory that still exists.
 func ForgetSandbox(configPath, sandboxDir string) error {
-	root, err := SandboxRoot(sandboxDir)
-	if err != nil {
+	if err := requireSandboxDir(sandboxDir); err != nil {
 		return err
-	}
-	if root != sandboxDir {
-		return fmt.Errorf("%q is inside sandbox %q, not a sandbox root", sandboxDir, root)
 	}
 	if _, statErr := os.Stat(configPath); errors.Is(statErr, os.ErrNotExist) {
 		return nil
@@ -269,6 +266,11 @@ func read(path string) (map[string]any, fileStamp, error) {
 	var document map[string]any
 	if err := decoder.Decode(&document); err != nil {
 		return nil, fileStamp{}, fmt.Errorf("claude code config %q is not valid JSON: %w", path, err)
+	}
+	// Decode stops after the first value; rewriting the file would drop
+	// whatever follows it.
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, fileStamp{}, fmt.Errorf("claude code config %q has data after its JSON object", path)
 	}
 	if document == nil {
 		document = map[string]any{}

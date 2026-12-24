@@ -590,7 +590,7 @@ func prepareClaudeWorkspaceTrust(harness string, sandboxInfo *manifest.SandboxCo
 		}
 		return trusted, nil
 	}
-	if err := claudetrust.TrustSandbox(configPath, workDir); err != nil {
+	if err := claudetrust.TrustSandbox(configPath, filepath.Dir(sandboxInfo.MergedPath), workDir); err != nil {
 		return false, fmt.Errorf("record Claude Code trust for sandbox %s: %w", workDir, err)
 	}
 	debug.Log("Recorded Claude Code trust for sandbox working directory %s", workDir)
@@ -601,13 +601,10 @@ func prepareClaudeWorkspaceTrust(harness string, sandboxInfo *manifest.SandboxCo
 // sandbox AGM is tearing down. It is best effort: a leftover entry names a
 // path that no longer exists.
 func forgetClaudeSandboxTrust(sandboxInfo *manifest.SandboxConfig) {
-	if sandboxInfo == nil || sandboxInfo.WorkingDir == "" {
+	if sandboxInfo == nil || sandboxInfo.MergedPath == "" {
 		return
 	}
-	root, err := claudetrust.SandboxRoot(sandboxInfo.WorkingDir)
-	if err != nil {
-		return
-	}
+	root := filepath.Dir(sandboxInfo.MergedPath)
 	configPath, err := claudetrust.ConfigPath()
 	if err != nil {
 		return

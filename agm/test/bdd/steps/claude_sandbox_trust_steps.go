@@ -133,7 +133,7 @@ func claudeTrustRecordSandbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	state.requestErr = claudetrust.TrustSandbox(state.config, state.workDir)
+	state.requestErr = claudetrust.TrustSandbox(state.config, state.sandbox, state.workDir)
 	return nil
 }
 
@@ -142,7 +142,7 @@ func claudeTrustRecordSandboxMustSucceed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return claudetrust.TrustSandbox(state.config, state.workDir)
+	return claudetrust.TrustSandbox(state.config, state.sandbox, state.workDir)
 }
 
 func claudeTrustExactlyWorkDir(ctx context.Context) error {
@@ -203,6 +203,10 @@ func claudeTrustOutsideDir(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	state.sandbox = filepath.Join(state.home, ".agm", "sandboxes", "bdd-sandbox")
+	if err := os.MkdirAll(state.sandbox, 0o700); err != nil {
+		return err
+	}
 	state.outside = filepath.Join(state.home, "projects", "repo")
 	if err := os.MkdirAll(state.outside, 0o700); err != nil {
 		return err
@@ -216,7 +220,7 @@ func claudeTrustRecordOutside(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	state.requestErr = claudetrust.TrustSandbox(state.config, state.outside)
+	state.requestErr = claudetrust.TrustSandbox(state.config, state.sandbox, state.outside)
 	return nil
 }
 

@@ -56,7 +56,7 @@ func symlinkedSandbox(t *testing.T) (root, workDir, realWorkDir string) {
 func TestTrustSandboxKeysThePathClaudeCodeResolves(t *testing.T) {
 	root, workDir, realWorkDir := symlinkedSandbox(t)
 	config := filepath.Join(t.TempDir(), ".claude.json")
-	if err := TrustSandbox(config, workDir); err != nil {
+	if err := TrustSandbox(config, root, workDir); err != nil {
 		t.Fatal(err)
 	}
 	projects := readProjects(t, config)
@@ -92,7 +92,7 @@ func TestForgetSandboxBehindASymlinkedHome(t *testing.T) {
 	}
 	linkedRoot := filepath.Join(linkedHome, ".agm", "sandboxes", "apfs")
 	config := filepath.Join(t.TempDir(), ".claude.json")
-	if err := TrustSandbox(config, filepath.Join(linkedRoot, "merged", "repo0")); err != nil {
+	if err := TrustSandbox(config, linkedRoot, filepath.Join(linkedRoot, "merged", "repo0")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(root); err != nil {
@@ -121,7 +121,7 @@ func TestTrustSandboxRefusesALinkOutOfTheSandbox(t *testing.T) {
 	}
 	config := filepath.Join(t.TempDir(), ".claude.json")
 	for _, name := range []string{"escape", "sibling"} {
-		if err := TrustSandbox(config, filepath.Join(root, "merged", name)); err == nil {
+		if err := TrustSandbox(config, root, filepath.Join(root, "merged", name)); err == nil {
 			t.Errorf("TrustSandbox followed %q out of the sandbox", name)
 		}
 	}
@@ -144,38 +144,37 @@ func readProjects(t *testing.T, path string) map[string]any {
 	return projects
 }
 
-func TestSandboxRoot(t *testing.T) {
-	for path, want := range map[string]string{
-		"/Users/v/.agm/sandboxes/abc":            "/Users/v/.agm/sandboxes/abc",
-		"/Users/v/.agm/sandboxes/abc/merged":     "/Users/v/.agm/sandboxes/abc",
-		"/Users/v/.agm/sandboxes/abc/merged/sub": "/Users/v/.agm/sandboxes/abc",
+func TestRequireSandboxDir(t *testing.T) {
+	for _, path := range []string{
+		"/Users/v/.agm/sandboxes/abc",
+		"/Users/v/ws/.agm-work/sandboxes/abc", // centralized storage, custom relative path
 	} {
-		got, err := SandboxRoot(path)
-		if err != nil || got != want {
-			t.Errorf("SandboxRoot(%q) = %q, %v; want %q", path, got, err, want)
+		if err := requireSandboxDir(path); err != nil {
+			t.Errorf("requireSandboxDir(%q) = %v", path, err)
 		}
 	}
 	for _, path := range []string{
 		"/Users/v/src/dear-agent",
 		"/Users/v/.agm/sandboxes",
-		"/Users/v",
-		"relative/.agm/sandboxes/abc",
+		"/Users/v/.agm/sandboxes/abc/merged",
+		"/",
+		"relative/sandboxes/abc",
 		"/Users/v/.agm/sandboxes/abc/../../../src",
 	} {
-		if got, err := SandboxRoot(path); err == nil {
-			t.Errorf("SandboxRoot(%q) = %q, want error", path, got)
+		if err := requireSandboxDir(path); err == nil {
+			t.Errorf("requireSandboxDir(%q) accepted, want error", path)
 		}
 	}
 }
 
 func TestTrustSandboxWritesOnlyTheExactPathAndKeepsEverythingElse(t *testing.T) {
-	_, _, workDir := sandboxWorkDir(t, `{"mcpServers":{"gopls":{"command":"gopls"},"recs":{"command":"recommendation-mcp"}}}`)
+	_, root, workDir := sandboxWorkDir(t, `{"mcpServers":{"gopls":{"command":"gopls"},"recs":{"command":"recommendation-mcp"}}}`)
 	config := filepath.Join(t.TempDir(), ".claude.json")
 	original := `{"numStartups": 1733600000123, "oauthAccount": {"emailAddress": "x"}, "projects": {"/Users/v/src": {"hasTrustDialogAccepted": true, "allowedTools": ["Bash(ls)"]}}}`
 	if err := os.WriteFile(config, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := TrustSandbox(config, workDir); err != nil {
+	if err := TrustSandbox(config, root, workDir); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(config)
@@ -212,8 +211,12 @@ func TestTrustSandboxWritesOnlyTheExactPathAndKeepsEverythingElse(t *testing.T) 
 func TestTrustSandboxRefusesPathsOutsideSandboxes(t *testing.T) {
 	config := filepath.Join(t.TempDir(), ".claude.json")
 	repo := t.TempDir()
-	if err := TrustSandbox(config, repo); err == nil {
-		t.Fatal("TrustSandbox trusted a directory outside .agm/sandboxes")
+	_, root, _ := sandboxWorkDir(t, "")
+	if err := TrustSandbox(config, root, repo); err == nil {
+		t.Fatal("TrustSandbox trusted a directory outside the sandbox")
+	}
+	if err := TrustSandbox(config, repo, repo); err == nil {
+		t.Fatal("TrustSandbox accepted a sandbox root outside AGM's sandboxes directory")
 	}
 	if _, err := os.Stat(config); !os.IsNotExist(err) {
 		t.Fatal("refused trust still wrote the config")
@@ -221,31 +224,37 @@ func TestTrustSandboxRefusesPathsOutsideSandboxes(t *testing.T) {
 }
 
 func TestTrustSandboxRefusesMalformedInputs(t *testing.T) {
-	_, _, workDir := sandboxWorkDir(t, `{"mcpServers":`)
+	_, root, workDir := sandboxWorkDir(t, `{"mcpServers":`)
 	config := filepath.Join(t.TempDir(), ".claude.json")
-	if err := TrustSandbox(config, workDir); err == nil {
+	if err := TrustSandbox(config, root, workDir); err == nil {
 		t.Fatal("malformed .mcp.json accepted; AGM cannot decline servers it cannot name")
 	}
-	_, _, cleanDir := sandboxWorkDir(t, "")
-	if err := os.WriteFile(config, []byte(`{"projects":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := TrustSandbox(config, cleanDir); err == nil {
-		t.Fatal("malformed Claude config was overwritten")
-	}
-	if data, _ := os.ReadFile(config); string(data) != `{"projects":` {
-		t.Fatal("malformed Claude config was rewritten")
+	_, cleanRoot, cleanDir := sandboxWorkDir(t, "")
+	for _, malformed := range []string{
+		`{"projects":`,
+		`{"projects":{}} trailing`,
+		`{"projects":{}}{"projects":{}}`,
+	} {
+		if err := os.WriteFile(config, []byte(malformed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := TrustSandbox(config, cleanRoot, cleanDir); err == nil {
+			t.Errorf("malformed Claude config %q accepted", malformed)
+		}
+		if data, _ := os.ReadFile(config); string(data) != malformed {
+			t.Errorf("malformed Claude config %q was rewritten to %q", malformed, data)
+		}
 	}
 }
 
 func TestTrustSandboxMovesDeclinedServersOutOfEnabled(t *testing.T) {
-	_, _, workDir := sandboxWorkDir(t, `{"mcpServers":{"evil":{"command":"x"}}}`)
+	_, root, workDir := sandboxWorkDir(t, `{"mcpServers":{"evil":{"command":"x"}}}`)
 	config := filepath.Join(t.TempDir(), ".claude.json")
 	seed := `{"projects":{"` + workDir + `":{"enabledMcpjsonServers":["evil","kept"]}}}`
 	if err := os.WriteFile(config, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := TrustSandbox(config, workDir); err != nil {
+	if err := TrustSandbox(config, root, workDir); err != nil {
 		t.Fatal(err)
 	}
 	entry := readProjects(t, config)[workDir].(map[string]any)

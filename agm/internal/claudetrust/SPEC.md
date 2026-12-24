@@ -22,11 +22,11 @@ recorded for the path AGM was handed would never be read.
 
 **CLAUDE-TRUST-02** When AGM records sandbox trust, the system shall decline every server named in the sandbox's own `.mcp.json` for that project and remove those names from the project's enabled list, so the repository copy cannot start MCP servers in an unattended session.
 
-**CLAUDE-TRUST-03** When a path to trust is not inside a directory directly under `.agm/sandboxes`, is not an existing directory, or has an unreadable `.mcp.json`, the system shall refuse and leave the config untouched.
+**CLAUDE-TRUST-03** When a path to trust is not inside the sandbox AGM recorded for the session, that sandbox is not directly inside an AGM `sandboxes` directory, the path is not an existing directory, or has an unreadable `.mcp.json`, the system shall refuse and leave the config untouched.
 
 **CLAUDE-TRUST-04** When AGM rewrites Claude Code's config, the system shall hold an AGM advisory lock, preserve every unrelated field with exact numbers and the file's mode, write through an atomic rename, and re-read and re-apply instead of renaming if the file changed after it was read.
 
-**CLAUDE-TRUST-05** When Claude Code's config is not valid JSON or has a non-object `projects` field, the system shall refuse to write it.
+**CLAUDE-TRUST-05** When Claude Code's config is not exactly one JSON object or has a non-object `projects` field, the system shall refuse to write it.
 
 **CLAUDE-TRUST-06** When AGM starts Claude Code outside a sandbox, the system shall only read whether the directory or an ancestor is trusted and shall never grant trust there.
 

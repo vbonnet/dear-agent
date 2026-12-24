@@ -790,7 +790,7 @@ func prepareResumeLaunch(store dolt.Storage, m *manifest.Manifest, harnessName s
 		if m.Sandbox != nil && m.Sandbox.Enabled {
 			// Sessions created before AGM recorded exact-path trust would
 			// otherwise stop at Claude Code's trust dialog on resume.
-			if err := ensureClaudeSandboxTrust(health.WorktreePath); err != nil {
+			if err := ensureClaudeSandboxTrust(m.SessionID, m.Sandbox, health.WorktreePath); err != nil {
 				warnings = append(warnings, fmt.Sprintf("Could not record Claude Code trust for sandbox %s: %v", health.WorktreePath, err))
 			}
 		}

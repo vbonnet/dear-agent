@@ -25,11 +25,16 @@ func init() {
 func TestPrepareClaudeWorkspaceTrust(t *testing.T) {
 	config := filepath.Join(t.TempDir(), ".claude.json")
 	t.Setenv("AGM_CLAUDE_CONFIG_FILE", config)
-	sandboxDir := filepath.Join(t.TempDir(), ".agm", "sandboxes", "s1", "merged")
+	// A centralized storage root can have any name, not only ".agm".
+	storage, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandboxDir := filepath.Join(storage, ".agm-work", "sandboxes", "s1", "merged")
 	if err := os.MkdirAll(sandboxDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sandbox := &manifest.SandboxConfig{Enabled: true, ID: "s1", WorkingDir: sandboxDir}
+	sandbox := &manifest.SandboxConfig{Enabled: true, ID: "s1", MergedPath: sandboxDir, WorkingDir: sandboxDir}
 
 	if trusted, err := prepareClaudeWorkspaceTrust("codex-cli", sandbox, sandboxDir); err != nil || trusted {
 		t.Fatalf("non-Claude harness = %v, %v; want untouched", trusted, err)
@@ -51,8 +56,13 @@ func TestPrepareClaudeWorkspaceTrust(t *testing.T) {
 		t.Fatalf("sandboxed Claude = %v, %v; want trusted", trusted, err)
 	}
 
-	forgetClaudeSandboxTrust(sandbox)
 	data, err := os.ReadFile(config)
+	if err != nil || !strings.Contains(string(data), sandboxDir) {
+		t.Fatalf("sandbox trust not recorded: %s, %v", data, err)
+	}
+
+	forgetClaudeSandboxTrust(sandbox)
+	data, err = os.ReadFile(config)
 	if err != nil {
 		t.Fatal(err)
 	}

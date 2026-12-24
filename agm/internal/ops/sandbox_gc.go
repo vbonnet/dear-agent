@@ -286,12 +286,16 @@ func forgetClaudeSandboxTrust(sandboxDir string) {
 }
 
 // ensureClaudeSandboxTrust records Claude Code trust for exactly one AGM
-// sandbox working directory before a resume. It refuses paths outside
-// .agm/sandboxes, so it never grants trust to a user's own directory.
-func ensureClaudeSandboxTrust(workDir string) error {
+// sandbox working directory before a resume. The sandbox comes from the
+// session's own ownership record, so it never grants trust to a user's own
+// directory.
+func ensureClaudeSandboxTrust(sessionID string, sandbox *manifest.SandboxConfig, workDir string) error {
+	if err := manifest.ValidateSandboxOwnership(sessionID, sandbox); err != nil {
+		return err
+	}
 	configPath, err := claudetrust.ConfigPath()
 	if err != nil {
 		return err
 	}
-	return claudetrust.TrustSandbox(configPath, workDir)
+	return claudetrust.TrustSandbox(configPath, filepath.Dir(sandbox.MergedPath), workDir)
 }
