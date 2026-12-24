@@ -111,7 +111,13 @@ func traceFixes(ctx context.Context, repo gitRepo, changes []change, settle time
 			mu.Lock()
 			defer mu.Unlock()
 			for _, commit := range origins {
-				if origin, ok := merged[commit]; ok && fix.At.Sub(origin.At) <= settle {
+				origin, ok := merged[commit]
+				if !ok {
+					continue
+				}
+				// A fix always comes after what it repairs, so a negative gap
+				// means one of the two dates is wrong and the gap says nothing.
+				if gap := fix.At.Sub(origin.At); gap >= 0 && gap <= settle {
 					fixes[commit] = append(fixes[commit], fix)
 				}
 			}

@@ -6,8 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,8 +73,10 @@ func (c change) isBot() bool { return strings.HasSuffix(c.Author, "[bot]") }
 
 // changesSince lists the ref's commits from newest to oldest.
 func (g gitRepo) changesSince(ctx context.Context, ref string, since time.Time) ([]change, error) {
-	out, err := g.run(ctx, "log", "--first-parent", "--format=%H%x00%ct%x00%an%x00%s",
-		"--since="+since.UTC().Format(time.RFC3339), ref, "--")
+	// --since would stop at the first commit older than the date, and one
+	// backdated commit would then hide every merge behind it.
+	out, err := g.run(ctx, "log", "--first-parent", "--no-show-signature", "--format=%H%x00%ct%x00%an%x00%s",
+		"--since-as-filter="+since.UTC().Format(time.RFC3339), ref, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -99,27 +105,97 @@ var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+`)
 // the commit removed or rewrote. Blank lines, comments and files that hold no
 // behavior are left out, because touching them repairs nothing.
 func (g gitRepo) replacedLines(ctx context.Context, commit string) (map[string][]int, error) {
-	out, err := g.run(ctx, "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=0", commit+"^", commit, "--")
+	// Everything here that a clone's own settings could change is pinned.
+	// Converters are off because they run commands and may cache what they
+	// make as new objects.
+	out, err := g.run(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
+		"--unified=0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", commit+"^", commit, "--")
 	if err != nil {
 		return nil, err
 	}
-	return parseReplacedLines(out)
+	lines, err := parseReplacedLines(out)
+	if err != nil {
+		return nil, err
+	}
+	for path, numbers := range lines {
+		if !strings.HasSuffix(path, ".go") {
+			continue
+		}
+		source, err := g.run(ctx, "cat-file", "blob", commit+"^:"+path)
+		if err != nil {
+			return nil, err
+		}
+		code := goCodeLines(source)
+		numbers = slices.DeleteFunc(numbers, func(n int) bool { return !code[n] })
+		if len(numbers) == 0 {
+			delete(lines, path)
+			continue
+		}
+		lines[path] = numbers
+	}
+	return lines, nil
+}
+
+// goCodeLines returns the lines of a Go file that hold any part of a token. A
+// line on its own can't show whether it sits inside a block comment or a raw
+// string, so the whole file is scanned.
+func goCodeLines(source []byte) map[int]bool {
+	files := token.NewFileSet()
+	file := files.AddFile("", files.Base(), len(source))
+	var s scanner.Scanner
+	s.Init(file, source, func(token.Position, string) {}, 0)
+	code := make(map[int]bool)
+	for {
+		pos, tok, literal := s.Scan()
+		if tok == token.EOF {
+			return code
+		}
+		if tok == token.SEMICOLON && literal != ";" {
+			continue // inserted by the scanner, not written in the file
+		}
+		// Unadjusted, because blame doesn't follow //line directives.
+		first := file.PositionFor(pos, false).Line
+		for n := range strings.Count(literal, "\n") + 1 {
+			code[first+n] = true
+		}
+	}
+}
+
+// sourcePath reads the path from a "--- " line, or returns "" when the file did
+// not exist before. Git quotes a path that holds a quote, backslash or control
+// character.
+func sourcePath(line string) (string, error) {
+	path := strings.TrimSuffix(strings.TrimPrefix(line, "--- "), "\t")
+	if strings.HasPrefix(path, "\"") {
+		unquoted, err := strconv.Unquote(path)
+		if err != nil {
+			return "", fmt.Errorf("unexpected path %s in diff: %w", path, err)
+		}
+		path = unquoted
+	}
+	if path == "/dev/null" {
+		return "", nil
+	}
+	return strings.TrimPrefix(path, "a/"), nil
 }
 
 func parseReplacedLines(diff []byte) (map[string][]int, error) {
 	lines := make(map[string][]int)
 	path, inHunk, next := "", false, 0
-	scanner := bufio.NewScanner(bytes.NewReader(diff))
-	scanner.Buffer(nil, 16<<20)
-	for scanner.Scan() {
-		line := scanner.Text()
+	reader := bufio.NewScanner(bytes.NewReader(diff))
+	reader.Buffer(nil, 16<<20)
+	for reader.Scan() {
+		line := reader.Text()
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
 			path, inHunk = "", false
 		case !inHunk && strings.HasPrefix(line, "--- "):
-			path = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(line, "--- "), "a/"), "\t")
-			if path == "/dev/null" || !holdsBehavior(path) {
-				path = ""
+			source, err := sourcePath(line)
+			if err != nil {
+				return nil, err
+			}
+			if holdsBehavior(source) {
+				path = source
 			}
 		case strings.HasPrefix(line, "@@ "):
 			m := hunkHeader.FindStringSubmatch(line)
@@ -129,19 +205,24 @@ func parseReplacedLines(diff []byte) (map[string][]int, error) {
 			inHunk = true
 			next, _ = strconv.Atoi(m[1])
 		case inHunk && strings.HasPrefix(line, "-"):
-			if path != "" && isCodeLine(line[1:]) {
+			if path != "" && isCodeLine(path, line[1:]) {
 				lines[path] = append(lines[path], next)
 			}
 			next++
+		case inHunk && strings.HasPrefix(line, " "):
+			next++
 		}
 	}
-	return lines, scanner.Err()
+	return lines, reader.Err()
 }
 
 // holdsBehavior reports whether a file can carry a defect worth counting.
 // Tests, prose, fixtures and dependency locks change alongside many fixes
 // without having caused them.
 func holdsBehavior(path string) bool {
+	if path == "" {
+		return false
+	}
 	for part := range strings.SplitSeq(path, "/") {
 		if part == "testdata" || part == "vendor" || part == "node_modules" {
 			return false
@@ -158,10 +239,27 @@ func holdsBehavior(path string) bool {
 	return true
 }
 
-// isCodeLine reports whether a line is more than whitespace or a comment.
-func isCodeLine(line string) bool {
+// isCodeLine reports whether a line is more than whitespace or a comment. Go
+// files are checked for comments by goCodeLines instead, with the whole file.
+func isCodeLine(path, line string) bool {
 	line = strings.TrimSpace(line)
-	return line != "" && !strings.HasPrefix(line, "//") && !strings.HasPrefix(line, "#")
+	if line == "" || strings.HasSuffix(path, ".go") {
+		return line != ""
+	}
+	if filepath.Ext(path) == ".sql" {
+		return !strings.HasPrefix(line, "--")
+	}
+	return !strings.HasPrefix(line, "//") && !strings.HasPrefix(line, "#")
+}
+
+// indentMatters reports whether re-indenting a line of the file changes what it
+// does, so that the change that re-indented it owns it.
+func indentMatters(path string) bool {
+	switch filepath.Ext(path) {
+	case ".yml", ".yaml", ".py", ".mk":
+		return true
+	}
+	return filepath.Base(path) == "Makefile"
 }
 
 // blameHeader matches the header that opens each run of lines from one commit in
@@ -171,7 +269,10 @@ var blameHeader = regexp.MustCompile(`^([0-9a-f]{40,64}) \d+ \d+ (\d+)$`)
 // lastTouchedBy counts how many of the given lines of path each commit had
 // written, as the file stood just before commit.
 func (g gitRepo) lastTouchedBy(ctx context.Context, commit, path string, lines []int) (map[string]int, error) {
-	args := []string{"blame", "-w", "--porcelain"}
+	args := []string{"blame", "--no-textconv", "--porcelain"}
+	if !indentMatters(path) {
+		args = append(args, "-w")
+	}
 	for start := 0; start < len(lines); {
 		end := start
 		for end+1 < len(lines) && lines[end+1] == lines[end]+1 {

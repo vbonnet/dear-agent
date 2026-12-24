@@ -19,7 +19,7 @@ something else, which would blind the measure.
 
 ## EARS Requirements
 
-**MO-01** When a change whose subject marks it as a fix or revert replaces lines of code, the system shall count it as a follow-up fix of each pull request that wrote at least 20% of those lines and merged within the settle time before it, so that a sweeping change does not count against every pull request it brushes past.
+**MO-01** When a change whose subject marks it as a fix or revert replaces lines of code, the system shall count it as a follow-up fix of each pull request that wrote at least 20% of those lines and merged within the settle time before it by their recorded commit times, so that a sweeping change does not count against every pull request it brushes past.
 
 **MO-02** The system shall measure only pull requests that merged at least the settle time ago, since a newer one has had less time to need a fix and would make recent work look better than it is.
 
@@ -35,7 +35,7 @@ something else, which would blind the measure.
 
 **MO-08** When the report is produced, the system shall exit 0 whatever the rate is, and shall print JSON instead of Markdown when asked.
 
-**MO-09** The system shall not write to the repository or use the network, and shall bound its run with a single deadline.
+**MO-09** The system shall not write to the repository, run the converters its settings name, or use the network, and shall bound its run with a single deadline.
 
 ## BDD Traceability
 

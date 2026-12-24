@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -163,6 +164,108 @@ func TestReadsPathsWithSpacesAndRenames(t *testing.T) {
 	h.merge(on(time.November, 6), "Ada", "fix: move and correct (#2)", map[string]string{"moved.go": strings.Replace(body, "two", "TWO", 1)})
 	if want := []int{2}; !slices.Equal(fixedBy(h.report().Current)[1], want) {
 		t.Fatalf("#1 fixed by %v, want %v", fixedBy(h.report().Current)[1], want)
+	}
+}
+
+func TestReadsPathsGitQuotes(t *testing.T) {
+	h := newHistory(t)
+	name := "a\"b\\c\t.go"
+	h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{name: "one\n"})
+	h.merge(on(time.November, 6), "Ada", "fix: correct (#2)", map[string]string{name: "ONE\n"})
+	if want := []int{2}; !slices.Equal(fixedBy(h.report().Current)[1], want) {
+		t.Fatalf("follow-ups = %v, want #1 fixed by %v", fixedBy(h.report().Current), want)
+	}
+}
+
+func TestCommitDatesOutOfOrder(t *testing.T) {
+	t.Run("a backdated commit does not hide the merges behind it", func(t *testing.T) {
+		h := newHistory(t)
+		h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{"a.go": "one\n"})
+		h.merge(on(time.September, 1), "Ada", "chore: backdated (#2)", map[string]string{"b.go": "other\n"})
+		h.merge(on(time.November, 6), "Ada", "fix: correct (#3)", map[string]string{"a.go": "ONE\n"})
+		got := h.report().Current
+		if want := []int{3}; got.Merged != 2 || !slices.Equal(fixedBy(got)[1], want) {
+			t.Fatalf("current = %+v, want 2 merged and #1 fixed by #3", got)
+		}
+	})
+	t.Run("a fix dated before what it repairs has no usable gap", func(t *testing.T) {
+		h := newHistory(t)
+		h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{"a.go": "one\n"})
+		h.merge(on(time.October, 5), "Ada", "fix: correct (#2)", map[string]string{"a.go": "ONE\n"})
+		if got := fixedBy(h.report().Current); len(got) != 0 {
+			t.Fatalf("follow-ups = %v, want none", got)
+		}
+	})
+}
+
+func TestBlameFollowsIndentationOnlyWhereItMatters(t *testing.T) {
+	for name, want := range map[string]int{"a.yml": 1, "Makefile": 1, "a.go": 0} {
+		t.Run(name, func(t *testing.T) {
+			h := newHistory(t)
+			h.merge(on(time.January, 2), "Ada", "feat: old (#8)", map[string]string{name: "top:\n  key: 1\n"})
+			h.merge(on(time.November, 5), "Ada", "feat: re-indent (#1)", map[string]string{name: "top:\nkey: 1\n"})
+			h.merge(on(time.November, 6), "Ada", "fix: restore (#2)", map[string]string{name: "top:\n  key: 1\n"})
+			if got := fixedBy(h.report().Current); len(got) != want {
+				t.Fatalf("follow-ups = %v, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestGoCommentsDoNotDiluteAFix(t *testing.T) {
+	doc := "/*\n" + strings.Repeat("old words\n", 9) + "*/\n"
+	h := newHistory(t)
+	h.merge(on(time.January, 2), "Ada", "docs: old comment (#8)", map[string]string{"a.go": doc})
+	h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{"a.go": doc + "var x = 1\n"})
+	h.merge(on(time.November, 6), "Ada", "fix: correct (#2)", map[string]string{"a.go": strings.ReplaceAll(doc, "old", "new") + "var x = 2\n"})
+	if want := []int{2}; !slices.Equal(fixedBy(h.report().Current)[1], want) {
+		t.Fatalf("follow-ups = %v, want #1 fixed by %v", fixedBy(h.report().Current), want)
+	}
+}
+
+func TestGoCodeLines(t *testing.T) {
+	source := strings.Join([]string{
+		"package a", "", "// line comment", "/* block", "still comment */", "var a = 1 /* trailing */",
+		"/* leading */ var b = 2", "var c = `raw", "// not a comment", "`", "//line other.go:90", "var d = 3",
+	}, "\n")
+	var got []int
+	for n := range goCodeLines([]byte(source)) {
+		got = append(got, n)
+	}
+	slices.Sort(got)
+	if want := []int{1, 6, 7, 8, 9, 10, 12}; !slices.Equal(got, want) {
+		t.Fatalf("code lines = %v, want %v", got, want)
+	}
+}
+
+// A clone's own settings must not change the figures or make the report run
+// commands and write what they produce into the repository.
+func TestCloneSettingsDoNotChangeTheReport(t *testing.T) {
+	h := newHistory(t)
+	h.merge(on(time.January, 2), "Ada", "feat: old (#8)", map[string]string{"a.go": "one\ntwo\nthree\nfour\nfive\n", ".gitattributes": "*.go diff=review\n"})
+	h.merge(on(time.November, 4), "Ada", "feat: second line (#1)", map[string]string{"a.go": "one\nTWO\nthree\nfour\nfive\n"})
+	h.merge(on(time.November, 5), "Ada", "feat: ends (#2)", map[string]string{"a.go": "ONE\nTWO\nthree\nfour\nFIVE\n"})
+	h.merge(on(time.November, 6), "Ada", "fix: ends (#3)", map[string]string{"a.go": "1\nTWO\nthree\nfour\n5\n"})
+	want := map[int][]int{2: {3}}
+	if got := fixedBy(h.report().Current); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("follow-ups = %v, want %v", got, want)
+	}
+
+	ran := filepath.Join(t.TempDir(), "ran")
+	for _, setting := range [][2]string{
+		{"diff.interHunkContext", "10"}, {"diff.mnemonicPrefix", "true"}, {"diff.noprefix", "true"}, {"log.showSignature", "true"},
+		{"diff.review.textconv", "touch '" + ran + "'; cat"}, {"diff.review.cachetextconv", "true"},
+	} {
+		h.git(nil, "config", setting[0], setting[1])
+	}
+	if got := fixedBy(h.report().Current); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("follow-ups with other settings = %v, want %v", got, want)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the report ran the clone's text converter")
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, ".git", "refs", "notes")); err == nil {
+		t.Error("the report wrote notes into the repository")
 	}
 }
 
