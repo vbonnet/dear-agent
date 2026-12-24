@@ -73,6 +73,19 @@ func (b *MergeBudget) Record(now time.Time) {
 	b.merges = append(b.merges, now)
 }
 
+// Release removes one entry recorded at t, returning an allowance that was
+// reserved for a merge that never started.
+func (b *MergeBudget) Release(t time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := len(b.merges) - 1; i >= 0; i-- {
+		if b.merges[i].Equal(t) {
+			b.merges = append(b.merges[:i], b.merges[i+1:]...)
+			return
+		}
+	}
+}
+
 // Save prunes entries older than the window and persists the history
 // atomically, preserving other repositories' entries.
 func (b *MergeBudget) Save(now time.Time) error {
@@ -113,7 +126,7 @@ func (b *MergeBudget) Save(now time.Time) error {
 // rolling day has already used its merge allowance. A zero cap means no cap.
 // A daily cap with no budget to count against fails closed.
 func (d *Driver) mergeCapHeld(now time.Time, res *TickResult) (bool, string) {
-	if d.MaxMergesPerTick > 0 && res.Merged >= d.MaxMergesPerTick {
+	if d.MaxMergesPerTick > 0 && res.MergeAttempts >= d.MaxMergesPerTick {
 		return true, fmt.Sprintf("per-tick merge cap %d reached", d.MaxMergesPerTick)
 	}
 	if d.MaxMergesPerDay > 0 {
@@ -127,12 +140,31 @@ func (d *Driver) mergeCapHeld(now time.Time, res *TickResult) (bool, string) {
 	return false, ""
 }
 
-// recordMergeInBudget counts a completed merge toward the daily cap. A dry run
-// counts nothing, so it never spends the real allowance.
-func (d *Driver) recordMergeInBudget(now time.Time) {
-	if d.Budget != nil && !d.DryRun {
-		d.Budget.Record(now)
+// reserveMerge spends one daily allowance before a merge starts and persists
+// it at once. It reports false when the history cannot be saved: a write that
+// fails silently would let every later tick reuse the same allowance. A dry
+// run, or a driver with no budget, reserves nothing and always proceeds.
+func (d *Driver) reserveMerge(now time.Time) (time.Time, bool) {
+	if d.Budget == nil || d.DryRun {
+		return now, true
 	}
+	d.Budget.Record(now)
+	if err := d.Budget.Save(now); err != nil {
+		d.Budget.Release(now)
+		d.audit(AuditEvent{Action: "merge_budget_save_error", Detail: err.Error()})
+		return now, false
+	}
+	return now, true
+}
+
+// releaseMerge returns an allowance reserved for a merge that never started.
+// A failed save here only over-counts, which errs toward holding.
+func (d *Driver) releaseMerge(reserved, now time.Time) {
+	if d.Budget == nil || d.DryRun {
+		return
+	}
+	d.Budget.Release(reserved)
+	d.saveMergeBudget(now)
 }
 
 // saveMergeBudget persists the daily merge history after a real tick.

@@ -49,9 +49,9 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-20** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
 
-**MLP-21** When a pass has already started the configured maximum number of merges, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+**MLP-21** When a pass has already handed the configured maximum number of merges to the merger, confirmed or not, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
 
-**MLP-22** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes, shall hold green pull requests once the cap is reached, shall hold them when no merge history is available, and shall not spend the cap in a dry run.
+**MLP-22** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes, shall persist each merge's allowance before the merge starts, shall hold the merge when that allowance cannot be persisted or no merge history is available, shall hold green pull requests once the cap is reached, shall return the allowance only when the merge was refused before it started, and shall not spend the cap in a dry run.
 
 ## BDD Traceability
 

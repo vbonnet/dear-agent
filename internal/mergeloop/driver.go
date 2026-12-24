@@ -196,14 +196,18 @@ type Driver struct {
 
 // TickResult summarizes one pass.
 type TickResult struct {
-	OpenPRs     int
-	Merged      int
-	Rebased     int
-	AgentsSpawn int
-	Escalated   int
-	Stalled     int
-	Skipped     int
-	Actions     map[State]int
+	OpenPRs int
+	Merged  int
+	// MergeAttempts counts merges handed to the merger this pass, confirmed
+	// or not. The per-tick cap counts these, because a merge whose
+	// confirmation timed out may still have been accepted by GitHub.
+	MergeAttempts int
+	Rebased       int
+	AgentsSpawn   int
+	Escalated     int
+	Stalled       int
+	Skipped       int
+	Actions       map[State]int
 	// Paused is set when a kill switch stopped the tick before any action.
 	Paused      bool
 	PauseReason string
@@ -684,10 +688,26 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 		}
 		return true
 	}
+	// Spend the allowance BEFORE the merge and persist it, so neither a
+	// cancelled pass nor a merge whose confirmation is lost can hand the
+	// same allowance to a later tick. If it cannot be persisted, hold.
+	reserved, ok := d.reserveMerge(now)
+	if !ok {
+		res.Skipped++
+		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held",
+			Detail: "merge budget could not be saved, failing closed"})
+		return true
+	}
+	res.MergeAttempts++
 	err := d.Deps.Merger.Merge(ctx, d.Repo, pr.Number)
 	if err != nil {
 		// "Not ready" (soak/bot/threads) is a wait, not a failure.
 		if isNotReady(err) {
+			// safe-merge refused before asking GitHub to merge, so nothing
+			// was started: give the allowance back. Any other error may
+			// follow an accepted merge, so it keeps the allowance spent.
+			res.MergeAttempts--
+			d.releaseMerge(reserved, now)
 			// Deliberately NOT RecordAction. A deferral is the ABSENCE of
 			// progress: safe-merge's own gates still hold the merge, and the
 			// loop changed nothing. Recording it as an action refreshed
@@ -710,7 +730,6 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 	}
 	d.Tracker.RecordAction(pr.Number, StateGreen, now)
 	res.Merged++
-	d.recordMergeInBudget(now)
 	d.metrics().recordMerge(ctx, pr.Number, now.Sub(d.Tracker.Get(pr.Number, now).FirstSeenAt))
 	d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merged"})
 	d.Tracker.Forget(pr.Number)

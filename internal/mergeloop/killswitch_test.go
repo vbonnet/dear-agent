@@ -3,6 +3,7 @@ package mergeloop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,5 +199,110 @@ func TestTick_DryRunDoesNotSpendMergeBudget(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("dry run wrote the merge budget file (stat err=%v)", err)
+	}
+}
+
+type budgetPeekMerger struct {
+	path    string
+	counted []int
+}
+
+func (m *budgetPeekMerger) Merge(context.Context, string, int) error {
+	b, err := LoadMergeBudget("owner/repo", m.path)
+	if err != nil {
+		return err
+	}
+	m.counted = append(m.counted, b.CountSince(time.Time{}))
+	return nil
+}
+
+// The allowance is on disk before the merge starts, so a pass cancelled after
+// the merge cannot hand the same allowance to the next tick.
+func TestTick_MergeBudgetPersistedBeforeMerge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "merges.json")
+	budget, err := LoadMergeBudget("owner/repo", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mer := &budgetPeekMerger{path: path}
+	d, _ := newTestDriver(t, []PR{greenPR(1)}, &Deps{Merger: mer})
+	d.Budget, d.MaxMergesPerDay = budget, 10
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if len(mer.counted) != 1 || mer.counted[0] != 1 {
+		t.Errorf("merges on disk while merging = %v, want [1]", mer.counted)
+	}
+}
+
+// If the history cannot be saved, the merge does not start.
+func TestTick_MergeBudgetSaveFailureHolds(t *testing.T) {
+	dir := t.TempDir()
+	budget, err := LoadMergeBudget("owner/repo", filepath.Join(dir, "merges.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	budget.path = filepath.Join(blocker, "merges.json")
+	mer := &fakeMerger{}
+	var audits []AuditEvent
+	d, _ := newTestDriver(t, []PR{greenPR(1)}, &Deps{Merger: mer,
+		Audit: func(e AuditEvent) { audits = append(audits, e) }})
+	d.Budget, d.MaxMergesPerDay = budget, 10
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if len(mer.calls) != 0 {
+		t.Errorf("merged %v although the merge budget could not be saved", mer.calls)
+	}
+	if !hasAction(audits, "merge_budget_save_error") || !hasAction(audits, "merge_cap_held") {
+		t.Errorf("audit actions = %v", auditActions(audits))
+	}
+	if got := budget.CountSince(time.Time{}); got != 0 {
+		t.Errorf("unsaved reservation left %d entries in memory", got)
+	}
+}
+
+// A merge error that may follow an accepted merge keeps the allowance spent,
+// for the pass and for the day.
+func TestTick_AmbiguousMergeErrorKeepsAllowance(t *testing.T) {
+	budget, err := LoadMergeBudget("owner/repo", filepath.Join(t.TempDir(), "merges.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mer := &fakeMerger{err: errors.New("merge confirmation timed out")}
+	d, _ := newTestDriver(t, []PR{greenPR(1), greenPR(2)}, &Deps{Merger: mer})
+	d.Budget, d.MaxMergesPerDay, d.MaxMergesPerTick = budget, 10, 1
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if len(mer.calls) != 1 || mer.calls[0] != 1 {
+		t.Errorf("merger calls = %v, want [1]", mer.calls)
+	}
+	if got := budget.CountSince(time.Time{}); got != 1 {
+		t.Errorf("daily count = %d, want 1", got)
+	}
+}
+
+// A not-ready refusal starts nothing, so the allowance goes back.
+func TestTick_NotReadyRefusalReturnsAllowance(t *testing.T) {
+	budget, err := LoadMergeBudget("owner/repo", filepath.Join(t.TempDir(), "merges.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mer := &fakeMerger{err: fmt.Errorf("%w: soak window", ErrNotReady)}
+	d, _ := newTestDriver(t, []PR{greenPR(1), greenPR(2)}, &Deps{Merger: mer})
+	d.Budget, d.MaxMergesPerDay, d.MaxMergesPerTick = budget, 10, 1
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if len(mer.calls) != 2 {
+		t.Errorf("merger calls = %v, want both PRs tried", mer.calls)
+	}
+	if got := budget.CountSince(time.Time{}); got != 0 {
+		t.Errorf("daily count = %d, want 0", got)
 	}
 }
