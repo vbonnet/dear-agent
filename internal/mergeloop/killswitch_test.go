@@ -372,3 +372,24 @@ func TestMergeBudget_SaveKeepsAnotherProcessRelease(t *testing.T) {
 		t.Errorf("merges on disk = %d, want 0 (a stale save brought back a released allowance)", got)
 	}
 }
+
+// A requested branch update stops safe-merge before any merge request, so the
+// allowance goes back even though the error keeps its normal handling.
+func TestTick_MergeNotStartedReturnsAllowance(t *testing.T) {
+	budget, err := LoadMergeBudget("owner/repo", filepath.Join(t.TempDir(), "merges.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mer := &fakeMerger{err: fmt.Errorf("%w: branch update requested", ErrMergeNotStarted)}
+	d, _ := newTestDriver(t, []PR{greenPR(1), greenPR(2)}, &Deps{Merger: mer})
+	d.Budget, d.MaxMergesPerDay, d.MaxMergesPerTick = budget, 10, 1
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if len(mer.calls) != 2 {
+		t.Errorf("merger calls = %v, want both PRs tried", mer.calls)
+	}
+	if got := budget.CountSince(time.Time{}); got != 0 {
+		t.Errorf("daily count = %d, want 0", got)
+	}
+}

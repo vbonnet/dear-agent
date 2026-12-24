@@ -230,8 +230,22 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
 		Repo:     repo,
 		DryRun:   s.dryRun,
 	})
-	if err != nil && isSoftMergeError(err) {
+	return classifyMergeError(err)
+}
+
+// classifyMergeError maps a safe-merge failure onto the driver's sentinels: a
+// soft gate is ErrNotReady, and a requested branch update, which safe-merge
+// returns before any merge request, is ErrMergeNotStarted so the driver gives
+// the merge allowance back. Anything else may follow an accepted merge.
+func classifyMergeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if isSoftMergeError(err) {
 		return fmt.Errorf("%w: %w", mergeloop.ErrNotReady, err)
+	}
+	if errors.Is(err, safegit.ErrBranchUpdateRequested) {
+		return fmt.Errorf("%w: %w", mergeloop.ErrMergeNotStarted, err)
 	}
 	return err
 }

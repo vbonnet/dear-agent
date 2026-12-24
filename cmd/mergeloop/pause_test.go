@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/mergeloop"
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 func TestRepoVariablePause(t *testing.T) {
@@ -86,5 +90,22 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	}
 	if paused, _, err := d.Pause.Paused(context.Background()); paused || err != nil {
 		t.Errorf("fresh state dir: paused=%v err=%v, want running", paused, err)
+	}
+}
+
+func TestClassifyMergeError(t *testing.T) {
+	if classifyMergeError(nil) != nil {
+		t.Error("nil must stay nil")
+	}
+	upd := fmt.Errorf("base-freshness: %w", safegit.ErrBranchUpdateRequested)
+	if got := classifyMergeError(upd); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("branch update: got %v, want ErrMergeNotStarted only", got)
+	}
+	if got := classifyMergeError(errors.New("soak window not elapsed")); !errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("soft gate: got %v, want ErrNotReady", got)
+	}
+	other := errors.New("merge confirmation timed out")
+	if got := classifyMergeError(other); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("ambiguous error must keep the allowance: got %v", got)
 	}
 }

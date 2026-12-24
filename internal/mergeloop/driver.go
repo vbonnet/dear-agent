@@ -105,6 +105,11 @@ type AgentRequest struct {
 // (soak window, bot review, unresolved threads). The loop retries next tick.
 var ErrNotReady = fmt.Errorf("merge not ready yet")
 
+// ErrMergeNotStarted marks a merge error that is known to have happened before
+// the provider was asked to merge, such as a requested branch update. It keeps
+// its normal handling; it only lets the driver return the reserved allowance.
+var ErrMergeNotStarted = fmt.Errorf("merge not started")
+
 // ErrSpawnUnavailable signals the agent substrate is unavailable (e.g. auth).
 var ErrSpawnUnavailable = fmt.Errorf("agent spawn unavailable")
 
@@ -730,6 +735,10 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 			// escalation and no telemetry — the exact silence this bead ends.
 			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_deferred", Detail: err.Error()})
 			return false
+		}
+		if errors.Is(err, ErrMergeNotStarted) {
+			res.MergeAttempts--
+			d.releaseMerge(reserved, now)
 		}
 		d.Tracker.RecordAction(pr.Number, StateGreen, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_error", Detail: err.Error()})
