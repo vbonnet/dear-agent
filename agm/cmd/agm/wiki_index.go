@@ -14,13 +14,13 @@ var wikiIndexDryRun bool
 
 var wikiIndexCmd = &cobra.Command{
 	Use:   "index",
-	Short: "Regenerate index.md — flat catalog of every page in engram-kb",
+	Short: "Regenerate index.md — flat catalog of every page in dear-agent-kb",
 	Long: `index scans all pages and writes a grouped, link-annotated catalog to
 index.md at the KB root. Run this after ingesting new content.
 
 Examples:
   agm wiki index
-  agm wiki index --kb ~/src/engram-kb
+  agm wiki index --kb ~/src/dear-agent-kb
   agm wiki index --dry-run     # print to stdout, do not write`,
 	RunE: runWikiIndex,
 }

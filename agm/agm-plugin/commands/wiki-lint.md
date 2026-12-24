@@ -2,7 +2,7 @@
 model: haiku
 effort: low
 content-hash: 7785d651322981e1f2238990e52ce5fba34ced7045cdc79630096529bfb3e4ee
-description: Lint an engram-kb wiki for broken links, orphan pages, stale pages, and metadata gaps. Use for a read-only wiki health report.
+description: Lint an dear-agent-kb wiki for broken links, orphan pages, stale pages, and metadata gaps. Use for a read-only wiki health report.
 argument-hint: "[--kb PATH] [--json]"
 allowed-tools: Bash(agm wiki lint *)
 ---

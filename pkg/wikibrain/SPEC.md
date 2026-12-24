@@ -5,7 +5,7 @@
 ## Overview
 
 `pkg/wikibrain` scans, lints, indexes, and suggests backlinks for the
-`engram-kb` markdown knowledge base. It keeps the knowledge graph deterministic
+`dear-agent-kb` markdown knowledge base. It keeps the knowledge graph deterministic
 and local by relying on markdown structure, wiki links, relative links, and
 date metadata rather than remote services.
 

@@ -15,7 +15,7 @@ func GenerateIndex(pages []*Page, runAt time.Time) string {
 	dirOrder := sortedDirs(groups)
 
 	var sb strings.Builder
-	sb.WriteString("# engram-kb — Page Index\n\n")
+	sb.WriteString("# dear-agent-kb — Page Index\n\n")
 	fmt.Fprintf(&sb, "_Auto-generated %s. Do not edit by hand — run `agm wiki index` to refresh._\n\n",
 		runAt.Format("2006-01-02"))
 	fmt.Fprintf(&sb, "**Total pages:** %d\n\n", len(pages))

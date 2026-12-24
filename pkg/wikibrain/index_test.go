@@ -26,7 +26,7 @@ func TestGenerateIndex_ContainsExpectedSections(t *testing.T) {
 
 	content := wikibrain.GenerateIndex(pages, time.Now())
 
-	if !strings.Contains(content, "# engram-kb") {
+	if !strings.Contains(content, "# dear-agent-kb") {
 		t.Error("missing title heading")
 	}
 	if !strings.Contains(content, "01-decisions") {

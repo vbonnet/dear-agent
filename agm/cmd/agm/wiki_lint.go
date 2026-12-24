@@ -19,7 +19,7 @@ var (
 
 var wikiLintCmd = &cobra.Command{
 	Use:   "lint",
-	Short: "Scan engram-kb for broken links, orphans, stale pages, and coverage gaps",
+	Short: "Scan dear-agent-kb for broken links, orphans, stale pages, and coverage gaps",
 	Long: `lint scans every markdown page in the knowledge base and emits a
 severity-tiered report:
 
@@ -31,7 +31,7 @@ By default the result is also appended to log.md in the KB root.
 
 Examples:
   agm wiki lint
-  agm wiki lint --kb ~/src/engram-kb
+  agm wiki lint --kb ~/src/dear-agent-kb
   agm wiki lint --json
   agm wiki lint --no-append`,
 	RunE: runWikiLint,

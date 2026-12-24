@@ -1,4 +1,4 @@
-// Package wikibrain provides lint, index, and backlink analysis for the engram-kb
+// Package wikibrain provides lint, index, and backlink analysis for the dear-agent-kb
 // markdown knowledge base.
 package wikibrain
 

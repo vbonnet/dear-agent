@@ -2,7 +2,7 @@
 model: sonnet
 effort: medium
 content-hash: 0701307a13b8f3810098ac58583446f14b3184980a38b70b4ad378d156203407
-description: Synthesize an answer from engram-kb and optionally save it as a wiki page. Use when the user wants a source-grounded wiki answer or to persist that answer.
+description: Synthesize an answer from dear-agent-kb and optionally save it as a wiki page. Use when the user wants a source-grounded wiki answer or to persist that answer.
 argument-hint: "<question> [--save] [--category research|decisions]"
 allowed-tools: Bash(agm wiki query-save *), Bash(rm -f -- /tmp/agm-wiki-*), Read, Glob, Grep, Write(/tmp/agm-wiki-*)
 ---

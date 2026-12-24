@@ -107,7 +107,7 @@ func TestClassify_LowEvalScore(t *testing.T) {
 func TestClassify_MemoryLowRelevance(t *testing.T) {
 	tr := Trace{
 		TraceID: "t5",
-		Spans:   []Span{memSpan(agenttrace.MemoryQuery, "engram-kb", 0.05)},
+		Spans:   []Span{memSpan(agenttrace.MemoryQuery, "dear-agent-kb", 0.05)},
 	}
 	v := DefaultClassifierConfig().Classify(tr)
 	if v.Primary != ClassMemoryError {
@@ -120,7 +120,7 @@ func TestClassify_MemoryWriteRelevanceIgnored(t *testing.T) {
 	tr := Trace{
 		TraceID: "t6",
 		Outcome: OutcomeSuccess,
-		Spans:   []Span{memSpan(agenttrace.MemoryWrite, "engram-kb", 0.0)},
+		Spans:   []Span{memSpan(agenttrace.MemoryWrite, "dear-agent-kb", 0.0)},
 	}
 	v := DefaultClassifierConfig().Classify(tr)
 	if v.Problematic {

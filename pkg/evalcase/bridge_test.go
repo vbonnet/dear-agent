@@ -37,7 +37,7 @@ func TestFromReadOnlySpans_RoundTripThroughPipeline(t *testing.T) {
 	tc.End(errors.New("boom"))
 
 	// Pillar 4: a memory query that came back with poor relevance.
-	_, mo := agenttrace.StartMemoryOp(ctx, agenttrace.MemoryQuery, "engram-kb")
+	_, mo := agenttrace.StartMemoryOp(ctx, agenttrace.MemoryQuery, "dear-agent-kb")
 	mo.SetRelevanceScore(0.05)
 	mo.End(nil)
 
