@@ -218,10 +218,9 @@ func UpdateSessionState(manifestPath string, state string, source string, sessio
 		return fmt.Errorf("failed to read session from Dolt: %w", err)
 	}
 
-	m.State = state
-	m.StateUpdatedAt = time.Now()
-	m.StateSource = source
-	m.UpdatedAt = time.Now()
+	now := time.Now()
+	m.TransitionState(state, source, now)
+	m.UpdatedAt = now
 
 	// Write to Dolt
 	if err := adapter.UpdateSession(m); err != nil {

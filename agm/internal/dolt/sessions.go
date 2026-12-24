@@ -95,12 +95,7 @@ func buildSessionMetadata(session *manifest.Manifest) map[string]any {
 			metadata["state_source"] = session.StateSource
 		}
 	}
-	if session.FinalOutput != "" {
-		metadata["final_output"] = session.FinalOutput
-		if !session.FinalOutputAt.IsZero() {
-			metadata["final_output_at"] = session.FinalOutputAt.UTC().Format(time.RFC3339Nano)
-		}
-	}
+	addCompletionMetadata(metadata, session)
 	return metadata
 }
 
@@ -378,7 +373,7 @@ func (a *Adapter) UpdateSession(session *manifest.Manifest) error {
 	if err := a.ApplyMigrations(); err != nil {
 		return fmt.Errorf("failed to apply migrations: %w", err)
 	}
-	if err := a.validateStoredSessionLifecycleAndOutcome(session.SessionID); err != nil {
+	if err := a.reconcileStoredSession(session); err != nil {
 		return err
 	}
 
@@ -1327,14 +1322,15 @@ func validateSessionLifecycleAndOutcome(session *manifest.Manifest) error {
 	return nil
 }
 
-// validateStoredSessionLifecycleAndOutcome prevents a valid caller snapshot
-// from overwriting an invalid durable value that has not been decoded first.
-func (a *Adapter) validateStoredSessionLifecycleAndOutcome(sessionID string) error {
+// reconcileStoredSession prevents a valid caller snapshot from overwriting an
+// invalid durable value that has not been decoded first, and carries forward a
+// worker result submitted after the caller took its snapshot.
+func (a *Adapter) reconcileStoredSession(session *manifest.Manifest) error {
 	var status string
 	var metadataJSON []byte
 	err := a.conn.QueryRow( //nolint:noctx // TODO(context): plumb ctx through this layer
 		`SELECT status, metadata FROM agm_sessions WHERE id = ? AND workspace = ?`,
-		sessionID,
+		session.SessionID,
 		a.workspace,
 	).Scan(&status, &metadataJSON)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1356,6 +1352,7 @@ func (a *Adapter) validateStoredSessionLifecycleAndOutcome(sessionID string) err
 	if _, _, err := parseSessionMetadataOutcome(metadata); err != nil {
 		return fmt.Errorf("validate stored metadata outcome before update: %w", err)
 	}
+	session.WorkerResult = manifest.NewerWorkerResult(session.WorkerResult, decodeWorkerResult(metadata))
 	return nil
 }
 
@@ -1457,14 +1454,7 @@ func unmarshalSessionMetadata(session *manifest.Manifest, metadataJSON []byte) e
 		session.WorkingDirectory = workingDirectory
 	}
 	applyStateMetadata(session, metadata)
-	if finalOutput, ok := metadata["final_output"].(string); ok {
-		session.FinalOutput = finalOutput
-		if raw, ok := metadata["final_output_at"].(string); ok {
-			if at, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-				session.FinalOutputAt = at
-			}
-		}
-	}
+	applyCompletionMetadata(session, metadata)
 	if err := unmarshalSandboxMetadata(session, metadata); err != nil {
 		return err
 	}
