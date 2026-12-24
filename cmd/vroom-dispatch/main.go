@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -91,6 +92,8 @@ var supervisors = []supervisor{
 type sessionState struct {
 	Sessions  map[string]sessionInfo `json:"sessions"`
 	UpdatedAt string                 `json:"updated_at"`
+	Wake      string                 `json:"wake,omitempty"` // "events" while a -wake=events dispatcher owns the mesh
+	waker     *waker                 // nil when supervisors tick on their own /loop
 }
 
 type sessionInfo struct {
@@ -591,6 +594,8 @@ func main() {
 	statusFlag := flag.Bool("status", false, "show supervisor mesh status and exit")
 	bootOnly := flag.Bool("boot-only", false, "create sessions and send boot prompts, then exit (no tick loop)")
 	model := flag.String("model", defaultSupervisorModel, "model alias supervisors spawn with (e.g. sonnet-200k, opus-200k; avoid the bare opus/sonnet aliases — they resolve to credit-gated 1M models)")
+	wakeMode := flag.String("wake", wakeClock, "what makes supervisors tick: clock (each session's own /loop) or events (this process prompts one when something it acts on changes)")
+	wakeFallback := flag.Duration("wake-fallback", defaultWakeFallback, "with -wake=events, the longest a supervisor goes without a tick")
 	flag.Parse()
 
 	if *statusFlag {
@@ -601,6 +606,11 @@ func main() {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fatal("home dir: %v", err)
+	}
+
+	wk, err := newWaker(home, *wakeMode, *wakeFallback, *bootOnly)
+	if err != nil {
+		fatal("%v", err)
 	}
 
 	if *skillsOnly {
@@ -621,9 +631,10 @@ func main() {
 
 	installSkills(home)
 
-	fmt.Printf("==> Supervisor model: %s\n", *model)
+	fmt.Printf("==> Supervisor model: %s, wake: %s\n", *model, *wakeMode)
 
 	state := loadState(home)
+	state.Wake, state.waker = wk.mode(), wk
 	ensureSessions(ctx, home, state, *model)
 	saveState(home, state)
 
@@ -651,7 +662,7 @@ func ensureSessions(ctx context.Context, home string, state *sessionState, model
 		if info, ok := state.Sessions[sup.Name]; ok {
 			if isSessionAlive(sup.Name) {
 				fmt.Printf("    %s: alive (created %s, loop_sent=%v)\n", sup.Name, info.CreatedAt, info.LoopSent)
-				if !info.LoopSent {
+				if !info.LoopSent && state.waker == nil {
 					if sendLoopCommand(sup) {
 						info.LoopSent = true
 						state.Sessions[sup.Name] = info
@@ -892,74 +903,23 @@ func createAndBootSession(ctx context.Context, home string, sup supervisor, stat
 	func() {
 		_, bootSpan := otel.Tracer(tracerName).Start(ctx, "vroom.session.boot")
 		defer bootSpan.End()
-		sendBootPrompt(home, sup)
+		sendBootPrompt(home, sup, state.waker != nil)
 		// Wait for boot prompt to be processed before starting loop.
 		fmt.Printf("    %s: waiting 30s for boot prompt processing...\n", sup.Name)
 		time.Sleep(30 * time.Second)
 	}()
 
 	var loopSent bool
-	func() {
+	if state.waker == nil {
 		_, loopSpan := otel.Tracer(tracerName).Start(ctx, "vroom.session.loop")
-		defer loopSpan.End()
 		loopSent = sendLoopCommand(sup)
-	}()
+		loopSpan.End()
+	}
 
 	state.Sessions[sup.Name] = sessionInfo{
 		Name:      sup.Name,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		LoopSent:  loopSent,
-	}
-}
-
-// sendBootPrompt sends the full SKILL + protocol content as the initial message.
-// This large static payload gets cached by Claude's prompt cache, making subsequent
-// /loop tick iterations cheap (the boot context is already in the conversation).
-func sendBootPrompt(home string, sup supervisor) {
-	protocolData, err := os.ReadFile(filepath.Join(home, ".agm", "vroom", "skills", "protocol.md"))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "    %s: read protocol: %v\n", sup.Name, err)
-		return
-	}
-	skillData, err := os.ReadFile(filepath.Join(home, ".agm", "vroom", "skills", sup.SkillFile))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "    %s: read skill: %v\n", sup.Name, err)
-		return
-	}
-
-	bootPrompt := fmt.Sprintf(`You are %s, a VROOM supervisor running as a persistent session.
-
-Your session stays alive across ticks. After this setup, a /loop command
-will be sent that runs your tick behavior at a fixed interval. Each iteration
-of the loop should execute your role's tick steps as defined below.
-
-=== SHARED PROTOCOL ===
-%s
-
-=== YOUR ROLE ===
-%s
-
-=== INITIAL SETUP ===
-1. Run: mkdir -p ~/.agm/vroom/heartbeat
-2. Write your initial heartbeat: agm supervisor heartbeat --id %s --primary-for %s --tertiary-for %s
-3. Confirm you are ready and summarize your role.
-
-A /loop command will start your tick cycle shortly.`,
-		sup.ID,
-		string(protocolData),
-		string(skillData),
-		sup.ID, sup.PrimaryFor, sup.TertiaryFor)
-
-	fmt.Printf("    %s: sending boot prompt (%d bytes)...\n", sup.Name, len(bootPrompt))
-	cmd := exec.Command("agm", "send", "msg", sup.Name,
-		"--sender", "vroom-dispatch",
-		"--autonomous",
-		"--prompt", bootPrompt)
-	cmd.Env = scrubAPIKey(os.Environ())
-	if output, err := cmd.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "    %s: boot send failed: %v\n%s\n", sup.Name, err, string(output))
-	} else {
-		fmt.Printf("    %s: boot prompt sent\n", sup.Name)
 	}
 }
 
@@ -1053,18 +1013,20 @@ func runHealthMonitor(parent context.Context, home string, state *sessionState, 
 
 		// Check for stuck workers before supervisor health — reclaiming
 		// worker slots lets the Orchestrator dispatch on the same tick.
-		activeWorkers, err := monitorWorkers(ctx, home, wTracker)
-		if err == nil {
+		activeWorkers, workersErr := monitorWorkers(ctx, home, wTracker)
+		if workersErr == nil {
 			_, flErr := checkFlowLiveness(ctx, home, activeWorkers, &stallStartTime, &flowLivenessEscalated, 15*time.Minute)
 			if flErr != nil {
 				fmt.Fprintf(os.Stderr, "watchdog: flow liveness check failed: %v\n", flErr)
 			}
 		} else {
-			fmt.Fprintf(os.Stderr, "watchdog: failed to monitor workers: %v\n", err)
+			fmt.Fprintf(os.Stderr, "watchdog: failed to monitor workers: %v\n", workersErr)
 		}
 
+		observed := map[string]supervisorHealth{}
 		for _, sup := range supervisors {
 			health, heartbeatReadErr := classifySupervisor(home, sup)
+			observed[sup.Name] = health
 			if diagnostics.shouldReportHeartbeatReadError(sup.Name, heartbeatReadErr) {
 				_, _ = fmt.Fprintf(os.Stderr, "vroom-dispatch: %v\n", heartbeatReadErr)
 				writeTrail(home, "dispatch.supervisor_heartbeat_read_failed", map[string]any{
@@ -1159,6 +1121,7 @@ func runHealthMonitor(parent context.Context, home string, state *sessionState, 
 				saveState(home, state)
 			}
 		}
+		state.waker.cycle(ctx, state, observed, wTracker.entries, workersErr)
 	}
 }
 
@@ -1173,6 +1136,7 @@ type workerState struct {
 type workerTracker struct {
 	mu      sync.Mutex
 	workers map[string]*workerState
+	entries []healthEntry // the last successful reading, for the wake snapshot
 }
 
 func newWorkerTracker() *workerTracker {
@@ -1218,6 +1182,7 @@ func monitorWorkers(parent context.Context, home string, wt *workerTracker) (int
 
 	wt.mu.Lock()
 	defer wt.mu.Unlock()
+	wt.entries = result.Sessions
 
 	activeCount := 0
 	seen := make(map[string]bool)
@@ -1540,7 +1505,7 @@ func showStatus() {
 	if home != "" {
 		state := loadState(home)
 		if len(state.Sessions) > 0 {
-			fmt.Printf("\nPersistent state (updated %s):\n", state.UpdatedAt)
+			fmt.Printf("\nPersistent state (updated %s, wake=%s):\n", state.UpdatedAt, cmp.Or(state.Wake, wakeClock))
 			for name, info := range state.Sessions {
 				fmt.Printf("    %-25s created=%s loop_sent=%v\n", name, info.CreatedAt, info.LoopSent)
 			}

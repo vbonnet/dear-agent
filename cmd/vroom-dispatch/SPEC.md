@@ -51,9 +51,41 @@ harness when a supervisor is stale.
 
 **VD-19** When the VROOM-SUP-32 authoritative heartbeat observation is missing, unreadable, or has no timestamp for a registered supervisor session, the system shall classify the supervisor as stale rather than dead or alive.
 
+**VD-20** Where event wakes are not selected, the system shall start each supervisor's recurring `/loop` at that role's tick interval and shall send no wake prompt.
+
+**VD-21** Where event wakes are selected, the system shall send no `/loop`, shall reject a fallback interval shorter than any role's tick interval, and shall reject a run that would exit after booting the sessions.
+
+**VD-22** Where event wakes are selected, when a condition that a supervisor's role acts on appears, changes, or a live worker ends, the system shall prompt that supervisor for one tick and name what changed, using identifiers and states only.
+
+**VD-23** Where event wakes are selected, the system shall leave at least the role's tick interval between two wakes of one supervisor and shall send no further wake until the supervisor's own heartbeat acknowledges the last one or five minutes have passed.
+
+**VD-24** Where event wakes are selected, when no wake was due for the fallback interval, the system shall wake the supervisor anyway.
+
+**VD-25** Where event wakes are selected, while ready work that the Orchestrator can place has no worker session, the system shall wake the Orchestrator again after its tick interval and shall double that wait after each such wake, up to the fallback interval.
+
+**VD-26** Where event wakes are selected, when three consecutive attempts to observe a role's conditions fail, the system shall wake that supervisor at its tick interval until an observation succeeds, and shall never treat a failed observation as an unchanged one.
+
+**VD-27** Where event wakes are selected, while a supervisor has acknowledged its last wake, no wake is due, its harness process is verified alive, and no turn is running, the system shall refresh the timestamp of its authoritative heartbeat and shall preserve every other field of the record.
+
+**VD-28** Where event wakes are selected, while a wake is due, undelivered, or unacknowledged, the system shall leave the authoritative heartbeat to the supervisor so that an unresponsive supervisor becomes stale to every reader.
+
+**VD-29** Where event wakes are selected, when a supervisor session already runs its own `/loop` or is absent from the dispatcher's session state, the system shall leave it on its own schedule and shall report that once.
+
+**VD-30** Where event wakes are selected, the system shall record in the dispatch trail each delivered wake with its reason, each failed wake with its error, and the start of each run of failed observations.
+
+Rationale: a tick costs a model turn, and on the clock the mesh spends 2,880 a
+day whether or not anything changed. The source of changes is a diff of the
+probes the dispatcher already polls. `pkg/eventbus` is in-process only,
+`agm-bus` frames address one session and have no publish or subscribe type, and
+nothing publishes bead or host-pressure changes, so an event transport would
+still need this poll behind it. Event wakes make the dispatcher a single point
+of failure for ticking: while it is down, event-driven supervisors stay idle and
+their heartbeats go stale, whereas a `/loop` keeps running without it.
+
 ## BDD traceability
 
 - Feature: `agm/test/bdd/features/harness_parity.feature`
 - Feature: `agm/test/bdd/features/stall_detection.feature`
 - No BDD change, with reason: the stale-observation payload is a deterministic Dispatch adapter projection pinned by `TestStaleSupervisorTrailDetailsIdentifyAuthoritativeRecord`; no process orchestration or user-visible scenario changes.
-- Package tests: `cmd/vroom-dispatch/main_test.go`, `cmd/vroom-dispatch/coverage_test.go`
+- No BDD change, with reason: VD-20 to VD-30 are timing and failure-direction rules of one daemon. They are pinned by a clock-injected decision core and by whole cycles against fake probes; the BDD harness has no seam for advancing the dispatcher's clock.
+- Package tests: `cmd/vroom-dispatch/main_test.go`, `cmd/vroom-dispatch/coverage_test.go`, `cmd/vroom-dispatch/wake_test.go`, `cmd/vroom-dispatch/wake_probe_test.go`

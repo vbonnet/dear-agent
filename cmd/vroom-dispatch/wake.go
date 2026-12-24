@@ -1,0 +1,189 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+)
+
+// Event-driven supervisor wakes (-wake=events).
+//
+// On the clock (-wake=clock, the default) every supervisor session runs its own
+// /loop, so each interval costs a model turn whether or not there is anything
+// to decide. In events mode no /loop is sent. The Dispatch Advisor, which
+// already polls workers and beads every healthCheckInterval without a model,
+// diffs what it sees and prompts a supervisor for one tick when something that
+// role acts on has changed.
+//
+// This file is the decision core: one roleWake per supervisor, no I/O and no
+// clock of its own. wake_probe.go gathers the observations and carries the
+// decisions out.
+
+const (
+	wakeClock  = "clock"
+	wakeEvents = "events"
+
+	defaultWakeFallback = 30 * time.Minute
+
+	// wakeAckTimeout is how long a delivered wake may go without the heartbeat
+	// every tick starts with. It equals the mesh-wide staleness threshold
+	// (`agm supervisor status --stale-after`), so a second wake is sent when the
+	// supervisor has become stale to its peers, not before.
+	wakeAckTimeout = 5 * time.Minute
+
+	// wakeProbeFailureLimit is how many consecutive blind cycles are tolerated
+	// before a role goes back to its clock interval. "Could not look" must never
+	// be read as "nothing changed" for long.
+	wakeProbeFailureLimit = 3
+
+	// maxWakeChanges bounds the list of changes quoted in one wake prompt.
+	maxWakeChanges = 8
+)
+
+type wakeReason string
+
+const (
+	wakeNone           wakeReason = ""
+	wakeStart          wakeReason = "start"          // first wake since the dispatcher or the session started
+	wakeChanged        wakeReason = "changed"        // something the role acts on changed
+	wakeBacklog        wakeReason = "backlog"        // ready work has no worker; retried with a doubling wait
+	wakeFallback       wakeReason = "fallback"       // nothing seen for the whole fallback interval
+	wakeProbeFailed    wakeReason = "probe_failed"   // cannot see changes, so tick on the clock
+	wakeUnacknowledged wakeReason = "unacknowledged" // the previous wake was never answered with a heartbeat
+)
+
+// workerEnded marks a live worker that is gone. Unlike every other fact it is
+// news because something disappeared.
+const workerEnded = "ended"
+
+// wakeSnapshot is what one role could act on at one moment.
+type wakeSnapshot struct {
+	facts   map[string]string // subject -> condition; a subject with nothing to act on is absent
+	workers map[string]bool   // live workers, so that one ending is noticed
+	backlog int               // ready beads that no worker session is on
+}
+
+// wakeObservation is everything a decision depends on.
+type wakeObservation struct {
+	now      time.Time
+	beat     time.Time     // authoritative heartbeat; zero when missing or unreadable
+	idle     bool          // harness process verified alive and no turn running
+	snapshot *wakeSnapshot // nil when a probe this role depends on failed
+}
+
+// wakeDecision asks for one wake, or for one heartbeat refresh, or for nothing.
+type wakeDecision struct {
+	reason      wakeReason
+	changes     []string
+	refreshBeat bool
+}
+
+// roleWake is the wake state of one supervisor.
+type roleWake struct {
+	interval time.Duration // the role's clock interval; also the shortest gap between wakes
+	fallback time.Duration
+
+	lastWake      time.Time // when the last delivered wake was sent; zero before the first
+	awaitingAck   bool
+	seen          *wakeSnapshot
+	pending       map[string]string // changes no delivered wake has mentioned yet
+	backlogWait   time.Duration
+	probeFailures int
+}
+
+func newRoleWake(interval, fallback time.Duration) *roleWake {
+	return &roleWake{interval: interval, fallback: fallback, pending: map[string]string{}, backlogWait: interval}
+}
+
+// decide folds one observation into the state and returns what to do about it.
+//
+// A heartbeat newer than the last wake can only have come from the supervisor,
+// because the dispatcher refreshes heartbeats only while no wake is owed or
+// outstanding. That is what makes the heartbeat usable as the acknowledgement,
+// and what lets an unanswered wake go stale for every reader.
+func (r *roleWake) decide(o wakeObservation) wakeDecision {
+	r.fold(o.snapshot)
+	if r.awaitingAck && o.beat.After(r.lastWake) {
+		r.awaitingAck = false
+	}
+	if reason := r.due(o.now); reason != wakeNone {
+		return wakeDecision{reason: reason, changes: describeChanges(r.pending)}
+	}
+	return wakeDecision{
+		refreshBeat: !r.awaitingAck && o.idle && !o.beat.IsZero() && o.now.Sub(o.beat) >= r.interval/2,
+	}
+}
+
+func (r *roleWake) due(now time.Time) wakeReason {
+	since := now.Sub(r.lastWake)
+	switch {
+	case r.lastWake.IsZero():
+		return wakeStart
+	case r.awaitingAck && since >= wakeAckTimeout:
+		return wakeUnacknowledged
+	case r.awaitingAck || since < r.interval:
+		return wakeNone
+	case len(r.pending) > 0:
+		return wakeChanged
+	case r.probeFailures >= wakeProbeFailureLimit:
+		return wakeProbeFailed
+	case r.seen != nil && r.seen.backlog > 0 && since >= r.backlogWait:
+		return wakeBacklog
+	case since >= r.fallback:
+		return wakeFallback
+	}
+	return wakeNone
+}
+
+// fold records what changed since the previous snapshot. The first snapshot
+// only sets the baseline: the start wake has the supervisor look at everything.
+func (r *roleWake) fold(s *wakeSnapshot) {
+	if s == nil {
+		r.probeFailures++
+		return
+	}
+	r.probeFailures = 0
+	if r.seen != nil {
+		for subject, condition := range s.facts {
+			if r.seen.facts[subject] != condition {
+				r.pending[subject] = condition
+			}
+		}
+		for worker := range r.seen.workers {
+			if !s.workers[worker] {
+				r.pending[worker] = workerEnded
+			}
+		}
+		// A condition that cleared before anyone was told is no longer news.
+		maps.DeleteFunc(r.pending, func(subject, condition string) bool {
+			return condition != workerEnded && s.facts[subject] == ""
+		})
+	}
+	r.seen = s
+}
+
+// delivered records a wake that agm accepted. at must be taken before the send,
+// or a fast supervisor's heartbeat could predate the wake it answers.
+func (r *roleWake) delivered(at time.Time, reason wakeReason) {
+	r.lastWake, r.awaitingAck = at, true
+	r.pending = map[string]string{}
+	switch reason {
+	case wakeBacklog:
+		r.backlogWait = min(2*r.backlogWait, r.fallback)
+	case wakeStart, wakeChanged:
+		r.backlogWait = r.interval
+	case wakeNone, wakeFallback, wakeProbeFailed, wakeUnacknowledged:
+	}
+}
+
+func describeChanges(pending map[string]string) []string {
+	changes := make([]string, 0, len(pending))
+	for _, subject := range slices.Sorted(maps.Keys(pending)) {
+		changes = append(changes, subject+" "+pending[subject])
+	}
+	if extra := len(changes) - maxWakeChanges; extra > 0 {
+		changes = append(changes[:maxWakeChanges], fmt.Sprintf("and %d more", extra))
+	}
+	return changes
+}
