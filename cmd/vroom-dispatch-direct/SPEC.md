@@ -76,4 +76,4 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-30** While determining whether a bead is human-gated, the system shall consult the shared `internal/vroomgate` list rather than a command-local copy.
 
-**VDD-31** When the system decides whether an open or merged pull request covers a bead, it shall match the bead's id in the title, the bead's id or session-normalized id as a whole branch segment that is not followed by a child suffix, or a `Closes <id>` line in the body, so a child bead's PR is found and never credited to its parent.
+**VDD-31** When the system decides whether an open or merged pull request covers a bead, the system shall match only the bead's id in the title, the bead's id or session-normalized id as a whole branch segment that is not followed by a child suffix, or a `Closes <id>` line in the body.
