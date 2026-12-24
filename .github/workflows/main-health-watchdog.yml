@@ -249,6 +249,14 @@ jobs:
                you could not establish. Do not fill in `Execute` or `Audit` — those
                record work that landed, and nothing has landed until a human
                delivers it. Say explicitly that delivery is outstanding.
+               Begin the comment with this exact line, on its own, if and only if
+               you established what broke:
+
+               <!-- main-health-triage: diagnosis -->
+
+               It takes the incident off the queue. Without it, the incident stays
+               queued and another agent tries again, which is right whenever you
+               could not read the evidence or are not sure of the cause.
             4. If the defect looks systemic, say so in that comment and say why. Do
                NOT write a DEAR retro into the research repository from here: you
                have neither a checkout of it nor credentials for it, and this
@@ -257,15 +265,15 @@ jobs:
 
             Do not modify the repository ruleset. If the diagnosis is not solid
             within your budget, comment what you established and what you did not,
-            and stop rather than guessing.
+            without the diagnosis line, and stop rather than guessing.
 
       # Acknowledging the dispatch, and the ONLY place the queue label comes
       # off. It is judged by outcome, not by the agent's exit status: an agent
       # whose tool calls are all denied still exits successfully, and clearing
       # the label on that alone left seven incidents open for months with no
-      # diagnosis and nothing left to queue them. So the label goes only when the
-      # agent's comment is on the brief. Without one, the attempt is recorded and
-      # the incident stays queued.
+      # diagnosis and nothing left to queue them. So the label goes only when a
+      # comment that the agent marked as a diagnosis is on the brief. Without one,
+      # the attempt is recorded and the incident stays queued.
       #
       # Runs after a failed agent step too, so a dispatch that errors every time
       # is counted and passed over instead of holding the queue. A timeout or a

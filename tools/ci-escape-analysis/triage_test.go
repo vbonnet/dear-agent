@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,11 @@ import (
 const (
 	testRepo   = "o/r"
 	testRunURL = "https://github.com/o/r/actions/runs/42"
+
+	// Comment bodies as JSON strings hold them, hence the escaped newline.
+	diagnosisBody    = diagnosisMarker + `\n## Diagnosis`
+	inconclusiveBody = "Could not read the logs, so there is no diagnosis yet."
+	reopenedBody     = reopenedMarker + `\nRed again`
 )
 
 func stamp(ago time.Duration) string {
@@ -60,7 +66,8 @@ esac
 func TestUpdateOpenIncident(t *testing.T) {
 	run := mainRun{HeadSHA: "0123456789", URL: testRunURL}
 	reported := commentJSON(sweepLogin, "Still red at [`0123456`]("+testRunURL+").", time.Hour)
-	diagnosis := commentJSON(triageLogin, "## Diagnosis", 24*time.Hour)
+	diagnosis := commentJSON(triageLogin, diagnosisBody, 24*time.Hour)
+	retro := cihealth.Retro{FailingCheck: "Build", Finding: cihealth.Finding{Class: cihealth.ClassSelectionGap}}
 
 	tests := []struct {
 		name        string
@@ -72,13 +79,15 @@ func TestUpdateOpenIncident(t *testing.T) {
 		{"known run on a diagnosed incident changes nothing", diagnosis + reported, false, false},
 		{"known run nobody diagnosed is queued again without a comment", reported, true, false},
 		{"new run nobody diagnosed is queued and commented", "", true, true},
+		{"a comment that establishes nothing is not a diagnosis", commentJSON(triageLogin, inconclusiveBody, time.Hour) + reported, true, false},
+		{"a diagnosis from before the incident was reopened has expired", diagnosis + commentJSON(sweepLogin, reopenedBody, 2*time.Hour) + reported, true, false},
 		{"a stranger posting the run link does not silence the sweep", diagnosis + commentJSON("someone", "("+testRunURL+")", time.Hour), false, true},
 		{"unreadable comments still comment and leave the queue alone", "FAIL", false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeGH(t, tt.comments, "")
-			if err := updateOpenIncident(testRepo, 7, string(cihealth.ClassPostMergeOnly), run, io.Discard); err != nil {
+			if err := updateOpenIncident(testRepo, 7, retro, run, io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			if got := strings.Contains(calls(), "--add-label "+queuedLabel); got != tt.wantQueued {
@@ -87,13 +96,20 @@ func TestUpdateOpenIncident(t *testing.T) {
 			if got := strings.Contains(calls(), "issue comment 7"); got != tt.wantComment {
 				t.Errorf("commented = %v, want %v\n%s", got, tt.wantComment, calls())
 			}
+			// The triage agent works from this run's classification and ROI.
+			if got := strings.Contains(calls(), "**Classification: `selection-gap`**"); got != tt.wantComment {
+				t.Errorf("carried this run's brief = %v, want %v\n%s", got, tt.wantComment, calls())
+			}
 		})
 	}
 }
 
 func TestDiagnosisExpires(t *testing.T) {
 	now := time.Now()
-	comments := []issueComment{{Login: triageLogin, CreatedAt: now.Add(-diagnosisShelfLife - time.Hour)}}
+	comments := []issueComment{{Login: triageLogin, Body: diagnosisMarker, CreatedAt: now.Add(-diagnosisShelfLife - time.Hour)}}
+	if !diagnosedSince(comments, now.Add(-diagnosisShelfLife-2*time.Hour)) {
+		t.Fatal("the diagnosis is not recognized at all")
+	}
 	if diagnosedSince(comments, now.Add(-diagnosisShelfLife)) {
 		t.Fatal("a diagnosis older than its shelf life still counts")
 	}
@@ -108,9 +124,11 @@ func TestAcknowledge(t *testing.T) {
 		wantMarker  bool
 		wantErr     bool
 	}{
-		{"a diagnosis clears the queue label", commentJSON(triageLogin, "## Diagnosis", 5*time.Minute), true, false, false},
-		{"an older diagnosis does not count for this dispatch", commentJSON(triageLogin, "## Diagnosis", time.Hour), false, true, false},
-		{"another commenter is not a diagnosis", commentJSON("someone", "## Diagnosis", 5*time.Minute), false, true, false},
+		{"a diagnosis clears the queue label", commentJSON(triageLogin, diagnosisBody, 5*time.Minute), true, false, false},
+		{"an older diagnosis does not count for this dispatch", commentJSON(triageLogin, diagnosisBody, time.Hour), false, true, false},
+		{"another commenter is not a diagnosis", commentJSON("someone", diagnosisBody, 5*time.Minute), false, true, false},
+		{"a comment that could not diagnose keeps it queued", commentJSON(triageLogin, inconclusiveBody, 5*time.Minute), false, true, false},
+		{"quoting the marker further down is not a diagnosis", commentJSON(triageLogin, inconclusiveBody+diagnosisMarker, 5*time.Minute), false, true, false},
 		{"silence keeps it queued and records the attempt", "", false, true, false},
 		{"unreadable comments keep it queued and fail the step", "FAIL", false, false, true},
 	}
@@ -164,6 +182,10 @@ func TestAnnounceQueuedIncident(t *testing.T) {
 			"Passing over #9: 3 dispatches without a diagnosis in the last week\n"},
 		{"markers from anyone else do not count", strings.Repeat(forged, maxUndiagnosedDispatches), list,
 			"NEW INCIDENT: main red — A / b\nNEW INCIDENT NUMBER: 9\n"},
+		{"attempts from before it was reopened do not count", strings.Repeat(attempt, maxUndiagnosedDispatches) + commentJSON(sweepLogin, reopenedBody, time.Minute) + attempt, list,
+			"NEW INCIDENT: main red — A / b\nNEW INCIDENT NUMBER: 9\n"},
+		{"attempts since it was reopened do", commentJSON(sweepLogin, reopenedBody, 2*time.Hour) + strings.Repeat(attempt, maxUndiagnosedDispatches), list,
+			"Passing over #9: 3 dispatches without a diagnosis in the last week\n"},
 		{"attempts age out", strings.Repeat(aged, maxUndiagnosedDispatches), list,
 			"NEW INCIDENT: main red — A / b\nNEW INCIDENT NUMBER: 9\n"},
 	}
@@ -178,6 +200,27 @@ func TestAnnounceQueuedIncident(t *testing.T) {
 				t.Errorf("announced %q, want %q", out.String(), tt.want)
 			}
 		})
+	}
+}
+
+func TestReopeningStartsANewEpisode(t *testing.T) {
+	calls := fakeGH(t, "", "7 CLOSED\n")
+	if err := upsertRetro(testRepo, cihealth.Retro{FailingCheck: "Build"}, mainRun{HeadSHA: "0123456789", URL: testRunURL}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(calls(), "--body "+reopenedMarker) {
+		t.Fatalf("the reopening comment does not open with its marker\n%s", calls())
+	}
+}
+
+// The agent only knows the marker from its prompt, so the two must agree.
+func TestTriagePromptAsksForTheDiagnosisMarker(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "main-health-watchdog.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^ +` + regexp.QuoteMeta(diagnosisMarker) + `$`).Match(raw) {
+		t.Fatalf("the triage prompt does not show %q on a line of its own", diagnosisMarker)
 	}
 }
 

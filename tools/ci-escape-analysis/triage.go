@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/vbonnet/dear-agent/pkg/cihealth"
 )
 
 // The triage agent's exit status says that it ran, not that it produced
@@ -25,6 +28,13 @@ const (
 	// a public issue.
 	sweepLogin = "github-actions[bot]"
 
+	// diagnosisMarker opens a triage comment that establishes what broke. The
+	// agent also comments when it could not tell, and that must not take the
+	// incident off the queue. The workflow's prompt asks for this exact line.
+	diagnosisMarker = "<!-- main-health-triage: diagnosis -->"
+	// reopenedMarker opens the comment that starts a new episode of a closed
+	// incident.
+	reopenedMarker = "<!-- main-health-triage: reopened -->"
 	// noDiagnosisMarker records one dispatch that ended without a diagnosis.
 	noDiagnosisMarker = "<!-- main-health-triage: no-diagnosis -->"
 
@@ -83,10 +93,24 @@ func decodeComments(out []byte) ([]issueComment, error) {
 	}
 }
 
-// diagnosedSince reports whether the triage agent commented at or after since.
+// currentEpisode leaves out everything up to the last time the sweep reopened
+// the incident. The same check failing again later is a new failure, so neither
+// an earlier diagnosis nor earlier attempts say anything about it.
+func currentEpisode(comments []issueComment) []issueComment {
+	for i, c := range slices.Backward(comments) {
+		if c.Login == sweepLogin && strings.HasPrefix(c.Body, reopenedMarker) {
+			return comments[i+1:]
+		}
+	}
+	return comments
+}
+
+// diagnosedSince reports whether the triage agent posted a diagnosis at or after
+// since.
 func diagnosedSince(comments []issueComment, since time.Time) bool {
 	for _, c := range comments {
-		if c.Login == triageLogin && !c.CreatedAt.Before(since) {
+		if c.Login == triageLogin && !c.CreatedAt.Before(since) &&
+			strings.HasPrefix(strings.TrimSpace(c.Body), diagnosisMarker) {
 			return true
 		}
 	}
@@ -118,12 +142,14 @@ func undiagnosedDispatches(comments []issueComment, since time.Time) int {
 // updateOpenIncident brings an incident that is still red up to date. It queues
 // one nobody has diagnosed recently, and comments only when there is a failing
 // run the incident does not mention yet: the sweep runs several times a day, and
-// a comment per sweep buries the diagnosis it exists to collect.
-func updateOpenIncident(repo string, number int, class string, run mainRun, stderr io.Writer) error {
+// a comment per sweep buries the diagnosis it exists to collect. The recomputed
+// brief goes along folded up, because the classification and the ROI that the
+// triage agent works from can differ from one failing run to the next.
+func updateOpenIncident(repo string, number int, retro cihealth.Retro, run mainRun, stderr io.Writer) error {
 	now := time.Now()
 	comments, known := commentsSince(repo, number, now.Add(-diagnosisShelfLife), stderr)
 
-	if known && !diagnosedSince(comments, now.Add(-diagnosisShelfLife)) {
+	if known && !diagnosedSince(currentEpisode(comments), now.Add(-diagnosisShelfLife)) {
 		if err := runGH("queueing undiagnosed incident", stderr, "issue", "edit", fmt.Sprint(number),
 			"--repo", repo, "--add-label", queuedLabel); err != nil {
 			return err
@@ -134,7 +160,8 @@ func updateOpenIncident(repo string, number int, class string, run mainRun, stde
 	if known && runReported(comments, run.URL) {
 		return nil
 	}
-	body := fmt.Sprintf("Still red at [`%s`](%s). Classification: `%s`.", shortSHA(run.HeadSHA), run.URL, class)
+	body := fmt.Sprintf("Still red at [`%s`](%s). Classification: `%s`.\n\n<details>\n<summary>Brief for this run</summary>\n\n%s\n\n</details>",
+		shortSHA(run.HeadSHA), run.URL, retro.Finding.Class, retro.Body())
 	return runGH("commenting on incident", stderr, "issue", "comment", fmt.Sprint(number), "--repo", repo, "--body", body)
 }
 

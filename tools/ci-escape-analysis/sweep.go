@@ -332,7 +332,7 @@ func announceQueuedIncident(repo string, stdout, stderr io.Writer) error {
 	since := time.Now().Add(-undiagnosedWindow)
 	incident, found := nextIncident(queued, func(number int) (int, bool) {
 		comments, known := commentsSince(repo, number, since, stderr)
-		return undiagnosedDispatches(comments, since), known
+		return undiagnosedDispatches(currentEpisode(comments), since), known
 	}, stdout)
 	if !found {
 		return nil // nothing waiting
@@ -597,7 +597,7 @@ func upsertRetro(repo string, retro cihealth.Retro, run mainRun, stderr io.Write
 
 	switch {
 	case existing > 0 && open:
-		return updateOpenIncident(repo, existing, string(retro.Finding.Class), run, stderr)
+		return updateOpenIncident(repo, existing, retro, run, stderr)
 
 	case existing > 0:
 		// Recurrence of a check whose incident was closed. Reopen and requeue
@@ -617,7 +617,7 @@ func upsertRetro(repo string, retro cihealth.Retro, run mainRun, stderr io.Write
 			"--repo", repo); err != nil {
 			return err
 		}
-		body := fmt.Sprintf("Red again at [`%s`](%s) after this incident was closed.\n\n%s", shortSHA(run.HeadSHA), run.URL, retro.Body())
+		body := fmt.Sprintf("%s\nRed again at [`%s`](%s) after this incident was closed.\n\n%s", reopenedMarker, shortSHA(run.HeadSHA), run.URL, retro.Body())
 		return runGH("commenting on reopened retro", stderr, "issue", "comment", fmt.Sprint(existing),
 			"--repo", repo, "--body", body)
 

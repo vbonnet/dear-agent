@@ -60,13 +60,13 @@ pair that drifts the first time a class or a threshold moves.
 
 **CI-ESCAPE-18** When any brief mutation fails, the system shall continue processing the remaining workflows and shall exit non-zero, so a failed alert is never reported as a successful sweep.
 
-**CI-ESCAPE-19** When an open brief already records the failing run, the system shall not comment on it again, so repeated sweeps of an unchanged failure do not bury the diagnosis.
+**CI-ESCAPE-19** When an open brief already records the failing run, the system shall not comment on it again, so repeated sweeps of an unchanged failure do not bury the diagnosis; when it does not, the system shall comment with the brief recomputed for that run.
 
-**CI-ESCAPE-20** When an open brief carries no diagnosis from the triage agent within the last 30 days, the system shall mark it queued.
+**CI-ESCAPE-20** When an open brief carries no diagnosis from the triage agent within the last 30 days and since the system last reopened it, the system shall mark it queued.
 
-**CI-ESCAPE-21** When a dispatch is acknowledged, the system shall clear the queue label only if the triage agent commented on the brief since that dispatch, and shall otherwise leave the brief queued and record the undiagnosed dispatch on it, so the agent's exit status is never read as a diagnosis.
+**CI-ESCAPE-21** When a dispatch is acknowledged, the system shall clear the queue label only if the triage agent posted a comment on the brief since that dispatch that opens with the diagnosis marker, and shall otherwise leave the brief queued and record the undiagnosed dispatch on it, so neither the agent's exit status nor a comment saying that it could not tell is read as a diagnosis.
 
-**CI-ESCAPE-22** When a queued brief has 3 recorded undiagnosed dispatches within 7 days, the system shall hand off the next queued brief instead, so one incident cannot hold the queue.
+**CI-ESCAPE-22** When a queued brief has 3 recorded undiagnosed dispatches within 7 days and since the system last reopened it, the system shall hand off the next queued brief instead, so one incident cannot hold the queue.
 
 ## Test Traceability
 
