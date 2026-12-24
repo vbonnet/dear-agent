@@ -1,0 +1,336 @@
+// Package reqcoverage checks that every EARS requirement in a SPEC is covered
+// by at least one executable BDD scenario that names the requirement's ID as a
+// Gherkin tag.
+//
+// It is the per-requirement stage of the SPEC -> BDD -> BUILD pipeline:
+// internal/earslint proves the SPEC is well formed, internal/earsbdd drafts
+// tagged scenarios from it, and this package proves the scenarios exist before
+// implementation starts. The check reads files only; it never runs steps.
+package reqcoverage
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	gherkin "github.com/cucumber/gherkin/go/v26"
+	messages "github.com/cucumber/messages/go/v21"
+	"gopkg.in/yaml.v3"
+
+	"github.com/vbonnet/dear-agent/internal/earsbdd"
+)
+
+// maxFileBytes bounds every SPEC, feature, and config file this package reads.
+const maxFileBytes = 1 << 20
+
+// FindingKind is a stable category of coverage finding. Callers classify
+// findings by kind rather than by message text.
+type FindingKind string
+
+// Finding kinds.
+const (
+	KindNoRequirements FindingKind = "no-requirements"
+	KindMissingID      FindingKind = "missing-id"
+	KindDuplicateID    FindingKind = "duplicate-id"
+	KindUncovered      FindingKind = "uncovered-requirement"
+	KindUnknownTag     FindingKind = "unknown-requirement-tag"
+	KindEmptyScenario  FindingKind = "empty-scenario"
+)
+
+// Finding is one coverage violation.
+type Finding struct {
+	Kind    FindingKind
+	ID      string
+	File    string
+	Line    int
+	Message string
+}
+
+func (f Finding) String() string {
+	loc := f.File
+	if f.Line > 0 {
+		loc = fmt.Sprintf("%s:%d", f.File, f.Line)
+	}
+	return fmt.Sprintf("%s: %s", loc, f.Message)
+}
+
+// Report is the result of a coverage check.
+type Report struct {
+	// Requirements is the number of EARS requirements found in the SPEC.
+	Requirements int
+	// Covered maps each covered requirement ID to the scenarios naming it,
+	// as "file:line".
+	Covered map[string][]string
+	// Findings lists every violation, sorted by file then line.
+	Findings []Finding
+}
+
+// Passed reports whether the check found no violations.
+func (r Report) Passed() bool { return len(r.Findings) == 0 }
+
+// tagID matches a Gherkin tag that names a requirement ID, e.g. @WAY-20.
+var tagID = regexp.MustCompile(`^@([A-Z][A-Z0-9-]*-\d+)$`)
+
+// idPrefix returns the part of a requirement ID before its final numeric
+// segment ("WAY" for "WAY-20", "AGM-CLI" for "AGM-CLI-3").
+func idPrefix(id string) string {
+	if i := strings.LastIndex(id, "-"); i > 0 {
+		return id[:i]
+	}
+	return id
+}
+
+// Check reads the SPEC at specPath and the feature files in featurePaths and
+// reports per-requirement coverage. An error is returned only when a file
+// cannot be read or parsed; coverage gaps are findings.
+func Check(specPath string, featurePaths []string) (Report, error) {
+	report := Report{Covered: map[string][]string{}}
+
+	specData, err := readBounded(specPath)
+	if err != nil {
+		return report, err
+	}
+	reqs, err := earsbdd.Extract(specPath, bytes.NewReader(specData))
+	if err != nil {
+		return report, err
+	}
+	report.Requirements = len(reqs)
+	if len(reqs) == 0 {
+		report.Findings = append(report.Findings, Finding{
+			Kind: KindNoRequirements, File: specPath,
+			Message: "SPEC contains no EARS requirements to cover",
+		})
+		return report, nil
+	}
+
+	known := map[string]earsbdd.Requirement{}
+	prefixes := map[string]bool{}
+	for _, r := range reqs {
+		if r.ID == "" {
+			report.Findings = append(report.Findings, Finding{
+				Kind: KindMissingID, File: specPath, Line: r.Line,
+				Message: "requirement has no **ID** prefix, so no scenario can trace it",
+			})
+			continue
+		}
+		if prev, dup := known[r.ID]; dup {
+			report.Findings = append(report.Findings, Finding{
+				Kind: KindDuplicateID, ID: r.ID, File: specPath, Line: r.Line,
+				Message: fmt.Sprintf("requirement ID %s is already used on line %d", r.ID, prev.Line),
+			})
+			continue
+		}
+		known[r.ID] = r
+		prefixes[idPrefix(r.ID)] = true
+	}
+
+	for _, path := range featurePaths {
+		if err := scanFeature(path, known, prefixes, &report); err != nil {
+			return report, err
+		}
+	}
+
+	for id, r := range known {
+		if len(report.Covered[id]) == 0 {
+			report.Findings = append(report.Findings, Finding{
+				Kind: KindUncovered, ID: id, File: specPath, Line: r.Line,
+				Message: fmt.Sprintf("requirement %s has no scenario tagged @%s", id, id),
+			})
+		}
+	}
+
+	sort.SliceStable(report.Findings, func(i, j int) bool {
+		a, b := report.Findings[i], report.Findings[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		return a.Line < b.Line
+	})
+	return report, nil
+}
+
+// scanFeature records the requirement tags of every scenario in one feature
+// file. Only scenario tags and Examples tags count: a Feature or Rule tag would
+// let one blanket tag cover every requirement without a scenario of its own.
+func scanFeature(path string, known map[string]earsbdd.Requirement, prefixes map[string]bool, report *Report) error {
+	data, err := readBounded(path)
+	if err != nil {
+		return err
+	}
+	n := 0
+	doc, err := gherkin.ParseGherkinDocument(bytes.NewReader(data), func() string {
+		n++
+		return fmt.Sprintf("reqcoverage-%d", n)
+	})
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if doc.Feature == nil {
+		return nil
+	}
+	for _, child := range doc.Feature.Children {
+		if child.Scenario != nil {
+			scanScenario(path, child.Scenario, known, prefixes, report)
+		}
+		if child.Rule != nil {
+			for _, rc := range child.Rule.Children {
+				if rc.Scenario != nil {
+					scanScenario(path, rc.Scenario, known, prefixes, report)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.Requirement, prefixes map[string]bool, report *Report) {
+	tags := slices.Clone(sc.Tags)
+	for _, ex := range sc.Examples {
+		tags = append(tags, ex.Tags...)
+	}
+	line := int(sc.Location.Line)
+	var named []string
+	for _, tag := range tags {
+		m := tagID.FindStringSubmatch(tag.Name)
+		if m == nil {
+			continue
+		}
+		id := m[1]
+		if _, ok := known[id]; ok {
+			named = append(named, id)
+			continue
+		}
+		if prefixes[idPrefix(id)] {
+			report.Findings = append(report.Findings, Finding{
+				Kind: KindUnknownTag, ID: id, File: path, Line: int(tag.Location.Line),
+				Message: fmt.Sprintf("tag @%s names a requirement the SPEC does not define", id),
+			})
+		}
+	}
+	if len(named) == 0 {
+		return
+	}
+	if len(sc.Steps) == 0 {
+		report.Findings = append(report.Findings, Finding{
+			Kind: KindEmptyScenario, ID: strings.Join(named, ","), File: path, Line: line,
+			Message: fmt.Sprintf("scenario %q names a requirement but has no steps", sc.Name),
+		})
+		return
+	}
+	loc := fmt.Sprintf("%s:%d", path, line)
+	for _, id := range named {
+		if !slices.Contains(report.Covered[id], loc) {
+			report.Covered[id] = append(report.Covered[id], loc)
+		}
+	}
+}
+
+// Config selects the feature files that cover a SPEC.
+type Config struct {
+	// Features lists feature file paths or glob patterns. Relative entries
+	// resolve against the directory that holds the config file.
+	Features []string `yaml:"features"`
+}
+
+// LoadConfig reads a coverage config file.
+func LoadConfig(path string) (Config, error) {
+	var cfg Config
+	data, err := readBounded(path)
+	if err != nil {
+		return cfg, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(cfg.Features) == 0 {
+		return cfg, fmt.Errorf("%s lists no feature files", path)
+	}
+	return cfg, nil
+}
+
+// ResolveFeatures expands the config's entries against baseDir. Every entry
+// must match at least one regular .feature file, so a mistyped path fails
+// instead of silently covering nothing.
+func ResolveFeatures(baseDir string, cfg Config) ([]string, error) {
+	var out []string
+	for _, entry := range cfg.Features {
+		pattern := entry
+		if !filepath.IsAbs(pattern) {
+			pattern = filepath.Join(baseDir, pattern)
+		}
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("feature pattern %q: %w", entry, err)
+		}
+		found := 0
+		for _, m := range matches {
+			info, err := os.Stat(m)
+			if err != nil || !info.Mode().IsRegular() || filepath.Ext(m) != ".feature" {
+				continue
+			}
+			if !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+			found++
+		}
+		if found == 0 {
+			return nil, fmt.Errorf("feature pattern %q matches no .feature file", entry)
+		}
+	}
+	return out, nil
+}
+
+func readBounded(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if info.Size() > maxFileBytes {
+		return nil, fmt.Errorf("read %s: file is %d bytes, over the %d byte read limit", path, info.Size(), maxFileBytes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return data, nil
+}
+
+// ConfigFile is the per-project file that opts a Wayfinder project into the
+// BUILD-start coverage gate and lists the covering feature files.
+const ConfigFile = ".bddcoverage.yml"
+
+// ErrNotConfigured reports that a project has no ConfigFile, so the coverage
+// gate does not apply to it.
+var ErrNotConfigured = errors.New(ConfigFile + " not present")
+
+// CheckProject runs the coverage check for a project directory: it loads
+// ConfigFile from projectDir, resolves its feature entries relative to
+// projectDir, and checks specFile (relative to projectDir) against them. It
+// returns ErrNotConfigured when the project has no ConfigFile.
+func CheckProject(projectDir, specFile string) (Report, []string, error) {
+	cfgPath := filepath.Join(projectDir, ConfigFile)
+	if _, err := os.Stat(cfgPath); err != nil {
+		if os.IsNotExist(err) {
+			return Report{}, nil, ErrNotConfigured
+		}
+		return Report{}, nil, fmt.Errorf("check %s: %w", cfgPath, err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		return Report{}, nil, err
+	}
+	features, err := ResolveFeatures(projectDir, cfg)
+	if err != nil {
+		return Report{}, nil, err
+	}
+	report, err := Check(filepath.Join(projectDir, specFile), features)
+	return report, features, err
+}

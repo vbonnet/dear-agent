@@ -25,6 +25,7 @@ func NewValidator(s *status.StatusV2) *Validator {
 // - Previous phase is not completed
 // - Phase doesn't exist in AllPhases()
 // - DESIGN phase attempted without valid RESEARCH content
+// - BUILD attempted with incomplete per-requirement BDD coverage (opt-in)
 //
 //nolint:gocyclo // reason: linear phase precondition checker
 func (v *Validator) CanStartPhase(phaseName, projectDir string) error {
@@ -103,6 +104,14 @@ func (v *Validator) CanStartPhase(phaseName, projectDir string) error {
 	// DESIGN requires validated RESEARCH content.
 	if phaseName == "DESIGN" {
 		if err := validateResearchContent(projectDir); err != nil {
+			return err
+		}
+	}
+
+	// BUILD requires per-requirement BDD coverage when the project opts in and
+	// its profile did not skip SPEC.
+	if phaseName == status.PhaseV2Build && !slices.Contains(v.status.GetSkipPhases(), status.PhaseV2Spec) {
+		if err := validateBDDCoverage(projectDir); err != nil {
 			return err
 		}
 	}

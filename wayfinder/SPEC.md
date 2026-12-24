@@ -45,6 +45,8 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
+**WAY-20** When BUILD is started in a project that has a `.bddcoverage.yml` and did not skip SPEC, the system shall require every SPEC requirement to carry an identifier and be covered by a tagged, non-empty BDD scenario in the configured features.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
@@ -52,3 +54,4 @@
 - Stop behavior: `wayfinder/hooks/cmd/stop-wayfinder-guard`
 - Cross-surface contracts: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Strict-spec linkage: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+- Requirement coverage gate: `agm/test/bdd/features/requirement_coverage_gate.feature`
