@@ -306,3 +306,38 @@ func TestTick_NotReadyRefusalReturnsAllowance(t *testing.T) {
 		t.Errorf("daily count = %d, want 0", got)
 	}
 }
+
+// Two loops on the same repo (a `run` daemon and a manual `tick`) share one
+// daily allowance: each reservation re-reads the file, so neither overwrites
+// the other's.
+func TestMergeBudget_ReserveSharedAcrossProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "merges.json")
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	a, err := LoadMergeBudget("owner/repo", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadMergeBudget("owner/repo", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Reserve(now, 2); err != nil {
+		t.Fatalf("first reserve: %v", err)
+	}
+	if err := b.Reserve(now.Add(time.Minute), 2); err != nil {
+		t.Fatalf("second reserve: %v", err)
+	}
+	if err := a.Reserve(now.Add(2*time.Minute), 2); !errors.Is(err, errDailyCapReached) {
+		t.Fatalf("third reserve err = %v, want the daily cap", err)
+	}
+	if err := a.Save(now.Add(3 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadMergeBudget("owner/repo", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.CountSince(now.Add(-time.Hour)); got != 2 {
+		t.Errorf("merges on disk = %d, want 2 (a stale save must not drop the other loop's)", got)
+	}
+}

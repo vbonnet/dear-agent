@@ -2,6 +2,7 @@ package mergeloop
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,7 +23,10 @@ const (
 const mergeWindow = 24 * time.Hour
 
 // MergeBudget persists the times of recent autonomous merges so the daily cap
-// holds across the separate processes launchd starts for each tick.
+// holds across the separate processes launchd starts for each tick, and across
+// a `run` daemon and a manual `tick` on the same repo. Reserve and Release
+// re-read the file under an exclusive lock, so one process never overwrites
+// another's reservations.
 type MergeBudget struct {
 	mu     sync.Mutex
 	path   string
@@ -38,76 +42,36 @@ func LoadMergeBudget(repo, path string) (*MergeBudget, error) {
 		path = filepath.Join(StateDir(), "mergeloop-merges.json")
 	}
 	b := &MergeBudget{path: path, repo: repo}
-	data, err := os.ReadFile(path)
+	stored, err := b.readAll()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return b, nil
-		}
-		return nil, fmt.Errorf("reading merge budget %s: %w", path, err)
-	}
-	var stored map[string][]time.Time
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return nil, fmt.Errorf("parsing merge budget %s: %w", path, err)
+		return nil, err
 	}
 	b.merges = stored[repo]
 	return b, nil
 }
 
-// CountSince returns how many merges were recorded at or after t.
-func (b *MergeBudget) CountSince(t time.Time) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := 0
-	for _, m := range b.merges {
-		if !m.Before(t) {
-			n++
+// readAll returns every repository's history from disk; a missing file is an
+// empty history.
+func (b *MergeBudget) readAll() (map[string][]time.Time, error) {
+	stored := map[string][]time.Time{}
+	data, err := os.ReadFile(b.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return stored, nil
 		}
+		return nil, fmt.Errorf("reading merge budget %s: %w", b.path, err)
 	}
-	return n
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, fmt.Errorf("parsing merge budget %s: %w", b.path, err)
+	}
+	return stored, nil
 }
 
-// Record notes one merge at now.
-func (b *MergeBudget) Record(now time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.merges = append(b.merges, now)
-}
-
-// Release removes one entry recorded at t, returning an allowance that was
-// reserved for a merge that never started.
-func (b *MergeBudget) Release(t time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for i := len(b.merges) - 1; i >= 0; i-- {
-		if b.merges[i].Equal(t) {
-			b.merges = append(b.merges[:i], b.merges[i+1:]...)
-			return
-		}
-	}
-}
-
-// Save prunes entries older than the window and persists the history
-// atomically, preserving other repositories' entries.
-func (b *MergeBudget) Save(now time.Time) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	kept := b.merges[:0]
-	for _, m := range b.merges {
-		if now.Sub(m) < mergeWindow {
-			kept = append(kept, m)
-		}
-	}
-	b.merges = kept
+// writeAll persists every repository's history atomically.
+func (b *MergeBudget) writeAll(stored map[string][]time.Time) error {
 	if err := os.MkdirAll(filepath.Dir(b.path), 0o755); err != nil {
 		return fmt.Errorf("creating merge budget dir: %w", err)
 	}
-	stored := map[string][]time.Time{}
-	if data, err := os.ReadFile(b.path); err == nil && len(data) > 0 {
-		if err := json.Unmarshal(data, &stored); err != nil {
-			return fmt.Errorf("parsing existing merge budget %s: %w", b.path, err)
-		}
-	}
-	stored[b.repo] = b.merges
 	data, err := json.MarshalIndent(stored, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling merge budget: %w", err)
@@ -120,6 +84,123 @@ func (b *MergeBudget) Save(now time.Time) error {
 		return fmt.Errorf("renaming merge budget: %w", err)
 	}
 	return nil
+}
+
+// update runs fn on this repo's on-disk history under the interprocess lock
+// and writes the result back, pruned to the window. The in-memory copy then
+// mirrors disk.
+func (b *MergeBudget) update(now time.Time, fn func([]time.Time) ([]time.Time, error)) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	unlock, err := lockFile(b.path + ".lock")
+	if err != nil {
+		return fmt.Errorf("locking merge budget: %w", err)
+	}
+	defer unlock()
+	stored, err := b.readAll()
+	if err != nil {
+		return err
+	}
+	merges, err := fn(stored[b.repo])
+	if err != nil {
+		return err
+	}
+	cutoff := now.Add(-mergeWindow)
+	var kept []time.Time
+	for _, m := range merges {
+		if !m.Before(cutoff) {
+			kept = append(kept, m)
+		}
+	}
+	stored[b.repo] = kept
+	if err := b.writeAll(stored); err != nil {
+		return err
+	}
+	b.merges = kept
+	return nil
+}
+
+// errDailyCapReached is returned by Reserve when the window is already full.
+var errDailyCapReached = fmt.Errorf("daily merge cap reached")
+
+// Reserve atomically checks the rolling window against max (0 means no cap)
+// and, if there is room, records one merge at now and persists it.
+func (b *MergeBudget) Reserve(now time.Time, maxPerDay int) error {
+	return b.update(now, func(merges []time.Time) ([]time.Time, error) {
+		if maxPerDay > 0 && countSince(merges, now.Add(-mergeWindow)) >= maxPerDay {
+			return nil, errDailyCapReached
+		}
+		return append(merges, now), nil
+	})
+}
+
+// Release removes one entry recorded at t and persists the result, returning
+// an allowance that was reserved for a merge that never started.
+func (b *MergeBudget) Release(t, now time.Time) error {
+	return b.update(now, func(merges []time.Time) ([]time.Time, error) {
+		for i := len(merges) - 1; i >= 0; i-- {
+			if merges[i].Equal(t) {
+				return append(merges[:i], merges[i+1:]...), nil
+			}
+		}
+		return merges, nil
+	})
+}
+
+// CountSince returns how many merges were recorded at or after t, as of the
+// last read or write of this budget.
+func (b *MergeBudget) CountSince(t time.Time) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return countSince(b.merges, t)
+}
+
+func countSince(merges []time.Time, t time.Time) int {
+	n := 0
+	for _, m := range merges {
+		if !m.Before(t) {
+			n++
+		}
+	}
+	return n
+}
+
+// Record notes one merge at now in memory only; Save persists it. Tests and
+// seeding use it; the driver reserves through Reserve.
+func (b *MergeBudget) Record(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.merges = append(b.merges, now)
+}
+
+// Save merges the in-memory history into the on-disk one under the lock,
+// prunes entries older than the window and persists the result, preserving
+// other repositories' entries and other processes' reservations.
+func (b *MergeBudget) Save(now time.Time) error {
+	b.mu.Lock()
+	mine := append([]time.Time(nil), b.merges...)
+	b.mu.Unlock()
+	return b.update(now, func(onDisk []time.Time) ([]time.Time, error) {
+		return unionTimes(onDisk, mine), nil
+	})
+}
+
+// unionTimes returns a with every entry of b that a lacks.
+func unionTimes(a, b []time.Time) []time.Time {
+	out := append([]time.Time(nil), a...)
+	for _, t := range b {
+		found := false
+		for _, u := range a {
+			if u.Equal(t) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // mergeCapHeld reports whether a green PR must wait because this tick or the
@@ -140,21 +221,24 @@ func (d *Driver) mergeCapHeld(now time.Time, res *TickResult) (bool, string) {
 	return false, ""
 }
 
-// reserveMerge spends one daily allowance before a merge starts and persists
-// it at once. It reports false when the history cannot be saved: a write that
-// fails silently would let every later tick reuse the same allowance. A dry
-// run, or a driver with no budget, reserves nothing and always proceeds.
-func (d *Driver) reserveMerge(now time.Time) (time.Time, bool) {
+// reserveMerge spends one daily allowance before a merge starts: it re-reads
+// the shared history under a lock, checks the daily cap against it and saves
+// the reservation in one step. It reports false, with the reason, when the cap
+// is reached or the history cannot be saved, because a write that fails
+// silently would let every later tick reuse the same allowance. A dry run, or
+// a driver with no budget, reserves nothing and always proceeds.
+func (d *Driver) reserveMerge(now time.Time) (time.Time, bool, string) {
 	if d.Budget == nil || d.DryRun {
-		return now, true
+		return now, true, ""
 	}
-	d.Budget.Record(now)
-	if err := d.Budget.Save(now); err != nil {
-		d.Budget.Release(now)
+	if err := d.Budget.Reserve(now, d.MaxMergesPerDay); err != nil {
+		if errors.Is(err, errDailyCapReached) {
+			return now, false, fmt.Sprintf("daily merge cap %d reached", d.MaxMergesPerDay)
+		}
 		d.audit(AuditEvent{Action: "merge_budget_save_error", Detail: err.Error()})
-		return now, false
+		return now, false, "merge budget could not be saved, failing closed"
 	}
-	return now, true
+	return now, true, ""
 }
 
 // releaseMerge returns an allowance reserved for a merge that never started.
@@ -163,8 +247,9 @@ func (d *Driver) releaseMerge(reserved, now time.Time) {
 	if d.Budget == nil || d.DryRun {
 		return
 	}
-	d.Budget.Release(reserved)
-	d.saveMergeBudget(now)
+	if err := d.Budget.Release(reserved, now); err != nil {
+		d.audit(AuditEvent{Action: "merge_budget_save_error", Detail: err.Error()})
+	}
 }
 
 // saveMergeBudget persists the daily merge history after a real tick.

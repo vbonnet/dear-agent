@@ -691,11 +691,10 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 	// Spend the allowance BEFORE the merge and persist it, so neither a
 	// cancelled pass nor a merge whose confirmation is lost can hand the
 	// same allowance to a later tick. If it cannot be persisted, hold.
-	reserved, ok := d.reserveMerge(now)
+	reserved, ok, why := d.reserveMerge(now)
 	if !ok {
 		res.Skipped++
-		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held",
-			Detail: "merge budget could not be saved, failing closed"})
+		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
 		return true
 	}
 	res.MergeAttempts++
