@@ -125,8 +125,18 @@ func TestCheckExpectedReviewersStatusComment(t *testing.T) {
 			[]issueComment{botComment(codexBot, "Bot", "You asked me to repeat this:\n"+atHead)}, "NEVER_ARRIVED"},
 		{"two statuses are refused", strict, `[]`,
 			[]issueComment{botComment(codexBot, "Bot", atHead), botComment(codexBot, "Bot", atHead)}, "more than one review status"},
+		{"a second status that is malformed is refused, not skipped", strict, `[]`,
+			[]issueComment{botComment(codexBot, "Bot", atHead), botComment(codexBot, "Bot", codexSummaryHeader+"\nno marker")}, "more than one review status"},
+		{"a second marker in the same comment is refused", strict, `[]`,
+			[]issueComment{botComment(codexBot, "Bot", atHead+"\n"+strings.TrimPrefix(codexStatusBody(statusHead, "in_progress", "null"), codexSummaryHeader+"\n"))}, "2 state markers"},
+		{"a marker quoted under the header does not count", strict, `[]`,
+			[]issueComment{botComment(codexBot, "Bot", strings.Replace(atHead, "\n<!-- codex-review-state", "\n> <!-- codex-review-state", 1))}, "no state marker on its second line"},
+		{"a marker in a code block does not count", strict, `[]`,
+			[]issueComment{botComment(codexBot, "Bot", strings.Replace(atHead, "\n<!-- codex-review-state", "\n```\n<!-- codex-review-state", 1))}, "no state marker on its second line"},
+		{"text after the marker on its line does not count", strict, `[]`,
+			[]issueComment{botComment(codexBot, "Bot", strings.Replace(atHead, "}} -->", "}} --> for example", 1))}, "no state marker on its second line"},
 		{"a malformed status is refused", strict, `[]`,
-			[]issueComment{botComment(codexBot, "Bot", codexSummaryHeader+"\n<!-- codex-review-state:v1 {\"code_review\":[]} -->")}, "parsing the review status"},
+			[]issueComment{botComment(codexBot, "Bot", codexSummaryHeader+"\n<!-- codex-review-state:v1 {\"code_review\":[]} -->")}, "parsing the state marker"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
