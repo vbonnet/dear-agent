@@ -37,6 +37,8 @@
 
 Only exact `~` and `~` followed by a platform path separator are home-relative. Other leading-tilde path components are project-relative.
 
+**WFVALID-15** When a phase after SPEC is completed and the latest SPEC completion recorded a snapshot, the system shall reject completion if any `SPEC-*.md` deliverable was added, removed, or edited since that snapshot.
+
 **WFVALID-16** When a build, test, code-verification, or review gate does not run its command or provider, the system shall record the gate as skipped with a reason instead of counting it as passed.
 
 ## Traceability

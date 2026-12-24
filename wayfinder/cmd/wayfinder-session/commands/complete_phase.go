@@ -138,7 +138,25 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 		"outcome":      phaseOutcome,
 		"verification": verification,
 	}
+	if hashMismatchReason != "" {
+		// WAY-23: an override of the methodology hash check is a moved bar,
+		// so the reason goes on the record.
+		completedData["hash_override_reason"] = hashMismatchReason
+	}
+	if phaseName == status.PhaseV2Spec {
+		// WAY-21/WAY-22: later phases compare the SPEC against this snapshot.
+		snapshot, err := validator.SpecSnapshot(projectDir)
+		if err != nil {
+			return fmt.Errorf("snapshot SPEC deliverables: %w", err)
+		}
+		completedData[validator.SpecSnapshotKey] = snapshot
+	}
 	if err := hist.AppendEvent(history.EventTypePhaseCompleted, phaseName, completedData); err != nil {
+		if phaseName == status.PhaseV2Spec {
+			// Without the snapshot the freeze cannot hold, so a SPEC
+			// completion that could not record it must not report success.
+			return fmt.Errorf("record SPEC snapshot in history: %w", err)
+		}
 		fmt.Fprintf(os.Stderr, "Warning: failed to log wayfinder.phase.completed to history: %v\n", err)
 	}
 

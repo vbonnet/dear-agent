@@ -95,7 +95,10 @@ authoritative gate contract.
 
 ## Rewind and close
 
-When new evidence invalidates earlier work, rewind explicitly and record why:
+Once SPEC completes, its `SPEC-*.md` files are the bar BUILD is judged
+against, and later phases refuse to complete if they change. When new
+evidence invalidates earlier work, the bar included, rewind explicitly and
+record why:
 
 ```sh
 wayfinder -C <project-dir> session rewind-to <PHASE> --reason "<reason>"

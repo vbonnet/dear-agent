@@ -45,6 +45,12 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
+**WAY-21** When SPEC is completed, the system shall record a content hash of every `SPEC-*.md` deliverable in the history log.
+
+**WAY-22** When a phase after SPEC is completed, the system shall reject completion if a `SPEC-*.md` deliverable differs from the hashes recorded by the latest SPEC completion.
+
+**WAY-23** When a phase is completed with a methodology hash override reason, the system shall record that reason in the history log.
+
 **WAY-24** When a phase is completed, the system shall record in the history log and in a `Wayfinder-Verified` commit trailer each verification gate that passed or was skipped with its reason, and shall record `none` when no verification gate passed.
 
 ## Traceability

@@ -244,6 +244,9 @@ func (v *Validator) runContentValidations(projectDir, phaseName, hashMismatchRea
 	if err := v.validatePhaseBoundaries(phaseName, projectDir); err != nil {
 		return err
 	}
+	if err := v.validateAcceptanceFrozen(projectDir, phaseName); err != nil {
+		return err
+	}
 	return nil
 }
 
