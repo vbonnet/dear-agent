@@ -140,7 +140,8 @@ func undiagnosedDispatches(comments []issueComment, since time.Time) int {
 }
 
 // updateOpenIncident brings an incident that is still red up to date. It queues
-// one nobody has diagnosed recently, and comments only when there is a failing
+// one nobody has diagnosed recently, takes a diagnosed one off the queue in case
+// the acknowledgement that should have done so failed, and comments only when there is a failing
 // run the incident does not mention yet: the sweep runs several times a day, and
 // a comment per sweep buries the diagnosis it exists to collect. The recomputed
 // brief goes along folded up, because the classification and the ROI that the
@@ -149,9 +150,12 @@ func updateOpenIncident(repo string, number int, retro cihealth.Retro, run mainR
 	now := time.Now()
 	comments, known := commentsSince(repo, number, now.Add(-diagnosisShelfLife), stderr)
 
-	if known && !diagnosedSince(currentEpisode(comments), now.Add(-diagnosisShelfLife)) {
-		if err := runGH("queueing undiagnosed incident", stderr, "issue", "edit", fmt.Sprint(number),
-			"--repo", repo, "--add-label", queuedLabel); err != nil {
+	if known {
+		action, flag := "queueing undiagnosed incident", "--add-label"
+		if diagnosedSince(currentEpisode(comments), now.Add(-diagnosisShelfLife)) {
+			action, flag = "clearing the queue label", "--remove-label"
+		}
+		if err := runGH(action, stderr, "issue", "edit", fmt.Sprint(number), "--repo", repo, flag, queuedLabel); err != nil {
 			return err
 		}
 	}

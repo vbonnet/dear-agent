@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/vbonnet/dear-agent/pkg/cihealth"
 )
 
@@ -76,7 +78,7 @@ func TestUpdateOpenIncident(t *testing.T) {
 		wantComment bool
 	}{
 		{"new run on a diagnosed incident only comments", diagnosis, false, true},
-		{"known run on a diagnosed incident changes nothing", diagnosis + reported, false, false},
+		{"known run on a diagnosed incident does not comment", diagnosis + reported, false, false},
 		{"known run nobody diagnosed is queued again without a comment", reported, true, false},
 		{"new run nobody diagnosed is queued and commented", "", true, true},
 		{"a comment that establishes nothing is not a diagnosis", commentJSON(triageLogin, inconclusiveBody, time.Hour) + reported, true, false},
@@ -92,6 +94,10 @@ func TestUpdateOpenIncident(t *testing.T) {
 			}
 			if got := strings.Contains(calls(), "--add-label "+queuedLabel); got != tt.wantQueued {
 				t.Errorf("queued = %v, want %v\n%s", got, tt.wantQueued, calls())
+			}
+			wantCleared := !tt.wantQueued && tt.comments != "FAIL"
+			if got := strings.Contains(calls(), "--remove-label "+queuedLabel); got != wantCleared {
+				t.Errorf("taken off the queue = %v, want %v\n%s", got, wantCleared, calls())
 			}
 			if got := strings.Contains(calls(), "issue comment 7"); got != tt.wantComment {
 				t.Errorf("commented = %v, want %v\n%s", got, tt.wantComment, calls())
@@ -211,16 +217,42 @@ func TestReopeningStartsANewEpisode(t *testing.T) {
 	if !strings.Contains(calls(), "--body "+reopenedMarker) {
 		t.Fatalf("the reopening comment does not open with its marker\n%s", calls())
 	}
+	// Reopening comes last, because an open incident is never marked again.
+	if comment, reopen := strings.Index(calls(), "issue comment 7"), strings.Index(calls(), "issue reopen 7"); comment < 0 || reopen < comment {
+		t.Fatalf("want the comment before the reopening\n%s", calls())
+	}
 }
 
-// The agent only knows the marker from its prompt, so the two must agree.
-func TestTriagePromptAsksForTheDiagnosisMarker(t *testing.T) {
+// The agent only knows the marker from its prompt, so the two must agree. And
+// it has to be stopped before the job is, or nothing records the attempt.
+func TestTriageWorkflowContract(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "main-health-watchdog.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !regexp.MustCompile(`(?m)^ +` + regexp.QuoteMeta(diagnosisMarker) + `$`).Match(raw) {
-		t.Fatalf("the triage prompt does not show %q on a line of its own", diagnosisMarker)
+		t.Errorf("the triage prompt does not show %q on a line of its own", diagnosisMarker)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Timeout int `yaml:"timeout-minutes"`
+			Steps   []struct {
+				ID      string `yaml:"id"`
+				Timeout int    `yaml:"timeout-minutes"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	job, agentLimit := workflow.Jobs["triage"], 0
+	for _, step := range job.Steps {
+		if step.ID == "triage" {
+			agentLimit = step.Timeout
+		}
+	}
+	if agentLimit <= 0 || agentLimit > job.Timeout-5 {
+		t.Errorf("the agent may run %d of the job's %d minutes, want at least 5 left", agentLimit, job.Timeout)
 	}
 }
 

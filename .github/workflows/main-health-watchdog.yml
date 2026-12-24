@@ -179,6 +179,9 @@ jobs:
 
       - name: Dispatch triage agent
         id: triage
+        # Shorter than the job's limit, so an agent that runs out of time still
+        # leaves the last step room to record the attempt.
+        timeout-minutes: 20
         # Pinned by commit SHA, not by the mutable `v1` tag. This job grants
         # the action issues write and an OIDC token, so a moved tag would hand
         # a substituted action the repository's Claude credentials and a
@@ -276,9 +279,9 @@ jobs:
       # the attempt is recorded and the incident stays queued.
       #
       # Runs after a failed agent step too, so a dispatch that errors every time
-      # is counted and passed over instead of holding the queue. A timeout or a
-      # dead runner may never reach this step; the label is still on then, and
-      # the next sweep dispatches the incident again.
+      # or runs out of time is counted and passed over instead of holding the
+      # queue. Only a dead runner never reaches this step; the label is still on
+      # then, and the next sweep dispatches the incident again.
       #
       # Safe against double dispatch: the workflow-level concurrency group
       # covers this job too, so no sweep runs while this one is still going.

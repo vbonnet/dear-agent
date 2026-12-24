@@ -319,7 +319,7 @@ func latestRunPerWorkflowOnMain(opts sweepOptions, stderr io.Writer) (map[string
 func announceQueuedIncident(repo string, stdout, stderr io.Writer) error {
 	out, ok := gh(stderr, "issue", "list", "--repo", repo,
 		"--label", retroLabel, "--label", queuedLabel, "--state", "open",
-		"--limit", "50", "--json", "number,title,createdAt",
+		"--limit", "1000", "--json", "number,title,createdAt",
 		"--jq", "sort_by(.createdAt)")
 	if !ok {
 		return errors.New("listing queued incidents")
@@ -613,13 +613,15 @@ func upsertRetro(repo string, retro cihealth.Retro, run mainRun, stderr io.Write
 			"--repo", repo, "--add-label", queuedLabel); err != nil {
 			return err
 		}
-		if err := runGH("reopening retro", stderr, "issue", "reopen", fmt.Sprint(existing),
-			"--repo", repo); err != nil {
+		// Comment before reopening for the same reason: the comment marks where
+		// this episode starts, and once the issue is open no later sweep would
+		// add it. A failed reopen only means that the next sweep says it twice.
+		body := fmt.Sprintf("%s\nRed again at [`%s`](%s) after this incident was closed.\n\n%s", reopenedMarker, shortSHA(run.HeadSHA), run.URL, retro.Body())
+		if err := runGH("commenting on recurring retro", stderr, "issue", "comment", fmt.Sprint(existing),
+			"--repo", repo, "--body", body); err != nil {
 			return err
 		}
-		body := fmt.Sprintf("%s\nRed again at [`%s`](%s) after this incident was closed.\n\n%s", reopenedMarker, shortSHA(run.HeadSHA), run.URL, retro.Body())
-		return runGH("commenting on reopened retro", stderr, "issue", "comment", fmt.Sprint(existing),
-			"--repo", repo, "--body", body)
+		return runGH("reopening retro", stderr, "issue", "reopen", fmt.Sprint(existing), "--repo", repo)
 
 	default:
 		return runGH("creating retro", stderr, "issue", "create", "--repo", repo,

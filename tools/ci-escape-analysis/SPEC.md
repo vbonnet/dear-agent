@@ -62,7 +62,7 @@ pair that drifts the first time a class or a threshold moves.
 
 **CI-ESCAPE-19** When an open brief already records the failing run, the system shall not comment on it again, so repeated sweeps of an unchanged failure do not bury the diagnosis; when it does not, the system shall comment with the brief recomputed for that run.
 
-**CI-ESCAPE-20** When an open brief carries no diagnosis from the triage agent within the last 30 days and since the system last reopened it, the system shall mark it queued.
+**CI-ESCAPE-20** When an open brief carries no diagnosis from the triage agent within the last 30 days and since the system last reopened it, the system shall mark it queued; when it carries one, the system shall clear the queue label, so a failed acknowledgement does not dispatch a diagnosed incident again.
 
 **CI-ESCAPE-21** When a dispatch is acknowledged, the system shall clear the queue label only if the triage agent posted a comment on the brief since that dispatch that opens with the diagnosis marker, and shall otherwise leave the brief queued and record the undiagnosed dispatch on it, so neither the agent's exit status nor a comment saying that it could not tell is read as a diagnosis.
 
