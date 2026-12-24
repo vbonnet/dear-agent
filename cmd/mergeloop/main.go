@@ -38,18 +38,19 @@ func main() {
 }
 
 type options struct {
-	mode           string
-	repo           string
-	interval       time.Duration
-	cap            int
-	rebaseCooldown time.Duration
-	rebaseFailBack time.Duration
-	maxAttempts    int
-	stallThreshold time.Duration
-	dryRun         bool
-	enableAgents   bool
-	agentHarness   string
-	agentModel     string
+	mode               string
+	repo               string
+	interval           time.Duration
+	cap                int
+	rebaseCooldown     time.Duration
+	rebaseFailBack     time.Duration
+	ciPendingThreshold time.Duration
+	maxAttempts        int
+	stallThreshold     time.Duration
+	dryRun             bool
+	enableAgents       bool
+	agentHarness       string
+	agentModel         string
 }
 
 func run(argv []string) error {
@@ -135,6 +136,7 @@ func run(argv []string) error {
 		StallThreshold:       opts.stallThreshold,
 		RebaseCooldown:       opts.rebaseCooldown,
 		RebaseFailureBackoff: opts.rebaseFailBack,
+		CIPendingThreshold:   opts.ciPendingThreshold,
 	}
 
 	switch opts.mode {
@@ -155,6 +157,7 @@ func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
 	fs.DurationVar(&opts.stallThreshold, "stall-threshold", time.Hour, "a PR actionable but untouched longer than this is counted as stalled")
 	fs.DurationVar(&opts.rebaseFailBack, "rebase-failure-backoff", mergeloop.DefaultRebaseFailureBackoff, "wait before retrying a failed rebase; doubles per consecutive failure, capped at 8x (0 disables)")
 	fs.DurationVar(&opts.rebaseCooldown, "rebase-cooldown", mergeloop.DefaultRebaseCooldown, "minimum delay between two rebases of the same PR; must exceed the slowest required check so CI can finish (0 disables)")
+	fs.DurationVar(&opts.ciPendingThreshold, "ci-pending-threshold", mergeloop.DefaultCIPendingThreshold, "escalate a PR whose required CI has been pending longer than this in one wait (0 disables)")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "classify and report; perform no rebases/merges/spawns")
 	fs.BoolVar(&opts.enableAgents, "enable-agents", false, "spawn AGM agents to fix CI/conflicts; off → defer those PRs")
 	fs.StringVar(&opts.agentHarness, "agent-harness", "claude-code", "AGM harness for repair agents")
