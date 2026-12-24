@@ -2,33 +2,36 @@
 
 Writing code isn't the hard part. Software engineering is.
 
-A personal experiment in agent harness design — a pluggable meta-harness for
-AI coding agents. The core idea: keep the harness thin, keep the substrate
-queryable, and let loops do the recurring work.
+dear-agent is a set of Go command-line tools for letting coding agents open and
+merge their own pull requests, with checks between the agent and `main`. It
+works alongside Claude Code, Codex CLI, Antigravity, OpenCode and Pi.
 
-## Why
+It's a personal experiment, and this repository is its first test subject.
 
-Modern AI coding agents (Claude Code, Codex CLI, Antigravity/AGY, OpenCode) are powerful but
-isolated. dear-agent wraps them with:
+## Try it
 
-- **Loops** — named, recurring bash commands that run on a cadence and store
-  every run in SQLite. `agm loop new babysit-prs --cadence 5m --cmd "gh pr list"`.
-- **Sessions** — isolated tmux workspaces with lifecycle management.
-- **Workflows** — YAML DAG engine for multi-step, multi-agent orchestration.
-- **Engram** — persistent memory with cue-based retrieval across sessions.
+`pr-blockers` answers "why won't this PR merge?" from GitHub's own merge state,
+and gives a fix for each cause. That includes the review threads that GitHub
+collapses as outdated but still counts. It only reads. You need Go and a
+signed-in [GitHub CLI](https://cli.github.com).
 
-The architecture stays deliberately unsophisticated: tmux sessions, SQLite
-stores, files as coordination primitives. The substrate is queryable — when
-something breaks you open a terminal, not a dashboard.
+```bash
+go install github.com/vbonnet/dear-agent/cmd/pr-blockers@latest
+pr-blockers 123 --repo your-org/your-repo
+```
 
-## Components
+## What's in here
 
-| Component | Directory | Description |
-|-----------|-----------|-------------|
-| **AGM** | `agm/` | Agent Gateway Manager — sessions, loops, orchestration |
-| **Engram** | `engram/` | Persistent memory with cue-based retrieval |
-| **Wayfinder** | `wayfinder/` | 9-phase SDLC workflow plugin with validation gates |
-| **Research Pipeline** | `research-pipeline/` | Independent research, review, decomposition, and execution skill |
+| Tool | What it does | What it needs |
+|------|--------------|---------------|
+| [`pr-blockers`](cmd/pr-blockers/) | Lists what blocks a PR, with the fix for each | GitHub CLI |
+| [`safe-merge`](cmd/safe-merge/) | Merges a PR only once required checks pass, no review thread is open, and the last commit is at least five minutes old | GitHub CLI |
+| [`agm loop`](agm/) | Runs a command on a schedule and keeps every run in SQLite | cron, to trigger it |
+| [`workflow-run`](docs/workflow-engine.md) | Runs multi-step YAML workflows and records every state change in SQLite | Nothing else |
+| [`wayfinder`](wayfinder/) | Walks an agent through nine phases, from charter to retro, with a gate on each | Git |
+| [`agm session`](agm/) | Runs coding agents in named, isolated tmux sessions | tmux and a [Dolt](agm/internal/dolt/README.md) server |
+| [`engram`](engram/) | Stores what agents learn as markdown files and finds it again | Nothing else |
+| [Research Pipeline](research-pipeline/) | A skill for cited research with an independent review | A coding agent |
 
 ## Writing specifications
 
@@ -44,9 +47,10 @@ maintain harness-specific policy copies or claim runtime discovery.
 
 ### Prerequisites
 
-- Go 1.26.4+
-- tmux
+- Go (the toolchain in `go.mod` downloads itself if yours is older)
 - Git
+- For `agm session` only: tmux, a running Dolt server, and `WORKSPACE` set to a
+  name of your choice
 
 ### Install
 
@@ -133,32 +137,43 @@ create → associate → work → archive
 
 ## Workflows — multi-step DAGs
 
-For tasks that need more than one step, the workflow engine provides a YAML DAG
-with bash and AI nodes, retry policies, gate conditions, and full audit
-logging.
-
-```bash
-agm workflow create build-pipeline -f pipeline.yaml
-agm workflow run build-pipeline
-```
+For tasks that need more than one step, `workflow-run` runs a YAML graph of bash
+and AI nodes and records every state change in SQLite.
 
 ```yaml
-# pipeline.yaml
-name: build-and-test
-tasks:
-  - id: lint
-    command: golangci-lint run ./...
+# nightly.yaml
+schema_version: "1"
+name: nightly
+version: 0.1.0
+description: "build, then test"
+nodes:
   - id: build
-    command: go build ./...
-    depends_on: [lint]
+    kind: bash
+    bash:
+      cmd: go build ./...
   - id: test
-    command: go test ./...
-    depends_on: [build]
+    kind: bash
+    depends: [build]
+    bash:
+      cmd: go test ./...
 ```
 
-Every node state transition is logged to SQLite with actor, from-state,
-to-state, and reason. When a run fails at 3am you query `audit_events` —
-not a dashboard.
+```bash
+go install github.com/vbonnet/dear-agent/cmd/workflow-run@latest
+go install github.com/vbonnet/dear-agent/cmd/workflow-list@latest
+go install github.com/vbonnet/dear-agent/cmd/workflow-logs@latest
+
+workflow-run --db runs.db --file nightly.yaml
+workflow-list --db runs.db
+workflow-logs --db runs.db <run_id>
+```
+
+When a run fails at 3am, `workflow-logs` shows which node failed and why, from
+the `audit_events` table. The [workflow engine guide](docs/workflow-engine.md)
+covers retries, roles and approvals.
+
+For a plain list of shell commands with dependencies, `agm workflow create` and
+`agm workflow run` are simpler, but they print the result and keep no history.
 
 ## Architecture
 
@@ -195,7 +210,6 @@ dear-agent/
 ├── wayfinder/        # Wayfinder (SDLC workflow)
 ├── tools/            # Standalone CLI tools
 ├── cmd/              # Additional CLI entry points
-├── codegen/          # Code generation framework
 ├── pkg/              # Shared Go packages
 │   └── workflow/     # Workflow engine (YAML DAG, SQLite substrate)
 ├── internal/         # Private implementation packages
