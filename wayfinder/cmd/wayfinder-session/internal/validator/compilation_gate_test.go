@@ -210,7 +210,7 @@ func TestValidateCompilation_NonBuildPhase(t *testing.T) {
 	// Test with different phases
 	phases := []string{"CHARTER", "PROBLEM", "RESEARCH", "DESIGN", "SPEC", "SPEC", "PLAN", "SETUP", "PLAN", "RETRO", "RETRO", "RETRO"}
 	for _, phase := range phases {
-		err := validateCompilation(tmpDir, phase)
+		err := validateCompilation(tmpDir, phase, nil)
 		if err != nil {
 			t.Errorf("validateCompilation(%s) should skip validation for non-BUILD phases, got error: %v", phase, err)
 		}
@@ -228,7 +228,7 @@ func TestValidateCompilation_NoLanguageDetected(t *testing.T) {
 	}
 
 	// Should not error because no language is detected (allows docs-only projects)
-	err := validateCompilation(tmpDir, "BUILD")
+	err := validateCompilation(tmpDir, "BUILD", nil)
 	if err != nil {
 		t.Errorf("validateCompilation() should skip validation for non-code projects, got error: %v", err)
 	}
