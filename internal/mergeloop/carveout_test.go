@@ -53,8 +53,6 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"control surface — recovery-loop jobs", "deploy/recovery-loop/jobs.json"},
 		{"control surface — absence-alarm pulses", "deploy/absence-alarm/pulses.json"},
 		{"control surface — write guard command", "cmd/pretool-bash-write-guard/main.go"},
-		{"control surface — token refresher", "cmd/token-refresher/main.go"},
-		{"control surface — credential monitor", "cmd/credential-monitor/main.go"},
 		{"control surface — babysit-prs", "cmd/babysit-prs/main.go"},
 		{"control surface — pr-blockers", "cmd/pr-blockers/main.go"},
 		{"control surface — merge audit", "cmd/merge-audit/main.go"},

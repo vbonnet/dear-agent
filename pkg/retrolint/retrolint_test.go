@@ -449,3 +449,50 @@ Date: 2026-09-05
 		t.Fatalf("expected bead ce-12345, got %s", retro.Guards[0].Bead)
 	}
 }
+
+// RLINT-13: While ratchet mode and absence-alarm mode are both enabled, the system shall report FAIL when the ratchet finds baseline errors, regardless of absence status.
+func TestRLINT13_RatchetErrorsFailUnderAbsenceLookback(t *testing.T) {
+	t.Parallel()
+	repoRoot := t.TempDir()
+	retrosDir := filepath.Join(repoRoot, "retrospectives")
+	if err := os.MkdirAll(retrosDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+
+	// A healthy recent retro: inside the lookback window, valid deferred guard.
+	recent := filepath.Join(retrosDir, "2026-09-03-healthy.md")
+	healthy := "# Healthy\nDate: 2026-09-03\n\n## Guards\n- deferred: ce-12345 (Scheduled)\n"
+	if err := os.WriteFile(recent, []byte(healthy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The baseline still grandfathers a retro that has since been removed, so
+	// the ratchet must report an error.
+	baselinePath := filepath.Join(repoRoot, "baseline.jsonl")
+	if err := os.WriteFile(baselinePath, []byte(`{"path": "deleted-retro.md", "status": "grandfathered"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	now, err := time.Parse("2006-01-02", "2026-09-05")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := Run(context.Background(), Options{
+		RepoRoot:        repoRoot,
+		RetrosDir:       retrosDir,
+		BaselinePath:    baselinePath,
+		Ratchet:         true,
+		AbsenceLookback: 7 * 24 * time.Hour,
+		Now:             now,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(report.RatchetErrors) == 0 {
+		t.Fatalf("expected ratchet errors for the removed baseline entry, got none")
+	}
+	if report.Status != StatusFail {
+		t.Fatalf("expected FAIL when the ratchet reports errors under absence lookback, got %s", report.Status)
+	}
+}

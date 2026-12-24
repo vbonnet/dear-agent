@@ -13,7 +13,7 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-02** When pull-request checks are normalized, the command shall consume the shared safegit effective required-check projection and shall exclude advisory rollup history from repair classification.
 
-**MLC-03** When a pull request is behind, the command shall prefer `safe-rebase` and use GitHub update-branch only as a compatibility fallback.
+**MLC-03** When a pull request is behind, the command shall rebase it only through `safe-rebase --pr --repo`, and shall report an error rather than fall back to an unguarded update-branch when `safe-rebase` is not installed.
 
 **MLC-04** When a green pull request is merged, the command shall delegate irreversible execution to the shared safe-merge library.
 

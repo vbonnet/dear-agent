@@ -41,13 +41,17 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-16** When effective required-check projection fails deterministically due to policy constraints, the classifier shall block and escalate the pull request rather than leaving it in pending.
 
-**MLP-17** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
+**MLP-17** If the agent-session inventory cannot be read or decoded completely (every page of `agm session list`, since its `total` counts only the returned page), then the driver shall defer and escalate any repair spawn for that pull request instead of treating the inventory as empty, and shall continue rebasing and merging independent pull requests.
 
-**MLP-18** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
+**MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
 
-**MLP-19** When a pass has already started the configured maximum number of merges, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+**MLP-19** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
 
-**MLP-20** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes, shall hold green pull requests once the cap is reached, shall hold them when no merge history is available, and shall not spend the cap in a dry run.
+**MLP-20** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
+
+**MLP-21** When a pass has already started the configured maximum number of merges, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+
+**MLP-22** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes, shall hold green pull requests once the cap is reached, shall hold them when no merge history is available, and shall not spend the cap in a dry run.
 
 ## BDD Traceability
 

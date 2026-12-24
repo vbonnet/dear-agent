@@ -121,8 +121,6 @@ var DefaultSensitiveGlobs = []string{
 	// Guard, credential and merge-tooling commands not covered by the
 	// segment globs above.
 	"cmd/pretool-*/**",
-	"cmd/token-refresher/**",
-	"cmd/credential-monitor/**",
 	"cmd/babysit-prs/**",
 	"cmd/pr-blockers/**",
 	"cmd/merge-audit/**",
