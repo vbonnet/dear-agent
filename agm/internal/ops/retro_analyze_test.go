@@ -186,6 +186,22 @@ func TestAnalyzeRetro_PriorSectionBeadsCount(t *testing.T) {
 	}
 }
 
+// A prior-incident section keeps its subsections, and a heading that names an
+// earlier bead counts that bead.
+func TestAnalyzeRetro_PriorSectionSubsectionsAndHeadings(t *testing.T) {
+	retro := "# Retro: flaky merge gate\n\n## Previous incidents\n\n### Startup failure\n\nSee ce-old1.\n\n" +
+		"### Cache poisoning\n\nSee ce-old2.\n\n## Previous incident: ce-old3\n\nSame gate.\n\n" +
+		"## Refine\n\n- [ ] Pin the gate (ce-new1)\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-old1,ce-old2,ce-old3" || rec.Score != 2 {
+		t.Fatalf("recurrence = %+v, want [ce-old1 ce-old2 ce-old3] and score 2", rec)
+	}
+}
+
 func TestAnalyzeRetro_Errors(t *testing.T) {
 	if _, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: ""}); err == nil {
 		t.Error("expected error for empty input path")

@@ -361,17 +361,28 @@ var recurrenceKeywords = []string{
 var priorReferenceRe = regexp.MustCompile(`(?i)\b(prior|previous|previously|earlier|last (time|week|month|quarter)|same root|happened before|again|duplicate of|regression of|recurrence of|see also incident)\b`)
 
 // priorInstanceBeads returns the bead IDs that refer to earlier occurrences:
-// those on a line that says so, or under a heading that does. Follow-up and
-// tracking beads elsewhere in the retro are not counted.
+// those on a line that says so, or in a section whose heading does. A section
+// runs until the next heading at its own level or above, so its subsections
+// stay inside it. Follow-up and tracking beads elsewhere are not counted.
 func priorInstanceBeads(content string) []string {
 	var ids []string
-	inPriorSection := false
+	priorLevel := 0 // heading level of the open prior-incident section; 0 = none
 	for line := range strings.SplitSeq(content, "\n") {
-		if m := headingRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-			inPriorSection = priorReferenceRe.MatchString(m[1])
+		trimmed := strings.TrimSpace(line)
+		if m := headingRe.FindStringSubmatch(trimmed); m != nil {
+			level := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
+			if priorLevel == 0 || level <= priorLevel {
+				priorLevel = 0
+				if priorReferenceRe.MatchString(m[1]) {
+					priorLevel = level
+				}
+			}
+			if priorLevel > 0 {
+				ids = append(ids, beadRe.FindAllString(m[1], -1)...)
+			}
 			continue
 		}
-		if inPriorSection || priorReferenceRe.MatchString(line) {
+		if priorLevel > 0 || priorReferenceRe.MatchString(line) {
 			ids = append(ids, beadRe.FindAllString(line, -1)...)
 		}
 	}
