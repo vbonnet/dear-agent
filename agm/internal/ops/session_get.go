@@ -44,6 +44,9 @@ type SessionDetail struct {
 	// agm_get_session_metadata must never return it). The timestamp tells a
 	// caller that a durable capture exists without exposing its contents.
 	FinalOutputAt string `json:"final_output_at,omitempty"`
+	// ResultSubmittedAt says that a worker result exists, under the same rule:
+	// its contents are only returned by get_session_output.
+	ResultSubmittedAt string `json:"result_submitted_at,omitempty"`
 }
 
 // ContextUsage mirrors manifest.ContextUsage for JSON output.
@@ -173,6 +176,9 @@ func toSessionDetail(m *manifest.Manifest, status string) SessionDetail {
 	}
 	if !m.FinalOutputAt.IsZero() {
 		d.FinalOutputAt = m.FinalOutputAt.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	if m.WorkerResult != nil {
+		d.ResultSubmittedAt = m.WorkerResult.SubmittedAt.UTC().Format("2006-01-02T15:04:05Z")
 	}
 
 	if m.ParentSessionID != nil {

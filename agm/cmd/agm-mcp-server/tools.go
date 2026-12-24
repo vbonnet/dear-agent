@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/vbonnet/dear-agent/agm/internal/dispatchstate"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
+	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/agm/internal/session"
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
@@ -204,7 +205,7 @@ func addGetSessionOutputToolWithDependencies(
 ) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "agm_get_session_output",
-		Description: "Read the tail of an AGM session's terminal output — live pane while running, durable final capture after completion. Use to collect a worker's result without attaching to its pane.",
+		Description: "Read the result an AGM session's worker submitted, together with the tail of its terminal output — live pane while running, durable final capture after completion. Use to collect a worker's result without attaching to its pane. When result is present, prefer it to the terminal text unless result_state is superseded, which means it answers an earlier task.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input GetSessionOutputInput) (*mcp.CallToolResult, any, error) {
 		if input.Identifier == "" {
 			return mcpError(ops.ErrInvalidInput("identifier", "Session identifier is required.")), nil, nil
@@ -645,6 +646,66 @@ func addSendMessageToolWithFactory(server *mcp.Server, newOpContext mcpOpContext
 			attribute.String("agm.recipient", result.Recipient),
 		)
 
+		return mcpSuccess(result), result, nil
+	})
+}
+
+// SubmitResultInput is the wire form of ops.SubmitWorkerResultRequest.
+type SubmitResultInput struct {
+	Status       string                 `json:"status" jsonschema:"done, done_with_concerns or failed"`
+	Summary      string                 `json:"summary" jsonschema:"What changed, in a few sentences (max 2000 bytes)"`
+	PullRequests []string               `json:"pull_requests,omitempty" jsonschema:"Full https URLs of the pull requests this task opened or changed"`
+	Evidence     []SubmitResultEvidence `json:"evidence,omitempty" jsonschema:"The checks you ran, one item each"`
+	Concerns     string                 `json:"concerns,omitempty" jsonschema:"Required for done_with_concerns: what a reviewer should look at"`
+	Blocker      string                 `json:"blocker,omitempty" jsonschema:"Required for failed: what stopped the work and what would unblock it"`
+	SessionID    string                 `json:"session_id,omitempty" jsonschema:"Your own AGM session. Only needed when AGM_SESSION_NAME is not set."`
+}
+
+// SubmitResultEvidence is one check in SubmitResultInput.
+type SubmitResultEvidence struct {
+	Check   string `json:"check" jsonschema:"Name of the check, like unit tests"`
+	Command string `json:"command,omitempty" jsonschema:"The command you ran"`
+	Outcome string `json:"outcome" jsonschema:"passed, failed or skipped"`
+}
+
+func submitResultRequestFromMCP(input SubmitResultInput, callerSession string) *ops.SubmitWorkerResultRequest {
+	req := &ops.SubmitWorkerResultRequest{
+		CallerSession: callerSession,
+		SessionID:     input.SessionID,
+		Status:        input.Status,
+		Summary:       input.Summary,
+		PullRequests:  input.PullRequests,
+		Concerns:      input.Concerns,
+		Blocker:       input.Blocker,
+	}
+	for _, e := range input.Evidence {
+		req.Evidence = append(req.Evidence, manifest.WorkerEvidence(e))
+	}
+	return req
+}
+
+func addSubmitResultTool(server *mcp.Server, _ *Config) {
+	addSubmitResultToolWithFactory(server, newMCPOpContext)
+}
+
+func addSubmitResultToolWithFactory(server *mcp.Server, newOpContext mcpOpContextFactory) {
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "agm_submit_result",
+		Description: "Hand in the result of the task your own AGM session was given: a status, a short summary, the pull requests, and the checks you ran. Call it once, when the task is finished, just before your final message, so whoever started this session reads fields instead of terminal text. Calling it again replaces the earlier result.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input SubmitResultInput) (*mcp.CallToolResult, any, error) {
+		opCtx, cleanup, err := newOpContext()
+		if err != nil {
+			return mcpError(err), nil, nil
+		}
+		defer cleanup()
+		opCtx.Context = ctx
+
+		// The harness starts this server inside its session, so the environment
+		// identifies the caller better than anything the model could type.
+		result, opErr := ops.SubmitWorkerResult(opCtx, submitResultRequestFromMCP(input, os.Getenv("AGM_SESSION_NAME")))
+		if opErr != nil {
+			return mcpError(opErr), nil, nil
+		}
 		return mcpSuccess(result), result, nil
 	})
 }

@@ -20,7 +20,7 @@ func ListOps() *ListOpsResult {
 	ops := []OpInfo{
 		{Name: "list_sessions", Description: "List sessions with filters. Use when you need to see all active sessions.", Category: "read", Surface: "cli,mcp,skill"},
 		{Name: "get_session", Description: "Get detailed session metadata by ID or name. Use when you need full session details.", Category: "read", Surface: "cli,mcp,skill"},
-		{Name: "get_session_output", Description: "Read the tail of a session's terminal output — live pane or durable final capture. Use to collect a worker's result.", Category: "read", Surface: "mcp"},
+		{Name: "get_session_output", Description: "Read the result a session's worker submitted, with the tail of its terminal output — live pane or durable final capture. Use to collect a worker's result.", Category: "read", Surface: "mcp"},
 		{Name: "get_completion_relay_target", Description: "Read the live AGM completion relay target. Use before relying on AGM-created session completion notifications.", Category: "read", Surface: "cli,mcp"},
 		{Name: "get_quota_status", Description: "Read the latest provider quota status captured by CodexBar. Use to pace Dispatch work when providers are throttled or near-empty.", Category: "read", Surface: "cli,mcp"},
 		{Name: "search_sessions", Description: "Search sessions by name with relevance scoring. Use when finding a specific session.", Category: "read", Surface: "cli,mcp,skill"},
@@ -30,6 +30,7 @@ func ListOps() *ListOpsResult {
 		{Name: "archive_session", Description: "Archive a session. Use when a session is no longer needed.", Category: "mutation", Surface: "cli,mcp,skill"},
 		{Name: "kill_session", Description: "Terminate a running session. Use when a session needs to be stopped.", Category: "mutation", Surface: "cli,mcp,skill"},
 		{Name: "send_message", Description: "Send a message to a session. Use for inter-session communication.", Category: "mutation", Surface: "cli,mcp,skill"},
+		{Name: "submit_result", Description: "Hand in the typed result of the task your own session was given. Use once, when the task is finished.", Category: "mutation", Surface: "cli,mcp"},
 		{Name: "set_completion_relay_target", Description: "Set the live Dispatch/AGM session that receives watcher completion relays.", Category: "mutation", Surface: "cli,mcp"},
 		{Name: "list_ops", Description: "List all available operations. Use for schema discovery.", Category: "meta", Surface: "mcp"},
 	}

@@ -16,7 +16,7 @@ var GetSessionOutput = codegen.Op{
 	// MCP only: the CLI already exposes pane reads via `agm capture`.
 	MCP: &codegen.MCPSurface{
 		ToolName:    "agm_get_session_output",
-		Description: "Read the tail of an AGM session's terminal output — live pane while running, durable final capture after completion. Use to collect a worker's result without attaching to its pane.",
+		Description: "Read the result an AGM session's worker submitted, together with the tail of its terminal output — live pane while running, durable final capture after completion. Use to collect a worker's result without attaching to its pane. When result is present, prefer it to the terminal text unless result_state is superseded, which means it answers an earlier task.",
 	},
 }
 

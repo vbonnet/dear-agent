@@ -50,11 +50,12 @@ contract tests, this inventory, and the local ADR together.
 | `agm_list_sessions` | `tools.go` | List AGM sessions with status/type/limit filters |
 | `agm_search_sessions` | `tools.go` | Search sessions by partial name match |
 | `agm_get_session_metadata` | `tools.go` | Full metadata for a session by ID/name (never includes captured output) |
-| `agm_get_session_output` | `tools.go` | Tail of a session's terminal output: live pane, or the durable final capture after completion |
+| `agm_get_session_output` | `tools.go` | The result a session's worker submitted, with the tail of its terminal output: live pane, or the durable final capture after completion |
 | `agm_archive_session` | `tools.go` | Mark a session archived (supports dry-run) |
 | `agm_kill_session` | `tools.go` | Kill and verify the exact tmux session (supports dry-run and explicit safety confirmation) |
 | `agm_create_session` | `tools.go` | Create an AGM-managed session |
 | `agm_send_message` | `tools.go` | Send a message to an AGM-managed session |
+| `agm_submit_result` | `tools.go` | Record the typed result of the calling session's own task (session taken from `AGM_SESSION_NAME`) |
 | `agm_list_ops` | `tools.go` | List all available ops (schema discovery) |
 | `agm_get_quota_status` | `tools.go` | Read the recorded provider quota status for routing decisions |
 | `agm_get_completion_relay_target` | `tools.go` | Read the Dispatch session completions are currently relayed to |

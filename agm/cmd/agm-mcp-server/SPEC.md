@@ -4,7 +4,7 @@
 
 ## Overview
 
-The AGM MCP Server is a Model Context Protocol (MCP) server that exposes AGM (AI Guided Manager) session metadata to external MCP clients such as Claude Code, Codex, AGY, and OpenCode. It enables MCP-capable AI assistants to query, search, retrieve, and drive AGM session lifecycle operations. Every tool exposes metadata only, with one deliberate exception: `agm_get_session_output` returns captured pane content and is therefore the single conversation-content surface (see Privacy & Security).
+The AGM MCP Server is a Model Context Protocol (MCP) server that exposes AGM (AI Guided Manager) session metadata to external MCP clients such as Claude Code, Codex, AGY, and OpenCode. It enables MCP-capable AI assistants to query, search, retrieve, and drive AGM session lifecycle operations. Every tool exposes metadata only, with one deliberate exception: `agm_get_session_output` returns captured pane content and the result a worker submitted, and is therefore the single conversation-content surface (see Privacy & Security).
 
 One private production registration seam and its typed handlers own the exact
 compiled tool names and schemas. `surface.Registry` is logical comparator input,
@@ -18,7 +18,7 @@ actual SDK registration path.
 
 1. **Discoverability**: Enable MCP clients to discover and query AGM sessions
 2. **Performance**: Achieve p99 <100ms response times for 1000+ sessions
-3. **Privacy**: Expose only metadata, with the single audited exception of `agm_get_session_output`, whose captured pane content may include prompts, responses, file paths, and rendered credentials. No other tool returns conversation content.
+3. **Privacy**: Expose only metadata, with the single audited exception of `agm_get_session_output`, whose captured pane content and submitted worker result may include prompts, responses, file paths, and rendered credentials. No other tool returns conversation content.
 4. **Integration**: Seamless integration with supported harness clients via MCP protocol
 
 ## EARS Requirements
@@ -63,11 +63,18 @@ actual SDK registration path.
 
 **MCS-20** When `agm_list_ops` discovery is audited, the system shall advertise every compiled logical tool exactly once and no uncompiled operation.
 
+**MCS-21** When `agm_submit_result` receives a request, the MCP adapter shall take the caller's session from `AGM_SESSION_NAME` in its own environment, pass it to `ops.SubmitWorkerResult` separately from the optional `session_id` input, and leave validation and session matching to that shared operation.
+
+**MCS-22** When `agm_get_session_output` reads a session that has a submitted worker result, the system shall return it as `result` together with a `result_state` of `submitted`, `current`, or `superseded`, beside whatever terminal output it can return.
+
+**MCS-23** When `agm_get_session_metadata` reads a session that has a submitted worker result, the system shall expose only `result_submitted_at` and none of the result's contents.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/mcp_parity.feature`
 - Feature: `agm/test/bdd/features/harness_parity.feature`
 - Test consequence: Deterministic integration test `TestMCPInitializeReportsSharedBuildVersion` observes `serverInfo.version` and the independently negotiated protocol through a real in-memory SDK initialization handshake; no new BDD feature is required because the external session BDD harness does not expose MCP initialization metadata.
+- No BDD change for MCS-21 to MCS-23, with reason: `TestSubmitResultReachesTheCoordinator` drives submission, completion, and read-back through a real MCP client and SQL store, which the BDD harness does not start.
 
 ## Use Cases
 
@@ -231,7 +238,7 @@ actual SDK registration path.
 
 ### Tool 3b: agm_get_session_output
 
-**Purpose**: Read the tail of a session's terminal output so orchestrators can collect worker results without attaching to panes
+**Purpose**: Read the result a session's worker submitted, together with the tail of its terminal output, so orchestrators can collect worker results without attaching to panes
 
 **Input Schema**:
 ```json
@@ -248,9 +255,11 @@ actual SDK registration path.
   "name": "string",
   "status": "active|zombie|stopped|archived|unknown",
   "state": "string",
-  "source": "live-pane|final-capture",
+  "source": "live-pane|final-capture|none",
   "output": "string",
-  "captured_at": "RFC3339"
+  "captured_at": "RFC3339",
+  "result": "the submitted result, absent when the worker submitted none (fields in Tool 3c)",
+  "result_state": "submitted|current|superseded"
 }
 ```
 
@@ -264,7 +273,45 @@ actual SDK registration path.
   permission failure, or a failed capture on a still-running pane — the
   operation returns a retryable error rather than answering with output from a
   previous task
-- Returns an error when neither source has any output
+- `result_state` says which task `result` speaks for: `submitted` until the
+  session is seen to finish, `current` once it answers the latest finished work,
+  and `superseded` when the session has worked on something since. A superseded
+  result never stands in for later work
+- `source` is `none` when only a submitted result exists
+- Returns an error when there is neither terminal output nor a submitted result
+
+### Tool 3c: agm_submit_result
+
+**Purpose**: Let a worker hand in a typed result for the task its own session was given, so the session that started it reads fields instead of terminal text
+
+**Input Schema**:
+```json
+{
+  "status": "done|done_with_concerns|failed (required)",
+  "summary": "what changed, max 2000 bytes (required)",
+  "pull_requests": ["https URL, max 20"],
+  "evidence": [{"check": "name", "command": "optional", "outcome": "passed|failed|skipped"}],
+  "concerns": "required for done_with_concerns, max 1000 bytes",
+  "blocker": "required for failed, max 1000 bytes",
+  "session_id": "own session, only when AGM_SESSION_NAME is not set"
+}
+```
+
+**Output Schema**:
+```json
+{
+  "operation": "submit_result",
+  "session_id": "uuid",
+  "name": "string",
+  "status": "done|done_with_concerns|failed",
+  "submitted_at": "RFC3339"
+}
+```
+
+**Constraints**:
+- Writes only to the calling session; a `session_id` naming another session is refused
+- `status` `done` is refused beside a failed check, concerns, or a blocker
+- Submitting again replaces the earlier result
 
 ### Tool 4: agm_create_session
 
@@ -338,6 +385,7 @@ mcp_server:
     - agm_kill_session
     - agm_create_session
     - agm_send_message
+    - agm_submit_result
     - agm_list_ops
     - engram_list_wayfinder_sessions
     - engram_get_wayfinder_session
@@ -386,6 +434,9 @@ than absolute. The exception's boundary:
 - **Rendered pane only.** The source is the tmux pane (live) or the ≤16 KiB tail
   captured at completion. Conversation history files, transcripts, and provider
   API state are never read — principle 2 below is unchanged.
+- **Submitted results follow the same rule.** The typed result a worker hands in
+  is returned only by this tool. `agm_get_session_metadata` exposes only
+  `result_submitted_at`.
 - **Why it exists.** Without it an orchestrator cannot collect a worker's result
   without attaching to its pane, which is what forced result-polling (ce-0zng9).
 

@@ -5,7 +5,7 @@ MCP (Model Context Protocol) server for AGM session management and Wayfinder pro
 ## Overview
 
 The AGM MCP Server bridges Claude Code (and other MCP clients) with AGM session data
-and local Wayfinder project files. It runs as a stdio process and registers 14 tools
+and local Wayfinder project files. It runs as a stdio process and registers 15 tools
 across 4 domains.
 
 ## Tools
@@ -17,11 +17,12 @@ across 4 domains.
 | `agm_list_sessions` | List sessions with status/type/limit filters |
 | `agm_search_sessions` | Search sessions by partial name match |
 | `agm_get_session_metadata` | Full session metadata by ID or name |
-| `agm_get_session_output` | Read live or durably captured terminal output |
+| `agm_get_session_output` | Read a worker's submitted result, with live or durably captured terminal output |
 | `agm_archive_session` | Mark a session archived (dry-run supported) |
 | `agm_kill_session` | Kill the exact tmux session (`dry_run`, `force`, and active-session `confirmed_stuck` supported) |
 | `agm_create_session` | Create an AGM-managed session |
 | `agm_send_message` | Send a message to an AGM-managed session |
+| `agm_submit_result` | Hand in the typed result of the calling session's own task |
 
 ### Schema tool
 
@@ -98,6 +99,6 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design.
 ## Privacy
 
 Most tools expose only session metadata. `agm_get_session_output` is the
-deliberate exception: its captured terminal output may contain prompts,
-responses, file paths, or rendered credentials and must be treated as
-sensitive. No tool reads API-key storage directly.
+deliberate exception: its captured terminal output, and the result a worker
+submitted, may contain prompts, responses, file paths, or rendered credentials
+and must be treated as sensitive. No tool reads API-key storage directly.

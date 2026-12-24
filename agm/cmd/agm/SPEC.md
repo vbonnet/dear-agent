@@ -6,6 +6,7 @@
 - Feature: `agm/test/bdd/features/agm_control_surface_guardrails.feature`
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
 - Feature: `agm/test/bdd/features/harness_parity.feature`
+- No BDD change for CLI-68 and CLI-69, with reason: `agm/cmd/agm/session_submit_result_test.go` checks input decoding and the relayed text directly, and neither depends on a running harness.
 
 <!-- Last audited at: 2026-08-08 -->
 
@@ -152,6 +153,10 @@ Provide a production-ready CLI that:
 **CLI-61** When any command path reactivates a session, including `agm session unarchive` and `agm admin reconcile --fix`, the command shall acquire the same stable session-ID lifecycle lock held by archive and reload the current lifecycle under that lock. Unarchive shall keep the lock through durable reactivation and legacy manifest relocation. Reconcile shall also revalidate the corresponding tmux fact under the lock and skip a mismatch that changed while it waited. No reactivation path may make a session active while archive still owns destructive cleanup.
 
 **CLI-67** When `agm admin doctor` starts after configuration load, the command shall project one retained physical HOME from the loaded runtime authority before its initial session-path selection, Claude-history existence check, installation checks, and per-harness health checks, use that same snapshot throughout those checks, and fail before them if the authority is unavailable.
+
+**CLI-68** When `agm session submit-result` runs, the command shall read one JSON result from standard input or `--file`, refuse unknown fields, take the caller's session from `AGM_SESSION_NAME`, and delegate to the same shared operation as the `agm_submit_result` MCP tool.
+
+**CLI-69** When a completion carries a worker's submitted result, the completion notification and relay shall show its status, summary, concerns, blocker, pull requests, and check outcomes in place of the terminal excerpt, and shall otherwise show the terminal excerpt unchanged.
 
 ## Requirements
 
