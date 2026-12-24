@@ -5,6 +5,9 @@
 
 setup() {
     unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_TEMPLATE_DIR
+    # A caller such as a git hook exports these, and they would point every git
+    # command here at the caller's repository instead of the fixture.
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
     TEST_DIR="$(mktemp -d)"
     export GIT_TEMPLATE_DIR="$TEST_DIR/git-template"
@@ -19,7 +22,7 @@ setup() {
     HOOK=".git/hooks/pre-push"
     cat > scripts/deepsec-incremental.sh <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$CALLS"
+{ printf '[%s]' "$@"; echo; } >> "$CALLS"
 exit "$SCAN_RC"
 STUB
     chmod +x scripts/deepsec-incremental.sh
@@ -40,14 +43,14 @@ blocks() {
     [ -x "$HOOK" ]
     run "$HOOK"
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "--since origin/main --soft" ]
+    [ "$(cat "$CALLS")" = "[--since][origin/main][--soft]" ]
 }
 
 @test "--strict lets findings stop the push" {
     "$SCRIPT" --strict
     SCAN_RC=1 run "$HOOK"
     [ "$status" -eq 1 ]
-    [ "$(cat "$CALLS")" = "--since origin/main" ]
+    [ "$(cat "$CALLS")" = "[--since][origin/main]" ]
 }
 
 @test "DEEPSEC_SKIP skips one scan" {
@@ -62,12 +65,13 @@ blocks() {
     "$SCRIPT"
     [ "$(blocks)" -eq 1 ]
     "$HOOK"
-    [ "$(cat "$CALLS")" = "--since origin/main --soft" ]
+    [ "$(cat "$CALLS")" = "[--since][origin/main][--soft]" ]
 }
 
 @test "keeps another tool's hook through install and uninstall" {
     mkdir -p .git/hooks
     printf '#!/usr/bin/env bash\necho other-tool\n' > "$HOOK"
+    chmod +x "$HOOK"
     cp "$HOOK" "$TEST_DIR/before"
     "$SCRIPT"
     run "$HOOK"
@@ -76,6 +80,9 @@ blocks() {
     run "$SCRIPT" --uninstall
     [ "$status" -eq 0 ]
     cmp "$HOOK" "$TEST_DIR/before"
+    run "$HOOK"
+    [ "$status" -eq 0 ]
+    [ "$output" = "other-tool" ]
 }
 
 @test "uninstall removes a hook that held nothing else" {

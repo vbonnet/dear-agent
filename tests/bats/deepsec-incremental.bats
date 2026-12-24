@@ -5,6 +5,9 @@
 
 setup() {
     unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_TEMPLATE_DIR
+    # A caller such as a git hook exports these, and they would point every git
+    # command here at the caller's repository instead of the fixture.
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
     TEST_DIR="$(mktemp -d)"
     export GIT_TEMPLATE_DIR="$TEST_DIR/git-template"
@@ -28,12 +31,13 @@ teardown() {
     rm -rf "$TEST_DIR"
 }
 
-# write_stub PATH NAME creates a deepsec that records who ran, where, and how.
+# write_stub PATH NAME creates a deepsec that records who ran, where, and each
+# argument in its own brackets, so two arguments never look like one.
 write_stub() {
     mkdir -p "$(dirname "$1")"
     cat > "$1" <<STUB
 #!/usr/bin/env bash
-printf '%s|%s|%s\n' "$2" "\$(pwd -P)" "\$*" >> "\$CALLS"
+{ printf '%s|%s|' "$2" "\$(pwd -P)"; printf '[%s]' "\$@"; echo; } >> "\$CALLS"
 exit "\$DEEPSEC_RC"
 STUB
     chmod +x "$1"
@@ -42,45 +46,45 @@ STUB
 @test "scans the diff against origin/main by default" {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "global|$REPO|process --diff origin/main" ]
+    [ "$(cat "$CALLS")" = "global|$REPO|[process][--diff][origin/main]" ]
 }
 
 @test "--since picks the base ref" {
     run "$SCRIPT" --since HEAD~1
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "global|$REPO|process --diff HEAD~1" ]
+    [ "$(cat "$CALLS")" = "global|$REPO|[process][--diff][HEAD~1]" ]
 }
 
 @test "--staged scans the index" {
     run "$SCRIPT" --staged
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "global|$REPO|process --diff-staged" ]
+    [ "$(cat "$CALLS")" = "global|$REPO|[process][--diff-staged]" ]
 }
 
 @test "--working scans uncommitted files" {
     run "$SCRIPT" --working
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "global|$REPO|process --diff-working" ]
+    [ "$(cat "$CALLS")" = "global|$REPO|[process][--diff-working]" ]
 }
 
 @test "passes the comment path and unknown flags through" {
     run "$SCRIPT" --comment-out out.md --concurrency 2
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "global|$REPO|process --diff origin/main --comment-out out.md --concurrency 2" ]
+    [ "$(cat "$CALLS")" = "global|$REPO|[process][--diff][origin/main][--comment-out][out.md][--concurrency][2]" ]
 }
 
 @test "prefers the repository's own workspace and points it at this checkout" {
     write_stub "$REPO/.deepsec/node_modules/.bin/deepsec" workspace
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "workspace|$REPO/.deepsec|process --diff origin/main --root $REPO" ]
+    [ "$(cat "$CALLS")" = "workspace|$REPO/.deepsec|[process][--diff][origin/main][--root][$REPO]" ]
 }
 
 @test "a workspace with no install falls back to the global deepsec" {
     mkdir -p "$REPO/.deepsec"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "global|$REPO/.deepsec|process --diff origin/main --root $REPO" ]
+    [ "$(cat "$CALLS")" = "global|$REPO/.deepsec|[process][--diff][origin/main][--root][$REPO]" ]
 }
 
 @test "findings fail the run" {

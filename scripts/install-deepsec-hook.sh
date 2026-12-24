@@ -49,7 +49,10 @@ if [ -f "$HOOK" ]; then
     $0 == e { skip = 0; next }
     !skip   { print }
   ' "$HOOK" > "$tmp"
-  mv "$tmp" "$HOOK"
+  # Write back in place: moving the temp file over it would drop the executable
+  # bit, and git skips a hook that is not executable.
+  cat "$tmp" > "$HOOK"
+  rm -f "$tmp"
 fi
 
 if [ "$ACTION" = "uninstall" ]; then
