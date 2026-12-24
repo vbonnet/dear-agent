@@ -33,6 +33,31 @@ type workflowFile struct {
 	} `yaml:"jobs"`
 }
 
+// riskyLabelCreates returns every label creation that could do harm on its way to
+// an alert: one that can stop the step, so the alert is lost to a label problem,
+// or one that rewrites the color and description of a label people already use.
+func riskyLabelCreates(t *testing.T, raw []byte) (risky []string) {
+	t.Helper()
+	var wf workflowFile
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	for job, def := range wf.Jobs {
+		for _, step := range def.Steps {
+			for _, command := range shellCommands(step.Run) {
+				m := labelCreateRe.FindStringSubmatch(command)
+				if m == nil {
+					continue
+				}
+				if strings.Contains(command, "--force") || !strings.HasSuffix(command, "|| true") {
+					risky = append(risky, job+" / "+step.Name+": "+m[1])
+				}
+			}
+		}
+	}
+	return risky
+}
+
 // unlabelledAlerts returns "job / step: label" for every issue a workflow
 // creates with a label the same job has not ensured beforehand.
 func unlabelledAlerts(t *testing.T, raw []byte) (missing []string, alerts int) {
@@ -89,6 +114,10 @@ func TestAlertWorkflowsEnsureTheirLabels(t *testing.T) {
 		}
 		missing, alerts := unlabelledAlerts(t, raw)
 		total += alerts
+		for _, r := range riskyLabelCreates(t, raw) {
+			t.Errorf("%s: %s must be created without --force and end in `|| true`, so it neither rewrites an existing label nor stops the alert",
+				filepath.Base(path), r)
+		}
 		for _, m := range missing {
 			t.Errorf("%s: %s is never created, so this alert cannot be filed where the label is missing; run `gh label create` for it earlier in the job",
 				filepath.Base(path), m)
@@ -107,9 +136,9 @@ func TestUnlabelledAlertsDetection(t *testing.T) {
 		want int
 	}{
 		{"label never created", "gh issue create --title x --label audit", 1},
-		{"label created first", "gh label create audit --force\ngh issue create --label audit", 0},
-		{"label created too late", "gh issue create --label audit\ngh label create audit --force", 1},
-		{"a different label created", "gh label create other --force\ngh issue create --label audit", 1},
+		{"label created first", "gh label create audit || true\ngh issue create --label audit", 0},
+		{"label created too late", "gh issue create --label audit\ngh label create audit || true", 1},
+		{"a different label created", "gh label create other || true\ngh issue create --label audit", 1},
 		{"flag on a continuation line", "gh issue create --title x \\\n  --label \"audit\"", 1},
 		{"commented-out create does not count", "# gh label create audit\ngh issue create --label audit", 1},
 		{"listing by label needs no label", "gh issue list --label audit", 0},
@@ -126,5 +155,23 @@ func TestUnlabelledAlertsDetection(t *testing.T) {
 				t.Fatalf("missing = %v, want %d", missing, tt.want)
 			}
 		})
+	}
+}
+
+func TestRiskyLabelCreatesDetection(t *testing.T) {
+	tests := []struct {
+		run  string
+		want int
+	}{
+		{"gh label create audit --color fbca04 2>/dev/null || true", 0},
+		{"gh label create audit \\\n            --color fbca04 2>/dev/null || true", 0},
+		{"gh label create audit --color fbca04", 1},
+		{"gh label create audit --force || true", 1},
+	}
+	for _, tt := range tests {
+		raw := "jobs:\n  j:\n    steps:\n      - name: s\n        run: |\n          " + tt.run + "\n"
+		if got := riskyLabelCreates(t, []byte(raw)); len(got) != tt.want {
+			t.Errorf("%q: risky = %v, want %d", tt.run, got, tt.want)
+		}
 	}
 }

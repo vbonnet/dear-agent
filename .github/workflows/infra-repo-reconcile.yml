@@ -147,10 +147,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Create the label first: `gh issue create --label` fails outright when it
-          # does not exist, and then this alert never reaches anyone.
-          timeout 30 gh label create infra-unmanaged-repo --repo "$REPO" --force \
-            --color d93f0b --description "Opened by the infra-repo-reconcile guard when a live repo isn't in the IaC"
+          # Create the label if it is missing: `gh issue create --label` fails
+          # without it, and then this alert never reaches anyone. An existing label is
+          # left as it is, and failing here must not stop an existing issue's update.
+          timeout 30 gh label create infra-unmanaged-repo --repo "$REPO" \
+            --color d93f0b --description "Opened by the infra-repo-reconcile guard when a live repo isn't in the IaC" 2>/dev/null || true
           title="infra inventory reconciliation drift detected"
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="Infra reconciliation found ${unmanaged_count} live-but-unmanaged and ${stale_count} managed-but-absent repository identity record(s). Exact identities are intentionally withheld from this public issue. Re-run in a private trusted environment with the canonical inventory. Run: ${run_url}"

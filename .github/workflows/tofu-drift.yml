@@ -161,8 +161,8 @@ jobs:
                 "$(date -u +%Y-%m-%dT%H:%MZ)" "${GITHUB_RUN_ID}")"
               # Without the label the de-dupe below never matches, so every drifting
               # run would open another issue. Best effort: the create has a fallback.
-              gh label create infra-drift --repo "${GITHUB_REPOSITORY}" --force \
-                --color b60205 --description "Live infrastructure differs from the IaC" || true
+              gh label create infra-drift --repo "${GITHUB_REPOSITORY}" \
+                --color b60205 --description "Live infrastructure differs from the IaC" 2>/dev/null || true
               existing="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --label infra-drift --json number --jq '.[0].number' 2>/dev/null || true)"
               if [ -n "${existing}" ]; then
                 gh issue comment "${existing}" --repo "${GITHUB_REPOSITORY}" --body "${body}"

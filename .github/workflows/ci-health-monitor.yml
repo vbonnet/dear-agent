@@ -52,10 +52,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Create the label first: `gh issue create --label` fails outright when it
-          # does not exist, and then this alert never reaches anyone.
-          timeout 30 gh label create ci-red --repo "$REPO" --force \
-            --color b60205 --description "CI on main has been failing repeatedly"
+          # Create the label if it is missing: `gh issue create --label` fails
+          # without it, and then this alert never reaches anyone. An existing label is
+          # left as it is, and failing here must not stop an existing issue's update.
+          timeout 30 gh label create ci-red --repo "$REPO" \
+            --color b60205 --description "CI on main has been failing repeatedly" 2>/dev/null || true
           title="ci-red: main has been failing"
           body=$(cat <<EOF
           The CI Health Monitor observed **${fail_count} of the last 5 CI runs on \`main\` failing** as of $(date -u +"%Y-%m-%dT%H:%M:%SZ").
