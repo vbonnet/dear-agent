@@ -205,7 +205,7 @@ type MemoryOpSpan struct {
 }
 
 // StartMemoryOp opens a gen_ai.memory span for an operation against the named
-// store (e.g. "engram-kb", "auto-memory").
+// store (e.g. "dear-agent-kb", "auto-memory").
 func StartMemoryOp(ctx context.Context, op MemoryOp, store string) (context.Context, *MemoryOpSpan) {
 	ctx, span := tracer().Start(ctx, SpanMemory, trace.WithSpanKind(trace.SpanKindInternal))
 	span.SetAttributes(attribute.String(attrMemoryOperation, string(op)))
