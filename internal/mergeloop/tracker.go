@@ -26,6 +26,10 @@ type PRRecord struct {
 	// also clearing an unrelated stall escalation.
 	EscalationKind string    `json:"escalation_kind,omitempty"`
 	LastRebaseAt   time.Time `json:"last_rebase_at,omitzero"`
+	// RebaseFailures counts consecutive failed rebase attempts since the last
+	// successful one; LastRebaseFailAt is when the latest of them failed.
+	RebaseFailures   int       `json:"rebase_failures,omitempty"`
+	LastRebaseFailAt time.Time `json:"last_rebase_fail_at,omitzero"`
 	// ActionableSinceAt is when the PR most recently ENTERED a state the loop
 	// can act on. It is cleared whenever the PR is not actionable (draft, CI
 	// pending, agent in flight), so time spent waiting on someone else never
@@ -162,7 +166,23 @@ func (t *Tracker) RecordAction(num int, state State, now time.Time) {
 	r.LastState = state
 	if state == StateBehind {
 		r.LastRebaseAt = now
+		r.RebaseFailures = 0
+		r.LastRebaseFailAt = time.Time{}
 	}
+}
+
+// RecordRebaseFailure counts a failed rebase attempt. It deliberately leaves
+// LastRebaseAt and LastActionAt alone: a failure is not progress.
+func (t *Tracker) RecordRebaseFailure(num int, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r := t.records[num]
+	if r == nil {
+		r = &PRRecord{Number: num, FirstSeenAt: now}
+		t.records[num] = r
+	}
+	r.RebaseFailures++
+	r.LastRebaseFailAt = now
 }
 
 // NoteActionable records whether the loop can currently act on this PR.
