@@ -488,8 +488,8 @@ provider instead of stopping at documentation or harness-only aliases.
 
 **File:** [`llm_runtime_guardrails.feature`](../test/bdd/features/llm_runtime_guardrails.feature)
 
-**Drives:** `pkg/llm/auth`, `pkg/llm/config`, `pkg/llm/delegation`, and
-`pkg/llm/router` SPEC coverage.
+**Drives:** `pkg/llm/auth`, `pkg/llm/claudecli`, `pkg/llm/config`,
+`pkg/llm/delegation`, and `pkg/llm/router` SPEC coverage.
 
 **Key scenarios:**
 - LLM runtime packages keep co-located SPEC coverage.

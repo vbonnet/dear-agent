@@ -36,6 +36,38 @@ values remain compatible. Home-relative recognition is boundary-aware: exact
 `~` and `~` followed by a platform path separator expand to the home directory,
 while other leading-tilde components remain project-relative.
 
+## Multi-persona review backends
+
+The SPEC, PLAN, SETUP and BUILD gates collect one vote per required persona.
+`WAYFINDER_REVIEW_BACKEND` selects where the votes come from:
+
+- unset or `multi-persona-review`: the external `multi-persona-review` CLI,
+  used only when `ANTHROPIC_API_KEY` or Vertex AI is configured; otherwise
+  the gate is skipped with a hint naming the opt-in below.
+- `claude-cli`: one `claude -p` call per persona through
+  `pkg/llm/claudecli`, on the login Claude Code already has, with a JSON
+  Schema for the review. `WAYFINDER_REVIEW_MODEL` (default `sonnet`) and
+  `WAYFINDER_REVIEW_EFFORT` (default `medium`) tune it.
+
+A missing API key never selects `claude-cli` on its own, because that would
+spend subscription quota and turn the blocking PLAN gate on without consent.
+Both backends feed `deriveVote`, so an empty or failed review stays a
+non-approving vote.
+
+`ValidateGate` prints one line when reviews start and bounds all of a gate's
+reviews with a 15-minute context. SIGINT and SIGTERM cancel that context, so
+the reviews' CLI processes stop and completion fails instead of passing on
+missing votes. A usage-limit error from one persona cancels the rest. An
+advisory gate with no completed review prints a CONDITIONAL warning.
+
+The deliverable is written by the agent the gate checks, so the claude-cli
+prompt treats it as untrusted: it sits between delimiters carrying a fresh
+random nonce (look-alike delimiters in it are replaced, and a deliverable
+containing the nonce is refused), and the review schema requires an
+`embedded_instructions` answer. `true` adds a CRITICAL finding before
+`deriveVote`; a missing answer fails the review. The system prompt starts
+with `review.AntiSycophancyClause`.
+
 ## Trust boundaries
 
 - Files are size-bounded before parsing.
