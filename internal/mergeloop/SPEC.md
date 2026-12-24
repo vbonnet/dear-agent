@@ -45,13 +45,15 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
 
-**MLP-19** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
+**MLP-19** When a pull request has waited in CI_PENDING for longer than the configured CI-pending threshold in one uninterrupted wait, the driver shall record one durable escalation for that wait, and shall clear it when the pull request leaves CI_PENDING.
 
-**MLP-20** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
+**MLP-20** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
 
-**MLP-21** When a pass has already handed the configured maximum number of merges to the merger, confirmed or not, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+**MLP-21** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
 
-**MLP-22** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes and shared by every process driving the same repository, shall persist each merge's allowance before the merge starts, shall hold the merge when that allowance cannot be persisted or no merge history is available, shall hold green pull requests once the cap is reached, shall return the allowance only when the merge was refused before it started, and shall not spend the cap in a dry run.
+**MLP-22** When a pass has already handed the configured maximum number of merges to the merger, confirmed or not, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+
+**MLP-23** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes and shared by every process driving the same repository, shall persist each merge's allowance before the merge starts, shall hold the merge when that allowance cannot be persisted or no merge history is available, shall hold green pull requests once the cap is reached, shall return the allowance only when the merge was refused before it started, and shall not spend the cap in a dry run.
 
 ## BDD Traceability
 
