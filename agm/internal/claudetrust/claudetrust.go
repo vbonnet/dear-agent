@@ -5,8 +5,10 @@
 // every AGM sandbox is a new path, so each unattended session used to stop at
 // a "Do you trust this folder?" dialog nobody could answer. Trusting a parent
 // directory is not enough: project permissions and the project MCP approval
-// gate both need the exact path. This package writes exactly one project
-// entry per sandbox, never a parent, and declines the sandbox's own .mcp.json
+// gate both need the exact path. That path is the one Claude Code sees after
+// resolving symlinks: on macOS a sandbox's "merged" directory is a symlink to
+// "upper", and trust recorded for "merged" is never read. This package writes
+// exactly one project entry per sandbox, never a parent, and declines the sandbox's own .mcp.json
 // servers in that entry so a cloned repository cannot start MCP servers in an
 // unattended session and the approval prompt does not block it either.
 package claudetrust
@@ -94,16 +96,54 @@ func ProjectMCPServers(workDir string) ([]string, error) {
 	return names, nil
 }
 
-// TrustSandbox marks exactly workDir as trusted in Claude Code's config and
-// declines every server in workDir/.mcp.json for that project. workDir must
-// be an existing directory inside an AGM sandbox.
-func TrustSandbox(configPath, workDir string) error {
-	if _, err := SandboxRoot(workDir); err != nil {
-		return err
+// resolveInSandbox returns the symlink-free path Claude Code keys workDir by.
+// It refuses a workDir whose links lead out of its own sandbox, so a cloned
+// repository cannot point AGM's trust at a directory AGM did not create.
+func resolveInSandbox(workDir string) (string, error) {
+	root, err := SandboxRoot(workDir)
+	if err != nil {
+		return "", err
 	}
-	info, err := os.Stat(workDir)
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve sandbox %q: %w", root, err)
+	}
+	resolved, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve sandbox working directory %q: %w", workDir, err)
+	}
+	if !within(resolved, resolvedRoot) {
+		return "", fmt.Errorf("sandbox working directory %q resolves to %q, outside its sandbox", workDir, resolved)
+	}
+	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
-		return fmt.Errorf("sandbox working directory %q is not a directory", workDir)
+		return "", fmt.Errorf("sandbox working directory %q is not a directory", workDir)
+	}
+	return resolved, nil
+}
+
+// within reports whether path is root or below it. Both must be clean.
+func within(path, root string) bool {
+	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
+}
+
+// resolved returns path with symlinks followed, or path itself when it cannot
+// be resolved, for lookups where a missing directory is simply untrusted.
+func resolved(path string) string {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		return target
+	}
+	return filepath.Clean(path)
+}
+
+// TrustSandbox marks exactly workDir, as Claude Code resolves it, as trusted
+// in Claude Code's config and declines every server in workDir/.mcp.json for
+// that project. workDir must be an existing directory inside an AGM sandbox
+// and must still be inside that sandbox once symlinks are followed.
+func TrustSandbox(configPath, workDir string) error {
+	workDir, err := resolveInSandbox(workDir)
+	if err != nil {
+		return err
 	}
 	declined, err := ProjectMCPServers(workDir)
 	if err != nil {
@@ -122,13 +162,14 @@ func TrustSandbox(configPath, workDir string) error {
 	})
 }
 
-// IsTrusted reports whether Claude Code's config marks exactly dir trusted.
+// IsTrusted reports whether Claude Code's config marks exactly dir, as Claude
+// Code resolves it, trusted.
 func IsTrusted(configPath, dir string) (bool, error) {
 	document, _, err := read(configPath)
 	if err != nil {
 		return false, err
 	}
-	return trustedEntry(document, dir), nil
+	return trustedEntry(document, resolved(dir)), nil
 }
 
 // IsTrustedOrInherited reports whether dir or one of its ancestors is
@@ -139,7 +180,7 @@ func IsTrustedOrInherited(configPath, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
+	for current := resolved(dir); ; current = filepath.Dir(current) {
 		if trustedEntry(document, current) {
 			return true, nil
 		}
@@ -158,7 +199,9 @@ func trustedEntry(document map[string]any, dir string) bool {
 
 // ForgetSandbox removes every Claude Code project entry at or below
 // sandboxDir, which must itself be an AGM sandbox root. It is called after the
-// sandbox is reaped, so a later sandbox reusing the name starts untrusted.
+// sandbox is reaped, so a later sandbox reusing the name starts untrusted. The
+// sandbox is already gone by then, so its resolved name is rebuilt from the
+// parent directory that still exists.
 func ForgetSandbox(configPath, sandboxDir string) error {
 	root, err := SandboxRoot(sandboxDir)
 	if err != nil {
@@ -170,10 +213,11 @@ func ForgetSandbox(configPath, sandboxDir string) error {
 	if _, statErr := os.Stat(configPath); errors.Is(statErr, os.ErrNotExist) {
 		return nil
 	}
+	resolvedDir := filepath.Join(resolved(filepath.Dir(sandboxDir)), filepath.Base(sandboxDir))
 	return update(configPath, func(projects map[string]any) bool {
 		changed := false
 		for key := range projects {
-			if key == sandboxDir || strings.HasPrefix(key, sandboxDir+string(filepath.Separator)) {
+			if within(key, sandboxDir) || within(key, resolvedDir) {
 				delete(projects, key)
 				changed = true
 			}

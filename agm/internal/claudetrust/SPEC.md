@@ -1,6 +1,6 @@
 # Claude Sandbox Trust Specification
 
-<!-- Last audited at: 2026-12-07 -->
+<!-- Last audited at: 2026-12-24 -->
 
 ## Purpose
 
@@ -10,9 +10,15 @@ project MCP approval prompt. Claude Code keys both by exact absolute path in its
 global config, and every AGM sandbox is a new path, so AGM records trust for the
 one sandbox it just created and removes it when that sandbox is reaped.
 
+The path is the one Claude Code sees once symlinks are followed. The APFS
+provider launches sessions under `merged`, a symlink to `upper`, so trust
+recorded for the path AGM was handed would never be read.
+
 ## EARS Requirements
 
 **CLAUDE-TRUST-01** When AGM creates a sandboxed Claude Code session, the system shall mark exactly that sandbox's working directory as trusted in Claude Code's global config and shall not add or change trust for any parent directory.
+
+**CLAUDE-TRUST-10** When AGM records or looks up trust, the system shall key it by the working directory with symbolic links resolved, and shall refuse to record trust when that path is outside the sandbox it was asked about.
 
 **CLAUDE-TRUST-02** When AGM records sandbox trust, the system shall decline every server named in the sandbox's own `.mcp.json` for that project and remove those names from the project's enabled list, so the repository copy cannot start MCP servers in an unattended session.
 
@@ -26,7 +32,7 @@ one sandbox it just created and removes it when that sandbox is reaped.
 
 **CLAUDE-TRUST-07** When AGM resumes a sandboxed Claude Code session, the system shall record the same exact-path trust before launch and report a failure as a resume warning.
 
-**CLAUDE-TRUST-08** When a sandbox is reaped by sandbox GC, archive cleanup, or a failed create, the system shall remove every Claude Code project entry at or below that sandbox root and no other entry.
+**CLAUDE-TRUST-08** When a sandbox is reaped by sandbox GC, archive cleanup, or a failed create, the system shall remove every Claude Code project entry at or below that sandbox root, by its given or its symlink-resolved path, and no other entry.
 
 **CLAUDE-TRUST-09** When code runs under `go test` without `AGM_CLAUDE_CONFIG_FILE`, the system shall refuse to resolve the real Claude Code config.
 
@@ -34,9 +40,10 @@ one sandbox it just created and removes it when that sandbox is reaped.
 
 - Claude Code does not take AGM's lock. The optimistic re-read narrows but
   cannot close the window in which Claude Code and AGM write at the same time.
-- That declined `.mcp.json` servers suppress the approval prompt is based on
-  Claude Code's `disabledMcpjsonServers` project setting; confirm on the
-  installed Claude Code version.
+- The dialogs are Claude Code's, not an API. Checked on Claude Code 2.1.357 and
+  2.1.358: trust keyed by the symlink path still shows the dialog, trust keyed
+  by the resolved path does not, and a declined `.mcp.json` server neither
+  prompts nor starts, even when the repository's own settings enable it.
 
 ## Traceability
 

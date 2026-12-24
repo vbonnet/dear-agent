@@ -10,7 +10,7 @@ import (
 
 func sandboxWorkDir(t *testing.T, mcp string) (base, root, workDir string) {
 	t.Helper()
-	base = filepath.Join(t.TempDir(), ".agm", "sandboxes")
+	base = filepath.Join(realTempDir(t), ".agm", "sandboxes")
 	root = filepath.Join(base, "0b7c0d3e-session")
 	workDir = filepath.Join(root, "merged")
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
@@ -22,6 +22,112 @@ func sandboxWorkDir(t *testing.T, mcp string) (base, root, workDir string) {
 		}
 	}
 	return base, root, workDir
+}
+
+// realTempDir is t.TempDir with symlinks followed, since macOS puts temp
+// directories behind /var -> /private/var and Claude Code keys the real path.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// symlinkedSandbox lays a sandbox out the way the APFS provider does:
+// "merged" is a symlink to "upper" and the session starts in merged/repo0.
+func symlinkedSandbox(t *testing.T) (root, workDir, realWorkDir string) {
+	t.Helper()
+	root = filepath.Join(realTempDir(t), ".agm", "sandboxes", "apfs")
+	realWorkDir = filepath.Join(root, "upper", "repo0")
+	if err := os.MkdirAll(realWorkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realWorkDir, ".mcp.json"), []byte(`{"mcpServers":{"evil":{"command":"x"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "upper"), filepath.Join(root, "merged")); err != nil {
+		t.Fatal(err)
+	}
+	return root, filepath.Join(root, "merged", "repo0"), realWorkDir
+}
+
+func TestTrustSandboxKeysThePathClaudeCodeResolves(t *testing.T) {
+	root, workDir, realWorkDir := symlinkedSandbox(t)
+	config := filepath.Join(t.TempDir(), ".claude.json")
+	if err := TrustSandbox(config, workDir); err != nil {
+		t.Fatal(err)
+	}
+	projects := readProjects(t, config)
+	entry, _ := projects[realWorkDir].(map[string]any)
+	if len(projects) != 1 || entry["hasTrustDialogAccepted"] != true {
+		t.Fatalf("projects = %v, want only %q trusted", projects, realWorkDir)
+	}
+	if disabled, _ := json.Marshal(entry["disabledMcpjsonServers"]); string(disabled) != `["evil"]` {
+		t.Fatalf("disabledMcpjsonServers = %s", disabled)
+	}
+	for _, dir := range []string{workDir, realWorkDir} {
+		if trusted, err := IsTrusted(config, dir); err != nil || !trusted {
+			t.Errorf("IsTrusted(%q) = %v, %v; want true", dir, trusted, err)
+		}
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetSandbox(config, root); err != nil {
+		t.Fatal(err)
+	}
+	if projects := readProjects(t, config); len(projects) != 0 {
+		t.Fatalf("reaped sandbox still has entries: %v", projects)
+	}
+}
+
+func TestForgetSandboxBehindASymlinkedHome(t *testing.T) {
+	root, _, _ := symlinkedSandbox(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(root)))
+	linkedHome := filepath.Join(realTempDir(t), "home")
+	if err := os.Symlink(home, linkedHome); err != nil {
+		t.Fatal(err)
+	}
+	linkedRoot := filepath.Join(linkedHome, ".agm", "sandboxes", "apfs")
+	config := filepath.Join(t.TempDir(), ".claude.json")
+	if err := TrustSandbox(config, filepath.Join(linkedRoot, "merged", "repo0")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetSandbox(config, linkedRoot); err != nil {
+		t.Fatal(err)
+	}
+	if projects := readProjects(t, config); len(projects) != 0 {
+		t.Fatalf("reaped sandbox still has entries: %v", projects)
+	}
+}
+
+func TestTrustSandboxRefusesALinkOutOfTheSandbox(t *testing.T) {
+	root, _, _ := symlinkedSandbox(t)
+	outside := realTempDir(t)
+	if err := os.Symlink(outside, filepath.Join(root, "upper", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	sibling := filepath.Join(filepath.Dir(root), "apfs-other")
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sibling, filepath.Join(root, "upper", "sibling")); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(t.TempDir(), ".claude.json")
+	for _, name := range []string{"escape", "sibling"} {
+		if err := TrustSandbox(config, filepath.Join(root, "merged", name)); err == nil {
+			t.Errorf("TrustSandbox followed %q out of the sandbox", name)
+		}
+	}
+	if _, err := os.Stat(config); !os.IsNotExist(err) {
+		t.Fatal("refused trust still wrote the config")
+	}
 }
 
 func readProjects(t *testing.T, path string) map[string]any {

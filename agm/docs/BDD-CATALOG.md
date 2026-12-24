@@ -508,6 +508,8 @@ providers instead of becoming incidental behavior in individual tests.
 **Key scenarios:**
 - AGM trusts exactly the sandbox it created and declines that sandbox's own
   `.mcp.json` servers.
+- AGM trusts the symlink-resolved working directory, which is the path Claude
+  Code looks up for macOS sandboxes.
 - AGM refuses to trust a directory outside its sandboxes and leaves the config
   untouched.
 - Reaping a sandbox removes its trust entry.

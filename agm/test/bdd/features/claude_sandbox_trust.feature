@@ -11,6 +11,11 @@ Feature: Claude Code trust for AGM sandboxes
     And no parent directory should be trusted
     And MCP server "repo-tool" should be declined for the sandbox
 
+  Scenario: AGM trusts the path Claude Code resolves when the sandbox is reached through a symlink
+    Given an AGM sandbox laid out like macOS, whose working directory is reached through a symlink
+    When AGM records Claude Code trust for the sandbox working directory
+    Then Claude Code should trust exactly the symlink-resolved working directory
+
   Scenario: AGM refuses to trust a directory outside its sandboxes
     Given a directory that is not an AGM sandbox
     When AGM records Claude Code trust for that directory

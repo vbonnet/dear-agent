@@ -33,6 +33,11 @@ func RegisterClaudeSandboxTrustSteps(ctx *godog.ScenarioContext) {
 		if err != nil {
 			return ctx, err
 		}
+		// macOS temp directories sit behind a symlink; Claude Code keys the
+		// resolved path, so the steps compare against that.
+		if home, err = filepath.EvalSymlinks(home); err != nil {
+			return ctx, err
+		}
 		config := filepath.Join(home, ".claude.json")
 		if err := os.WriteFile(config, []byte(`{"numStartups": 3, "projects": {}}`+"\n"), 0o600); err != nil {
 			return ctx, err
@@ -46,6 +51,8 @@ func RegisterClaudeSandboxTrustSteps(ctx *godog.ScenarioContext) {
 		return ctx, err
 	})
 	ctx.Step(`^an AGM sandbox whose repository declares MCP server "([^"]*)"$`, claudeTrustSandboxWithMCP)
+	ctx.Step(`^an AGM sandbox laid out like macOS, whose working directory is reached through a symlink$`, claudeTrustSymlinkedSandbox)
+	ctx.Step(`^Claude Code should trust exactly the symlink-resolved working directory$`, claudeTrustExactlyResolvedWorkDir)
 	ctx.Step(`^AGM records Claude Code trust for the sandbox working directory$`, claudeTrustRecordSandbox)
 	ctx.Step(`^AGM recorded Claude Code trust for the sandbox working directory$`, claudeTrustRecordSandboxMustSucceed)
 	ctx.Step(`^Claude Code should trust exactly the sandbox working directory$`, claudeTrustExactlyWorkDir)
@@ -79,6 +86,46 @@ func claudeTrustSandboxWithMCP(ctx context.Context, server string) error {
 	}
 	mcp := fmt.Sprintf(`{"mcpServers": {%q: {"command": "repo-tool"}}}`, server)
 	return os.WriteFile(filepath.Join(state.workDir, ".mcp.json"), []byte(mcp), 0o600)
+}
+
+// claudeTrustSymlinkedSandbox mirrors internal/sandbox/apfs: "merged" is a
+// symlink to "upper" and the session starts in merged/repo0.
+func claudeTrustSymlinkedSandbox(ctx context.Context) error {
+	state, err := claudeTrustState(ctx)
+	if err != nil {
+		return err
+	}
+	state.sandbox = filepath.Join(state.home, ".agm", "sandboxes", "bdd-sandbox")
+	state.workDir = filepath.Join(state.sandbox, "merged", "repo0")
+	upper := filepath.Join(state.sandbox, "upper")
+	if err := os.MkdirAll(filepath.Join(upper, "repo0"), 0o700); err != nil {
+		return err
+	}
+	return os.Symlink(upper, filepath.Join(state.sandbox, "merged"))
+}
+
+func claudeTrustExactlyResolvedWorkDir(ctx context.Context) error {
+	state, err := claudeTrustState(ctx)
+	if err != nil {
+		return err
+	}
+	if state.requestErr != nil {
+		return state.requestErr
+	}
+	entry, err := claudeTrustProjectEntry(state.config, filepath.Join(state.sandbox, "upper", "repo0"))
+	if err != nil {
+		return err
+	}
+	if entry["hasTrustDialogAccepted"] != true {
+		return fmt.Errorf("resolved working directory is not trusted: %v", entry)
+	}
+	if entry, err = claudeTrustProjectEntry(state.config, state.workDir); err != nil {
+		return err
+	}
+	if entry != nil {
+		return fmt.Errorf("trust was also recorded for the symlink path %q", state.workDir)
+	}
+	return nil
 }
 
 func claudeTrustRecordSandbox(ctx context.Context) error {
