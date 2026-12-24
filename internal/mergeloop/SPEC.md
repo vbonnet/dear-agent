@@ -45,17 +45,19 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
 
-**MLP-19** If a pull request carries a block label, has a truncated or unreadable changed-file list, touches a path matching a sensitive glob on either side of a rename or copy, or has a changes-requested review, then the classifier shall not classify it green.
+**MLP-19** When a pull request has waited in CI_PENDING for longer than the configured CI-pending threshold in one uninterrupted wait, the driver shall record one durable escalation for that wait, and shall clear it when the pull request leaves CI_PENDING.
 
-**MLP-20** When the changed-file list of a pull request cannot be read, the classifier shall keep that pull request pending without preventing later independent pull requests from being driven.
+**MLP-20** If a pull request carries a block label, has a truncated or unreadable changed-file list, touches a path matching a sensitive glob on either side of a rename or copy, or has a changes-requested review, then the classifier shall not classify it green.
+
+**MLP-21** When the changed-file list of a pull request cannot be read, the classifier shall keep that pull request pending without preventing later independent pull requests from being driven.
 
 ## Verification
 
-MLP-19 is proved for a Lean model of the classifier in
+MLP-20 is proved for a Lean model of the classifier in
 [`verify/mergeloop`](../../verify/mergeloop/README.md), whose pinned theorem
 statements are human-owned. `TestLeanGlobVectors` checks `matchGlob` against
 the Lean glob semantics, and `TestClassifyGreenImpliesCarveOutClear` checks
-MLP-19 on the Go code with property-based tests.
+MLP-20 on the Go code with property-based tests.
 
 ## BDD Traceability
 
