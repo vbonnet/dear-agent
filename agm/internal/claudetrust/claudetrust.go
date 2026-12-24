@@ -3,14 +3,14 @@
 //
 // Claude Code keys workspace trust by absolute path in ~/.claude.json, and
 // every AGM sandbox is a new path, so each unattended session used to stop at
-// a "Do you trust this folder?" dialog nobody could answer. Trusting a parent
-// directory is not enough: project permissions and the project MCP approval
-// gate both need the exact path. That path is the one Claude Code sees after
-// resolving symlinks: on macOS a sandbox's "merged" directory is a symlink to
-// "upper", and trust recorded for "merged" is never read. This package writes
-// exactly one project entry per sandbox, never a parent, and declines the sandbox's own .mcp.json
-// servers in that entry so a cloned repository cannot start MCP servers in an
-// unattended session and the approval prompt does not block it either.
+// a "Do you trust this folder?" dialog nobody could answer. The path it looks
+// up is not the one AGM launches it in: symlinks are resolved (on macOS a
+// sandbox's "merged" directory is a symlink to "upper"), and inside a Git
+// repository the key for project settings is the repository root. This package
+// writes exactly that one project entry per sandbox, never anything outside
+// the sandbox, and declines the sandbox's own .mcp.json servers in it so a
+// cloned repository cannot start MCP servers in an unattended session and the
+// approval prompt does not block it either.
 package claudetrust
 
 import (
@@ -69,11 +69,38 @@ func requireSandboxDir(sandboxDir string) error {
 	return nil
 }
 
-// ProjectMCPServers returns the server names declared in workDir/.mcp.json.
-// A missing file has none; an unreadable or malformed one is an error, since
-// AGM cannot decline servers it cannot name.
-func ProjectMCPServers(workDir string) ([]string, error) {
-	data, err := os.ReadFile(filepath.Join(workDir, ".mcp.json"))
+// projectDir returns the directory Claude Code keys a session in workDir by:
+// the root of the enclosing Git repository, or workDir itself outside one. It
+// never leaves the sandbox. Both paths must be resolved.
+func projectDir(sandboxDir, workDir string) string {
+	for dir := workDir; within(dir, sandboxDir); dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+	}
+	return workDir
+}
+
+// projectMCPServers returns the server names Claude Code would pick up from
+// the sandbox for a session in workDir: it reads .mcp.json there and in every
+// parent directory, past the repository root. A missing file has none; an
+// unreadable or malformed one is an error, since AGM cannot decline servers it
+// cannot name.
+func projectMCPServers(sandboxDir, workDir string) ([]string, error) {
+	var names []string
+	for dir := workDir; within(dir, sandboxDir); dir = filepath.Dir(dir) {
+		found, err := mcpServersIn(dir)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, found...)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func mcpServersIn(dir string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, ".mcp.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -84,42 +111,41 @@ func ProjectMCPServers(workDir string) ([]string, error) {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
 	if err := json.Unmarshal(data, &document); err != nil {
-		return nil, fmt.Errorf("parse sandbox .mcp.json: %w", err)
+		return nil, fmt.Errorf("parse sandbox .mcp.json in %q: %w", dir, err)
 	}
 	names := make([]string, 0, len(document.MCPServers))
 	for name := range document.MCPServers {
 		names = append(names, name)
 	}
-	sort.Strings(names)
 	return names, nil
 }
 
-// resolveInSandbox returns the symlink-free path Claude Code keys workDir by.
-// It refuses a workDir whose links lead out of its own sandbox, so a cloned
+// resolveInSandbox returns sandboxDir and workDir with symlinks followed. It
+// refuses a workDir whose links lead out of its own sandbox, so a cloned
 // repository cannot point AGM's trust at a directory AGM did not create.
-func resolveInSandbox(sandboxDir, workDir string) (string, error) {
+func resolveInSandbox(sandboxDir, workDir string) (string, string, error) {
 	if err := requireSandboxDir(sandboxDir); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !filepath.IsAbs(workDir) || filepath.Clean(workDir) != workDir {
-		return "", fmt.Errorf("sandbox working directory %q must be absolute and clean", workDir)
+		return "", "", fmt.Errorf("sandbox working directory %q must be absolute and clean", workDir)
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(sandboxDir)
 	if err != nil {
-		return "", fmt.Errorf("resolve sandbox %q: %w", sandboxDir, err)
+		return "", "", fmt.Errorf("resolve sandbox %q: %w", sandboxDir, err)
 	}
 	resolved, err := filepath.EvalSymlinks(workDir)
 	if err != nil {
-		return "", fmt.Errorf("resolve sandbox working directory %q: %w", workDir, err)
+		return "", "", fmt.Errorf("resolve sandbox working directory %q: %w", workDir, err)
 	}
 	if !within(resolved, resolvedRoot) {
-		return "", fmt.Errorf("sandbox working directory %q resolves to %q, outside sandbox %q", workDir, resolved, sandboxDir)
+		return "", "", fmt.Errorf("sandbox working directory %q resolves to %q, outside sandbox %q", workDir, resolved, sandboxDir)
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
-		return "", fmt.Errorf("sandbox working directory %q is not a directory", workDir)
+		return "", "", fmt.Errorf("sandbox working directory %q is not a directory", workDir)
 	}
-	return resolved, nil
+	return resolvedRoot, resolved, nil
 }
 
 // within reports whether path is root or below it. Both must be clean.
@@ -136,29 +162,30 @@ func resolved(path string) string {
 	return filepath.Clean(path)
 }
 
-// TrustSandbox marks exactly workDir, as Claude Code resolves it, as trusted
-// in Claude Code's config and declines every server in workDir/.mcp.json for
-// that project. sandboxDir is the root of the sandbox AGM recorded for the
-// session; workDir must be an existing directory inside it once symlinks are
-// followed.
+// TrustSandbox marks the project Claude Code will see for workDir, and nothing
+// else, as trusted in Claude Code's config, and declines every server the
+// sandbox's .mcp.json files declare for it. sandboxDir is the root of the
+// sandbox AGM recorded for the session; workDir must be an existing directory
+// inside it once symlinks are followed.
 func TrustSandbox(configPath, sandboxDir, workDir string) error {
-	workDir, err := resolveInSandbox(sandboxDir, workDir)
+	sandboxDir, workDir, err := resolveInSandbox(sandboxDir, workDir)
 	if err != nil {
 		return err
 	}
-	declined, err := ProjectMCPServers(workDir)
+	declined, err := projectMCPServers(sandboxDir, workDir)
 	if err != nil {
 		return err
 	}
+	project := projectDir(sandboxDir, workDir)
 	return update(configPath, func(projects map[string]any) bool {
-		entry, _ := projects[workDir].(map[string]any)
+		entry, _ := projects[project].(map[string]any)
 		if entry == nil {
 			entry = map[string]any{}
 		}
 		entry["hasTrustDialogAccepted"] = true
 		entry["disabledMcpjsonServers"] = union(stringList(entry["disabledMcpjsonServers"]), declined)
 		entry["enabledMcpjsonServers"] = without(stringList(entry["enabledMcpjsonServers"]), declined)
-		projects[workDir] = entry
+		projects[project] = entry
 		return true
 	})
 }

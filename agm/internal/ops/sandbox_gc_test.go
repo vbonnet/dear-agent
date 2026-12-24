@@ -443,3 +443,53 @@ func TestSandboxGCReapForgetsClaudeTrust(t *testing.T) {
 		t.Errorf("live sandbox trust was removed: %s", data)
 	}
 }
+
+func TestResumeTrustsTheDirectoryClaudeResumesIn(t *testing.T) {
+	t.Setenv("AGM_STATE_DIR", t.TempDir())
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	config := filepath.Join(home, ".claude.json")
+	t.Setenv("AGM_CLAUDE_CONFIG_FILE", config)
+	const sessionID = "resume-trust"
+	merged := filepath.Join(home, ".agm", "sandboxes", sessionID, "merged")
+	worktree := filepath.Join(merged, "repo0")
+	conversation := filepath.Join(merged, "repo1")
+	const transcript = "0b7c0d3e-1111-4222-8333-444455556666"
+	transcripts := filepath.Join(home, ".claude", "projects", "p")
+	for _, dir := range []string{worktree, conversation, transcripts} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(transcripts, transcript+".jsonl"), []byte(`{"cwd":"`+conversation+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		SessionID: sessionID,
+		Harness:   "claude-code",
+		Claude:    manifest.Claude{UUID: transcript},
+		Sandbox: &manifest.SandboxConfig{
+			Enabled: true, ID: sessionID, Provider: "apfs", CreatedAt: time.Now(),
+			MergedPath: merged, WorkingDir: worktree,
+		},
+	}
+	launch, _, warnings, err := prepareResumeLaunch(nil, m, "claude-code", ResumeSessionHealth{
+		TmuxSessionName: "resume-trust", WorktreePath: worktree,
+	})
+	if err != nil {
+		t.Fatalf("prepareResumeLaunch: %v", err)
+	}
+	if launch.Cancel != nil {
+		t.Cleanup(func() { _ = launch.Cancel() })
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatalf("no trust recorded (warnings %v): %v", warnings, err)
+	}
+	if !strings.Contains(string(data), `"`+conversation+`"`) || strings.Contains(string(data), `"`+worktree+`"`) {
+		t.Fatalf("trust = %s, want only the conversation directory %s", data, conversation)
+	}
+}

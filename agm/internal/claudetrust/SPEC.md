@@ -10,17 +10,18 @@ project MCP approval prompt. Claude Code keys both by exact absolute path in its
 global config, and every AGM sandbox is a new path, so AGM records trust for the
 one sandbox it just created and removes it when that sandbox is reaped.
 
-The path is the one Claude Code sees once symlinks are followed. The APFS
-provider launches sessions under `merged`, a symlink to `upper`, so trust
-recorded for the path AGM was handed would never be read.
+The path is the one Claude Code looks up, not the one AGM launches it in.
+Symlinks are resolved: the APFS provider launches sessions under `merged`, a
+symlink to `upper`. Inside a Git repository the project is the repository root,
+even when the session starts in a subdirectory.
 
 ## EARS Requirements
 
-**CLAUDE-TRUST-01** When AGM creates a sandboxed Claude Code session, the system shall mark exactly that sandbox's working directory as trusted in Claude Code's global config and shall not add or change trust for any parent directory.
+**CLAUDE-TRUST-01** When AGM creates a sandboxed Claude Code session, the system shall mark exactly the project Claude Code sees for that sandbox's working directory (the enclosing Git repository's root, or the directory itself outside one) as trusted in Claude Code's global config and shall not add or change trust for any other directory.
 
-**CLAUDE-TRUST-10** When AGM records or looks up trust, the system shall key it by the working directory with symbolic links resolved, and shall refuse to record trust when that path is outside the sandbox it was asked about.
+**CLAUDE-TRUST-10** When AGM records or looks up trust, the system shall key it by the path with symbolic links resolved, and shall refuse to record trust when that path is outside the sandbox it was asked about.
 
-**CLAUDE-TRUST-02** When AGM records sandbox trust, the system shall decline every server named in the sandbox's own `.mcp.json` for that project and remove those names from the project's enabled list, so the repository copy cannot start MCP servers in an unattended session.
+**CLAUDE-TRUST-02** When AGM records sandbox trust, the system shall decline, for that project, every server named in a `.mcp.json` from the working directory up to the sandbox root and remove those names from the project's enabled list, so the repository copy cannot start MCP servers in an unattended session.
 
 **CLAUDE-TRUST-03** When a path to trust is not inside the sandbox AGM recorded for the session, that sandbox is not directly inside an AGM `sandboxes` directory, the path is not an existing directory, or has an unreadable `.mcp.json`, the system shall refuse and leave the config untouched.
 
@@ -30,7 +31,7 @@ recorded for the path AGM was handed would never be read.
 
 **CLAUDE-TRUST-06** When AGM starts Claude Code outside a sandbox, the system shall only read whether the directory or an ancestor is trusted and shall never grant trust there.
 
-**CLAUDE-TRUST-07** When AGM resumes a sandboxed Claude Code session, the system shall record the same exact-path trust before launch and report a failure as a resume warning.
+**CLAUDE-TRUST-07** When AGM resumes a sandboxed Claude Code session, the system shall record the same trust for the directory it resumes Claude Code in and report a failure as a resume warning.
 
 **CLAUDE-TRUST-08** When a sandbox is reaped by sandbox GC, archive cleanup, or a failed create, the system shall remove every Claude Code project entry at or below that sandbox root, by its given or its symlink-resolved path, and no other entry.
 
@@ -41,9 +42,13 @@ recorded for the path AGM was handed would never be read.
 - Claude Code does not take AGM's lock. The optimistic re-read narrows but
   cannot close the window in which Claude Code and AGM write at the same time.
 - The dialogs are Claude Code's, not an API. Checked on Claude Code 2.1.357 and
-  2.1.358: trust keyed by the symlink path still shows the dialog, trust keyed
-  by the resolved path does not, and a declined `.mcp.json` server neither
-  prompts nor starts, even when the repository's own settings enable it.
+  2.1.358: trust keyed by the symlink path still shows the folder dialog;
+  servers declined for a subdirectory still prompt, servers declined for the
+  repository root do not; and a declined server never starts, even when the
+  repository's own settings enable it.
+- Claude Code also reads `.mcp.json` above the sandbox, for example in the home
+  directory. Those servers are the user's own, so AGM does not decline them,
+  and one that is not approved yet can still prompt.
 
 ## Traceability
 

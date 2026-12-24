@@ -83,6 +83,34 @@ func TestTrustSandboxKeysThePathClaudeCodeResolves(t *testing.T) {
 	}
 }
 
+func TestTrustSandboxInARepositorySubdirectory(t *testing.T) {
+	root, _, repo := symlinkedSandbox(t)
+	launch := filepath.Join(repo, "agm", "cmd")
+	for _, dir := range []string{launch, filepath.Join(repo, ".git")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dir, server := range map[string]string{filepath.Join(repo, "agm"): "nested", filepath.Join(root, "upper"): "above"} {
+		body := `{"mcpServers":{"` + server + `":{"command":"x"}}}`
+		if err := os.WriteFile(filepath.Join(dir, ".mcp.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := filepath.Join(t.TempDir(), ".claude.json")
+	if err := TrustSandbox(config, root, filepath.Join(root, "merged", "repo0", "agm", "cmd")); err != nil {
+		t.Fatal(err)
+	}
+	projects := readProjects(t, config)
+	entry, _ := projects[repo].(map[string]any)
+	if len(projects) != 1 || entry["hasTrustDialogAccepted"] != true {
+		t.Fatalf("projects = %v, want only the repository root %q", projects, repo)
+	}
+	if disabled, _ := json.Marshal(entry["disabledMcpjsonServers"]); string(disabled) != `["above","evil","nested"]` {
+		t.Fatalf("disabledMcpjsonServers = %s, want every server Claude Code reads up the tree", disabled)
+	}
+}
+
 func TestForgetSandboxBehindASymlinkedHome(t *testing.T) {
 	root, _, _ := symlinkedSandbox(t)
 	home := filepath.Dir(filepath.Dir(filepath.Dir(root)))
