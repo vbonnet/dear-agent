@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/internal/mergeloop"
@@ -324,5 +325,13 @@ func TestFlattenChangedFilesMarksProviderCap(t *testing.T) {
 	}
 	if _, _, err := flattenChangedFiles([][]restChangedFile{{{PreviousFilename: "a"}}}); err == nil {
 		t.Fatal("entry with no filename accepted")
+	}
+}
+
+// The rebase adapter's arguments must stay a contract safe-rebase accepts.
+func TestSafeRebaseArgsContract(t *testing.T) {
+	got := strings.Join(safeRebaseArgs("vbonnet/dear-agent", 42), " ")
+	if got != "--pr 42 --repo vbonnet/dear-agent" {
+		t.Fatalf("safeRebaseArgs = %q", got)
 	}
 }

@@ -3,7 +3,7 @@
 <!-- Last audited at: 2026-12-23 -->
 
 A Lean 4 model of the merge loop's classifier and a proof of its carve-out
-boundary, MLP-17 in [`internal/mergeloop/SPEC.md`](../../internal/mergeloop/SPEC.md).
+boundary, MLP-19 in [`internal/mergeloop/SPEC.md`](../../internal/mergeloop/SPEC.md).
 See [ADR-040](../../docs/adr/ADR-040-lean-proofs-for-control-surfaces.md).
 
 | File | Owner | What it holds |
@@ -27,7 +27,7 @@ See [ADR-040](../../docs/adr/ADR-040-lean-proofs-for-control-surfaces.md).
 - `TestLeanGlobVectors` replays `matchGlob` against `globcheck` on every
   pattern and path up to three segments over a small alphabet, plus every
   default glob against carve-out sample paths.
-- `TestClassifyGreenImpliesCarveOutClear` checks MLP-17 on the Go classifier
+- `TestClassifyGreenImpliesCarveOutClear` checks MLP-19 on the Go classifier
   with property-based tests. The classifier itself is not replayed against the
   model yet.
 

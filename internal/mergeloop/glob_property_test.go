@@ -99,7 +99,7 @@ var carveOutSamplePaths = []string{
 	"internal/thing/file.go", "",
 }
 
-// carveOutClear is the condition MLP-17 requires of every green PR, computed
+// carveOutClear is the condition MLP-19 requires of every green PR, computed
 // without calling Classify or matchGlob.
 func carveOutClear(p Policy, pr PR) bool {
 	if pr.IsDraft || pr.ChangedFilesTruncated || pr.ChangedFilesError != "" ||
@@ -153,7 +153,7 @@ func prFromSeeds(s []int) PR {
 	return pr
 }
 
-// MLP-17: no pull request that meets a carve-out condition classifies green.
+// MLP-19: no pull request that meets a carve-out condition classifies green.
 func TestClassifyGreenImpliesCarveOutClear(t *testing.T) {
 	params := gopter.DefaultTestParameters()
 	params.MinSuccessfulTests = 20000
