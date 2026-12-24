@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -142,9 +143,9 @@ func (b *MergeBudget) Reserve(now time.Time, maxPerDay int) error {
 // an allowance that was reserved for a merge that never started.
 func (b *MergeBudget) Release(t, now time.Time) error {
 	return b.update(now, func(merges []time.Time) ([]time.Time, error) {
-		for i := len(merges) - 1; i >= 0; i-- {
-			if merges[i].Equal(t) {
-				return append(merges[:i], merges[i+1:]...), nil
+		for i, m := range slices.Backward(merges) {
+			if m.Equal(t) {
+				return slices.Delete(merges, i, i+1), nil
 			}
 		}
 		return merges, nil
