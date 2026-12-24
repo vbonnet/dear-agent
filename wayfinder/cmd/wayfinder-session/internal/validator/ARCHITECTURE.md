@@ -29,7 +29,10 @@ SPEC uses a deterministic strict-EARS parser. PLAN uses the architecture review
 adapter when configured. Document review removes one canonical leading YAML
 frontmatter block before checking the Markdown body; a malformed leading block
 fails closed. BUILD rejects placeholder-only evidence and runs bounded
-build/test checks for discovered code. Methodology hashing keeps the portable
+build/test checks for discovered code. For a bugfix session it runs each
+declared test in a temporary clone of the declared repository, on HEAD and on
+the base with HEAD's test files, and accepts only a pass and a fail. The
+deliverable names the test; it is never read as evidence of a result. Methodology hashing keeps the portable
 `phase_engram_path` representation in frontmatter and resolves relative values
 against the project directory only at the validation seam; absolute and `~/`
 values remain compatible. Home-relative recognition is boundary-aware: exact
@@ -39,7 +42,9 @@ while other leading-tilde components remain project-relative.
 ## Trust boundaries
 
 - Files are size-bounded before parsing.
-- Paths are contained inside the project directory.
+- Paths are contained inside the project directory. The fail-first proof is the
+  exception: run artifacts usually live outside the repository being fixed, so
+  it may read another local repository, which it clones and never writes.
 - External commands use fixed argument construction and timeouts.
 - Provider-backed reviews supplement deterministic checks; they do not replace
   phase ordering or artifact validation.

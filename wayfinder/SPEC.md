@@ -45,6 +45,8 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
+**WAY-28** When BUILD is completed for a bugfix session, the system shall require a declared test that fails without the fix and passes with it, or a stated reason why no test can show the bug.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`

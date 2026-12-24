@@ -37,7 +37,18 @@
 
 Only exact `~` and `~` followed by a platform path separator are home-relative. Other leading-tilde path components are project-relative.
 
+**WFVALID-26** When BUILD is completed for a bugfix session, the system shall run each test declared under a `Fail-first proof` heading in a `BUILD-*.md` deliverable, and require it to pass on HEAD and to fail on the merge base of HEAD and the declared base once HEAD's Go test files are laid over that base.
+
+**WFVALID-27** When HEAD's Go test files stop a declared test's package from building on the base, the system shall retry with only the file that declares the test and changed `testdata` laid over the base.
+
+**WFVALID-28** When a declared test still does not build, is skipped, does not run, or does not finish on the base, the system shall reject completion rather than count that as the test failing.
+
+**WFVALID-29** When a bugfix BUILD waives the fail-first proof, the system shall require a reason of at least eight words, and print that reason to standard error.
+
+**WFVALID-30** When the fail-first proof runs, the system shall test committed code in a temporary copy of the repository, and leave the declared repository's files, index, refs, and worktree list unchanged.
+
 ## Traceability
 
 - Tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
+- Fail-first proof: `fail_first_gate_test.go` runs the real gate against temporary Git repositories. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.
 - Cross-surface BDD: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`

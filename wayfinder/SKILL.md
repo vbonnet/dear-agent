@@ -78,7 +78,7 @@ Use `--reason` only for the explicit hash-mismatch override described by
 | SPEC | Observable requirements and acceptance criteria |
 | PLAN | Ordered implementation and verification steps |
 | SETUP | Ready workspace and task breakdown, unless explicitly skipped |
-| BUILD | Real changes plus reproducible test, review, and delivery evidence |
+| BUILD | Real changes plus reproducible test, review, and delivery evidence; for a `bugfix` project, a `## Fail-first proof` section naming a test that fails without the fix (format in `PHASES.md`) |
 | RETRO | Outcomes, deviations, lessons, and remaining work |
 
 `RESEARCH-existing-solutions.md`, `ARCHITECTURE.md`,

@@ -39,7 +39,8 @@ callers must not mutate the file directly.
 Starting a phase requires the nearest preceding non-skipped phase to be
 complete. Completing a phase requires an in-progress phase, a meaningful
 artifact, and all phase-specific gates. BUILD additionally requires real
-implementation evidence and successful applicable checks.
+implementation evidence and successful applicable checks. For a bugfix
+session it also runs the declared test on both sides of the fix.
 
 The stop hook reads the same canonical state. Invalid active state blocks
 stopping; absence of a session remains a no-op.

@@ -14,6 +14,19 @@ Wayfinder has one active phase sequence.
 | 8 | BUILD | Implement and record reproducible validation and delivery evidence | `BUILD-evidence.md` |
 | 9 | RETRO | Record outcomes, deviations, lessons, and remaining work | `RETRO-retrospective.md` |
 
+For a `bugfix` project, BUILD evidence must also show that the fix fixes
+something, in a `## Fail-first proof` section:
+
+- `Repo:` path to the worktree that holds the fix (default: the session's repository);
+- `Base:` a branch or commit without the fix (default: origin's default branch);
+- `Test:` a `./package` and a `TestName`, once per test.
+
+Completing BUILD runs each test itself, on committed code: it must fail without
+the fix and pass with it. A test that does not build without the fix proves
+nothing, so reach the bug through code that already existed, in a test file
+that uses nothing the fix added. When no Go test can show the bug, a
+`Waived: <reason>` line replaces the others.
+
 The generic deliverable rule is `<PHASE>-*.md`. Some gates require the exact
 names above. `SETUP` may be skipped only when the session was started with
 `--skip-roadmap`.
