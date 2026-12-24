@@ -68,13 +68,14 @@ func run(ctx context.Context, args []string, now time.Time, stdout, stderr io.Wr
 		fmt.Fprintf(stderr, "merge-outcomes: %v\n", err)
 		return exitDown
 	}
-	if !*asJSON {
-		fmt.Fprint(stdout, report.markdown())
-		return exitOK
+	if *asJSON {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		err = encoder.Encode(report)
+	} else {
+		_, err = io.WriteString(stdout, report.markdown())
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(report); err != nil {
+	if err != nil {
 		fmt.Fprintf(stderr, "merge-outcomes: %v\n", err)
 		return exitDown
 	}

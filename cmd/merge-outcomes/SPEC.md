@@ -29,7 +29,7 @@ something else, which would blind the measure.
 
 **MO-05** When no pull request merged in a period, the system shall report that nothing merged and shall give no rate, rather than report a rate of zero.
 
-**MO-06** If the clone is shallow or the repository or ref cannot be read, then the system shall report the error and exit 2 without printing a report, since blame in a shallow clone credits old lines to the wrong change.
+**MO-06** If the clone is shallow or the repository or ref cannot be read, or the report cannot be written, then the system shall report the error and exit 2 rather than succeed, since blame in a shallow clone credits old lines to the wrong change.
 
 **MO-07** If the window, settle time, or timeout is not positive, then the system shall report a usage error and exit 3.
 

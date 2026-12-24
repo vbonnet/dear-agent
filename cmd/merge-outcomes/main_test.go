@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -37,13 +38,15 @@ func newHistory(t *testing.T) *history {
 	return h
 }
 
-func (h *history) git(env []string, args ...string) {
+func (h *history) git(env []string, args ...string) []byte {
 	h.t.Helper()
 	cmd := gittest.Command(h.t, h.dir, args...)
 	cmd.Env = append(cmd.Env, env...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		h.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
+	return out
 }
 
 func (h *history) merge(at time.Time, author, subject string, files map[string]string) {
@@ -226,14 +229,16 @@ func TestGoCommentsDoNotDiluteAFix(t *testing.T) {
 func TestGoCodeLines(t *testing.T) {
 	source := strings.Join([]string{
 		"package a", "", "// line comment", "/* block", "still comment */", "var a = 1 /* trailing */",
-		"/* leading */ var b = 2", "var c = `raw", "// not a comment", "`", "//line other.go:90", "var d = 3",
+		"/* leading */ var b = 2", "var c = `raw", "// not a comment", "`", "//line other.go:90", "var d = 3", "//go:embed a.txt",
 	}, "\n")
 	var got []int
-	for n := range goCodeLines([]byte(source)) {
-		got = append(got, n)
+	for n, code := range goCodeLines([]byte(source)) {
+		if code {
+			got = append(got, n)
+		}
 	}
 	slices.Sort(got)
-	if want := []int{1, 6, 7, 8, 9, 10, 12}; !slices.Equal(got, want) {
+	if want := []int{1, 6, 7, 8, 9, 10, 12, 13}; !slices.Equal(got, want) {
 		t.Fatalf("code lines = %v, want %v", got, want)
 	}
 }
@@ -245,6 +250,10 @@ func TestCloneSettingsDoNotChangeTheReport(t *testing.T) {
 	h.merge(on(time.January, 2), "Ada", "feat: old (#8)", map[string]string{"a.go": "one\ntwo\nthree\nfour\nfive\n", ".gitattributes": "*.go diff=review\n"})
 	h.merge(on(time.November, 4), "Ada", "feat: second line (#1)", map[string]string{"a.go": "one\nTWO\nthree\nfour\nfive\n"})
 	h.merge(on(time.November, 5), "Ada", "feat: ends (#2)", map[string]string{"a.go": "ONE\nTWO\nthree\nfour\nFIVE\n"})
+	ignored := filepath.Join(t.TempDir(), "ignored")
+	if err := os.WriteFile(ignored, h.git(nil, "rev-parse", "HEAD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	h.merge(on(time.November, 6), "Ada", "fix: ends (#3)", map[string]string{"a.go": "1\nTWO\nthree\nfour\n5\n"})
 	want := map[int][]int{2: {3}}
 	if got := fixedBy(h.report().Current); !maps.EqualFunc(got, want, slices.Equal) {
@@ -254,6 +263,7 @@ func TestCloneSettingsDoNotChangeTheReport(t *testing.T) {
 	ran := filepath.Join(t.TempDir(), "ran")
 	for _, setting := range [][2]string{
 		{"diff.interHunkContext", "10"}, {"diff.mnemonicPrefix", "true"}, {"diff.noprefix", "true"}, {"log.showSignature", "true"},
+		{"blame.ignoreRevsFile", ignored},
 		{"diff.review.textconv", "touch '" + ran + "'; cat"}, {"diff.review.cachetextconv", "true"},
 	} {
 		h.git(nil, "config", setting[0], setting[1])
@@ -266,6 +276,53 @@ func TestCloneSettingsDoNotChangeTheReport(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, ".git", "refs", "notes")); err == nil {
 		t.Error("the report wrote notes into the repository")
+	}
+}
+
+func TestMovedSubmoduleDoesNotStopTheReport(t *testing.T) {
+	h := newHistory(t)
+	// An empty directory is how a submodule looks before it is checked out.
+	if err := os.Mkdir(filepath.Join(h.dir, "library"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	pin := func(commit string) {
+		h.git(nil, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat(commit, 40)+",library")
+	}
+	pin("1")
+	h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{"a.go": "one\n"})
+	pin("2")
+	h.merge(on(time.November, 6), "Ada", "fix: update both (#2)", map[string]string{"a.go": "ONE\n"})
+	if want := []int{2}; !slices.Equal(fixedBy(h.report().Current)[1], want) {
+		t.Fatalf("follow-ups = %v, want #1 fixed by %v", fixedBy(h.report().Current), want)
+	}
+}
+
+func TestRefIsNeverReadAsAnOption(t *testing.T) {
+	h := newHistory(t)
+	target := filepath.Join(t.TempDir(), "written")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--repo", h.dir, "--ref=--output=" + target}, testNow, &stdout, &stderr); code != exitDown {
+		t.Errorf("exit = %d, want %d; stdout %q", code, exitDown, stdout.String())
+	}
+	if _, err := os.Stat(target); err == nil {
+		t.Error("the ref made git write a file")
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left") }
+
+func TestUnwrittenReportIsAnError(t *testing.T) {
+	h := newHistory(t)
+	for _, format := range []string{"--json=false", "--json"} {
+		var stderr bytes.Buffer
+		if code := run(t.Context(), []string{"--repo", h.dir, "--ref", "main", format}, testNow, fullDisk{}, &stderr); code != exitDown {
+			t.Errorf("%s: exit = %d, want %d", format, code, exitDown)
+		}
+		if !strings.Contains(stderr.String(), "no space left") {
+			t.Errorf("%s: stderr = %q, want the write error", format, stderr.String())
+		}
 	}
 }
 

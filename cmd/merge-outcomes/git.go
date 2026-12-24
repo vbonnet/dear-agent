@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/scanner"
 	"go/token"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,8 @@ func (g gitRepo) run(ctx context.Context, args ...string) ([]byte, error) {
 	full := append([]string{"-C", g.dir, "-c", "core.quotePath=false"}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", full...)
+	// In a partial clone, git would otherwise download what is missing.
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -76,7 +79,7 @@ func (g gitRepo) changesSince(ctx context.Context, ref string, since time.Time) 
 	// --since would stop at the first commit older than the date, and one
 	// backdated commit would then hide every merge behind it.
 	out, err := g.run(ctx, "log", "--first-parent", "--no-show-signature", "--format=%H%x00%ct%x00%an%x00%s",
-		"--since-as-filter="+since.UTC().Format(time.RFC3339), ref, "--")
+		"--since-as-filter="+since.UTC().Format(time.RFC3339), "--end-of-options", ref, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +111,7 @@ func (g gitRepo) replacedLines(ctx context.Context, commit string) (map[string][
 	// Everything here that a clone's own settings could change is pinned.
 	// Converters are off because they run commands and may cache what they
 	// make as new objects.
-	out, err := g.run(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
+	out, err := g.run(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--find-renames",
 		"--unified=0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", commit+"^", commit, "--")
 	if err != nil {
 		return nil, err
@@ -136,8 +139,8 @@ func (g gitRepo) replacedLines(ctx context.Context, commit string) (map[string][
 	return lines, nil
 }
 
-// goCodeLines returns the lines of a Go file that hold any part of a token. A
-// line on its own can't show whether it sits inside a block comment or a raw
+// goCodeLines returns the lines of a Go file that hold any part of a token, or a
+// directive such as //go:build, which changes what the file does. A line on its own can't show whether it sits inside a block comment or a raw
 // string, so the whole file is scanned.
 func goCodeLines(source []byte) map[int]bool {
 	files := token.NewFileSet()
@@ -145,6 +148,11 @@ func goCodeLines(source []byte) map[int]bool {
 	var s scanner.Scanner
 	s.Init(file, source, func(token.Position, string) {}, 0)
 	code := make(map[int]bool)
+	number := 0
+	for line := range bytes.Lines(source) {
+		number++
+		code[number] = bytes.HasPrefix(line, []byte("//go:"))
+	}
 	for {
 		pos, tok, literal := s.Scan()
 		if tok == token.EOF {
@@ -269,7 +277,8 @@ var blameHeader = regexp.MustCompile(`^([0-9a-f]{40,64}) \d+ \d+ (\d+)$`)
 // lastTouchedBy counts how many of the given lines of path each commit had
 // written, as the file stood just before commit.
 func (g gitRepo) lastTouchedBy(ctx context.Context, commit, path string, lines []int) (map[string]int, error) {
-	args := []string{"blame", "--no-textconv", "--porcelain"}
+	// The empty file name clears any list of revisions the clone ignores.
+	args := []string{"blame", "--no-textconv", "--ignore-revs-file=", "--porcelain"}
 	if !indentMatters(path) {
 		args = append(args, "-w")
 	}
