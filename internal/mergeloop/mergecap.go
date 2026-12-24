@@ -32,6 +32,10 @@ type MergeBudget struct {
 	path   string
 	repo   string
 	merges []time.Time
+	// pending holds entries added with Record and not yet saved. Save
+	// persists only these, so it never writes back a stale copy of what
+	// another process has since released.
+	pending []time.Time
 }
 
 // LoadMergeBudget reads (or initializes) the merge history for a repo. An empty
@@ -165,42 +169,33 @@ func countSince(merges []time.Time, t time.Time) int {
 	return n
 }
 
-// Record notes one merge at now in memory only; Save persists it. Tests and
-// seeding use it; the driver reserves through Reserve.
+// Record notes one merge at now; Save persists it. Tests and seeding use it;
+// the driver reserves through Reserve, which persists at once.
 func (b *MergeBudget) Record(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.merges = append(b.merges, now)
+	b.pending = append(b.pending, now)
 }
 
-// Save merges the in-memory history into the on-disk one under the lock,
-// prunes entries older than the window and persists the result, preserving
-// other repositories' entries and other processes' reservations.
+// Save adds the entries recorded since the last save to the on-disk history
+// under the lock and prunes entries older than the window, preserving other
+// repositories' entries and other processes' changes. It never writes back
+// entries it only read, so an allowance another process released stays
+// released.
 func (b *MergeBudget) Save(now time.Time) error {
 	b.mu.Lock()
-	mine := append([]time.Time(nil), b.merges...)
+	mine := b.pending
 	b.mu.Unlock()
-	return b.update(now, func(onDisk []time.Time) ([]time.Time, error) {
-		return unionTimes(onDisk, mine), nil
+	err := b.update(now, func(onDisk []time.Time) ([]time.Time, error) {
+		return append(onDisk, mine...), nil
 	})
-}
-
-// unionTimes returns a with every entry of b that a lacks.
-func unionTimes(a, b []time.Time) []time.Time {
-	out := append([]time.Time(nil), a...)
-	for _, t := range b {
-		found := false
-		for _, u := range a {
-			if u.Equal(t) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			out = append(out, t)
-		}
+	if err == nil {
+		b.mu.Lock()
+		b.pending = b.pending[len(mine):]
+		b.mu.Unlock()
 	}
-	return out
+	return err
 }
 
 // mergeCapHeld reports whether a green PR must wait because this tick or the

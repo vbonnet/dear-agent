@@ -341,3 +341,34 @@ func TestMergeBudget_ReserveSharedAcrossProcesses(t *testing.T) {
 		t.Errorf("merges on disk = %d, want 2 (a stale save must not drop the other loop's)", got)
 	}
 }
+
+// An allowance one loop released stays released when another loop that read
+// it earlier saves at the end of its tick.
+func TestMergeBudget_SaveKeepsAnotherProcessRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "merges.json")
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	a, err := LoadMergeBudget("owner/repo", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Reserve(now, 10); err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadMergeBudget("owner/repo", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Release(now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Save(now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadMergeBudget("owner/repo", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.CountSince(now.Add(-time.Hour)); got != 0 {
+		t.Errorf("merges on disk = %d, want 0 (a stale save brought back a released allowance)", got)
+	}
+}
