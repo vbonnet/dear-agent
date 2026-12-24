@@ -202,12 +202,21 @@ func (s *safeRebaser) Rebase(ctx context.Context, repo string, pr int) error {
 		fmt.Printf("  [dry-run] would rebase PR #%d\n", pr)
 		return nil
 	}
-	// Prefer the deterministic safe-rebase wrapper once it lands on main
-	// (PR #465); fall back to gh's update-branch --rebase until then.
-	if path, err := exec.LookPath("safe-rebase"); err == nil {
-		return runStreaming(ctx, 90*time.Second, path, "--pr", strconv.Itoa(pr), "--repo", repo)
+	// Rebase only through safe-rebase's PR mode, which carries the head SHA it
+	// read as the expected head and refuses forks, protected heads and
+	// conflicts. There is deliberately no raw `gh pr update-branch` fallback:
+	// it rebased whatever head was current, unguarded.
+	path, err := exec.LookPath("safe-rebase")
+	if err != nil {
+		return fmt.Errorf("safe-rebase not installed (go install ./cmd/safe-rebase): %w", err)
 	}
-	return runStreaming(ctx, 90*time.Second, "gh", "pr", "update-branch", "--rebase", strconv.Itoa(pr), "--repo", repo)
+	return runStreaming(ctx, 90*time.Second, path, safeRebaseArgs(repo, pr)...)
+}
+
+// safeRebaseArgs is mergeloop's invocation contract with safe-rebase's PR
+// mode (cmd/safe-rebase, SAFE-REBASE-06).
+func safeRebaseArgs(repo string, pr int) []string {
+	return []string{"--pr", strconv.Itoa(pr), "--repo", repo}
 }
 
 // ---- safe-merge backed merger ----
