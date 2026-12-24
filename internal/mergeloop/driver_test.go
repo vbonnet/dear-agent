@@ -18,11 +18,14 @@ func (f *fakeLister) ListOpen(_ context.Context, _ string, _ int) ([]PR, error) 
 	return f.prs, nil
 }
 
-type fakeRebaser struct{ calls []int }
+type fakeRebaser struct {
+	calls []int
+	err   error
+}
 
 func (f *fakeRebaser) Rebase(_ context.Context, _ string, pr int) error {
 	f.calls = append(f.calls, pr)
-	return nil
+	return f.err
 }
 
 type fakeMerger struct {
