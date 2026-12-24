@@ -46,8 +46,7 @@ func TestMainRoutesAgyPermissionGateBeforeCobra(t *testing.T) {
 		cmd.Env = append([]string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}, env...)
 		cmd.Stdin = strings.NewReader(payload)
 		out, err := cmd.Output()
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return exitErr.ExitCode(), string(out)
 		}
 		if err != nil {
@@ -56,13 +55,20 @@ func TestMainRoutesAgyPermissionGateBeforeCobra(t *testing.T) {
 		return 0, string(out)
 	}
 	session := []string{"AGM_SESSION_NAME=worker", "AGM_AGY_GATE_ROOT=" + root}
-	if code, out := run(nil, `{"tool_name":"Bash","tool_input":{"command":"rm -rf ~"}}`); code != 0 || out != "" {
-		t.Fatalf("outside AGM: code=%d out=%q, want silent pass-through", code, out)
+	call := func(command string) string {
+		return `{"toolCall":{"name":"run_command","args":{"CommandLine":"` + command + `"}}}`
 	}
-	if code, _ := run(session, `{"tool_name":"Bash","tool_input":{"command":"git status"}}`); code != 0 {
-		t.Fatalf("allowed call exit = %d", code)
-	}
-	if code, out := run(session, `{"tool_name":"Bash","tool_input":{"command":"rm -rf ~"}}`); code != 2 || !strings.Contains(out, `"deny"`) {
-		t.Fatalf("denied call: code=%d out=%q", code, out)
+	for _, tc := range []struct {
+		name, command, want string
+		env                 []string
+	}{
+		{"outside AGM", "rm -rf ~", `"allow"`, nil},
+		{"allowed call", "git status", `"allow"`, session},
+		{"denied call", "rm -rf ~", `"deny"`, session},
+	} {
+		// AGY ignores a hook that exits non-zero, so even a deny exits 0.
+		if code, out := run(tc.env, call(tc.command)); code != 0 || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: code=%d out=%q, want exit 0 and %s", tc.name, code, out, tc.want)
+		}
 	}
 }

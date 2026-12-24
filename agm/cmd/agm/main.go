@@ -685,7 +685,7 @@ func executeWithSignalContext(parent context.Context, execute func(context.Conte
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == agygate.HookProtocol {
 		// AGY's PreToolUse gate runs on every tool call: keep it ahead of
-		// Cobra, configuration and telemetry, and keep its exit code.
+		// Cobra, configuration and telemetry. Its answer is on stdout.
 		os.Exit(agygate.RunHook(os.Stdin, os.Stdout, os.Stderr, os.Getenv))
 	}
 	if len(os.Args) > 1 && harnessexec.IsProtocol(os.Args[1]) {

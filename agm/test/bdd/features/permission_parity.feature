@@ -44,8 +44,8 @@ Feature: Agent permission parity
 
     Examples:
       | mode | policy      | tool              | input                       | decision |
-      | auto | Bash(git:*) | run_shell_command | git status                  | allow    |
-      | auto | Bash(git:*) | run_shell_command | git status; rm -rf /tmp/nope | deny     |
+      | auto | Bash(git:*) | run_command       | git status                  | allow    |
+      | auto | Bash(git:*) | run_command       | git status; rm -rf /tmp/nope | deny     |
       | auto |             | write_file        | /tmp/x                      | deny     |
       | auto |             | read_file         | /tmp/x                      | allow    |
       | default |          | write_file        | /tmp/x                      | allow    |

@@ -13,51 +13,47 @@ type Decision struct {
 }
 
 // piToolNames maps AGY tool names onto the Pi tool names whose permission
-// targets piadapter already knows. AGY's own hook payloads use Claude-style
-// names (the repository's .agents hooks match "Bash"); the Gemini CLI names are
-// accepted too so a rename upstream does not silently fall through. A name
-// missing here is treated as a custom tool and needs an exact allowlist entry.
+// targets piadapter already knows: the names AGY documents for its hooks, plus
+// the ones earlier AGY and Gemini CLI builds used, so an older install is
+// matched instead of denied. A name missing here is treated as a custom tool
+// and needs an exact allowlist entry.
 var piToolNames = map[string]string{
-	"bash":                 "bash",
-	"run_shell_command":    "bash",
-	"run_command":          "bash",
-	"read":                 "read",
-	"read_file":            "read",
-	"read_many_files":      "read",
-	"view_file":            "read",
-	"write":                "write",
-	"write_file":           "write",
-	"write_to_file":        "write",
-	"edit":                 "edit",
-	"multiedit":            "edit",
-	"replace":              "edit",
-	"edit_file":            "edit",
-	"replace_file_content": "edit",
-	"grep":                 "grep",
-	"search_file_content":  "grep",
-	"grep_search":          "grep",
-	"glob":                 "find",
-	"find_by_name":         "find",
-	"ls":                   "ls",
-	"list_directory":       "ls",
-	"list_dir":             "ls",
-	"webfetch":             "web_fetch",
-	"web_fetch":            "web_fetch",
-	"read_url_content":     "web_fetch",
-	"websearch":            "web_search",
-	"google_web_search":    "web_search",
-	"search_web":           "web_search",
+	"run_command":                "bash",
+	"run_shell_command":          "bash",
+	"read_file":                  "read",
+	"read_many_files":            "read",
+	"view_file":                  "read",
+	"write_file":                 "write",
+	"write_to_file":              "write",
+	"edit_file":                  "edit",
+	"replace":                    "edit",
+	"replace_file_content":       "edit",
+	"multi_replace_file_content": "edit",
+	"grep_search":                "grep",
+	"search_file_content":        "grep",
+	"find_by_name":               "find",
+	"glob":                       "find",
+	"list_dir":                   "ls",
+	"list_directory":             "ls",
+	"read_url_content":           "web_fetch",
+	"web_fetch":                  "web_fetch",
+	"search_web":                 "web_search",
+	"google_web_search":          "web_search",
 }
 
 // readOnlyPiTools are allowed in a gated session without an allowlist entry,
 // matching Claude Code, where reads and searches never prompt.
 var readOnlyPiTools = map[string]bool{"read": true, "grep": true, "find": true, "ls": true}
 
-var commandKeys = []string{"command", "CommandLine", "cmd"}
+// mcpCallTool is the one AGY tool every MCP call goes through; the server and
+// tool it reaches are arguments.
+const mcpCallTool = "call_mcp_tool"
+
+var commandKeys = []string{"CommandLine", "command"}
 
 var pathKeys = []string{
+	"Path", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath",
 	"file_path", "path", "absolute_path", "dir_path",
-	"AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath",
 }
 
 // Decide applies the session policy to one AGY tool call.
@@ -66,6 +62,9 @@ func Decide(policy Policy, toolName string, input map[string]any) Decision {
 		return Decision{Allow: true, Reason: "AGY native permissions apply in this mode"}
 	}
 	name := strings.TrimSpace(toolName)
+	if name == mcpCallTool {
+		name = mcpToolName(input)
+	}
 	if _, known := piToolNames[strings.ToLower(name)]; !known {
 		if customToolAllowed(policy.Allow, name) {
 			return Decision{Allow: true, Reason: "tool is named by the AGM permission policy"}
@@ -80,6 +79,18 @@ func Decide(policy Policy, toolName string, input map[string]any) Decision {
 		return Decision{Allow: true, Reason: "tool call matches the AGM permission policy"}
 	}
 	return Decision{Reason: "tool call is not allowed by this session's AGM permission policy"}
+}
+
+// mcpToolName names an MCP call the way AGM's allowlist does. It returns "",
+// which nothing allows, when either part is missing or when a server name
+// contains the separator and could pass for another server's tool.
+func mcpToolName(input map[string]any) string {
+	server, _ := input["ServerName"].(string)
+	tool, _ := input["ToolName"].(string)
+	if server == "" || tool == "" || strings.Contains(server, "__") {
+		return ""
+	}
+	return "mcp__" + server + "__" + tool
 }
 
 // customToolAllowed matches MCP and other custom tools the way Claude Code
@@ -107,22 +118,31 @@ func piCall(name string, input map[string]any) piadapter.ToolCall {
 	projected := map[string]any{}
 	switch mapped {
 	case "bash":
-		if command, ok := firstString(input, commandKeys); ok {
+		if command, ok := soleString(input, commandKeys); ok {
 			projected["command"] = command
 		}
 	default:
-		if path, ok := firstString(input, pathKeys); ok {
+		if path, ok := soleString(input, pathKeys); ok {
 			projected["path"] = path
 		}
 	}
 	return piadapter.ToolCall{ToolName: mapped, Input: projected}
 }
 
-func firstString(input map[string]any, keys []string) (string, bool) {
+// soleString returns the value the keys agree on. When a call carries two
+// different values, the gate cannot know which one AGY acts on, so it reports
+// none and only an unrestricted allowlist entry can match.
+func soleString(input map[string]any, keys []string) (string, bool) {
+	found, ok := "", false
 	for _, key := range keys {
-		if value, ok := input[key].(string); ok {
-			return value, true
+		value, isString := input[key].(string)
+		if !isString {
+			continue
 		}
+		if ok && value != found {
+			return "", false
+		}
+		found, ok = value, true
 	}
-	return "", false
+	return found, ok
 }

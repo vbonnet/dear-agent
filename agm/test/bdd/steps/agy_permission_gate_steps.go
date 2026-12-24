@@ -16,10 +16,11 @@ import (
 type agyPermissionGateStateKey struct{}
 
 type agyPermissionGateState struct {
-	mode   string
-	allow  []string
-	exit   int
-	stderr string
+	mode     string
+	allow    []string
+	exit     int
+	decision string
+	stderr   string
 }
 
 // RegisterAgyPermissionGateSteps registers steps that drive AGM's real AGY
@@ -69,11 +70,11 @@ func agyRequestsTool(ctx context.Context, tool, input string) error {
 	if _, err := agygate.EnsurePolicy(root, session, state.mode, state.allow); err != nil {
 		return err
 	}
-	key := "file_path"
-	if tool == "run_shell_command" {
-		key = "command"
+	key := "Path"
+	if tool == "run_command" {
+		key = "CommandLine"
 	}
-	payload, err := json.Marshal(map[string]any{"tool_name": tool, "tool_input": map[string]any{key: input}})
+	payload, err := json.Marshal(map[string]any{"toolCall": map[string]any{"name": tool, "args": map[string]any{key: input}}})
 	if err != nil {
 		return err
 	}
@@ -81,6 +82,13 @@ func agyRequestsTool(ctx context.Context, tool, input string) error {
 	var stdout, stderr strings.Builder
 	state.exit = agygate.RunHook(strings.NewReader(string(payload)), &stdout, &stderr, func(key string) string { return env[key] })
 	state.stderr = stderr.String()
+	var output struct {
+		Decision string `json:"decision"`
+	}
+	if err := json.Unmarshal([]byte(stdout.String()), &output); err != nil {
+		return fmt.Errorf("agy gate output %q is not one JSON decision: %w", stdout.String(), err)
+	}
+	state.decision = output.Decision
 	return nil
 }
 
@@ -89,12 +97,10 @@ func agyGateShould(ctx context.Context, want string) error {
 	if err != nil {
 		return err
 	}
-	got := "allow"
-	if state.exit != 0 {
-		got = "deny"
-	}
-	if got != want {
-		return fmt.Errorf("agy gate decision = %q (exit %d), want %q: %s", got, state.exit, want, state.stderr)
+	// AGY ignores a user hook that exits non-zero, so only an exit-0 decision
+	// counts.
+	if state.exit != 0 || state.decision != want {
+		return fmt.Errorf("agy gate decision = %q (exit %d), want %q: %s", state.decision, state.exit, want, state.stderr)
 	}
 	return nil
 }

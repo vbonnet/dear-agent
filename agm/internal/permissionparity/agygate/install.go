@@ -6,14 +6,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/agm/internal/shellquote"
 )
 
-// hookStatusMessage identifies AGM's entry in AGY's user-level hooks file.
-const hookStatusMessage = "Checking AGM permission policy"
+// hookName is AGM's own entry in AGY's hooks file, which is a map of named
+// hooks. AGM only ever writes this entry.
+const hookName = "agm-permission-gate"
+
+// hookTimeoutSeconds is generous because AGY runs the tool when a user hook
+// times out.
+const hookTimeoutSeconds = 60
 
 // UserHooksPath returns AGY's user-level hooks file. AGM_AGY_HOOKS_FILE
 // overrides it for tests and for an AGY install that keeps hooks elsewhere.
@@ -36,6 +42,22 @@ func HookCommand(executable string) string {
 	return shellquote.Quote(executable) + " " + HookProtocol
 }
 
+// gateEntry is the named hook AGM registers for executable. Its position does
+// not matter: AGY runs every matching hook and any deny wins.
+func gateEntry(executable string) map[string]any {
+	return map[string]any{
+		"enabled": true,
+		"PreToolUse": []any{map[string]any{
+			"matcher": "*",
+			"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": HookCommand(executable),
+				"timeout": float64(hookTimeoutSeconds),
+			}},
+		}},
+	}
+}
+
 // EnsureUserHook registers AGM's PreToolUse gate in AGY's user-level hooks
 // file, keeping every other entry. It is idempotent and replaces an AGM entry
 // that points at an older agm binary.
@@ -47,37 +69,7 @@ func EnsureUserHook(hooksFile, executable string) error {
 	if err != nil {
 		return err
 	}
-	hooks, ok := document["hooks"].(map[string]any)
-	if !ok {
-		if document["hooks"] != nil {
-			return fmt.Errorf("agy hooks file %q has a non-object \"hooks\" field", hooksFile)
-		}
-		hooks = map[string]any{}
-	}
-	existing, _ := hooks["PreToolUse"].([]any)
-	if hooks["PreToolUse"] != nil && existing == nil {
-		return fmt.Errorf("agy hooks file %q has a non-list PreToolUse field", hooksFile)
-	}
-	want := HookCommand(executable)
-	kept := make([]any, 0, len(existing)+1)
-	for _, group := range existing {
-		if isAGMGateGroup(group) {
-			continue
-		}
-		kept = append(kept, group)
-	}
-	// The gate goes first so a later hook cannot run side effects for a call
-	// the gate would block.
-	gate := map[string]any{
-		"hooks": []any{map[string]any{
-			"type":          "command",
-			"command":       want,
-			"statusMessage": hookStatusMessage,
-			"timeout":       10,
-		}},
-	}
-	hooks["PreToolUse"] = append([]any{gate}, kept...)
-	document["hooks"] = hooks
+	document[hookName] = gateEntry(executable)
 	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode AGY hooks file: %w", err)
@@ -95,20 +87,20 @@ func EnsureUserHook(hooksFile, executable string) error {
 	return nil
 }
 
-// VerifyUserHook reports whether AGM's gate for executable is the first
-// PreToolUse entry in AGY's user-level hooks file.
+// VerifyUserHook reports whether AGM's gate for executable is registered in
+// AGY's user-level hooks file exactly as EnsureUserHook writes it, so an entry
+// that was disabled, narrowed or pointed elsewhere does not pass.
 func VerifyUserHook(hooksFile, executable string) error {
 	document, err := readHooksDocument(hooksFile)
 	if err != nil {
 		return err
 	}
-	hooks, _ := document["hooks"].(map[string]any)
-	groups, _ := hooks["PreToolUse"].([]any)
-	if len(groups) == 0 || !isAGMGateGroup(groups[0]) {
-		return errors.New("agm permission gate is not the first PreToolUse hook for AGY")
+	entry, ok := document[hookName]
+	if !ok {
+		return errors.New("agm permission gate is not registered in AGY's user hooks")
 	}
-	if command := gateCommand(groups[0]); command != HookCommand(executable) {
-		return fmt.Errorf("agm permission gate points at %q, not this agm binary", command)
+	if !reflect.DeepEqual(entry, any(gateEntry(executable))) {
+		return fmt.Errorf("agm permission gate entry %q was changed or belongs to another agm binary", hookName)
 	}
 	return nil
 }
@@ -132,19 +124,4 @@ func readHooksDocument(hooksFile string) (map[string]any, error) {
 		document = map[string]any{}
 	}
 	return document, nil
-}
-
-func isAGMGateGroup(group any) bool {
-	return strings.HasSuffix(gateCommand(group), " "+HookProtocol)
-}
-
-func gateCommand(group any) string {
-	object, _ := group.(map[string]any)
-	entries, _ := object["hooks"].([]any)
-	if len(entries) != 1 {
-		return ""
-	}
-	entry, _ := entries[0].(map[string]any)
-	command, _ := entry["command"].(string)
-	return command
 }
