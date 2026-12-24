@@ -1,0 +1,174 @@
+package safegit
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// PRRebaseConfig selects a pull request to bring up to date with its base by a
+// server-side rebase. It needs no local checkout: GitHub performs the rebase,
+// refuses it on conflicts, and refuses it when the head has moved since it was
+// read (expectedHeadOid).
+type PRRebaseConfig struct {
+	Repo    string        // OWNER/REPO
+	PR      int           // pull request number
+	DryRun  bool          // report what would happen without doing it
+	Timeout time.Duration // per gh call; zero = DefaultTimeout
+}
+
+// PRRebaseResult describes what happened.
+type PRRebaseResult struct {
+	HeadRef string // the PR's head branch
+	BaseRef string // the branch it was rebased onto
+	HeadSHA string // the head the rebase was made against
+	Updated bool   // whether GitHub accepted the rebase
+}
+
+// GHRunner runs one gh command and returns its stdout. It is a seam for tests.
+type GHRunner func(ctx context.Context, args ...string) ([]byte, error)
+
+// prView is the subset of GET /repos/{repo}/pulls/{n} this policy reads.
+type prView struct {
+	NodeID string `json:"node_id"`
+	State  string `json:"state"`
+	Head   struct {
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
+	} `json:"head"`
+	Base struct {
+		Ref  string `json:"ref"`
+		Repo *struct {
+			DefaultBranch string `json:"default_branch"`
+		} `json:"repo"`
+	} `json:"base"`
+}
+
+const updateBranchRebaseMutation = `mutation($pr:ID!,$sha:GitObjectID!){` +
+	`updatePullRequestBranch(input:{pullRequestId:$pr,expectedHeadOid:$sha,updateMethod:REBASE}){` +
+	`pullRequest{headRefOid}}}`
+
+// SafeRebasePR rebases a pull request's head onto its base on GitHub.
+//
+// Guards, in order:
+//   - the PR must be open and its head must live in the same repository (a
+//     fork's branch is not ours to rewrite);
+//   - the head branch must not be main, master, the repository's default
+//     branch (which must be known) or the base itself;
+//   - the rebase carries the head SHA read here, so a push that lands in
+//     between makes GitHub refuse instead of rewriting work it has not seen;
+//   - conflicts are never resolved: GitHub refuses a conflicting rebase and the
+//     error is returned for an agent or human to handle.
+func SafeRebasePR(ctx context.Context, cfg PRRebaseConfig, run GHRunner) (*PRRebaseResult, error) {
+	owner, name, ok := strings.Cut(cfg.Repo, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return nil, fmt.Errorf("--repo must be OWNER/REPO, got %q", cfg.Repo)
+	}
+	if cfg.PR <= 0 {
+		return nil, fmt.Errorf("--pr must be a positive pull request number, got %d", cfg.PR)
+	}
+	if run == nil {
+		run = ExecGH(cfg.Timeout)
+	}
+
+	out, err := run(ctx, "api", "repos/"+cfg.Repo+"/pulls/"+strconv.Itoa(cfg.PR))
+	if err != nil {
+		return nil, fmt.Errorf("reading PR #%d: %w", cfg.PR, err)
+	}
+	var pr prView
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return nil, fmt.Errorf("decoding PR #%d: %w", cfg.PR, err)
+	}
+	res := &PRRebaseResult{HeadRef: pr.Head.Ref, BaseRef: pr.Base.Ref, HeadSHA: pr.Head.SHA}
+
+	if err := checkPRRebasable(cfg, pr); err != nil {
+		appendRebaseAudit(pr.Head.Ref, pr.Base.Ref, "refused", err.Error(), nil)
+		return res, err
+	}
+
+	if cfg.DryRun {
+		fmt.Fprintf(os.Stderr, "[dry-run] would rebase PR #%d (%s @ %s) onto %s on GitHub\n",
+			cfg.PR, pr.Head.Ref, shortHead(pr.Head.SHA), pr.Base.Ref)
+		return res, nil
+	}
+
+	if _, err := run(ctx, "api", "graphql",
+		"-f", "query="+updateBranchRebaseMutation,
+		"-f", "pr="+pr.NodeID,
+		"-f", "sha="+pr.Head.SHA); err != nil {
+		appendRebaseAudit(pr.Head.Ref, pr.Base.Ref, "error", err.Error(), nil)
+		return res, fmt.Errorf("GitHub refused to rebase PR #%d (conflict, moved head, or API error): %w", cfg.PR, err)
+	}
+	res.Updated = true
+	appendRebaseAudit(pr.Head.Ref, pr.Base.Ref, "pr_rebased",
+		fmt.Sprintf("PR #%d rebased on GitHub from head %s", cfg.PR, shortHead(pr.Head.SHA)), nil)
+	return res, nil
+}
+
+func checkPRRebasable(cfg PRRebaseConfig, pr prView) error {
+	if pr.State != "open" {
+		return fmt.Errorf("refusing to rebase PR #%d: state is %q, not open", cfg.PR, pr.State)
+	}
+	if pr.NodeID == "" || pr.Head.SHA == "" || pr.Head.Ref == "" || pr.Base.Ref == "" {
+		return fmt.Errorf("refusing to rebase PR #%d: GitHub returned an incomplete pull request", cfg.PR)
+	}
+	if pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, cfg.Repo) {
+		return fmt.Errorf("refusing to rebase PR #%d: head branch is not in %s (fork or deleted repository)", cfg.PR, cfg.Repo)
+	}
+	// The repository's real default branch is protected too, as in the local
+	// path's ProtectedTargets: a repository defaulting to trunk or develop
+	// would otherwise let a PR from that branch have its history rewritten.
+	// Fail closed when GitHub does not say which branch that is.
+	if pr.Base.Repo == nil || pr.Base.Repo.DefaultBranch == "" {
+		return fmt.Errorf("refusing to rebase PR #%d: GitHub did not report the repository's default branch", cfg.PR)
+	}
+	if pr.Head.Ref == pr.Base.Ref || pr.Head.Ref == pr.Base.Repo.DefaultBranch ||
+		slices.Contains(alwaysProtected, pr.Head.Ref) {
+		return fmt.Errorf("refusing to rebase PR #%d: head branch %q is protected", cfg.PR, pr.Head.Ref)
+	}
+	return nil
+}
+
+// ExecGH returns a GHRunner that runs the gh CLI with a bounded timeout and
+// without interactive prompts.
+func ExecGH(timeout time.Duration) GHRunner {
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		cmd := exec.CommandContext(cctx, "gh", args...)
+		cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return nil, fmt.Errorf("gh %s: %w: %s", args[0], err, msg)
+			}
+			if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("gh %s timed out after %s", args[0], timeout)
+			}
+			return nil, fmt.Errorf("gh %s: %w", args[0], err)
+		}
+		return out, nil
+	}
+}
+
+func shortHead(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}

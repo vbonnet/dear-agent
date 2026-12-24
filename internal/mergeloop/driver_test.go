@@ -2,6 +2,7 @@ package mergeloop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -17,11 +18,14 @@ func (f *fakeLister) ListOpen(_ context.Context, _ string, _ int) ([]PR, error) 
 	return f.prs, nil
 }
 
-type fakeRebaser struct{ calls []int }
+type fakeRebaser struct {
+	calls []int
+	err   error
+}
 
 func (f *fakeRebaser) Rebase(_ context.Context, _ string, pr int) error {
 	f.calls = append(f.calls, pr)
-	return nil
+	return f.err
 }
 
 type fakeMerger struct {
@@ -35,13 +39,14 @@ func (f *fakeMerger) Merge(_ context.Context, _ string, pr int) error {
 }
 
 type fakeSpawner struct {
-	active   bool
-	spawned  []AgentRequest
-	spawnErr error
+	active    bool
+	activeErr error
+	spawned   []AgentRequest
+	spawnErr  error
 }
 
 func (f *fakeSpawner) ActiveSession(_ context.Context, _ string, _ int) (bool, error) {
-	return f.active, nil
+	return f.active, f.activeErr
 }
 
 func (f *fakeSpawner) Spawn(_ context.Context, req AgentRequest) (string, error) {
@@ -313,6 +318,35 @@ func TestSpawnUnavailableDefersNotBlocks(t *testing.T) {
 	}
 	if rec := tr.Get(8, time.Now()); rec.EscalationReason == "" {
 		t.Errorf("PR8 should have an escalation reason recorded")
+	}
+}
+
+// MLP-17: an unreadable agent inventory defers spawning, not merging.
+func TestUnknownAgentInventoryDefersSpawnOnly(t *testing.T) {
+	prs := []PR{
+		{Number: 11, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE", Checks: []Check{reqCheck("ci", CheckFail)}},
+		{Number: 12, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE", Checks: []Check{reqCheck("ci", CheckPass)}},
+	}
+	mer := &fakeMerger{}
+	spn := &fakeSpawner{activeErr: errors.New("agm session list: exit status 1")}
+	d, tr := newTestDriver(t, prs, &Deps{Merger: mer, Spawner: spn})
+	res, err := d.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	// An unreadable inventory must not be read as "no agent": no spawn.
+	if len(spn.spawned) != 0 || res.AgentsSpawn != 0 {
+		t.Errorf("spawned %d agents with unknown inventory, want 0", len(spn.spawned))
+	}
+	if res.Escalated != 1 {
+		t.Errorf("Escalated = %d, want 1 (deferred spawn)", res.Escalated)
+	}
+	if rec := tr.Get(11, time.Now()); !strings.Contains(rec.EscalationReason, "inventory unavailable") {
+		t.Errorf("PR11 escalation reason = %q, want inventory unavailable", rec.EscalationReason)
+	}
+	// Merging does not depend on the agent inventory.
+	if len(mer.calls) != 1 || mer.calls[0] != 12 {
+		t.Errorf("merger calls = %v, want [12]", mer.calls)
 	}
 }
 
