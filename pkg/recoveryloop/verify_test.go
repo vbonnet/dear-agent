@@ -257,12 +257,12 @@ func TestVerifyRecovery_StillUnloadedIsImmediateFailure(t *testing.T) {
 func TestVerifyRecovery_UnknownPulseIsNotRecovered(t *testing.T) {
 	host, _ := mockHostOps()
 	job := Job{
-		Name:         "token-refresher",
-		LaunchdLabel: "com.dear-agent.token-refresher",
-		Pulse:        "token-refresher-tick",
+		Name:         "example-agent",
+		LaunchdLabel: "com.dear-agent.example-agent",
+		Pulse:        "example-agent-tick",
 	}
 	launchd := map[string]LaunchdJobInfo{
-		"com.dear-agent.token-refresher": {Label: "com.dear-agent.token-refresher", PID: 0, Status: 0, Loaded: true},
+		"com.dear-agent.example-agent": {Label: "com.dear-agent.example-agent", PID: 0, Status: 0, Loaded: true},
 	}
 	outcome := VerifyRecovery(job, ActionKickstart, PulseTruth{}, launchd, host, host.Now(), time.Time{})
 	if outcome.Verified {

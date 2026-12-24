@@ -59,7 +59,7 @@ func SendMessage(ctx *OpContext, req *SendMessageRequest) (*SendMessageResult, e
 	// Validate that the recipient session exists
 	m, err := ctx.Storage.GetSession(req.Recipient)
 	if err != nil {
-		m, err = findActiveByName(ctx, req.Recipient)
+		m, err = findActiveRecipient(ctx, req.Recipient)
 		if err != nil {
 			return nil, err
 		}
