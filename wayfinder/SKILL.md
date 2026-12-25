@@ -65,7 +65,7 @@ staged and unstaged changes.
 `complete-phase` prints and records which verification gates passed and which
 were skipped (`Verified:` in the output, `Wayfinder-Verified:` in the commit).
 A skipped gate does not block, but it is not evidence: if BUILD reports
-`none` or skipped build, tests, or review, say so in `BUILD-evidence.md`
+`none`, or a skipped or not-passed build, tests, or review, say so in `BUILD-evidence.md`
 instead of claiming verified work.
 
 Do not bypass a failed gate. Read the error, repair the artifact or
