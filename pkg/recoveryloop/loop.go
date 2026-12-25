@@ -141,13 +141,6 @@ func DefaultJobs() []Job {
 			Pulse:        "sandbox-gc-tick",
 		},
 		{
-			Name:         "token-refresher",
-			LaunchdLabel: "com.dear-agent.token-refresher",
-			PlistPath:    "~/Library/LaunchAgents/com.dear-agent.token-refresher.plist",
-			BinaryPath:   "~/go/bin/token-refresher",
-			Pulse:        "token-refresher-tick",
-		},
-		{
 			Name:         "absence-alarm",
 			LaunchdLabel: "com.dear-agent.absence-alarm",
 			PlistPath:    "~/Library/LaunchAgents/com.dear-agent.absence-alarm.plist",

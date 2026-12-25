@@ -378,6 +378,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Create the label if it is missing: `gh issue create --label` fails
+          # without it, and then this alert never reaches anyone. An existing label is
+          # left as it is, and failing here must not stop an existing issue's update.
+          timeout 30 gh label create branch-protection --repo "$REPO" \
+            --color b60205 --description "Branch protection differs from the managed inventory" 2>/dev/null || true
           title="branch-protection: managed inventory drift detected"
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="Branch Protection Audit found ${finding_count} finding(s) across ${audited_count}/${total_count} managed repositories. Exact identities and provider details are intentionally withheld from this public issue. Re-run the same audit in a private trusted environment with the canonical inventory, then reconcile through the independently verified OpenTofu saved-plan workflow. Run: ${run_url}"
