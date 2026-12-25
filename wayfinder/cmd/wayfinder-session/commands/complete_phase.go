@@ -129,9 +129,27 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 		fmt.Fprintf(os.Stderr, "Warning: failed to publish wayfinder.phase.completed event: %v\n", err)
 	}
 
+	// WAY-24: say which verification gates ran and which were skipped, so a
+	// skip never reads as a pass. "none" marks a completion no gate verified.
+	verification := v.Ledger().Stamp()
+
 	// Log phase completed to history
 	completedData := map[string]interface{}{
-		"outcome": phaseOutcome,
+		"outcome":      phaseOutcome,
+		"verification": verification,
+	}
+	if hashMismatchReason != "" {
+		// WAY-23: an override of the methodology hash check is a moved bar,
+		// so the reason goes on the record.
+		completedData["hash_override_reason"] = hashMismatchReason
+	}
+	if phaseName == status.PhaseV2Spec {
+		// WAY-21/WAY-22: later phases compare the SPEC against this snapshot.
+		snapshot, err := validator.SpecSnapshot(projectDir)
+		if err != nil {
+			return fmt.Errorf("snapshot SPEC deliverables: %w", err)
+		}
+		completedData[validator.SpecSnapshotKey] = snapshot
 	}
 	if hashMismatchReason != "" {
 		// WAY-23: an override of the methodology hash check is a moved bar,
@@ -175,6 +193,7 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 
 	// Create git commit if in a git repository
 	gitIntegrator := git.New(projectDir)
+	gitIntegrator.SetVerificationStamp(verification)
 	if gitIntegrator.IsGitRepo() {
 		committed, err := gitIntegrator.CommitPhaseCompletion(phaseName, phaseOutcome, phaseContext)
 		switch {
@@ -188,6 +207,7 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 	}
 
 	fmt.Printf("✅ Phase %s completed (%s)\n", phaseName, phaseOutcome)
+	fmt.Printf("🔎 Verified: %s\n", verification)
 	if advancedTo != phaseName {
 		fmt.Printf("➡️  Current waypoint: %s\n", advancedTo)
 	} else {
