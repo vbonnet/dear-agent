@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/cihealth"
 )
@@ -23,11 +24,11 @@ const retroLabel = "main-health-watchdog"
 // triage agent. It is what makes "one incident per dispatch" a queue rather
 // than a drop: when a sweep opens several incidents at once, all of them are queued,
 // one is announced and dispatched, and the rest wait for later sweeps. The
-// label survives the announcement and is cleared by the triage job once the
-// agent has actually run, so a dispatch that never happened leaves the incident
-// queued rather than stranded. Gating on "newly created" alone silently
-// abandoned every incident after the first, because a later sweep only comments
-// on an issue that already exists and so never reports it as new again.
+// label survives the announcement and is cleared only once a diagnosis is on
+// the brief (see acknowledge), so neither a dispatch that never happened nor
+// one that achieved nothing strands the incident. Gating on "newly created"
+// alone silently abandoned every incident after the first, because a later
+// sweep only updates an issue that already exists and never reports it as new.
 const queuedLabel = "main-health-queued"
 
 // mainRunPageLimit is how many of a workflow's runs on main are fetched while
@@ -110,10 +111,10 @@ func (r mainRun) scheduledDetection() bool {
 // retro for each, and closes the retros of workflows that have recovered.
 //
 // Idempotent by design: it runs on a schedule and on every workflow_run
-// completion, so it must be safe to run against an unchanged world. Repeat
-// failures comment on the existing issue rather than opening a new one — the
-// retro policy wants recurrence to read as a frequency signal, not as a pile
-// of duplicates.
+// completion, so it must be safe to run against an unchanged world. A new
+// failing run comments on the existing issue rather than opening a new one, and
+// a run already reported there adds nothing — the retro policy wants recurrence
+// to read as a frequency signal, not as a pile of duplicates.
 //
 // Returns non-zero if any retro could not be filed. A sweep that could not
 // deliver its alert must not report success: the workflow would go on to
@@ -306,37 +307,39 @@ func latestRunPerWorkflowOnMain(opts sweepOptions, stderr io.Writer) (map[string
 // several unrelated workflows must either conflate them or abandon some.
 //
 // It deliberately does NOT drop the queue label. The label is the record that
-// this incident still needs an agent, and the only event that can honestly
-// clear it is a dispatch that actually completed — which this process cannot
-// observe, because it exits before the triage job starts. Dropping it here left
-// every way that job can end without running (its own `timeout-minutes`, a
-// cancelled run, a dead runner) able to strand the incident open and unqueued
-// forever: later sweeps only comment on an incident they have already filed,
-// and the step that restored the label lived inside the job it was recovering
-// from. The triage job removes the label itself once the agent has run; nothing
-// else can, so any other ending leaves the incident queued for the next sweep.
+// this incident still needs a diagnosis, and this process cannot observe one: it
+// exits before the triage job starts. Dropping it here left every way that job
+// can end without running (its own `timeout-minutes`, a cancelled run, a dead
+// runner) able to strand the incident open and unqueued forever. The triage job
+// calls acknowledge once the agent has run, and only a diagnosis clears the
+// label there, so any other ending leaves the incident queued.
 //
 // Safe against double dispatch because the workflow's concurrency group covers
 // the whole run: no later sweep starts while the triage job is still going.
 func announceQueuedIncident(repo string, stdout, stderr io.Writer) error {
 	out, ok := gh(stderr, "issue", "list", "--repo", repo,
 		"--label", retroLabel, "--label", queuedLabel, "--state", "open",
-		"--limit", "50", "--json", "number,title,createdAt",
-		// `.[0]` on an empty array is null, and interpolating null renders the
-		// literal "null" — which the caller would then pass to `gh issue edit`.
-		// Slicing and iterating emits no row at all when nothing is queued.
-		"--jq", `sort_by(.createdAt) | .[0:1][] | "\(.number)\t\(.title)"`)
+		"--limit", "1000", "--json", "number,title,createdAt",
+		"--jq", "sort_by(.createdAt)")
 	if !ok {
 		return errors.New("listing queued incidents")
 	}
+	var queued []queuedIncident
+	if err := json.Unmarshal(out, &queued); err != nil {
+		return fmt.Errorf("decoding queued incidents: %w", err)
+	}
 
-	number, title, found := strings.Cut(strings.TrimSpace(string(out)), "\t")
-	if !found || number == "" || number == "null" {
+	since := time.Now().Add(-undiagnosedWindow)
+	incident, found := nextIncident(queued, func(number int) (int, bool) {
+		comments, known := commentsSince(repo, number, since, stderr)
+		return undiagnosedDispatches(currentEpisode(comments), since), known
+	}, stdout)
+	if !found {
 		return nil // nothing waiting
 	}
 
-	fmt.Fprintf(stdout, "NEW INCIDENT: %s\n", title)
-	fmt.Fprintf(stdout, "NEW INCIDENT NUMBER: %s\n", number)
+	fmt.Fprintf(stdout, "NEW INCIDENT: %s\n", incident.Title)
+	fmt.Fprintf(stdout, "NEW INCIDENT NUMBER: %d\n", incident.Number)
 	return nil
 }
 
@@ -594,9 +597,7 @@ func upsertRetro(repo string, retro cihealth.Retro, run mainRun, stderr io.Write
 
 	switch {
 	case existing > 0 && open:
-		body := fmt.Sprintf("Still red at [`%s`](%s).\n\n%s", shortSHA(run.HeadSHA), run.URL, retro.Body())
-		return runGH("commenting on retro", stderr, "issue", "comment", fmt.Sprint(existing),
-			"--repo", repo, "--body", body)
+		return updateOpenIncident(repo, existing, retro, run, stderr)
 
 	case existing > 0:
 		// Recurrence of a check whose incident was closed. Reopen and requeue
@@ -612,13 +613,15 @@ func upsertRetro(repo string, retro cihealth.Retro, run mainRun, stderr io.Write
 			"--repo", repo, "--add-label", queuedLabel); err != nil {
 			return err
 		}
-		if err := runGH("reopening retro", stderr, "issue", "reopen", fmt.Sprint(existing),
-			"--repo", repo); err != nil {
+		// Comment before reopening for the same reason: the comment marks where
+		// this episode starts, and once the issue is open no later sweep would
+		// add it. A failed reopen only means that the next sweep says it twice.
+		body := fmt.Sprintf("%s\nRed again at [`%s`](%s) after this incident was closed.\n\n%s", reopenedMarker, shortSHA(run.HeadSHA), run.URL, retro.Body())
+		if err := runGH("commenting on recurring retro", stderr, "issue", "comment", fmt.Sprint(existing),
+			"--repo", repo, "--body", body); err != nil {
 			return err
 		}
-		body := fmt.Sprintf("Red again at [`%s`](%s) after this incident was closed.\n\n%s", shortSHA(run.HeadSHA), run.URL, retro.Body())
-		return runGH("commenting on reopened retro", stderr, "issue", "comment", fmt.Sprint(existing),
-			"--repo", repo, "--body", body)
+		return runGH("reopening retro", stderr, "issue", "reopen", fmt.Sprint(existing), "--repo", repo)
 
 	default:
 		return runGH("creating retro", stderr, "issue", "create", "--repo", repo,
