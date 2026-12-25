@@ -171,7 +171,7 @@ reflecting agent reliability within well-defined bounds.
 
 **Key scenarios:**
 - Auto-approve matches only the RBAC allowlist (`Read`/`Glob`/`Grep`, never
-  `rm`/`sudo`).
+  `Write`/`Edit` or `rm`/`sudo`).
 - Well-known tmux sessions (`main`, `default`) are excluded from unmanaged checks.
 - Health status escalates `healthy → warning → critical` by severity.
 - Scan loop reads its thresholds from the SLO contracts (intervals, timeouts,
@@ -498,6 +498,25 @@ provider instead of stopping at documentation or harness-only aliases.
 **Why this matters:** Model-family parity depends on lower-level auth,
 configuration, delegation, and role-routing contracts remaining explicit across
 providers instead of becoming incidental behavior in individual tests.
+
+### Claude Sandbox Trust
+
+**File:** [`claude_sandbox_trust.feature`](../test/bdd/features/claude_sandbox_trust.feature)
+
+**Drives:** `agm/internal/claudetrust` against a throwaway Claude Code config.
+
+**Key scenarios:**
+- AGM trusts exactly the sandbox it created and declines that sandbox's own
+  `.mcp.json` servers.
+- AGM trusts the symlink-resolved working directory, which is the path Claude
+  Code looks up for macOS sandboxes.
+- AGM refuses to trust a directory outside its sandboxes and leaves the config
+  untouched.
+- Reaping a sandbox removes its trust entry.
+
+**Why this matters:** Unattended Claude Code sessions stall at the folder
+trust dialog in every new sandbox, and the fix must not widen trust to a
+parent directory or let a cloned repository start MCP servers.
 
 ### Sandbox Provider Guardrails
 
@@ -1124,9 +1143,9 @@ session lifecycle and circuit breaker support both platforms.
 **File:** [`observability_package_guardrails.feature`](../test/bdd/features/observability_package_guardrails.feature)
 
 **Drives:** observability SPEC coverage for `cmd/jaeger-health`,
-`cmd/merge-health`, `cmd/otel-local`, `internal/metrics`, telemetry agent,
-telemetry analysis, telemetry enrichment, telemetry error rendering, and
-`pkg/otelsetup`.
+`cmd/merge-health`, `cmd/merge-outcomes`, `cmd/otel-local`,
+`internal/metrics`, telemetry agent, telemetry analysis, telemetry enrichment,
+telemetry error rendering, and `pkg/otelsetup`.
 
 **Key scenarios:**
 - Observability packages keep co-located SPEC coverage.

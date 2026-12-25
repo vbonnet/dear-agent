@@ -72,17 +72,12 @@ func NewMultiPersonaGate(projectDir string, st *status.StatusV2) *MultiPersonaGa
 
 // ValidateGate checks if a phase transition passes the Multi-Persona Review Gate
 // Returns ValidationError if gate is BLOCKED or CONDITIONAL
-func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
+func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) error {
 	// Skip multi-persona gate in test environments without API keys or Vertex AI config
 	hasAnthropicKey := os.Getenv("ANTHROPIC_API_KEY") != ""
 	hasVertexConfig := os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID") != "" &&
 		os.Getenv("CLOUD_ML_REGION") != "" &&
 		os.Getenv("CLAUDE_CODE_USE_VERTEX") == "1"
-
-	if !hasAnthropicKey && !hasVertexConfig {
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate (no ANTHROPIC_API_KEY or Vertex AI configuration)\n")
-		return nil
-	}
 
 	gate := NewMultiPersonaGate(projectDir, st)
 
@@ -91,6 +86,12 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
 
 	// If no gate (Tier 0), skip validation
 	if config.Tier == GateTierNone {
+		return nil
+	}
+
+	if !hasAnthropicKey && !hasVertexConfig {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate (no ANTHROPIC_API_KEY or Vertex AI configuration)\n")
+		ledger.skip(GateReview, "no review model credentials")
 		return nil
 	}
 
@@ -105,7 +106,17 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
 	result := gate.executeReview(phaseName, config)
 
 	// Enforce gate decision rules
-	return gate.enforceGate(result, config)
+	if err := gate.enforceGate(result, config); err != nil {
+		return err
+	}
+	// An advisory gate lets CAUTION and CONDITIONAL results through, but a
+	// review that rejected the deliverable or never ran is not a pass.
+	if result.Status == "PASSED" {
+		ledger.pass(GateReview, "")
+	} else {
+		ledger.notPassed(GateReview, strings.ToLower(result.Status)+": "+result.Message)
+	}
+	return nil
 }
 
 // getGateConfig returns the gate configuration for a given phase

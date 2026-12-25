@@ -19,6 +19,9 @@ import (
 // GitIntegrator handles git operations for wayfinder sessions
 type GitIntegrator struct {
 	projectDir string
+	// verification is the gate summary written as a Wayfinder-Verified
+	// trailer on phase completion commits; empty writes no trailer.
+	verification string
 }
 
 // New creates a new GitIntegrator for the given project directory
@@ -65,6 +68,12 @@ func Probe(dir string, args ...string) (string, error) {
 			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
 	}
 	return res.Output, res.Err
+}
+
+// SetVerificationStamp sets the Wayfinder-Verified trailer for the next
+// phase completion commit.
+func (g *GitIntegrator) SetVerificationStamp(stamp string) {
+	g.verification = stamp
 }
 
 // CheckGitRepo returns (true, nil) if projectDir is inside a git repository,
@@ -222,6 +231,9 @@ func (g *GitIntegrator) formatCommitMessage(phase, outcome, context string) stri
 	msg.WriteString("\n\n")
 	msg.WriteString("Wayfinder-Phase: " + phase + "\n")
 	msg.WriteString("Wayfinder-Outcome: " + outcome)
+	if g.verification != "" {
+		msg.WriteString("\nWayfinder-Verified: " + g.verification)
+	}
 
 	return msg.String()
 }

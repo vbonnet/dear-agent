@@ -36,7 +36,7 @@ type CodeVerificationCache struct {
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
 // Returns ValidationError if any verification check fails.
 // This is Gate 9: Working Code Verification.
-func validateCodeDeliverables(phaseName, projectDir string) error {
+func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) error {
 	// ADR-001 scopes the build and test commands to BUILD completion: they are
 	// evidence that an implementation works. Every other phase delivers prose,
 	// so running the project's whole toolchain there verifies nothing about the
@@ -44,6 +44,7 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 	// repository the session happens to live in.
 	if !phaseRunsCodeVerification(phaseName) {
 		fmt.Fprintf(os.Stderr, "ℹ️  Gate 9: %s has no code deliverables - skipping build and test verification\n", phaseName)
+		ledger.skip(GateCodeVerification, "no code deliverables in "+phaseName)
 		return nil
 	}
 
@@ -60,6 +61,7 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 	// Graceful degradation: if no code files found, warn but don't block
 	if len(codeFiles) == 0 {
 		fmt.Fprintf(os.Stderr, "⚠️  No code files found in project - skipping Gate 9 verification\n")
+		ledger.skip(GateCodeVerification, "no code files")
 		return nil
 	}
 
@@ -68,6 +70,7 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 	if err != nil {
 		// Unsupported language - graceful degradation
 		fmt.Fprintf(os.Stderr, "⚠️  %v - skipping Gate 9 verification\n", err)
+		ledger.skip(GateCodeVerification, "unsupported language")
 		return nil
 	}
 
@@ -76,6 +79,7 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 	cache, cacheHit := checkCodeVerificationCache(projectDir, beadID, codeFiles, codeFiles)
 	if cacheHit && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
+		ledger.pass(GateCodeVerification, "cached")
 		return nil
 	}
 
@@ -118,6 +122,7 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed\n")
+	ledger.pass(GateCodeVerification, "")
 	return nil
 }
 

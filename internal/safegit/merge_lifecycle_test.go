@@ -3,6 +3,7 @@ package safegit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 )
 
 func TestMergeResultHeadChangeUsesTerminalSentinel(t *testing.T) {
-	err := validateMergeResult(mergeResult{State: "MERGED", HeadRefOid: "changed"}, "abc123")
+	err := validateMergeResult(mergeResult{State: "MERGED", HeadRefOid: "changed"}, "abc123", "gh pr merge")
 	if !errors.Is(err, errMergeHeadChanged) {
 		t.Fatalf("validateMergeResult() error = %v, want errMergeHeadChanged", err)
 	}
@@ -23,7 +24,7 @@ func TestConfirmMergedWithinSurvivesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if err := confirmMergedWithin(ctx, 10*time.Second, 42, "owner/repo", "abc123"); err != nil {
+	if err := confirmMergedWithin(ctx, 10*time.Second, 42, "owner/repo", "abc123", "gh pr merge"); err != nil {
 		t.Fatalf("confirmMergedWithin() error = %v", err)
 	}
 }
@@ -31,7 +32,7 @@ func TestConfirmMergedWithinSurvivesCallerCancellation(t *testing.T) {
 func TestConfirmMergedWithinBoundsBlockingProviderQuery(t *testing.T) {
 	installMergeConfirmationFakeGH(t, `exec sleep 2`)
 	err := confirmMergedWithin(context.Background(), 50*time.Millisecond,
-		42, "owner/repo", "abc123")
+		42, "owner/repo", "abc123", "gh pr merge")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("confirmMergedWithin() error = %v, want context.DeadlineExceeded", err)
 	}
@@ -40,7 +41,7 @@ func TestConfirmMergedWithinBoundsBlockingProviderQuery(t *testing.T) {
 func TestConfirmMergedWithinBoundsDescendantHeldPipe(t *testing.T) {
 	installMergeConfirmationFakeGH(t, `sleep 3 &`)
 	err := confirmMergedWithin(context.Background(), 30*time.Second,
-		42, "owner/repo", "abc123")
+		42, "owner/repo", "abc123", "gh pr merge")
 	if !errors.Is(err, exec.ErrWaitDelay) {
 		t.Fatalf("confirmMergedWithin() error = %v, want exec.ErrWaitDelay", err)
 	}
@@ -168,5 +169,29 @@ func TestWatchMergePreservesEarlierParentDeadline(t *testing.T) {
 	}
 	if attempts != 0 {
 		t.Fatalf("watchMergeWithAttempt() attempts = %d, want 0", attempts)
+	}
+}
+
+// A denied credential is terminal for the whole watch, not only for one
+// attempt: rerunning the gates would repeat the denied provider requests
+// until the watch timeout instead of surfacing the access failure.
+func TestWatchMergeStopsOnProviderAccessDenial(t *testing.T) {
+	attempts := 0
+	start := time.Now()
+	err := watchMergeWithAttempt(context.Background(), MergeConfig{
+		WatchTimeout:  time.Hour,
+		WatchInterval: time.Hour,
+	}, func(context.Context, MergeConfig) error {
+		attempts++
+		return fmt.Errorf("%w: HTTP 401: Bad credentials", errProviderAuthDenied)
+	})
+	if !errors.Is(err, errProviderAuthDenied) {
+		t.Fatalf("watchMergeWithAttempt() error = %v, want the access denial", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("watchMergeWithAttempt() attempts = %d, want 1", attempts)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("watch waited %s before surfacing the denial", elapsed)
 	}
 }

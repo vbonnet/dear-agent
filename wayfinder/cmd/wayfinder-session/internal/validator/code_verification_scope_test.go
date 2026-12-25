@@ -38,7 +38,7 @@ func TestGate9SkipsToolchainOutsideBuild(t *testing.T) {
 			t.Parallel()
 
 			start := time.Now()
-			if err := validateCodeDeliverables(phase, dir); err != nil {
+			if err := validateCodeDeliverables(phase, dir, nil); err != nil {
 				t.Fatalf("validateCodeDeliverables(%s) = %v, want nil: the toolchain must not run for a phase with no code deliverables", phase, err)
 			}
 			if elapsed := time.Since(start); elapsed > 5*time.Second {
@@ -55,7 +55,7 @@ func TestGate9StillFailsClosedOnBuild(t *testing.T) {
 
 	dir := writeBrokenGoProject(t)
 
-	err := validateCodeDeliverables("BUILD", dir)
+	err := validateCodeDeliverables("BUILD", dir, nil)
 	if err == nil {
 		t.Fatal("validateCodeDeliverables(BUILD) on a non-compiling module = nil, want a Gate 9 failure")
 	}
