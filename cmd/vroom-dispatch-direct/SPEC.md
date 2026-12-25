@@ -52,7 +52,7 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-17** When a ready bead the ledger shows was previously dispatched currently has no live worker session, the system shall determine bead closure deterministically rather than relying on the worker having run any command, closing the bead as done when a merged pull request mentioning it is found via `gh pr list --state merged` regardless of the bead's notes.
 
-**VDD-18** If no open or merged pull request exists for a previously-dispatched, worker-less bead, the system shall read the bead's notes for the mandated terminal-outcome token: DONE or DONE_WITH_CONCERNS shall close the bead as a no-op ("already satisfied"); FAILED shall move the bead to bd's `blocked` status so it is excluded from `bd ready` until a human clears it.
+**VDD-18** If no open or merged pull request exists for a previously-dispatched, worker-less bead, the system shall read the bead's notes for the mandated terminal-outcome token: DONE shall close the bead as a no-op ("already satisfied"); DONE_WITH_CONCERNS shall move the bead to bd's `blocked` status for review, because that outcome promises a merged change (VDD-12) and closing would discard the concern; FAILED shall move the bead to bd's `blocked` status so it is excluded from `bd ready` until a human clears it.
 
 **VDD-19** If a previously-dispatched, worker-less bead has no open or merged pull request and no recognizable terminal-outcome token in its notes, the system shall record a no-progress strike, and once a bead accumulates a configured number of consecutive no-progress strikes with no open pull request in between, the system shall move it to bd's `blocked` status instead of leaving it eligible for further redispatch.
 
