@@ -27,8 +27,10 @@ Agent control surfaces may carry a Lean 4 model and proofs under
   built into a binary that runs outside CI.
 - The model is tied to the Go code by replaying Go against the Lean
   definitions (`TestLeanGlobVectors`), the approach AWS used for Cedar.
-- What is proved is pinned in each surface's `Statements.lean` with
-  `#guard_msgs`, including `#print axioms`. Those files match
+- Each surface's `Statements.lean` defines the claimed condition, states
+  the main theorem, and pins what is proved with `#guard_msgs`, including
+  `#print axioms`. A pinned name alone is not enough: a weaker definition
+  behind the same name would still print the same signature. Those files match
   `verify/**/Statements.lean` in `DefaultSensitiveGlobs`, so a change to a
   claim is a person's merge. Proofs may be rewritten by agents freely.
 - A passing proof never loosens a carve-out. It can only block.

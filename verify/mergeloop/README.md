@@ -11,7 +11,7 @@ See [ADR-040](../../docs/adr/ADR-040-lean-proofs-for-control-surfaces.md).
 | `MergeLoop/Glob.lean` | agents | Reference glob semantics for `DefaultSensitiveGlobs` |
 | `MergeLoop/Classify.lean` | agents | Model of `Policy.Classify` |
 | `MergeLoop/Proofs.lean` | agents | Proofs |
-| `MergeLoop/Statements.lean` | a person | Pinned theorem statements and axiom lists |
+| `MergeLoop/Statements.lean` | a person | The carve-out condition, the main theorem's statement, pinned statements and axiom lists |
 | `Main.lean` | agents | `globcheck`, the reference matcher the Go test replays |
 
 ## What is proved

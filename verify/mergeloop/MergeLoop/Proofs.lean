@@ -3,21 +3,13 @@ import MergeLoop.Classify
 /-!
 # Proofs
 
-Agents may rewrite anything in this file. What is proved is fixed by
-`MergeLoop/Statements.lean`, which a person owns.
+Agents may rewrite anything in this file. What is claimed is fixed by
+`MergeLoop/Statements.lean`, which a person owns: it defines the carve-out
+condition and states the main theorem, so a weaker lemma here no longer
+proves it.
 -/
 
 namespace MergeLoop
-
-/-- What must hold for a PR to be allowed to classify green: none of the
-carve-out conditions in docs/policies/autonomous-merge.ai.md applies. -/
-def carveOutClear (p : Policy) (pr : PR) : Prop :=
-  pr.isDraft = false ∧
-  p.blockLabels.any pr.hasLabel = false ∧
-  pr.changedFilesError = "" ∧
-  pr.changedFilesTruncated = false ∧
-  pr.touchesSensitive p.sensitiveGlobs = false ∧
-  pr.reviewDecision ≠ "CHANGES_REQUESTED"
 
 theorem policyBlock_ne_green (p : Policy) (pr : PR) : policyBlock p pr ≠ some .green := by
   unfold policyBlock
@@ -60,9 +52,16 @@ theorem classify_green {p : Policy} {pr : PR} {attempts : Nat} {agentActive : Bo
         simp at hdraft
         exact hdraft.1
 
-/-- A green PR never meets a carve-out condition. -/
-theorem green_implies_carveOutClear {p : Policy} {pr : PR} {attempts : Nat} {agentActive : Bool}
-    (h : classify p pr attempts agentActive = .green) : carveOutClear p pr := by
+/-- A green PR never meets a carve-out condition, spelled out condition by
+condition. `Statements.lean` restates this as `green_implies_carveOutClear`. -/
+theorem classify_green_clear {p : Policy} {pr : PR} {attempts : Nat} {agentActive : Bool}
+    (h : classify p pr attempts agentActive = .green) :
+    pr.isDraft = false ∧
+    p.blockLabels.any pr.hasLabel = false ∧
+    pr.changedFilesError = "" ∧
+    pr.changedFilesTruncated = false ∧
+    pr.touchesSensitive p.sensitiveGlobs = false ∧
+    pr.reviewDecision ≠ "CHANGES_REQUESTED" := by
   obtain ⟨hd, hpb⟩ := classify_green h
   obtain ⟨hl, he, ht, hs, hr⟩ := policyBlock_none hpb
   exact ⟨hd, hl, he, ht, hs, hr⟩

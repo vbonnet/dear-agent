@@ -3,8 +3,9 @@ import MergeLoop.Proofs
 /-!
 # Pinned theorem statements
 
-This file is owned by a person, not an agent. It pins what is proved, so an
-agent that rewrites the proofs cannot also weaken the claims. The build fails
+This file is owned by a person, not an agent. It defines the carve-out
+condition, states the main theorem and pins what is proved, so an agent that
+rewrites the proofs cannot also weaken the claims. The build fails
 if a statement below changes, or if a proof starts to depend on `sorryAx` or
 any axiom beyond Lean's standard three (`propext`, `Classical.choice`,
 `Quot.sound`).
@@ -15,6 +16,22 @@ That PR touches a carve-out path, so a person merges it.
 -/
 
 namespace MergeLoop
+
+/-- What must hold for a PR to be allowed to classify green: none of the
+carve-out conditions in docs/policies/autonomous-merge.ai.md applies. It is
+defined here, not in `Proofs.lean`, so weakening it is a change to this file. -/
+def carveOutClear (p : Policy) (pr : PR) : Prop :=
+  pr.isDraft = false ∧
+  p.blockLabels.any pr.hasLabel = false ∧
+  pr.changedFilesError = "" ∧
+  pr.changedFilesTruncated = false ∧
+  pr.touchesSensitive p.sensitiveGlobs = false ∧
+  pr.reviewDecision ≠ "CHANGES_REQUESTED"
+
+/-- A green PR never meets a carve-out condition (MLP-20). -/
+theorem green_implies_carveOutClear {p : Policy} {pr : PR} {attempts : Nat} {agentActive : Bool}
+    (h : classify p pr attempts agentActive = .green) : carveOutClear p pr :=
+  classify_green_clear h
 
 /--
 info: @green_implies_carveOutClear : ∀ {p : Policy} {pr : PR} {attempts : Nat} {agentActive : Bool},
