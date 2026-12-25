@@ -21,6 +21,10 @@ data, or an owner is missing); both stop the session before DESIGN or BUILD.
 Weigh whether the work would survive the next model generation before
 choosing `build`.
 
+At risk level L or XL, BUILD evidence must also include a `## Rollback`
+section: how to undo the change, and the observable signal that should
+trigger it, specific enough to act on without a meeting.
+
 The generic deliverable rule is `<PHASE>-*.md`. Some gates require the exact
 names above. `SETUP` may be skipped only when the session was started with
 `--skip-roadmap`.
