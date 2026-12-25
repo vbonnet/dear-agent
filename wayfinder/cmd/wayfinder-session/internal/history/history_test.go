@@ -532,10 +532,10 @@ func TestEvent_Timestamp(t *testing.T) {
 func TestReadAcceptsEventsLargerThanScannerLimit(t *testing.T) {
 	dir := t.TempDir()
 	h := New(dir)
-	if err := h.AppendEvent(EventTypeValidationFailed, "BUILD", map[string]interface{}{"error": strings.Repeat("x", 200*1024)}); err != nil {
+	if err := h.AppendEvent(EventTypeValidationFailed, "BUILD", map[string]any{"error": strings.Repeat("x", 200*1024)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.AppendEvent(EventTypePhaseCompleted, "SPEC", map[string]interface{}{"outcome": "success"}); err != nil {
+	if err := h.AppendEvent(EventTypePhaseCompleted, "SPEC", map[string]any{"outcome": "success"}); err != nil {
 		t.Fatal(err)
 	}
 	events, err := h.Read()
