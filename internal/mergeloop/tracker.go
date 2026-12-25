@@ -26,11 +26,19 @@ type PRRecord struct {
 	// also clearing an unrelated stall escalation.
 	EscalationKind string    `json:"escalation_kind,omitempty"`
 	LastRebaseAt   time.Time `json:"last_rebase_at,omitzero"`
+	// RebaseFailures counts consecutive failed rebase attempts since the last
+	// successful one; LastRebaseFailAt is when the latest of them failed.
+	RebaseFailures   int       `json:"rebase_failures,omitempty"`
+	LastRebaseFailAt time.Time `json:"last_rebase_fail_at,omitzero"`
 	// ActionableSinceAt is when the PR most recently ENTERED a state the loop
 	// can act on. It is cleared whenever the PR is not actionable (draft, CI
 	// pending, agent in flight), so time spent waiting on someone else never
 	// counts against the stall clock.
 	ActionableSinceAt time.Time `json:"actionable_since_at,omitzero"`
+	// PendingSinceAt is when the PR most recently ENTERED CI_PENDING. It is
+	// cleared whenever the PR leaves that state, so it measures one
+	// uninterrupted wait, not total time spent waiting across rebases.
+	PendingSinceAt time.Time `json:"pending_since_at,omitzero"`
 }
 
 // Tracker persists per-PR attempt and timing state to a JSON file so the loop
@@ -158,7 +166,23 @@ func (t *Tracker) RecordAction(num int, state State, now time.Time) {
 	r.LastState = state
 	if state == StateBehind {
 		r.LastRebaseAt = now
+		r.RebaseFailures = 0
+		r.LastRebaseFailAt = time.Time{}
 	}
+}
+
+// RecordRebaseFailure counts a failed rebase attempt. It deliberately leaves
+// LastRebaseAt and LastActionAt alone: a failure is not progress.
+func (t *Tracker) RecordRebaseFailure(num int, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r := t.records[num]
+	if r == nil {
+		r = &PRRecord{Number: num, FirstSeenAt: now}
+		t.records[num] = r
+	}
+	r.RebaseFailures++
+	r.LastRebaseFailAt = now
 }
 
 // NoteActionable records whether the loop can currently act on this PR.
@@ -182,6 +206,27 @@ func (t *Tracker) NoteActionable(num int, actionable bool, now time.Time) {
 	if r.ActionableSinceAt.IsZero() {
 		r.ActionableSinceAt = now
 	}
+}
+
+// NotePending records whether the PR is waiting in CI_PENDING. Entering the
+// state starts the pending clock; leaving it stops and clears the clock. It
+// returns the instant the current wait began, or zero when not pending.
+func (t *Tracker) NotePending(num int, pending bool, now time.Time) time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r := t.records[num]
+	if r == nil {
+		r = &PRRecord{Number: num, FirstSeenAt: now}
+		t.records[num] = r
+	}
+	if !pending {
+		r.PendingSinceAt = time.Time{}
+		return time.Time{}
+	}
+	if r.PendingSinceAt.IsZero() {
+		r.PendingSinceAt = now
+	}
+	return r.PendingSinceAt
 }
 
 // RecordEscalation marks a PR as escalated to a human with a reason.
