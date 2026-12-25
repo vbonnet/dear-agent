@@ -35,7 +35,6 @@ If no Go test can show the bug, replace those lines with
 
 var (
 	failFirstHeadingRe = regexp.MustCompile(`(?i)^(#{1,6})\s+fail-first proof\b`)
-	markdownHeadingRe  = regexp.MustCompile(`^(#{1,6})\s`)
 	failFirstFieldRe   = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+)?(repo|base|test|waived)\s*:\s*(\S.*?)\s*$`)
 
 	// These values are written by an agent and become process arguments, so
@@ -66,7 +65,7 @@ func (t failFirstTest) String() string { return t.pkg + " " + t.name }
 // validateFailFirstProof requires a bug-fix BUILD to prove its fix: every
 // declared test must fail on the code without the fix and pass with it. A test
 // that passes both ways shows nothing about the bug.
-func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2) error {
+func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) error {
 	if phaseName != status.PhaseV2Build || st == nil || st.ProjectType != status.ProjectTypeBugfix {
 		return nil
 	}
@@ -76,6 +75,7 @@ func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2) e
 	}
 	if declaration.waived != "" {
 		fmt.Fprintf(os.Stderr, "⚠️  Fail-first proof waived: %s\n", declaration.waived)
+		ledger.skip(GateFailFirst, "waived: "+declaration.waived)
 		return nil
 	}
 	repo, err := resolveFailFirstRepo(projectDir, declaration.repo, st.Repository)
@@ -87,7 +87,11 @@ func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2) e
 	// terminal does not reach. Stop them here, and remove the scratch folder.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	return prover.prove(ctx, repo, declaration.base, declaration.tests)
+	if err := prover.prove(ctx, repo, declaration.base, declaration.tests); err != nil {
+		return err
+	}
+	ledger.pass(GateFailFirst, "")
+	return nil
 }
 
 // readFailFirstDeclaration finds the first BUILD-*.md with a Fail-first proof
@@ -128,7 +132,7 @@ func failFirstSection(content []byte) ([]string, bool) {
 			}
 			continue
 		}
-		if heading := markdownHeadingRe.FindStringSubmatch(line.Text); heading != nil && len(heading[1]) <= level {
+		if heading := anyHeadingRe.FindStringSubmatch(line.Text); heading != nil && len(heading[1]) <= level {
 			break
 		}
 		section = append(section, line.Text)

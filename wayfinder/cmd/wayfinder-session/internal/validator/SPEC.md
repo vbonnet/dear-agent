@@ -39,13 +39,23 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-15** When a phase after SPEC is completed and the latest SPEC completion recorded a snapshot, the system shall reject completion if any `SPEC-*.md` deliverable was added, removed, or edited since that snapshot.
 
+**WFVALID-16** When a build, test, code-verification, or review gate does not run its command or provider, the system shall record the gate as skipped with a reason instead of counting it as passed.
+
+**WFVALID-17** When an advisory review gate lets a completion through with a result other than PASSED, the system shall record the review as not passed with that result instead of counting it as passed.
+
+**WFVALID-18** When RESEARCH is completed, the system shall apply the RESEARCH content checks and require a `Decision:` line naming reuse, adapt, build, redirect, or delay.
+
+**WFVALID-19** When a phase after RESEARCH is started and the RESEARCH deliverable names a redirect or delay decision, the system shall reject the start.
+
+**WFVALID-20** When BUILD is completed at risk level L or XL, the system shall require a `Rollback` heading in a `BUILD-*.md` deliverable with at least 15 words under it, including its subsections and fenced code blocks, and shall not treat lines inside fenced code blocks as headings.
+
 **WFVALID-26** When BUILD is completed for a bugfix session, the system shall run each test declared under a `Fail-first proof` heading in a `BUILD-*.md` deliverable, and require it and its package to pass on HEAD and the test to fail on the merge base of HEAD and the declared base once HEAD's Go test files are laid over that base.
 
 **WFVALID-27** When HEAD's Go test files stop a declared test's package from building on the base, the system shall retry with only the file that declares the test and changed `testdata` laid over the base.
 
 **WFVALID-28** When a declared test still does not build, is skipped, does not run, or does not finish on the base, the system shall reject completion rather than count that as the test failing.
 
-**WFVALID-29** When a bugfix BUILD waives the fail-first proof, the system shall require a reason of at least eight words, and print that reason to standard error.
+**WFVALID-29** When a bugfix BUILD waives the fail-first proof, the system shall require a reason of at least eight words, print that reason to standard error, and record the gate as skipped with that reason.
 
 **WFVALID-30** When the fail-first proof runs, the system shall test committed code in a temporary copy of the repository, and leave the declared repository's files, index, refs, and worktree list unchanged, also when that copy lies inside the repository.
 

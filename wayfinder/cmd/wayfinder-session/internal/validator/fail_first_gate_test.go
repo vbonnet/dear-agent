@@ -310,15 +310,15 @@ func bugfix() *status.StatusV2 { return &status.StatusV2{ProjectType: status.Pro
 
 func TestFailFirstGate_AppliesToBugfixBuildOnly(t *testing.T) {
 	dir := writeBuildEvidence(t, "All tests pass.\n")
-	wantRejection(t, validateFailFirstProof(dir, "BUILD", bugfix()), "no Fail-first proof section")
-	if err := validateFailFirstProof(dir, "RETRO", bugfix()); err != nil {
+	wantRejection(t, validateFailFirstProof(dir, "BUILD", bugfix(), nil), "no Fail-first proof section")
+	if err := validateFailFirstProof(dir, "RETRO", bugfix(), nil); err != nil {
 		t.Errorf("RETRO rejected: %v", err)
 	}
 	for _, projectType := range status.ValidProjectTypes() {
 		if projectType == status.ProjectTypeBugfix {
 			continue
 		}
-		if err := validateFailFirstProof(dir, "BUILD", &status.StatusV2{ProjectType: projectType}); err != nil {
+		if err := validateFailFirstProof(dir, "BUILD", &status.StatusV2{ProjectType: projectType}, nil); err != nil {
 			t.Errorf("%s rejected: %v", projectType, err)
 		}
 	}
@@ -327,15 +327,19 @@ func TestFailFirstGate_AppliesToBugfixBuildOnly(t *testing.T) {
 func TestFailFirstGate_RunsTheDeclaredProof(t *testing.T) {
 	repo := newFixRepo(t)
 	declared := "## Fail-first proof\n\n- **Repo:** `" + repo.dir + "`\n- Base: `main`\n- Test: `./calc` `TestAbsNegative`\n- Test: ./calc TestAbsTable/minus_[one]\n\n## Notes\n\n- Test: ./calc TestAbsPositive\n"
-	if err := validateFailFirstProof(writeBuildEvidence(t, declared), "BUILD", bugfix()); err != nil {
+	ledger := &GateLedger{}
+	if err := validateFailFirstProof(writeBuildEvidence(t, declared), "BUILD", bugfix(), ledger); err != nil {
 		t.Errorf("declared repo rejected: %v", err)
+	}
+	if got := ledger.Stamp(); got != "fail-first=passed" {
+		t.Errorf("recorded %q for a proof that held", got)
 	}
 	fromStatus := bugfix()
 	fromStatus.Repository = repo.dir
 	weak := writeBuildEvidence(t, "## Fail-first proof\n\n- Base: main\n- Test: ./calc TestAbsPositive\n")
-	wantRejection(t, validateFailFirstProof(weak, "BUILD", fromStatus), "also passes without the fix")
+	wantRejection(t, validateFailFirstProof(weak, "BUILD", fromStatus, nil), "also passes without the fix")
 	fromStatus.Repository = "vbonnet/dear-agent"
-	wantRejection(t, validateFailFirstProof(weak, "BUILD", fromStatus), "needs a Git worktree")
+	wantRejection(t, validateFailFirstProof(weak, "BUILD", fromStatus, nil), "needs a Git worktree")
 }
 
 func TestFailFirstGate_Declaration(t *testing.T) {
@@ -358,11 +362,17 @@ func TestFailFirstGate_Declaration(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateFailFirstProof(writeBuildEvidence(t, tt.section), "BUILD", bugfix())
+			ledger := &GateLedger{}
+			err := validateFailFirstProof(writeBuildEvidence(t, tt.section), "BUILD", bugfix(), ledger)
 			if tt.reason != "" {
 				wantRejection(t, err, tt.reason)
-			} else if err != nil {
+				return
+			}
+			if err != nil {
 				t.Fatalf("rejected: %v", err)
+			}
+			if got := ledger.Stamp(); got != "none; fail-first=skipped (waived: the bug is in a workflow file that no Go test can load)" {
+				t.Errorf("recorded %q for a waiver", got)
 			}
 		})
 	}

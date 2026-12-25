@@ -1,0 +1,9 @@
+name = "mergeloop"
+defaultTargets = ["MergeLoop", "globcheck"]
+
+[[lean_lib]]
+name = "MergeLoop"
+
+[[lean_exe]]
+name = "globcheck"
+root = "Main"
