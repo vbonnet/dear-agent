@@ -12,10 +12,10 @@ import (
 // fakeBench is a Benchmark stub that returns canned Results per call. It
 // drives the loop without touching any real benchmark infrastructure.
 type fakeBench struct {
-	suite     benchmarks.Suite
-	calls     int
-	scripted  []*benchmarks.Results
-	analyze   *benchmarks.Insights
+	suite      benchmarks.Suite
+	calls      int
+	scripted   []*benchmarks.Results
+	analyze    *benchmarks.Insights
 	analyzeErr error
 }
 
@@ -50,9 +50,9 @@ func (p *fakeProposer) Propose(_ context.Context, _ *benchmarks.Insights, _ stri
 }
 
 type fakeApplier struct {
-	mu       sync.Mutex
-	applied  []Patch
-	reverted []Patch
+	mu        sync.Mutex
+	applied   []Patch
+	reverted  []Patch
 	failApply bool
 }
 
@@ -113,6 +113,9 @@ func TestLoop_AcceptsImprovement(t *testing.T) {
 	}
 	if len(applier.reverted) != 0 {
 		t.Fatalf("accepted cycle should not revert any patches, got %d reverts", len(applier.reverted))
+	}
+	if !results[0].Improved {
+		t.Fatalf("a higher solve rate should be reported as improved; reason: %s", results[0].Reason)
 	}
 }
 
@@ -218,4 +221,58 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// noopDiffApplier applies nothing, like NoopApplier.
+type noopDiffApplier struct{ fakeApplier }
+
+func (a *noopDiffApplier) Apply(_ context.Context, h Hypothesis) (Patch, error) {
+	return Patch{Hypothesis: h}, nil
+}
+
+// SELFIMPROVE-09: a cycle that changed nothing is a simulation, never accepted.
+func TestLoop_NoChangeIsSimulatedNotAccepted(t *testing.T) {
+	suite := benchmarks.SuiteSWEBenchLite
+	baseline := resultsWith(suite, "baseline", []string{"a", "b"}, []bool{true, false})
+	luckier := resultsWith(suite, "post", []string{"a", "b"}, []bool{true, true})
+	bench := &fakeBench{suite: suite, scripted: []*benchmarks.Results{baseline, luckier},
+		analyze: &benchmarks.Insights{Suite: suite}}
+	proposer := &fakeProposer{hypotheses: []Hypothesis{{ID: "h1", Source: "claude", Description: "x"}}}
+
+	results, err := New(bench, proposer, &noopDiffApplier{}, nil).Run(context.Background(), LoopConfig{
+		Suite: suite, Mode: benchmarks.ModeDearAgent, Model: "claude", MaxCycles: 3, RegressionGate: true,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("len(results) = %d, want 1 (a simulated cycle stops the loop)", len(results))
+	}
+	r := results[0]
+	if !r.Simulated || r.Accepted || r.Improved {
+		t.Fatalf("result = simulated %v accepted %v improved %v, want true false false", r.Simulated, r.Accepted, r.Improved)
+	}
+	if bench.calls != 1 {
+		t.Fatalf("benchmark ran %d times, want only the baseline run", bench.calls)
+	}
+}
+
+// SELFIMPROVE-10: holding steady is accepted but is not reported as improved.
+func TestLoop_UnchangedResultIsNotImproved(t *testing.T) {
+	suite := benchmarks.SuiteSWEBenchLite
+	baseline := resultsWith(suite, "baseline", []string{"a", "b"}, []bool{true, false})
+	same := resultsWith(suite, "post", []string{"a", "b"}, []bool{true, false})
+	bench := &fakeBench{suite: suite, scripted: []*benchmarks.Results{baseline, same},
+		analyze: &benchmarks.Insights{Suite: suite}}
+	proposer := &fakeProposer{hypotheses: []Hypothesis{{ID: "h1", Source: "claude", Description: "x"}}}
+
+	results, err := New(bench, proposer, &fakeApplier{}, nil).Run(context.Background(), LoopConfig{
+		Suite: suite, Mode: benchmarks.ModeDearAgent, Model: "claude", MaxCycles: 1, RegressionGate: true,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if r := results[0]; !r.Accepted || r.Improved {
+		t.Fatalf("result = accepted %v improved %v, want true false; reason %s", r.Accepted, r.Improved, r.Reason)
+	}
 }
