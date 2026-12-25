@@ -51,3 +51,40 @@ func TestRunStartPhaseLeavesLegacyHistoryUntouchedWhenTrackerSetupFails(t *testi
 		t.Fatalf("failed start created %s (stat err: %v)", history.HistoryFilename, err)
 	}
 }
+
+func TestRunStartPhaseRecordsRefusedOperation(t *testing.T) {
+	projectDir := t.TempDir()
+	previousProjectDir := projectDirectory
+	previousAllowDirty := allowDirty
+	projectDirectory = projectDir
+	allowDirty = true
+	t.Cleanup(func() {
+		projectDirectory = previousProjectDir
+		allowDirty = previousAllowDirty
+	})
+
+	st := status.NewStatusV2("start-phase-refused", "feature", "M")
+	if err := status.WriteV2ToDir(st, projectDir); err != nil {
+		t.Fatalf("seed status file: %v", err)
+	}
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	if err := runStartPhase(cmd, []string{status.WaypointV2Problem}); err == nil {
+		t.Fatal("runStartPhase started PROBLEM before CHARTER completed")
+	}
+
+	events, err := history.New(projectDir).Read()
+	if err != nil {
+		t.Fatalf("read history: %v", err)
+	}
+	for _, e := range events {
+		if e.Type == history.EventTypeValidationFailed && e.Phase == status.WaypointV2Problem {
+			if op, _ := e.Data["operation"].(string); op != history.OperationStart {
+				t.Errorf("refused start recorded operation %q, want %q", op, history.OperationStart)
+			}
+			return
+		}
+	}
+	t.Fatalf("no validation.failed event for the refused start in %+v", events)
+}

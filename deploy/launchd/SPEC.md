@@ -12,7 +12,9 @@
 
 **DECL-LAUNCHD-04** When an operator installs recurring dangerous-override review on macOS, the system shall install a root-owned system LaunchDaemon and root-owned audit executable that runs as the named unprivileged operator and that an unattended same-user agent cannot replace or disable through its GUI launchd domain.
 
-**DECL-LAUNCHD-05** When the token-refresher LaunchAgent is configured for cadence mode, the system shall direct its audit writes to a dedicated path separate from the ordinary CLI default audit path.
+## Retired requirement IDs
+
+`DECL-LAUNCHD-05` covered the token-refresher LaunchAgent's audit path. That LaunchAgent was removed with `cmd/token-refresher` (see `LLM-AUTH-15` in `pkg/llm/auth/SPEC.md`), so the ID is retired with no replacement.
 
 ## BDD Traceability
 

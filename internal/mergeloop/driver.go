@@ -105,6 +105,11 @@ type AgentRequest struct {
 // (soak window, bot review, unresolved threads). The loop retries next tick.
 var ErrNotReady = fmt.Errorf("merge not ready yet")
 
+// ErrMergeNotStarted marks a merge error that is known to have happened before
+// the provider was asked to merge, such as a requested branch update. It keeps
+// its normal handling; it only lets the driver return the reserved allowance.
+var ErrMergeNotStarted = fmt.Errorf("merge not started")
+
 // ErrSpawnUnavailable signals the agent substrate is unavailable (e.g. auth).
 var ErrSpawnUnavailable = fmt.Errorf("agent spawn unavailable")
 
@@ -138,6 +143,13 @@ type Deps struct {
 // rebasing again.
 const DefaultRebaseCooldown = 30 * time.Minute
 
+// DefaultRebaseFailureBackoff is the default wait before retrying a rebase
+// that failed. It doubles per consecutive failure, capped at
+// maxRebaseFailureBackoffFactor times this value.
+const DefaultRebaseFailureBackoff = 5 * time.Minute
+
+const maxRebaseFailureBackoffFactor = 8
+
 // Driver drives one repo's open PRs toward MERGED.
 type Driver struct {
 	Repo           string
@@ -160,6 +172,18 @@ type Driver struct {
 	// disables it and restores the previous rebase-every-tick behaviour.
 	RebaseCooldown time.Duration
 
+	// RebaseFailureBackoff is the wait before retrying a rebase that failed.
+	// A failed rebase started no CI run, so it must not trigger the CI-sized
+	// RebaseCooldown; it gets its own short, doubling, capped backoff so a
+	// deterministic failure cannot be retried every tick. Zero disables it.
+	RebaseFailureBackoff time.Duration
+
+	// CIPendingThreshold bounds how long a PR may wait in CI_PENDING before a
+	// human is told. Pending is deliberately not a stall (the loop has nothing
+	// to do), but a required check that never starts, or never finishes, keeps
+	// a PR pending forever with nothing escalated. Zero disables the bound.
+	CIPendingThreshold time.Duration
+
 	// DryRun means classify and report, writing nothing durable. The refusal
 	// paths still audit and still count, because observing what WOULD happen is
 	// the entire point, but they must not persist an escalation or emit the
@@ -167,18 +191,37 @@ type Driver struct {
 	// wrote seven escalations an operator never asked for, and the next real
 	// tick would have inherited them.
 	DryRun bool
+
+	// Pause is the operator kill switch, consulted before every tick. When it
+	// is engaged, or cannot be read, the tick performs no action. Nil never
+	// pauses.
+	Pause PauseSource
+
+	// MaxMergesPerTick and MaxMergesPerDay cap how many merges the loop may
+	// start per tick and per rolling 24 hours. Zero means no cap. A daily cap
+	// counts against Budget, which persists across ticks.
+	MaxMergesPerTick int
+	MaxMergesPerDay  int
+	Budget           *MergeBudget
 }
 
 // TickResult summarizes one pass.
 type TickResult struct {
-	OpenPRs     int
-	Merged      int
-	Rebased     int
-	AgentsSpawn int
-	Escalated   int
-	Stalled     int
-	Skipped     int
-	Actions     map[State]int
+	OpenPRs int
+	Merged  int
+	// MergeAttempts counts merges handed to the merger this pass, confirmed
+	// or not. The per-tick cap counts these, because a merge whose
+	// confirmation timed out may still have been accepted by GitHub.
+	MergeAttempts int
+	Rebased       int
+	AgentsSpawn   int
+	Escalated     int
+	Stalled       int
+	Skipped       int
+	Actions       map[State]int
+	// Paused is set when a kill switch stopped the tick before any action.
+	Paused      bool
+	PauseReason string
 }
 
 func (d *Driver) now() time.Time {
@@ -219,6 +262,11 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	}
 
 	res := TickResult{Actions: map[State]int{}}
+	if paused, reason := d.pauseEngaged(ctx); paused {
+		res.Paused, res.PauseReason = true, reason
+		d.audit(AuditEvent{Action: "paused", Detail: reason})
+		return res, nil
+	}
 	maxOpen := d.Cap
 	if maxOpen <= 0 {
 		maxOpen = DefaultCap
@@ -262,6 +310,7 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	if err := d.Tracker.Save(); err != nil {
 		d.audit(AuditEvent{Action: "state_save_error", Detail: err.Error()})
 	}
+	d.saveMergeBudget(d.now())
 	return res, nil
 }
 
@@ -271,9 +320,16 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	now := d.now()
 	rec := d.Tracker.Get(pr.Number, now)
 
+	// An inventory error is not "no agent": it is carried to the spawn path,
+	// which defers instead of risking a duplicate worker. Rebase and merge do
+	// not depend on it and proceed as before.
 	agentActive := false
+	var inventoryErr error
 	if d.Deps.Spawner != nil {
-		if active, err := d.Deps.Spawner.ActiveSession(ctx, d.Repo, pr.Number); err == nil {
+		active, err := d.Deps.Spawner.ActiveSession(ctx, d.Repo, pr.Number)
+		if err != nil {
+			inventoryErr = err
+		} else {
 			agentActive = active
 		}
 	}
@@ -303,6 +359,7 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	// one on a draft and delay a later escalation. A dry run must not move the
 	// clock it is only reporting on.
 	d.Tracker.NoteActionable(pr.Number, actionableState(cls.State), now)
+	pendingSince := d.notePending(pr.Number, cls.State, now)
 
 	// Stall detection is EVALUATED here, against the record as it stands before
 	// this tick acts, but it is not reported until after the action. A PR that
@@ -326,7 +383,8 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	// generic one, which is strictly less actionable for whoever is paged.
 	escalatedBefore := res.Escalated
 
-	state, refusalActive := d.act(ctx, pr, cls, now, res)
+	state, refusalActive := d.act(ctx, pr, cls, now, res, inventoryErr)
+	d.checkPendingAge(ctx, pr, cls, pendingSince, now, res)
 
 	progressed := res.Merged+res.Rebased+res.AgentsSpawn != progressBefore
 	if progressed {
@@ -365,7 +423,10 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 // act performs the one action this PR's classified state calls for. The bool
 // reports that the merge gate refused this tick, whether or not that refusal
 // was a fresh escalation or a duplicate of one already on record.
-func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult) (State, bool) {
+//
+// inventoryErr is a failure to read the agent-session inventory this tick; a
+// spawn is deferred while it is set.
+func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Time, res *TickResult, inventoryErr error) (State, bool) {
 	switch cls.State {
 	case StateDraft, StateAgentInFlight, StateCIPending:
 		res.Skipped++
@@ -386,14 +447,22 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 		return cls.State, false
 
 	case StateConflicted:
-		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res)
+		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res, inventoryErr)
 		return cls.State, false
 
 	case StateCIFailing:
-		d.doSpawn(ctx, pr, AgentFixCI, failureSignature(pr), now, res)
+		d.doSpawn(ctx, pr, AgentFixCI, failureSignature(pr), now, res, inventoryErr)
 		return cls.State, false
 
 	case StateGreen:
+		// A capped PR is held, not escalated: the allowance frees up on a
+		// later tick. Reporting the hold as an active refusal keeps the stall
+		// detector from paging anyone about a deliberate wait.
+		if held, why := d.mergeCapHeld(now, res); held {
+			res.Skipped++
+			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
+			return cls.State, true
+		}
 		d.resolveBotThreads(ctx, pr)
 		return cls.State, d.doMerge(ctx, pr, now, res)
 	}
@@ -479,22 +548,46 @@ func (d *Driver) rebaseCoolingDown(rec *PRRecord, now time.Time) bool {
 	return now.Sub(rec.LastRebaseAt) < d.RebaseCooldown
 }
 
+// rebaseFailureWait is the backoff owed after rec's consecutive rebase
+// failures: RebaseFailureBackoff doubled per further failure, capped.
+func (d *Driver) rebaseFailureWait(rec *PRRecord) time.Duration {
+	if d.RebaseFailureBackoff <= 0 || rec == nil || rec.RebaseFailures <= 0 {
+		return 0
+	}
+	wait := d.RebaseFailureBackoff
+	limit := d.RebaseFailureBackoff * maxRebaseFailureBackoffFactor
+	for i := 1; i < rec.RebaseFailures && wait < limit; i++ {
+		wait *= 2
+	}
+	return min(wait, limit)
+}
+
 func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickResult) {
 	if d.Deps.Rebaser == nil {
 		return
 	}
-	if d.rebaseCoolingDown(d.Tracker.Get(pr.Number, now), now) {
+	rec := d.Tracker.Get(pr.Number, now)
+	if d.rebaseCoolingDown(rec, now) {
 		res.Skipped++
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_cooldown",
 			Detail: fmt.Sprintf("rebased less than %s ago; letting CI settle", d.RebaseCooldown)})
 		return
 	}
+	if wait := d.rebaseFailureWait(rec); wait > 0 && now.Sub(rec.LastRebaseFailAt) < wait {
+		res.Skipped++
+		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_backoff",
+			Detail: fmt.Sprintf("%d consecutive rebase failure(s); retrying %s after the last", rec.RebaseFailures, wait)})
+		return
+	}
 	err := d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
-	d.Tracker.RecordAction(pr.Number, StateBehind, now)
 	if err != nil {
+		// A failed rebase is not progress: it starts no CI run, so it neither
+		// starts the CI cooldown nor resets the stall clock.
+		d.Tracker.RecordRebaseFailure(pr.Number, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_error", Detail: err.Error()})
 		return
 	}
+	d.Tracker.RecordAction(pr.Number, StateBehind, now)
 	res.Rebased++
 	d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebased"})
 }
@@ -608,10 +701,25 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 		}
 		return true
 	}
+	// Spend the allowance BEFORE the merge and persist it, so neither a
+	// cancelled pass nor a merge whose confirmation is lost can hand the
+	// same allowance to a later tick. If it cannot be persisted, hold.
+	reserved, ok, why := d.reserveMerge(now)
+	if !ok {
+		res.Skipped++
+		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
+		return true
+	}
+	res.MergeAttempts++
 	err := d.Deps.Merger.Merge(ctx, d.Repo, pr.Number)
 	if err != nil {
 		// "Not ready" (soak/bot/threads) is a wait, not a failure.
 		if isNotReady(err) {
+			// safe-merge refused before asking GitHub to merge, so nothing
+			// was started: give the allowance back. Any other error may
+			// follow an accepted merge, so it keeps the allowance spent.
+			res.MergeAttempts--
+			d.releaseMerge(reserved, now)
 			// Deliberately NOT RecordAction. A deferral is the ABSENCE of
 			// progress: safe-merge's own gates still hold the merge, and the
 			// loop changed nothing. Recording it as an action refreshed
@@ -628,6 +736,10 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_deferred", Detail: err.Error()})
 			return false
 		}
+		if errors.Is(err, ErrMergeNotStarted) {
+			res.MergeAttempts--
+			d.releaseMerge(reserved, now)
+		}
 		d.Tracker.RecordAction(pr.Number, StateGreen, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_error", Detail: err.Error()})
 		return false
@@ -640,8 +752,13 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 	return false
 }
 
-func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig string, now time.Time, res *TickResult) {
+func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig string, now time.Time, res *TickResult, inventoryErr error) {
 	if d.Deps.Spawner == nil {
+		return
+	}
+	if inventoryErr != nil {
+		// Unknown inventory: an agent may already be driving this PR.
+		d.deferSpawn(ctx, pr, fmt.Errorf("agent session inventory unavailable: %w", inventoryErr), now, res)
 		return
 	}
 	req := AgentRequest{
@@ -656,10 +773,7 @@ func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig str
 	session, err := d.Deps.Spawner.Spawn(ctx, req)
 	if err != nil {
 		if isSpawnUnavailable(err) {
-			// Defer-don't-block: record a handoff, escalate, keep going.
-			d.recordEscalation(ctx, pr.Number, "agent substrate unavailable: "+err.Error(), "spawn_unavailable", now)
-			res.Escalated++
-			d.audit(AuditEvent{PR: pr.Number, Action: "spawn_deferred", Detail: err.Error()})
+			d.deferSpawn(ctx, pr, err, now, res)
 			return
 		}
 		d.audit(AuditEvent{PR: pr.Number, Action: "spawn_error", Detail: err.Error()})
@@ -675,6 +789,13 @@ func (d *Driver) doSpawn(ctx context.Context, pr PR, kind AgentKind, failSig str
 // recordEscalation persists an escalation and emits its metric, unless this is
 // a dry run. Auditing and counting stay unconditional: a dry run is supposed to
 // show what the loop WOULD do, and hiding the refusal would defeat that.
+// deferSpawn is defer-don't-block: record a handoff, escalate, keep going.
+func (d *Driver) deferSpawn(ctx context.Context, pr PR, err error, now time.Time, res *TickResult) {
+	d.recordEscalation(ctx, pr.Number, "agent substrate unavailable: "+err.Error(), "spawn_unavailable", now)
+	res.Escalated++
+	d.audit(AuditEvent{PR: pr.Number, Action: "spawn_deferred", Detail: err.Error()})
+}
+
 func (d *Driver) recordEscalation(ctx context.Context, pr int, reason, kind string, now time.Time) {
 	d.Tracker.RecordEscalation(pr, reason, kind, now)
 	d.metrics().recordEscalation(ctx, pr, kind)

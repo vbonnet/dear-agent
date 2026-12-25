@@ -21,11 +21,16 @@ type CompilationResult struct {
 	FailureCount    int
 	SkipCount       int     // Number of skipped/ignored tests
 	CoveragePercent float64 // Test coverage percentage (0.0 if not available)
+	// Skipped is true when no command ran; SkipReason says why. A skipped
+	// result still reports Success so the gate does not block, but it must
+	// be recorded as a skip, not a pass.
+	Skipped    bool
+	SkipReason string
 }
 
 // validateCompilation runs language-specific build and test commands
 // Returns ValidationError if code doesn't compile or tests fail
-func validateCompilation(projectDir, phaseName string) error {
+func validateCompilation(projectDir, phaseName string, ledger *GateLedger) error {
 	// Only validate compilation for BUILD (Implementation) phase
 	if phaseName != "BUILD" {
 		return nil
@@ -36,7 +41,9 @@ func validateCompilation(projectDir, phaseName string) error {
 	if err != nil {
 		// If we can't detect language, skip compilation validation
 		// (allows for non-code projects like documentation)
-		return nil //nolint:nilerr // intentional: caller signals via separate bool/optional
+		ledger.skip(GateBuild, "no recognized project language")
+		ledger.skip(GateTests, "no recognized project language")
+		return nil //nolint:nilerr // intentional: the skip is recorded in the ledger
 	}
 
 	// Run build verification
@@ -48,6 +55,12 @@ func validateCompilation(projectDir, phaseName string) error {
 			fmt.Sprintf("build failed with %d compilation errors", buildResult.ExitCode),
 			fmt.Sprintf("Fix compilation errors:\n%s\n\nThen re-run: wayfinder session complete-phase BUILD", buildResult.Output),
 		)
+	}
+
+	if buildResult.Skipped {
+		ledger.skip(GateBuild, buildResult.SkipReason)
+	} else {
+		ledger.pass(GateBuild, "")
 	}
 
 	// Run test verification
@@ -68,6 +81,11 @@ func validateCompilation(projectDir, phaseName string) error {
 		)
 	}
 
+	if testResult.Skipped {
+		ledger.skip(GateTests, testResult.SkipReason)
+		return nil
+	}
+
 	// Verify test count > 0
 	if testResult.TestCount == 0 {
 		return NewValidationError(
@@ -82,6 +100,7 @@ func validateCompilation(projectDir, phaseName string) error {
 		fmt.Fprintf(os.Stderr, "⚠️  Warning: Only %d test(s) found. For new features, aim for ≥3 tests.\n", testResult.TestCount)
 	}
 
+	ledger.pass(GateTests, "")
 	return nil
 }
 
@@ -177,7 +196,7 @@ func runBuild(projectDir, lang string) *CompilationResult {
 			cmd = exec.Command("npm", "run", "build")
 		} else {
 			// No build script, skip build validation
-			return &CompilationResult{Success: true}
+			return &CompilationResult{Success: true, Skipped: true, SkipReason: "no package.json build script"}
 		}
 	case "rust":
 		cmd = exec.Command("cargo", "build")
@@ -190,11 +209,11 @@ func runBuild(projectDir, lang string) *CompilationResult {
 		}
 	default:
 		// Unknown language, skip build validation
-		return &CompilationResult{Success: true}
+		return &CompilationResult{Success: true, Skipped: true, SkipReason: "no build command for " + lang}
 	}
 
 	if cmd == nil {
-		return &CompilationResult{Success: true}
+		return &CompilationResult{Success: true, Skipped: true, SkipReason: "no build file for " + lang}
 	}
 
 	cmd.Dir = projectDir
@@ -240,11 +259,11 @@ func runTests(projectDir, lang string) (*CompilationResult, error) {
 		}
 	default:
 		// Unknown language, skip test validation
-		return &CompilationResult{Success: true, TestCount: 1}, nil
+		return &CompilationResult{Success: true, Skipped: true, SkipReason: "no test command for " + lang}, nil
 	}
 
 	if cmd == nil {
-		return &CompilationResult{Success: true, TestCount: 1}, nil
+		return &CompilationResult{Success: true, Skipped: true, SkipReason: "no build file for " + lang}, nil
 	}
 
 	cmd.Dir = projectDir

@@ -413,7 +413,7 @@ func TestValidateCodeDeliverables_GracefulDegradation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			projectDir := tt.setupFunc(t)
-			err := validateCodeDeliverables(tt.phase, projectDir)
+			err := validateCodeDeliverables(tt.phase, projectDir, nil)
 
 			if tt.wantError {
 				if err == nil {

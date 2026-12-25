@@ -108,10 +108,8 @@ func validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason stri
 			)
 		}
 
-		// Override reason provided - log warning but allow completion
-		// TODO: Log hash mismatch to WAYFINDER-HISTORY.jsonl (deferred to future iteration)
-		// For now, just allow completion
-		// In production, this would log: "Phase %s completed with hash mismatch override: %s", phaseName, hashMismatchReason
+		// Override reason provided: allow completion. complete-phase records
+		// the reason in WAYFINDER-HISTORY.jsonl (WAY-23).
 	}
 
 	// Hashes match or override provided - validation passes

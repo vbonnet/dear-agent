@@ -42,5 +42,6 @@ to close them.
 | [037](ADR-037-cedar-policy-language.md) | Cedar as the persona/policy-enforcement language | Proposed |
 | [038](ADR-038-codexbar-quota-routing.md) | CodexBar-backed quota-aware routing and cost guardrail | Accepted |
 | [039](ADR-039-ci-path-scoping-and-gateway.md) | Job-level path scoping behind an aggregate CI gateway | Proposed |
+| [040](ADR-040-lean-proofs-for-control-surfaces.md) | Lean proofs for agent control surfaces | Proposed |
 
 Subsystem ADR directories have independent scoped numbering and indexes.

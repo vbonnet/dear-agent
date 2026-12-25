@@ -40,6 +40,8 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-12** When the system renders a worker completion contract, the prompt shall require evidence that the change is merged, deployed when applicable, and verified, and shall require the worker to record exactly one terminal outcome (DONE, DONE_WITH_CONCERNS, or FAILED) as the first token of its final bead note.
 
+**VDD-32** When the system renders a worker prompt, it shall tell the worker when to stop testing and by when to have a pull request open, and shall say that no delivery gate may be skipped to meet that time, since a worker given neither re-runs passing checks and picks work it cannot finish.
+
 **VDD-13** If a fail-closed ground-truth query (`bd ready`, `agm session list`, `gh pr list`) fails, then the system shall retry it with backoff before treating the failure as fatal.
 
 **VDD-14** When a fail-closed query is fatal, the system shall persist the failure to a heartbeat file (`-heartbeat-file`, default `~/.agm/vroom/heartbeat/dispatch-direct.json`) recording the consecutive-failure streak and the last error, and shall reset that streak to zero on the next run that completes without a fail-closed halt.
@@ -50,7 +52,7 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-17** When a ready bead the ledger shows was previously dispatched currently has no live worker session, the system shall determine bead closure deterministically rather than relying on the worker having run any command, closing the bead as done when a merged pull request mentioning it is found via `gh pr list --state merged` regardless of the bead's notes.
 
-**VDD-18** If no open or merged pull request exists for a previously-dispatched, worker-less bead, the system shall read the bead's notes for the mandated terminal-outcome token: DONE or DONE_WITH_CONCERNS shall close the bead as a no-op ("already satisfied"); FAILED shall move the bead to bd's `blocked` status so it is excluded from `bd ready` until a human clears it.
+**VDD-18** If no open or merged pull request exists for a previously-dispatched, worker-less bead, the system shall read the bead's notes for the mandated terminal-outcome token: DONE shall close the bead as a no-op ("already satisfied"); DONE_WITH_CONCERNS shall move the bead to bd's `blocked` status for review, because that outcome promises a merged change (VDD-12) and closing would discard the concern; FAILED shall move the bead to bd's `blocked` status so it is excluded from `bd ready` until a human clears it.
 
 **VDD-19** If a previously-dispatched, worker-less bead has no open or merged pull request and no recognizable terminal-outcome token in its notes, the system shall record a no-progress strike, and once a bead accumulates a configured number of consecutive no-progress strikes with no open pull request in between, the system shall move it to bd's `blocked` status instead of leaving it eligible for further redispatch.
 
@@ -75,3 +77,5 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 **VDD-29** When `-max-dispatch` is 0 or unset, the system shall preserve unlimited dispatch (every eligible candidate, bounded only by spawn backpressure), and when it is negative the system shall exit with an error rather than treating the misconfigured cap as unlimited.
 
 **VDD-30** While determining whether a bead is human-gated, the system shall consult the shared `internal/vroomgate` list rather than a command-local copy.
+
+**VDD-31** When the system decides whether an open or merged pull request covers a bead, the system shall match only the bead's id in the title, the bead's id or session-normalized id as a whole branch segment that is not followed by a child suffix, or a `Closes <id>` line in the body.
