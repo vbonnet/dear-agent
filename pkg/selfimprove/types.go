@@ -38,8 +38,16 @@ type CycleResult struct {
 	PostResults *benchmarks.Results `json:"post_results,omitempty"`
 	Delta       *benchmarks.Delta   `json:"delta,omitempty"`
 	Accepted    bool                `json:"accepted"`
-	Reason      string              `json:"reason"`
-	CostUSD     float64             `json:"cost_usd"`
+	// Simulated is true when no patch changed anything (every Diff empty, as
+	// with NoopApplier). Such a cycle is never accepted: its benchmark delta
+	// measures run-to-run noise, not a change.
+	Simulated bool `json:"simulated,omitempty"`
+	// Improved is true only when the accepted cycle measurably beat the
+	// baseline: a higher solve rate, or the same solve rate at a lower cost
+	// per solved task. An accepted cycle that only held steady is not one.
+	Improved bool    `json:"improved,omitempty"`
+	Reason   string  `json:"reason"`
+	CostUSD  float64 `json:"cost_usd"`
 }
 
 // LoopConfig configures Loop.Run. The zero value runs a single cycle with

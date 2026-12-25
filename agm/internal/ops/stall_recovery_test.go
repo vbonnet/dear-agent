@@ -174,7 +174,7 @@ func TestRecover_PermissionPromptStall(t *testing.T) {
 	if !action.Sent {
 		t.Error("action.Sent = false after a successful dispatch")
 	}
-	if len(*sent) != 1 || (*sent)[0] != "orchestrator" {
+	if len(*sent) != 1 || (*sent)[0] != "orchestrator-id" {
 		t.Errorf("sent = %v, want delivery to the pinned orchestrator", *sent)
 	}
 }
@@ -258,7 +258,7 @@ func TestRecoverErrorLoopStall_UsesResolvedOrchestratorTarget(t *testing.T) {
 	// The resolved target wins over the construction-time name, and it
 	// wins over discovery, which would otherwise have preferred the
 	// conventionally named vroom-orchestrator.
-	if len(*sent) != 1 || (*sent)[0] != "dispatch-live" {
+	if len(*sent) != 1 || (*sent)[0] != "dispatch-live-id" {
 		t.Fatalf("sent = %v, want delivery to the live relay target", *sent)
 	}
 }

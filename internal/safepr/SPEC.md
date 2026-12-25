@@ -63,6 +63,10 @@ cost and intent remain traceable.
 
 **SAFEPR-24** When any pass-through GitHub argument contains a Claude Code session identifier or session permalink, the system shall refuse the mutation and shall report each matched reference with its line number.
 
+**SAFEPR-25** When `safe-pr create` names earlier pull requests that the change fixes or follows up, the system shall add one `Fixes-PR: #<number>` line per pull request to the attribution trailer.
+
+**SAFEPR-26** If a fixed pull request number is not positive or is given for a verb other than `create`, then the system shall reject the request before any GitHub mutation.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
