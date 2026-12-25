@@ -20,6 +20,10 @@
 
 **SELFIMPROVE-08** When a cycle improves or preserves the gated result, the system shall accept it and use its post-results as the next baseline.
 
+**SELFIMPROVE-09** If no applied patch changed anything, then the system shall mark the cycle simulated, shall not accept it, and shall not run the post-change benchmark.
+
+**SELFIMPROVE-10** When a cycle is accepted, the system shall report it as improved only if the solve rate rose, or held while the cost per solved task fell.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/agent_utility_parity.feature`
