@@ -3,6 +3,7 @@ package validator
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +96,28 @@ func TestReviewGateSkipWithoutCredentialsIsRecorded(t *testing.T) {
 	}
 	if got := l.Entries(); len(got) != 0 {
 		t.Errorf("phase with no review gate recorded %v", got)
+	}
+}
+
+// TestAdvisoryReviewThatDidNotRunIsNotAPass pins that an advisory review
+// gate which lets completion through without a successful review (here the
+// review tool is missing, so no persona votes) is recorded as not passed.
+func TestAdvisoryReviewThatDidNotRunIsNotAPass(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "SPEC-solution-requirements.md"), []byte("# SPEC\n\nWhen X, the system shall Y.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := &GateLedger{}
+	if err := ValidateGate(dir, "SPEC", nil, l); err != nil {
+		t.Fatalf("advisory gate blocked: %v", err)
+	}
+	entries := l.Entries()
+	if len(entries) != 1 || entries[0].Gate != GateReview || entries[0].Result != ResultNotPassed {
+		t.Fatalf("want review=not-passed, got %v", entries)
+	}
+	if got := l.Stamp(); !strings.HasPrefix(got, "none; review=not-passed (") {
+		t.Errorf("Stamp() = %q, want a none stamp naming the review result", got)
 	}
 }

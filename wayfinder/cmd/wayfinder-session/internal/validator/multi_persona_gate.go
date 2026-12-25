@@ -105,7 +105,13 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 	if err := gate.enforceGate(result, config); err != nil {
 		return err
 	}
-	ledger.pass(GateReview, "")
+	// An advisory gate lets CAUTION and CONDITIONAL results through, but a
+	// review that rejected the deliverable or never ran is not a pass.
+	if result.Status == "PASSED" {
+		ledger.pass(GateReview, "")
+	} else {
+		ledger.notPassed(GateReview, strings.ToLower(result.Status)+": "+result.Message)
+	}
 	return nil
 }
 
