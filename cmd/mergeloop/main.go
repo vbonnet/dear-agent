@@ -12,7 +12,14 @@
 // Usage:
 //
 //	mergeloop tick [--repo owner/name] [--cap N] [--max-attempts N] [--dry-run] [--enable-agents]
-//	               [--rebase-cooldown D]
+//	               [--rebase-cooldown D] [--rebase-failure-backoff D]
+//	               [--max-merges-per-tick N] [--max-merges-per-day N]
+//	               [--pause-file PATH] [--pause-variable NAME]
+//
+// Kill switch: the loop does nothing while the pause file exists (default
+// $DEAR_AGENT_STATE_DIR/mergeloop.paused) or while the repo Actions variable
+// MERGELOOP_PAUSED is true. If the switch cannot be read, the tick fails closed.
+//
 //	mergeloop run  [--interval 10m] [...same flags]
 package main
 
@@ -38,17 +45,24 @@ func main() {
 }
 
 type options struct {
-	mode           string
-	repo           string
-	interval       time.Duration
-	cap            int
-	rebaseCooldown time.Duration
-	maxAttempts    int
-	stallThreshold time.Duration
-	dryRun         bool
-	enableAgents   bool
-	agentHarness   string
-	agentModel     string
+	mode               string
+	repo               string
+	interval           time.Duration
+	cap                int
+	rebaseCooldown     time.Duration
+	rebaseFailBack     time.Duration
+	ciPendingThreshold time.Duration
+	maxAttempts        int
+	stallThreshold     time.Duration
+	dryRun             bool
+	enableAgents       bool
+	agentHarness       string
+	agentModel         string
+
+	maxMergesPerTick int
+	maxMergesPerDay  int
+	pauseFile        string
+	pauseVariable    string
 }
 
 func run(argv []string) error {
@@ -57,13 +71,17 @@ func run(argv []string) error {
 	}
 	mode := argv[0]
 	if mode == "-h" || mode == "--help" {
-		fmt.Println("mergeloop <tick|run> [flags] — persistent PR-merge loop (ADR-029)")
-		fmt.Println("  tick   one idempotent pass over all open PRs")
-		fmt.Println("  run    daemon: tick, sleep --interval, repeat")
+		fmt.Println("mergeloop <tick|run|threads> [flags] — persistent PR-merge loop (ADR-029)")
+		fmt.Println("  tick     one idempotent pass over all open PRs")
+		fmt.Println("  run      daemon: tick, sleep --interval, repeat")
+		fmt.Println("  threads  read-only: show how one PR's review threads classify")
 		return nil
 	}
+	if mode == "threads" {
+		return runThreadsReport(argv[1:])
+	}
 	if mode != "tick" && mode != "run" {
-		return fmt.Errorf("unknown mode %q (want tick or run)", mode)
+		return fmt.Errorf("unknown mode %q (want tick, run, or threads)", mode)
 	}
 
 	opts := options{mode: mode}
@@ -81,25 +99,47 @@ func run(argv []string) error {
 		}
 	}
 
-	// Telemetry: tracer (spans) + meter (metrics). Both degrade to no-ops when
-	// no OTLP endpoint is configured, so this is always safe to call.
+	defer initTelemetry()()
+
+	driver, err := newDriver(repo, opts)
+	if err != nil {
+		return err
+	}
+
+	switch opts.mode {
+	case "tick":
+		return doTick(context.Background(), driver, repo)
+	case "run":
+		return doRun(driver, repo, opts.interval)
+	}
+	return nil
+}
+
+// initTelemetry starts the tracer (spans) and meter (metrics) and returns the
+// function that flushes them. Both degrade to no-ops when no OTLP endpoint is
+// configured, so this is always safe to call.
+func initTelemetry() (shutdown func()) {
 	shutdownTracer := otelsetup.InitTracer("mergeloop")
-	defer func() {
-		if err := shutdownTracer(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, "mergeloop: tracer shutdown: %v\n", err)
-		}
-	}()
-	if _, err := telemetry.InitMeter("mergeloop"); err == nil {
-		defer func() {
+	_, meterErr := telemetry.InitMeter("mergeloop")
+	return func() {
+		// Meter first, then tracer: the order the deferred calls ran in before.
+		if meterErr == nil {
 			if err := telemetry.Shutdown(context.Background()); err != nil {
 				fmt.Fprintf(os.Stderr, "mergeloop: meter shutdown: %v\n", err)
 			}
-		}()
+		}
+		if err := shutdownTracer(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "mergeloop: tracer shutdown: %v\n", err)
+		}
 	}
+}
 
+// newDriver loads the repo-scoped tracker and merge budget and assembles the
+// driver with its real gh/safe-* adapters and kill switches.
+func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 	tracker, err := mergeloop.LoadTracker(repo, "")
 	if err != nil {
-		return fmt.Errorf("loading tracker: %w", err)
+		return nil, fmt.Errorf("loading tracker: %w", err)
 	}
 
 	policy := mergeloop.NewPolicy()
@@ -120,37 +160,51 @@ func run(argv []string) error {
 		Metrics: mergeloop.NewMetrics(),
 	}
 
-	driver := &mergeloop.Driver{
-		Repo:           repo,
-		Policy:         policy,
-		Tracker:        tracker,
-		Deps:           deps,
-		Cap:            opts.cap,
-		StallThreshold: opts.stallThreshold,
-		RebaseCooldown: opts.rebaseCooldown,
+	budget, err := mergeloop.LoadMergeBudget(repo, "")
+	if err != nil {
+		return nil, fmt.Errorf("loading merge budget: %w", err)
 	}
 
-	switch opts.mode {
-	case "tick":
-		return doTick(context.Background(), driver, repo)
-	case "run":
-		return doRun(driver, repo, opts.interval)
-	}
-	return nil
+	return &mergeloop.Driver{
+		Repo:                 repo,
+		Policy:               policy,
+		Tracker:              tracker,
+		Deps:                 deps,
+		Cap:                  opts.cap,
+		DryRun:               opts.dryRun,
+		StallThreshold:       opts.stallThreshold,
+		RebaseCooldown:       opts.rebaseCooldown,
+		RebaseFailureBackoff: opts.rebaseFailBack,
+		CIPendingThreshold:   opts.ciPendingThreshold,
+
+		Pause: mergeloop.AnyPause{
+			mergeloop.FilePause{Path: opts.pauseFile},
+			newRepoVariablePause(repo, opts.pauseVariable),
+		},
+		MaxMergesPerTick: opts.maxMergesPerTick,
+		MaxMergesPerDay:  opts.maxMergesPerDay,
+		Budget:           budget,
+	}, nil
 }
 
 func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
 	fs := flag.NewFlagSet("mergeloop "+mode, flag.ContinueOnError)
 	fs.StringVar(&opts.repo, "repo", "", "GitHub repo owner/name (auto-detected if empty)")
 	fs.DurationVar(&opts.interval, "interval", 10*time.Minute, "run mode: delay between ticks")
-	fs.IntVar(&opts.cap, "cap", 50, "backpressure: skip the tick above this many open PRs")
+	fs.IntVar(&opts.cap, "cap", mergeloop.DefaultCap, "backpressure: skip the tick above this many open PRs")
 	fs.IntVar(&opts.maxAttempts, "max-attempts", mergeloop.DefaultMaxAgentAttempts, "max agent fix attempts per PR before escalation")
 	fs.DurationVar(&opts.stallThreshold, "stall-threshold", time.Hour, "a PR actionable but untouched longer than this is counted as stalled")
+	fs.DurationVar(&opts.rebaseFailBack, "rebase-failure-backoff", mergeloop.DefaultRebaseFailureBackoff, "wait before retrying a failed rebase; doubles per consecutive failure, capped at 8x (0 disables)")
 	fs.DurationVar(&opts.rebaseCooldown, "rebase-cooldown", mergeloop.DefaultRebaseCooldown, "minimum delay between two rebases of the same PR; must exceed the slowest required check so CI can finish (0 disables)")
+	fs.DurationVar(&opts.ciPendingThreshold, "ci-pending-threshold", mergeloop.DefaultCIPendingThreshold, "escalate a PR whose required CI has been pending longer than this in one wait (0 disables)")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "classify and report; perform no rebases/merges/spawns")
 	fs.BoolVar(&opts.enableAgents, "enable-agents", false, "spawn AGM agents to fix CI/conflicts; off → defer those PRs")
 	fs.StringVar(&opts.agentHarness, "agent-harness", "claude-code", "AGM harness for repair agents")
 	fs.StringVar(&opts.agentModel, "agent-model", "", "optional AGM model or model-family alias for repair agents")
+	fs.IntVar(&opts.maxMergesPerTick, "max-merges-per-tick", mergeloop.DefaultMaxMergesPerTick, "merges started per tick; further green PRs wait for the next tick (0 = no cap)")
+	fs.IntVar(&opts.maxMergesPerDay, "max-merges-per-day", mergeloop.DefaultMaxMergesPerDay, "merges in any rolling 24h, counted across ticks (0 = no cap)")
+	fs.StringVar(&opts.pauseFile, "pause-file", mergeloop.DefaultPauseFile(), "kill switch: while this file exists the loop does nothing (empty disables)")
+	fs.StringVar(&opts.pauseVariable, "pause-variable", DefaultPauseVariable, "kill switch: repo Actions variable that pauses the loop when true (empty disables)")
 	return fs
 }
 
@@ -189,6 +243,10 @@ func doRun(d *mergeloop.Driver, repo string, interval time.Duration) error {
 }
 
 func printSummary(repo string, res mergeloop.TickResult, dur time.Duration) {
+	if res.Paused {
+		fmt.Printf("mergeloop %s: PAUSED (%s), no action taken\n", repo, res.PauseReason)
+		return
+	}
 	fmt.Printf("mergeloop %s: %d open | merged=%d rebased=%d agents=%d escalated=%d stalled=%d skipped=%d",
 		repo, res.OpenPRs, res.Merged, res.Rebased, res.AgentsSpawn, res.Escalated, res.Stalled, res.Skipped)
 	if dur > 0 {
