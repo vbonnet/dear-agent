@@ -192,3 +192,29 @@ func TestGoCacheMaxGBHelpDescribesPerPathBudget(t *testing.T) {
 		t.Errorf("help must say the budget applies per configured path: %q", line)
 	}
 }
+
+// DW-61: a readable root whose sampled shard cannot be read fails the proof
+// for an I/O reason, so it is an error too, not an ordinary skip.
+func TestTrimCanonicalCaches_UnreadableSampledShardIsAnError(t *testing.T) {
+	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	bad := filepath.Join(dir, "00")
+	orig := readCacheDir
+	readCacheDir = func(p string) ([]os.DirEntry, error) {
+		if p == bad {
+			return nil, syscall.EIO
+		}
+		return orig(p)
+	}
+	t.Cleanup(func() { readCacheDir = orig })
+
+	res := trimCanonicalCaches(canonicalCacheConfig{
+		Dirs: []string{dir}, MaxBytes: 0, Trim: true,
+	})
+
+	if len(res.Trimmed) != 0 {
+		t.Fatalf("a cache that failed its proof must never be trimmed: %+v", res)
+	}
+	if _, ok := res.Errors[dir]; !ok {
+		t.Fatalf("Errors = %v, Skipped = %v; want an error for the unreadable shard", res.Errors, res.Skipped)
+	}
+}

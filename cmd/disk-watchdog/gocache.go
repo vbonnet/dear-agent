@@ -213,6 +213,19 @@ func cacheRootReadError(dir string) error {
 	if _, err := readCacheDir(dir); err != nil {
 		return err
 	}
+	// The root read cleanly, but the proof also reads a sample of shards. A
+	// shard the proof could not read is the same remediation failure as an
+	// unreadable root (DW-61): foreign content stays an ordinary skip, an I/O
+	// fault does not.
+	shards, _, ok := cacheShards(dir)
+	if !ok || len(shards) < minHexShards {
+		return nil
+	}
+	for _, shard := range sampledShards(shards) {
+		if _, err := readCacheDir(shard); err != nil {
+			return fmt.Errorf("shard %s: %w", filepath.Base(shard), err)
+		}
+	}
 	return nil
 }
 
@@ -516,7 +529,10 @@ type cacheGroup struct {
 func expandCacheRoots(dirs []string) []cacheGroup {
 	var out []cacheGroup
 	for _, dir := range dirs {
-		if isGoBuildCacheRoot(dir) {
+		// A configured path that is a cache root, or one the proof could not
+		// read (DW-61), is its own group: an unreadable shard must be reported
+		// against the cache, not mistaken for a child cache under a parent.
+		if isGoBuildCacheRoot(dir) || cacheRootReadError(dir) != nil {
 			out = append(out, cacheGroup{configured: dir, roots: []string{dir}})
 			continue
 		}

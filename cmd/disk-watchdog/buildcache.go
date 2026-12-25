@@ -102,11 +102,19 @@ func isGoBuildCacheRoot(dir string) bool {
 	if !ok || len(shards) < minHexShards {
 		return false
 	}
+	return shardsHoldOnlyCacheEntries(sampledShards(shards), rootInfo)
+}
+
+// sampledShards is the fixed, sorted subset of shards the structural proof
+// reads. cacheRootReadError reads the same subset, so an I/O fault the proof
+// met is the fault it reports.
+func sampledShards(shards []string) []string {
+	shards = append([]string(nil), shards...)
 	sort.Strings(shards)
 	if len(shards) > shardSampleSize {
 		shards = shards[:shardSampleSize]
 	}
-	return shardsHoldOnlyCacheEntries(shards, rootInfo)
+	return shards
 }
 
 func sameDevice(a, b os.FileInfo) bool {
@@ -181,7 +189,7 @@ func shardsHoldOnlyCacheEntries(shards []string, rootInfo os.FileInfo) bool {
 
 func shardHoldsOnlyCacheEntries(shard string, rootInfo os.FileInfo, euid int64) bool {
 	shardBase := filepath.Base(shard)
-	names, err := os.ReadDir(shard)
+	names, err := readCacheDir(shard)
 	if err != nil {
 		return false
 	}
