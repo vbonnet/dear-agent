@@ -11,32 +11,24 @@ func TestClaimWorkerResult(t *testing.T) {
 	tests := []struct {
 		name      string
 		result    *WorkerResult
-		done      CompletedWork
+		doneAt    time.Time
+		newWork   bool
 		claimed   bool
 		wantState WorkerResultState
 	}{
-		{"no result", nil, CompletedWork{At: at(10), Worked: true}, false, ""},
-		{"submitted during this work", &WorkerResult{SubmittedAt: at(5)},
-			CompletedWork{At: at(10), IdleAsOf: at(1), Worked: true}, true, WorkerResultCurrent},
-		{"submitted before the session was last idle", &WorkerResult{SubmittedAt: at(5)},
-			CompletedWork{At: at(20), IdleAsOf: at(12), Worked: true}, false, WorkerResultSuperseded},
-		{"later completion without a new submission", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10)},
-			CompletedWork{At: at(20), IdleAsOf: at(12), Worked: true}, false, WorkerResultSuperseded},
-		{"exit after the completion it answered", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10)},
-			CompletedWork{At: at(20), IdleAsOf: at(19), Worked: false}, true, WorkerResultCurrent},
-		{"exit while idle, never tied to a completion", &WorkerResult{SubmittedAt: at(5)},
-			CompletedWork{At: at(20), IdleAsOf: at(19), Worked: false}, false, WorkerResultSubmitted},
-		{"replay of the same completion", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10)},
-			CompletedWork{At: at(10), IdleAsOf: at(1), Worked: true}, true, WorkerResultCurrent},
-		{"replay after a newer submission", &WorkerResult{SubmittedAt: at(15)},
-			CompletedWork{At: at(10), IdleAsOf: at(1), Worked: true}, false, WorkerResultSubmitted},
-		{"already superseded", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10), SupersededAt: at(11)},
-			CompletedWork{At: at(20), Worked: false}, false, WorkerResultSuperseded},
+		{"no result", nil, at(10), true, false, ""},
+		{"first completion after the submission", &WorkerResult{SubmittedAt: at(5)}, at(10), true, true, WorkerResultCurrent},
+		{"exit of an idle session, nothing claimed yet", &WorkerResult{SubmittedAt: at(5)}, at(10), false, true, WorkerResultCurrent},
+		{"same completion written again", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10)}, at(10), true, true, WorkerResultCurrent},
+		{"later work without a submission", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10)}, at(20), true, false, WorkerResultSuperseded},
+		{"exit of an idle session after its completion", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10)}, at(20), false, true, WorkerResultCurrent},
+		{"already superseded", &WorkerResult{SubmittedAt: at(5), CompletionAt: at(10), SupersededAt: at(11)}, at(20), false, false, WorkerResultSuperseded},
+		{"submitted after this completion", &WorkerResult{SubmittedAt: at(15)}, at(10), true, false, WorkerResultSubmitted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &Manifest{WorkerResult: tt.result}
-			if got := m.ClaimWorkerResult(tt.done); (got != nil) != tt.claimed {
+			if got := m.ClaimWorkerResult(tt.doneAt, tt.newWork); (got != nil) != tt.claimed {
 				t.Fatalf("claimed = %v, want %v", got != nil, tt.claimed)
 			}
 			if tt.result != nil && m.WorkerResult.State() != tt.wantState {
@@ -44,42 +36,6 @@ func TestClaimWorkerResult(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTransitionStateRetiresResultsOfEarlierWork(t *testing.T) {
-	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	submitted := WorkerResult{SubmittedAt: t0}
-	answered := WorkerResult{SubmittedAt: t0, CompletionAt: t0.Add(time.Minute)}
-	tests := []struct {
-		name      string
-		result    WorkerResult
-		prior     string
-		priorAt   time.Time
-		state     string
-		wantState WorkerResultState
-	}{
-		{"new work after a completion", answered, StateDone, t0.Add(time.Minute), StateWorking, WorkerResultSuperseded},
-		{"new prompt after a completion", answered, StateReady, t0.Add(2 * time.Minute), StateThinking, WorkerResultSuperseded},
-		{"session end after a completion", answered, StateDone, t0.Add(time.Minute), StateReady, WorkerResultCurrent},
-		{"still in the submitting turn", submitted, StateThinking, t0.Add(-time.Minute), StateThinking, WorkerResultSubmitted},
-		{"activity noticed after a quick submission", submitted, StateDone, t0.Add(-time.Minute), StateWorking, WorkerResultSubmitted},
-		{"new prompt before the completion was seen", submitted, StateReady, t0.Add(time.Second), StateThinking, WorkerResultSuperseded},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := tt.result
-			m := &Manifest{WorkerResult: &result, State: tt.prior, StateUpdatedAt: tt.priorAt}
-			at := t0.Add(5 * time.Minute)
-			m.TransitionState(tt.state, "test", at)
-			if got := m.WorkerResult.State(); got != tt.wantState {
-				t.Fatalf("result state = %q, want %q", got, tt.wantState)
-			}
-			if m.State != tt.state || !m.StateUpdatedAt.Equal(at) || m.StateSource != "test" {
-				t.Fatalf("state fields = %q %v %q", m.State, m.StateUpdatedAt, m.StateSource)
-			}
-		})
-	}
-	(&Manifest{}).TransitionState(StateWorking, "test", t0)
 }
 
 func TestNewerWorkerResultKeepsLaterSubmissionsAndStamps(t *testing.T) {

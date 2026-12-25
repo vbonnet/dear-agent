@@ -22,8 +22,9 @@ the session then reads fields instead of terminal text. Running it again
 replaces the earlier result. MCP clients have the same operation as
 agm_submit_result.
 
-The session is taken from AGM_SESSION_NAME. Set session_id only when that is
-not set; a session_id that names a different session is refused.
+The session is the one whose tmux pane this runs in, or else the one named by
+AGM_SESSION_NAME. Set session_id only when AGM cannot tell; a session_id that
+names a different session is refused.
 
 Fields:
   status         done, done_with_concerns or failed (required)
@@ -64,7 +65,7 @@ func runSessionSubmitResult(cmd *cobra.Command, _ []string) error {
 		defer func() { _ = f.Close() }()
 		input = f
 	}
-	req, err := decodeSubmitResult(input, os.Getenv("AGM_SESSION_NAME"))
+	req, err := decodeSubmitResult(input, ops.CallerSession())
 	if err != nil {
 		return handleError(err)
 	}

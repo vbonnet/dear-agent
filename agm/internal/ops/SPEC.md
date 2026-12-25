@@ -271,15 +271,15 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 ### Worker results
 
-**OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the session named by the caller's `AGM_SESSION_NAME`, shall use an explicit session identifier only when that name is absent, and shall refuse without writing when both are present and name different sessions.
+**OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the caller's own session, which `CallerSession` reads from the AGM tmux pane the process runs in and otherwise from `AGM_SESSION_NAME`, shall use an explicit session identifier only when neither names one, and shall refuse without writing when the identifier names a different session.
 
 **OPS-123** When a submitted result has an unknown status or evidence outcome, lacks a summary, claims `done` beside a failed check, concerns, or a blocker, omits the concerns or blocker its status requires, exceeds a size limit, or contains terminal control characters, the system shall refuse it with an invalid-input error that names the field and how to correct it.
 
 **OPS-124** When `SubmitWorkerResult` reports success, the system shall have read the result back from storage, and if a concurrent writer erased it the system shall write it again a bounded number of times before returning a storage error.
 
-**OPS-125** When the completion watcher records a completion, the system shall attach the submitted result only if it was submitted after the session was last seen idle before that work, or, when a session exits without any visible activity, since the session was first seen or last completed; otherwise the system shall leave the completion with its terminal tail alone.
+**OPS-125** When the completion watcher records the first completion after a submission, the system shall attach the submitted result to it, and shall send the notification with that result even when the durable write fails.
 
-**OPS-126** When a session is seen working after its result was tied to a completion, the system shall mark that result superseded and shall not attach it to any later completion.
+**OPS-126** When the completion watcher records a later completion whose terminal tail differs from the last captured one and no newer result was submitted, the system shall mark the earlier result superseded and shall not attach it; a state change or pane activity alone shall not change a result.
 
 **OPS-127** When `GetSessionOutput` reads a session that has a submitted result, the system shall return the result and its state beside the terminal output, and shall return them with source `none` when no terminal output exists and the terminal backend could be read.
 

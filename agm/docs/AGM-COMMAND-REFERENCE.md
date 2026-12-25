@@ -817,8 +817,9 @@ JSON
 are required. `done_with_concerns` also needs `concerns`, and `failed` needs
 `blocker`.
 
-**Session**: taken from `AGM_SESSION_NAME`. Set `session_id` only when that is
-not set; naming a different session is refused.
+**Session**: the one whose tmux pane the command runs in, or else the one named
+by `AGM_SESSION_NAME`. Set `session_id` only when AGM cannot tell; naming a
+different session is refused.
 
 ---
 

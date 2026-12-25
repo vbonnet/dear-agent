@@ -63,7 +63,7 @@ actual SDK registration path.
 
 **MCS-20** When `agm_list_ops` discovery is audited, the system shall advertise every compiled logical tool exactly once and no uncompiled operation.
 
-**MCS-21** When `agm_submit_result` receives a request, the MCP adapter shall take the caller's session from `AGM_SESSION_NAME` in its own environment, pass it to `ops.SubmitWorkerResult` separately from the optional `session_id` input, and leave validation and session matching to that shared operation.
+**MCS-21** When `agm_submit_result` receives a request, the MCP adapter shall take the caller's session from `ops.CallerSession`, pass it to `ops.SubmitWorkerResult` separately from the optional `session_id` input, and leave validation and session matching to that shared operation.
 
 **MCS-22** When `agm_get_session_output` reads a session that has a submitted worker result, the system shall return it as `result` together with a `result_state` of `submitted`, `current`, or `superseded`, beside whatever terminal output it can return.
 
@@ -273,10 +273,17 @@ actual SDK registration path.
   permission failure, or a failed capture on a still-running pane — the
   operation returns a retryable error rather than answering with output from a
   previous task
-- `result_state` says which task `result` speaks for: `submitted` until the
-  session is seen to finish, `current` once it answers the latest finished work,
-  and `superseded` when the session has worked on something since. A superseded
-  result never stands in for later work
+- `result_state` relates `result` to the completions AGM recorded: `submitted`
+  means none yet since the submission, `current` means the result came with the
+  last one (`completion_at`), and `superseded` means the session finished
+  something later without submitting
+- `result_state` says nothing about work in progress. After sending a session
+  follow-up work, do not read a `current` result as the answer to it unless
+  `submitted_at` is later than that message
+- Two known limits follow from relying on recorded completions. If AGM missed
+  one (watcher down, storage failing), the next completion takes its unclaimed
+  result; `submitted_at` still shows its age. And a pane that changes and settles
+  on different text counts as a completion, so a repaint can supersede a result
 - `source` is `none` when only a submitted result exists
 - Returns an error when there is neither terminal output nor a submitted result
 
@@ -293,7 +300,7 @@ actual SDK registration path.
   "evidence": [{"check": "name", "command": "optional", "outcome": "passed|failed|skipped"}],
   "concerns": "required for done_with_concerns, max 1000 bytes",
   "blocker": "required for failed, max 1000 bytes",
-  "session_id": "own session, only when AGM_SESSION_NAME is not set"
+  "session_id": "own session, only when AGM cannot tell which one is calling"
 }
 ```
 

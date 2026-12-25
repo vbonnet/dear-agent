@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
@@ -42,13 +43,14 @@ func TestCompletionBodyPrefersTheSubmittedResult(t *testing.T) {
 		Status:       manifest.WorkerResultDoneWithConcerns,
 		Summary:      "Bounded the retry loop.",
 		Concerns:     "The limit is a guess.",
+		SubmittedAt:  time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC),
 		PullRequests: []string{"https://github.com/owner/repo/pull/12"},
 		Evidence: []manifest.WorkerEvidence{
 			{Check: "unit tests", Outcome: "passed"}, {Check: "e2e", Outcome: "skipped"}, {Check: "lint", Outcome: "passed"},
 		},
 	}
 	want := `Session "worker-a" (claude-code) finished working and is idle.
-Result: done_with_concerns
+Result: done_with_concerns (submitted 2026-12-24T10:00:00Z)
 Summary: Bounded the retry loop.
 Concerns: The limit is a guess.
 Pull requests: https://github.com/owner/repo/pull/12

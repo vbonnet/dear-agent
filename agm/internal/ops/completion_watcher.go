@@ -91,13 +91,13 @@ type completionWrite struct {
 	state      string
 	output     string
 	detectedAt time.Time
-	// idleAsOf and worked describe the work that led here, so a submitted
-	// result is only tied to the completion it answers.
-	idleAsOf time.Time
-	worked   bool
-	// result is filled in by the write: the submitted result this completion
-	// claimed, if any.
-	result *manifest.WorkerResult
+	result     *manifest.WorkerResult
+}
+
+// claim takes the submitted result that belongs to this completion, if any. A
+// pane that still shows the last captured output has finished nothing new.
+func (w *completionWrite) claim(m *manifest.Manifest) {
+	w.result = m.ClaimWorkerResult(w.detectedAt, w.output != m.FinalOutput).Clone()
 }
 
 type sessionObservation struct {
@@ -126,14 +126,8 @@ type sessionObservation struct {
 	idlePersisted bool
 	// idleWrite is the record retried until idlePersisted, same contract.
 	idleWrite completionWrite
-	// idleAsOf is the last time the session was known to be idle, or finished,
-	// before its current activity.
-	idleAsOf time.Time
-	// quietSince is when the current stretch without visible activity began:
-	// the first sighting, or the last completion.
-	quietSince time.Time
-	lastTail   string
-	baselined  bool
+	lastTail  string
+	baselined bool
 }
 
 // NewCompletionWatcher creates a watcher with default thresholds.
@@ -188,7 +182,7 @@ func (cw *CompletionWatcher) observe(ctx context.Context, m *manifest.Manifest) 
 
 	obs := cw.observations[m.SessionID]
 	if obs == nil {
-		obs = &sessionObservation{quietSince: time.Now()}
+		obs = &sessionObservation{}
 		cw.observations[m.SessionID] = obs
 	}
 
@@ -262,11 +256,8 @@ func (cw *CompletionWatcher) observe(ctx context.Context, m *manifest.Manifest) 
 		Output:         obs.lastTail,
 		DetectedAt:     detectedAt,
 	}
-	obs.idleWrite = completionWrite{
-		state: manifest.StateDone, output: obs.lastTail, detectedAt: detectedAt,
-		idleAsOf: obs.idleAsOf, worked: true,
-	}
-	obs.idleAsOf, obs.quietSince = detectedAt, detectedAt
+	obs.idleWrite = completionWrite{state: manifest.StateDone, output: obs.lastTail, detectedAt: detectedAt}
+	obs.idleWrite.claim(m)
 	obs.idlePersisted = cw.persistCompletion(m.SessionID, &obs.idleWrite)
 	event.Result = obs.idleWrite.result
 	return event
@@ -296,18 +287,12 @@ func (cw *CompletionWatcher) observeActivity(obs *sessionObservation, m *manifes
 	obs.lastTail = tail
 	if !obs.baselined {
 		obs.baselined = true
-		obs.idleAsOf = time.Now()
 		if strings.EqualFold(strings.TrimSpace(m.State), manifest.StateWorking) {
 			obs.activitySeen = true
-			// Mid-work: the session was last idle before it became busy.
-			obs.idleAsOf = m.StateUpdatedAt
 		}
 		return false
 	}
 	if !changed {
-		if !obs.activitySeen {
-			obs.idleAsOf = time.Now()
-		}
 		return false
 	}
 	if obs.reportedIdle || terminalState(m.State) {
@@ -340,20 +325,9 @@ func (cw *CompletionWatcher) observeGone(obs *sessionObservation, m *manifest.Ma
 		return nil
 	}
 	obs.reportedGone = true
-	idleAsOf := obs.idleAsOf
-	switch {
-	case !obs.everExisted:
-		idleAsOf = m.StateUpdatedAt
-	case !obs.activitySeen:
-		// A submission is itself proof of work, even when the pane never
-		// changed between two scans.
-		idleAsOf = obs.quietSince
-	}
 	detectedAt := time.Now()
-	obs.exitWrite = completionWrite{
-		state: manifest.StateOffline, output: obs.lastTail, detectedAt: detectedAt,
-		idleAsOf: idleAsOf, worked: obs.activitySeen || !obs.everExisted,
-	}
+	obs.exitWrite = completionWrite{state: manifest.StateOffline, output: obs.lastTail, detectedAt: detectedAt}
+	obs.exitWrite.claim(m)
 	obs.exitPersisted = cw.persistCompletion(m.SessionID, &obs.exitWrite)
 	event := &CompletionEvent{
 		SessionID:      m.SessionID,
@@ -471,19 +445,16 @@ func (cw *CompletionWatcher) persistCompletion(sessionID string, write *completi
 	current.State = write.state
 	current.StateUpdatedAt = write.detectedAt
 	current.StateSource = "completion-watcher"
+	write.claim(current)
 	if write.output != "" {
 		current.FinalOutput = write.output
 		current.FinalOutputAt = write.detectedAt
 	}
-	claimed := current.ClaimWorkerResult(manifest.CompletedWork{
-		At: write.detectedAt, IdleAsOf: write.idleAsOf, Worked: write.worked,
-	})
 	if err := cw.ctx.Storage.UpdateSession(current); err != nil {
 		slog.Warn("completion-watcher: durable completion write failed; notification still carries the output",
 			"session_id", sessionID, "state", write.state, "error", err)
 		return false
 	}
-	write.result = claimed.Clone()
 	return true
 }
 
@@ -499,7 +470,9 @@ func (cw *CompletionWatcher) persistState(sessionID string, state string) {
 		slog.Warn("completion-watcher: could not load session for state update", "session_id", sessionID, "error", err)
 		return
 	}
-	current.TransitionState(state, "completion-watcher", time.Now())
+	current.State = state
+	current.StateUpdatedAt = time.Now()
+	current.StateSource = "completion-watcher"
 	if err := cw.ctx.Storage.UpdateSession(current); err != nil {
 		slog.Warn("completion-watcher: state update failed", "session_id", sessionID, "state", state, "error", err)
 	}

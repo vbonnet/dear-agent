@@ -55,7 +55,7 @@ contract tests, this inventory, and the local ADR together.
 | `agm_kill_session` | `tools.go` | Kill and verify the exact tmux session (supports dry-run and explicit safety confirmation) |
 | `agm_create_session` | `tools.go` | Create an AGM-managed session |
 | `agm_send_message` | `tools.go` | Send a message to an AGM-managed session |
-| `agm_submit_result` | `tools.go` | Record the typed result of the calling session's own task (session taken from `AGM_SESSION_NAME`) |
+| `agm_submit_result` | `tools.go` | Record the typed result of the calling session's own task (session taken from its tmux pane, or `AGM_SESSION_NAME`) |
 | `agm_list_ops` | `tools.go` | List all available ops (schema discovery) |
 | `agm_get_quota_status` | `tools.go` | Read the recorded provider quota status for routing decisions |
 | `agm_get_completion_relay_target` | `tools.go` | Read the Dispatch session completions are currently relayed to |

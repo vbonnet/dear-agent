@@ -42,29 +42,32 @@ type WorkerResult struct {
 	Concerns      string             `yaml:"concerns,omitempty" json:"concerns,omitempty"`
 	Blocker       string             `yaml:"blocker,omitempty" json:"blocker,omitempty"`
 	SubmittedAt   time.Time          `yaml:"submitted_at" json:"submitted_at"`
-	// CompletionAt is when AGM saw the session finish the work this result
-	// answers. Zero until the completion watcher has seen that.
+	// CompletionAt is the completion this result came with, zero until AGM has
+	// recorded one.
 	CompletionAt time.Time `yaml:"completion_at,omitempty" json:"completion_at,omitzero"`
-	// SupersededAt is when the session was seen on later work, from which point
-	// the result only describes an earlier task.
+	// SupersededAt is the first later completion that came without a result of
+	// its own.
 	SupersededAt time.Time `yaml:"superseded_at,omitempty" json:"superseded_at,omitzero"`
 }
 
-// WorkerResultState says which task a stored result speaks for.
+// WorkerResultState relates a stored result to the completions AGM recorded. It
+// says nothing about work in progress: a session given a follow-up task keeps
+// its last result current until that task finishes.
 type WorkerResultState string
 
 // Worker result states.
 const (
-	// WorkerResultSubmitted means the session has not been seen to finish since
-	// the submission.
+	// WorkerResultSubmitted means AGM has recorded no completion since the
+	// submission.
 	WorkerResultSubmitted WorkerResultState = "submitted"
-	// WorkerResultCurrent means it answers the session's latest finished work.
+	// WorkerResultCurrent means it came with the last completion AGM recorded.
 	WorkerResultCurrent WorkerResultState = "current"
-	// WorkerResultSuperseded means the session has worked on something since.
+	// WorkerResultSuperseded means the session finished something later without
+	// submitting a result.
 	WorkerResultSuperseded WorkerResultState = "superseded"
 )
 
-// State reports which task the result speaks for.
+// State reports how the result relates to the completions AGM recorded.
 func (r *WorkerResult) State() WorkerResultState {
 	switch {
 	case !r.SupersededAt.IsZero():
@@ -108,59 +111,20 @@ func NewerWorkerResult(ours, stored *WorkerResult) *WorkerResult {
 	return ours
 }
 
-// TransitionState records a new readiness state and retires a worker result
-// that the new state proves to be about earlier work. A result just submitted
-// survives a busy state on its own, since the worker may still be in the turn
-// that submitted it; it is retired once that turn is known to have ended.
-func (m *Manifest) TransitionState(state, source string, at time.Time) {
-	if r := m.WorkerResult; r != nil && startsWork(state) {
-		turnEnded := (m.State == StateReady || m.State == StateDone) && !m.StateUpdatedAt.Before(r.SubmittedAt)
-		if r.State() == WorkerResultCurrent || (r.State() == WorkerResultSubmitted && turnEnded) {
-			r.SupersededAt = at
-		}
-	}
-	m.State = state
-	m.StateUpdatedAt = at
-	m.StateSource = source
-}
-
-func startsWork(state string) bool {
-	return state == StateWorking || state == StateThinking
-}
-
-// CompletedWork describes one observed completion for ClaimWorkerResult.
-type CompletedWork struct {
-	At time.Time
-	// IdleAsOf is the last moment the session was known to be idle before this
-	// stretch of work.
-	IdleAsOf time.Time
-	// Worked is false for a session that merely exited while idle.
-	Worked bool
-}
-
-// ClaimWorkerResult ties the session's result to a completion and returns it
-// when it answers that completion, nil when it does not. A result submitted
-// before the session was last idle belongs to earlier work and is never
-// returned for this one.
-func (m *Manifest) ClaimWorkerResult(done CompletedWork) *WorkerResult {
+// ClaimWorkerResult ties the session's result to a completion and returns it, or
+// nil when it belongs to an earlier one. The first completion after a
+// submission claims the result; a later one supersedes it if it finished
+// something new, which an idle session's exit does not.
+func (m *Manifest) ClaimWorkerResult(at time.Time, newWork bool) *WorkerResult {
 	r := m.WorkerResult
-	if r == nil || r.State() == WorkerResultSuperseded || r.SubmittedAt.After(done.At) {
+	if r == nil || !r.SupersededAt.IsZero() || r.SubmittedAt.After(at) {
 		return nil
 	}
-	if r.State() == WorkerResultCurrent {
-		// Same completion replayed, or an exit after the completion it answered.
-		if !done.Worked || r.CompletionAt.Equal(done.At) {
-			return r
-		}
-		r.SupersededAt = done.At
+	if r.CompletionAt.IsZero() {
+		r.CompletionAt = at
+	} else if newWork && !r.CompletionAt.Equal(at) { // equal: the same completion, written again
+		r.SupersededAt = at
 		return nil
 	}
-	if r.SubmittedAt.Before(done.IdleAsOf) {
-		if done.Worked {
-			r.SupersededAt = done.At
-		}
-		return nil
-	}
-	r.CompletionAt = done.At
 	return r
 }

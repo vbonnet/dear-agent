@@ -91,7 +91,6 @@ const (
 	StateReady            = "READY"
 	StateDone             = "DONE"
 	StateWorking          = "WORKING"
-	StateThinking         = "THINKING" // set by harness hooks while a turn is running
 	StateUserPrompt       = "USER_PROMPT"
 	StatePermissionPrompt = "PERMISSION_PROMPT"
 	StateCompacting       = "COMPACTING"

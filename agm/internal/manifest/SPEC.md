@@ -35,7 +35,7 @@ cross-harness session lifecycle state.
 
 **MAN-12** When AGM validates a lifecycle or outcome wire value outside its accepted vocabulary, the system shall return an error without coercion.
 
-**MAN-13** When a manifest holds a worker result, the system shall report its state as `submitted` until it is tied to a completion, `current` once it is, and `superseded` once the session is known to have started later work.
+**MAN-13** When a manifest holds a worker result, the system shall report its state as `submitted` until a completion is recorded after the submission, `current` while it came with the last recorded completion, and `superseded` once the session finishes something later without submitting.
 
 ## BDD Traceability
 

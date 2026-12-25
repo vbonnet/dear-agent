@@ -78,6 +78,7 @@ func TestSubmitResultReachesTheCoordinator(t *testing.T) {
 	}
 	scan()
 
+	t.Setenv("TMUX", "") // this test may itself run inside an AGM pane
 	t.Setenv("AGM_SESSION_NAME", "worker-a")
 	call("agm_submit_result", map[string]any{
 		"status": "done_with_concerns", "summary": "Bounded the retry loop.", "concerns": "The limit is a guess.",

@@ -31,8 +31,8 @@ type GetSessionOutputResult struct {
 	Source     string `json:"source"`
 	Output     string `json:"output"`
 	CapturedAt string `json:"captured_at,omitempty"`
-	// Result is the typed result the worker submitted, if any. ResultState says
-	// whether it answers the session's latest work or an earlier task.
+	// Result is the typed result the worker submitted, if any. ResultState
+	// relates it to the completions AGM recorded, not to work in progress.
 	Result      *manifest.WorkerResult     `json:"result,omitempty"`
 	ResultState manifest.WorkerResultState `json:"result_state,omitempty"`
 }

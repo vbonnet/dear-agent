@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,24 +135,68 @@ func TestSubmitWorkerResult_ResolvesTheCallersSession(t *testing.T) {
 	}
 }
 
-// erasingStore drops the first writes the way a concurrent whole-record writer
-// does when it saves a copy loaded before the submission.
-type erasingStore struct {
-	*dolt.Adapter
-	erase int
-	calls int
+// A session renamed to worker-b keeps AGM_SESSION_NAME=worker-a in its
+// processes, and a new session may take the old name.
+func TestCallerSession_FollowsARename(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not available")
+	}
+	socket := filepath.Join(t.TempDir(), "agm.sock")
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-S", socket}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	pane := tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "worker-a", "sleep 60")
+	t.Cleanup(func() { tmux("kill-server") })
+	tmux("rename-session", "-t", "worker-a", "worker-b")
+	tmux("new-session", "-d", "-s", "worker-a", "sleep 60")
+
+	t.Setenv("AGM_TMUX_SOCKET", socket)
+	t.Setenv("AGM_SESSION_NAME", "worker-a")
+	for _, tt := range []struct{ name, server, pane, want string }{
+		{"in a pane of AGM's server", socket + ",1,0", pane, "worker-b"},
+		{"in a pane of another server", "/tmp/other.sock,1,0", pane, "worker-a"},
+		{"pane unknown", socket + ",1,0", "", "worker-a"},
+		{"no tmux", "", "", "worker-a"},
+	} {
+		t.Setenv("TMUX", tt.server)
+		t.Setenv("TMUX_PANE", tt.pane)
+		if got := CallerSession(); got != tt.want {
+			t.Errorf("%s: caller = %q, want %q", tt.name, got, tt.want)
+		}
+	}
 }
 
-func (s *erasingStore) RecordWorkerResult(ctx context.Context, id string, r *manifest.WorkerResult) error {
-	s.calls++
-	if s.calls <= s.erase {
+// unreliableStore loses the next writes. A dropped result is what a concurrent
+// whole-record writer causes when it saves a copy loaded before the submission;
+// a failed update is a storage outage.
+type unreliableStore struct {
+	*dolt.Adapter
+	dropResults, failUpdates int
+}
+
+func (s *unreliableStore) RecordWorkerResult(ctx context.Context, id string, r *manifest.WorkerResult) error {
+	if s.dropResults > 0 {
+		s.dropResults--
 		return nil
 	}
 	return s.Adapter.RecordWorkerResult(ctx, id, r)
 }
 
+func (s *unreliableStore) UpdateSession(m *manifest.Manifest) error {
+	if s.failUpdates > 0 {
+		s.failUpdates--
+		return errors.New("storage unavailable")
+	}
+	return s.Adapter.UpdateSession(m)
+}
+
 func TestSubmitWorkerResult_WritesAgainWhenErased(t *testing.T) {
-	store := &erasingStore{Adapter: resultStore(t, "worker-a"), erase: 1}
+	store := &unreliableStore{Adapter: resultStore(t, "worker-a"), dropResults: 1}
 	if _, err := SubmitWorkerResult(&OpContext{Storage: store}, doneRequest("worker-a", "kept")); err != nil {
 		t.Fatalf("SubmitWorkerResult: %v", err)
 	}
@@ -159,117 +204,180 @@ func TestSubmitWorkerResult_WritesAgainWhenErased(t *testing.T) {
 		t.Fatalf("result = %+v", got)
 	}
 
-	lost := &erasingStore{Adapter: resultStore(t, "worker-a"), erase: 100}
+	lost := &unreliableStore{Adapter: resultStore(t, "worker-a"), dropResults: 100}
 	if _, err := SubmitWorkerResult(&OpContext{Storage: lost}, doneRequest("worker-a", "lost")); err == nil {
 		t.Fatal("reported success for a result that was never stored")
 	}
 }
 
-// TestCompletionWatcher_TiesResultsToTheirOwnCompletion walks one session
-// through two tasks and an exit on a real store. The second task submits
-// nothing, so its completion must fall back to the terminal tail.
-func TestCompletionWatcher_TiesResultsToTheirOwnCompletion(t *testing.T) {
-	store := resultStore(t, "worker-a")
-	tmux := session.NewMockTmux()
-	tmux.Sessions["worker-a"] = true
-	tmux.InputReadiness = session.InputReadiness{Ready: true, State: "YES"}
-	tmux.PaneContents = map[string]string{"worker-a": "ready"}
-	ctx := &OpContext{Storage: store, Tmux: tmux}
-	watcher := NewCompletionWatcher(ctx)
+// resultRun drives one worker session on a real store with a fake pane.
+type resultRun struct {
+	t       *testing.T
+	store   *unreliableStore
+	tmux    *session.MockTmux
+	ctx     *OpContext
+	watcher *CompletionWatcher
+}
 
-	finish := func(pane string) CompletionEvent {
-		t.Helper()
-		tmux.PaneContents["worker-a"] = pane
-		for range 4 {
-			if events := scanOnce(t, watcher); len(events) == 1 {
-				return events[0]
-			}
-		}
-		t.Fatal("no completion observed")
-		return CompletionEvent{}
-	}
-	outputState := func() manifest.WorkerResultState {
-		t.Helper()
-		out, err := GetSessionOutput(ctx, &GetSessionOutputRequest{Identifier: "worker-a"})
-		if err != nil {
-			t.Fatalf("GetSessionOutput: %v", err)
-		}
-		return out.ResultState
-	}
+func newResultRun(t *testing.T) *resultRun {
+	t.Helper()
+	r := &resultRun{t: t, store: &unreliableStore{Adapter: resultStore(t, "worker-a")}, tmux: session.NewMockTmux()}
+	r.tmux.Sessions["worker-a"] = true
+	r.tmux.InputReadiness = session.InputReadiness{Ready: true, State: "YES"}
+	r.ctx = &OpContext{Storage: r.store, Tmux: r.tmux}
+	r.restartWatcher()
+	r.pane("ready")
+	return r
+}
 
-	scanOnce(t, watcher)
-	// Submitted before any scan notices the session is busy.
-	if _, err := SubmitWorkerResult(ctx, doneRequest("worker-a", "first task")); err != nil {
-		t.Fatal(err)
-	}
-	if got := outputState(); got != manifest.WorkerResultSubmitted {
-		t.Fatalf("state before completion = %q", got)
-	}
-	first := finish("first task tail")
-	if first.Result == nil || first.Result.Summary != "first task" {
-		t.Fatalf("first completion result = %+v", first.Result)
-	}
-	if got := outputState(); got != manifest.WorkerResultCurrent {
-		t.Fatalf("state after completion = %q", got)
-	}
+func (r *resultRun) restartWatcher() { r.watcher = NewCompletionWatcher(r.ctx) }
 
-	tmux.PaneContents["worker-a"] = "working on the second task"
-	scanOnce(t, watcher)
-	if got := outputState(); got != manifest.WorkerResultSuperseded {
-		t.Fatalf("state while on later work = %q", got)
-	}
-	if second := finish("second task tail"); second.Result != nil || second.Output != "second task tail" {
-		t.Fatalf("second completion carried the first task's result: %+v", second)
-	}
-
-	tmux.PaneContents["worker-a"] = "working on the third task"
-	scanOnce(t, watcher)
-	if _, err := SubmitWorkerResult(ctx, doneRequest("worker-a", "third task")); err != nil {
-		t.Fatal(err)
-	}
-	if third := finish("third task tail"); third.Result == nil || third.Result.Summary != "third task" {
-		t.Fatalf("third completion result = %+v", third.Result)
-	}
-
-	delete(tmux.Sessions, "worker-a")
-	events := scanOnce(t, watcher)
-	if len(events) != 1 || events[0].TransitionType != "exited" || events[0].Result == nil || events[0].Result.Summary != "third task" {
-		t.Fatalf("exit events = %+v", events)
-	}
-	if got := outputState(); got != manifest.WorkerResultCurrent {
-		t.Fatalf("state after exit = %q", got)
+func (r *resultRun) pane(text string) {
+	r.t.Helper()
+	r.tmux.PaneContents = map[string]string{"worker-a": text}
+	if events := scanOnce(r.t, r.watcher); len(events) != 0 {
+		r.t.Fatalf("pane %q completed at once: %+v", text, events)
 	}
 }
 
-// A short task can submit and exit without its pane changing between two scans.
-func TestCompletionWatcher_ExitClaimsAResultFromUnseenWork(t *testing.T) {
-	for _, submittedBeforeWatching := range []bool{false, true} {
-		store := resultStore(t, "worker-a")
-		tmux := session.NewMockTmux()
-		tmux.Sessions["worker-a"] = true
-		tmux.PaneContents = map[string]string{"worker-a": "same text throughout"}
-		ctx := &OpContext{Storage: store, Tmux: tmux}
-		watcher := NewCompletionWatcher(ctx)
-		submit := func() {
-			t.Helper()
-			if _, err := SubmitWorkerResult(ctx, doneRequest("worker-a", "quick task")); err != nil {
-				t.Fatal(err)
-			}
-		}
+func (r *resultRun) submit(summary string) {
+	r.t.Helper()
+	if _, err := SubmitWorkerResult(r.ctx, doneRequest("worker-a", summary)); err != nil {
+		r.t.Fatal(err)
+	}
+}
 
-		if submittedBeforeWatching {
-			submit()
+func (r *resultRun) hook(state string) {
+	r.t.Helper()
+	if err := session.UpdateSessionState("", state, "hook", "worker-a-id", r.store.Adapter); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *resultRun) finish(text string) CompletionEvent {
+	r.t.Helper()
+	r.pane(text)
+	for range 3 {
+		if events := scanOnce(r.t, r.watcher); len(events) == 1 {
+			return events[0]
 		}
-		scanOnce(t, watcher)
-		if !submittedBeforeWatching {
-			submit()
-		}
-		scanOnce(t, watcher)
-		delete(tmux.Sessions, "worker-a")
-		events := scanOnce(t, watcher)
-		if len(events) != 1 || (events[0].Result == nil) != submittedBeforeWatching {
-			t.Fatalf("submitted before watching = %v, exit events = %+v", submittedBeforeWatching, events)
-		}
+	}
+	r.t.Fatalf("no completion after pane %q", text)
+	return CompletionEvent{}
+}
+
+func (r *resultRun) exit() CompletionEvent {
+	r.t.Helper()
+	delete(r.tmux.Sessions, "worker-a")
+	events := scanOnce(r.t, r.watcher)
+	if len(events) != 1 || events[0].TransitionType != "exited" {
+		r.t.Fatalf("exit events = %+v", events)
+	}
+	return events[0]
+}
+
+func (r *resultRun) wantResult(event CompletionEvent, summary string) {
+	r.t.Helper()
+	if event.Result == nil || event.Result.Summary != summary {
+		r.t.Fatalf("%s completion result = %+v, want %q", event.TransitionType, event.Result, summary)
+	}
+}
+
+func (r *resultRun) wantState(want manifest.WorkerResultState) {
+	r.t.Helper()
+	out, err := GetSessionOutput(r.ctx, &GetSessionOutputRequest{Identifier: "worker-a"})
+	if err != nil {
+		r.t.Fatalf("GetSessionOutput: %v", err)
+	}
+	if out.ResultState != want {
+		r.t.Fatalf("result state = %q, want %q", out.ResultState, want)
+	}
+}
+
+// TestCompletionWatcher_TiesResultsToTheirOwnCompletion walks one session
+// through three tasks and an exit. The second task submits nothing, so its
+// completion must fall back to the terminal tail.
+func TestCompletionWatcher_TiesResultsToTheirOwnCompletion(t *testing.T) {
+	r := newResultRun(t)
+	r.submit("first task")
+	r.wantState(manifest.WorkerResultSubmitted)
+	r.wantResult(r.finish("first task tail"), "first task")
+	r.wantState(manifest.WorkerResultCurrent)
+
+	r.pane("working on the second task")
+	if second := r.finish("second task tail"); second.Result != nil || second.Output != "second task tail" {
+		t.Fatalf("second completion carried the first task's result: %+v", second)
+	}
+	r.wantState(manifest.WorkerResultSuperseded)
+
+	r.pane("working on the third task")
+	r.submit("third task")
+	r.wantResult(r.finish("third task tail"), "third task")
+	r.wantResult(r.exit(), "third task")
+	r.wantState(manifest.WorkerResultCurrent)
+}
+
+// None of these is later work, so none may cost a completion its result.
+func TestCompletionWatcher_KeepsAResultUntilLaterWorkCompletes(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(r *resultRun) CompletionEvent
+	}{
+		{"done state recorded before the pane change is seen", func(r *resultRun) CompletionEvent {
+			r.submit("the task")
+			r.hook(manifest.StateDone)
+			return r.finish("task tail")
+		}},
+		{"stop hook sends the worker back to the same task", func(r *resultRun) CompletionEvent {
+			r.pane("working")
+			r.submit("the task")
+			r.hook(manifest.StateReady)
+			r.hook("THINKING")
+			return r.finish("task tail")
+		}},
+		{"watcher started after the submission", func(r *resultRun) CompletionEvent {
+			r.submit("the task")
+			r.restartWatcher()
+			r.pane("still working")
+			return r.finish("task tail")
+		}},
+		{"exit seen by a watcher started after the submission", func(r *resultRun) CompletionEvent {
+			r.submit("the task")
+			r.restartWatcher()
+			r.pane("ready")
+			return r.exit()
+		}},
+		{"exit without any visible activity", func(r *resultRun) CompletionEvent {
+			r.submit("the task")
+			return r.exit()
+		}},
+		{"pane repainted after the completion", func(r *resultRun) CompletionEvent {
+			r.submit("the task")
+			event := r.finish("task tail")
+			r.pane("task tail, repainted")
+			r.wantState(manifest.WorkerResultCurrent)
+			return event
+		}},
+		{"pane back to the same text after an overlay", func(r *resultRun) CompletionEvent {
+			r.submit("the task")
+			r.finish("task tail")
+			r.pane("an overlay")
+			return r.finish("task tail")
+		}},
+		{"first durable write failed", func(r *resultRun) CompletionEvent {
+			r.submit("the task")
+			r.store.failUpdates = 1
+			event := r.finish("task tail")
+			scanOnce(r.t, r.watcher) // the retry
+			return event
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newResultRun(t)
+			r.wantResult(tt.run(r), "the task")
+			r.wantState(manifest.WorkerResultCurrent)
+		})
 	}
 }
 

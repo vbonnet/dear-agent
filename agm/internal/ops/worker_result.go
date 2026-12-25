@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
+	inttmux "github.com/vbonnet/dear-agent/agm/internal/tmux"
 )
 
 // Size limits keep a result small enough to relay whole into another session.
@@ -24,8 +26,8 @@ const (
 
 // SubmitWorkerResultRequest is the result a worker hands in for its own session.
 type SubmitWorkerResultRequest struct {
-	// CallerSession is the session the calling process runs in, from
-	// AGM_SESSION_NAME. Surfaces fill it in; it is not part of the input.
+	// CallerSession is the session the calling process runs in, from the
+	// function of that name. Surfaces fill it in; it is not part of the input.
 	CallerSession string `json:"-"`
 	// SessionID names the caller's own session when CallerSession is unknown.
 	SessionID    string                    `json:"session_id,omitempty"`
@@ -49,6 +51,20 @@ type SubmitWorkerResultResult struct {
 // recordResultAttempts bounds how often a submission is written again after a
 // concurrent whole-record writer erased it.
 const recordResultAttempts = 3
+
+// CallerSession names the session this process runs in. It asks AGM's tmux
+// server first, because AGM_SESSION_NAME is fixed at launch and still holds the
+// old name after a rename. Outside a pane of that server tmux would answer for
+// some other session, so only the variable counts there.
+func CallerSession() string {
+	socket, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
+	if os.Getenv("TMUX_PANE") != "" && socket == inttmux.GetSocketPath() {
+		if name, err := inttmux.GetCurrentSessionName(); err == nil && name != "" {
+			return name
+		}
+	}
+	return os.Getenv("AGM_SESSION_NAME")
+}
 
 // SubmitWorkerResult validates a worker's result and records it on the
 // worker's own session, replacing any result submitted before.
@@ -97,7 +113,7 @@ func resolveSubmittingSession(ctx *OpContext, req *SubmitWorkerResultRequest) (*
 	caller, named := strings.TrimSpace(req.CallerSession), strings.TrimSpace(req.SessionID)
 	if caller == "" && named == "" {
 		return nil, ErrInvalidInput("session_id",
-			"AGM_SESSION_NAME is not set here, so AGM cannot tell which session this is. Put your own session's name or ID in session_id.")
+			"AGM cannot tell which session is calling: this is not one of its tmux panes and AGM_SESSION_NAME is not set. Put your own session's name or ID in session_id.")
 	}
 	active, err := ctx.Storage.ListSessions(&dolt.SessionFilter{ExcludeArchived: true})
 	if err != nil {

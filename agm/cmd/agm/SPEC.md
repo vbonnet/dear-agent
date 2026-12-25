@@ -154,9 +154,9 @@ Provide a production-ready CLI that:
 
 **CLI-67** When `agm admin doctor` starts after configuration load, the command shall project one retained physical HOME from the loaded runtime authority before its initial session-path selection, Claude-history existence check, installation checks, and per-harness health checks, use that same snapshot throughout those checks, and fail before them if the authority is unavailable.
 
-**CLI-68** When `agm session submit-result` runs, the command shall read one JSON result from standard input or `--file`, refuse unknown fields, take the caller's session from `AGM_SESSION_NAME`, and delegate to the same shared operation as the `agm_submit_result` MCP tool.
+**CLI-68** When `agm session submit-result` runs, the command shall read one JSON result from standard input or `--file`, refuse unknown fields, take the caller's session from `ops.CallerSession`, and delegate to the same shared operation as the `agm_submit_result` MCP tool.
 
-**CLI-69** When a completion carries a worker's submitted result, the completion notification and relay shall show its status, summary, concerns, blocker, pull requests, and check outcomes in place of the terminal excerpt, and shall otherwise show the terminal excerpt unchanged.
+**CLI-69** When a completion carries a worker's submitted result, the completion notification and relay shall show its status, submission time, summary, concerns, blocker, pull requests, and check outcomes in place of the terminal excerpt, and shall otherwise show the terminal excerpt unchanged.
 
 ## Requirements
 

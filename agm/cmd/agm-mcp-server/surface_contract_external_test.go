@@ -78,7 +78,7 @@ func exactExternalToolContracts() map[string]contractTool {
 					"The checks you ran, one item each"),
 				"/concerns":   exactExternalField("/concerns", "string", "Required for done_with_concerns: what a reviewer should look at", false),
 				"/blocker":    exactExternalField("/blocker", "string", "Required for failed: what stopped the work and what would unblock it", false),
-				"/session_id": exactExternalField("/session_id", "string", "Your own AGM session. Only needed when AGM_SESSION_NAME is not set.", false),
+				"/session_id": exactExternalField("/session_id", "string", "Your own AGM session. Only needed when AGM cannot tell which session is calling.", false),
 			},
 		},
 		"engram_get_wayfinder_session": {

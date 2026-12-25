@@ -205,7 +205,7 @@ func addGetSessionOutputToolWithDependencies(
 ) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "agm_get_session_output",
-		Description: "Read the result an AGM session's worker submitted, together with the tail of its terminal output — live pane while running, durable final capture after completion. Use to collect a worker's result without attaching to its pane. When result is present, prefer it to the terminal text unless result_state is superseded, which means it answers an earlier task.",
+		Description: "Read the result an AGM session's worker submitted, together with the tail of its terminal output — live pane while running, durable final capture after completion. Use to collect a worker's result without attaching to its pane. When result is present, prefer it to the terminal text unless result_state is superseded, which means the session finished something later without submitting. A result with submitted_at before your last message to the session does not answer that message, even when result_state is current.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input GetSessionOutputInput) (*mcp.CallToolResult, any, error) {
 		if input.Identifier == "" {
 			return mcpError(ops.ErrInvalidInput("identifier", "Session identifier is required.")), nil, nil
@@ -658,7 +658,7 @@ type SubmitResultInput struct {
 	Evidence     []SubmitResultEvidence `json:"evidence,omitempty" jsonschema:"The checks you ran, one item each"`
 	Concerns     string                 `json:"concerns,omitempty" jsonschema:"Required for done_with_concerns: what a reviewer should look at"`
 	Blocker      string                 `json:"blocker,omitempty" jsonschema:"Required for failed: what stopped the work and what would unblock it"`
-	SessionID    string                 `json:"session_id,omitempty" jsonschema:"Your own AGM session. Only needed when AGM_SESSION_NAME is not set."`
+	SessionID    string                 `json:"session_id,omitempty" jsonschema:"Your own AGM session. Only needed when AGM cannot tell which session is calling."`
 }
 
 // SubmitResultEvidence is one check in SubmitResultInput.
@@ -700,9 +700,9 @@ func addSubmitResultToolWithFactory(server *mcp.Server, newOpContext mcpOpContex
 		defer cleanup()
 		opCtx.Context = ctx
 
-		// The harness starts this server inside its session, so the environment
+		// The harness starts this server inside its session, so the process
 		// identifies the caller better than anything the model could type.
-		result, opErr := ops.SubmitWorkerResult(opCtx, submitResultRequestFromMCP(input, os.Getenv("AGM_SESSION_NAME")))
+		result, opErr := ops.SubmitWorkerResult(opCtx, submitResultRequestFromMCP(input, ops.CallerSession()))
 		if opErr != nil {
 			return mcpError(opErr), nil, nil
 		}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
@@ -315,7 +316,7 @@ const maxRelayedResult = 5000
 // resultText renders a submitted result for a reader in another session.
 func resultText(r *manifest.WorkerResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Result: %s\nSummary: %s", r.Status, r.Summary)
+	fmt.Fprintf(&b, "Result: %s (submitted %s)\nSummary: %s", r.Status, r.SubmittedAt.UTC().Format(time.RFC3339), r.Summary)
 	if r.Concerns != "" {
 		fmt.Fprintf(&b, "\nConcerns: %s", r.Concerns)
 	}
