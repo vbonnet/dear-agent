@@ -238,8 +238,10 @@ func runFakeClaude(args []string, example string, stdout io.Writer) error {
 	if i := slices.Index(args, "--tools"); i < 0 || i+1 >= len(args) || args[i+1] != "" {
 		return fmt.Errorf("built-in tools are not disabled: %q", args)
 	}
-	if os.Getenv("ANTHROPIC_API_KEY") != "" {
-		return errors.New("ANTHROPIC_API_KEY reached the CLI")
+	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"} {
+		if os.Getenv(name) != "" {
+			return fmt.Errorf("%s reached the CLI", name)
+		}
 	}
 	data, err := os.ReadFile(value("--mcp-config"))
 	if err != nil {

@@ -14,8 +14,10 @@ touched.
 ## Run it
 
 A run asks a real model through the `claude` CLI and draws on your Claude plan.
-It needs the CLI signed in, and removes `ANTHROPIC_API_KEY` so that it cannot
-fall back to metered billing. From the repository root:
+It needs the CLI signed in. So that no run is billed per use, it drops
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL`, and stops
+before the first run unless `claude auth status` reports a plan's sign-in, not
+a key helper, Bedrock, Vertex or Foundry. From the repository root:
 
 ```bash
 go test ./agm/cmd/agm-mcp-server -run '^TestToolEval$' -v -count=1 -timeout 2h -tooleval

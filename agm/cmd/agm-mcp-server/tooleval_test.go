@@ -106,10 +106,7 @@ func (claudeRunner) run(ctx context.Context, model, prompt, dir string, server c
 	command.Dir = dir
 	command.Stdin = strings.NewReader(prompt)
 	command.WaitDelay = 5 * time.Second
-	// A stale API key would move the run from the plan to metered billing.
-	command.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "ANTHROPIC_API_KEY=") || strings.HasPrefix(entry, "CLAUDECODE=")
-	})
+	command.Env = claudeEnv()
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	runErr := command.Run()
@@ -123,6 +120,35 @@ func (claudeRunner) run(ctx context.Context, model, prompt, dir string, server c
 		return answer, fmt.Errorf("claude failed (%s): %s", cmp.Or(result.Subtype, fmt.Sprint(runErr)), result.Result)
 	}
 	return answer, nil
+}
+
+// claudeEnv is the environment of every claude call. It drops what would send
+// runs to an API key or a gateway instead of the signed-in plan.
+func claudeEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains([]string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDECODE"}, name)
+	})
+}
+
+// checkPlan asks the CLI how it would sign in, because its settings can also
+// choose a cloud provider or an API key helper, which bill per use. Any sign-in
+// that isn't known to be a Claude plan's is refused.
+func (claudeRunner) checkPlan(ctx context.Context) error {
+	command := exec.CommandContext(ctx, "claude", "auth", "status", "--json")
+	command.Env = claudeEnv()
+	output, runErr := command.Output() // signed out is an error that still prints a status
+	var auth struct {
+		Method   string `json:"authMethod"`
+		Provider string `json:"apiProvider"`
+	}
+	if err := json.Unmarshal(output, &auth); err != nil {
+		return fmt.Errorf("cannot tell whether runs would use your Claude plan: claude auth status: %w", cmp.Or(runErr, err))
+	}
+	if auth.Provider != "firstParty" || (auth.Method != "claude.ai" && auth.Method != "oauth_token") {
+		return fmt.Errorf("runs would not use your Claude plan: claude is set to sign-in %q with provider %q; run claude auth login, or turn that setting off", auth.Method, auth.Provider)
+	}
+	return nil
 }
 
 // runToolEvalSample asks the model once and grades the calls its server saw.
@@ -311,6 +337,9 @@ func TestToolEval(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := (claudeRunner{}).checkPlan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	out := *toolEvalOut
 	if out == "" {
 		cache, err := os.UserCacheDir()
@@ -350,7 +379,9 @@ func TestToolEvalWithScriptedModel(t *testing.T) {
 		t.Skipf("cannot link a stand-in claude: %v", err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("ANTHROPIC_API_KEY", "must-not-reach-the-cli")
+	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"} {
+		t.Setenv(name, "must-not-reach-the-cli")
+	}
 	cases := loadToolEvalCases(t)
 	for script, want := range map[string]string{"good": toolEvalPass, "bad": toolEvalFail} {
 		t.Run(script, func(t *testing.T) {
@@ -391,6 +422,35 @@ func TestToolEvalWithScriptedModel(t *testing.T) {
 			t.Errorf("row = %+v, %v; want outcome %s", row, err, toolEvalError)
 		}
 	})
+}
+
+// The answers are what claude 2.1.358 printed for each setup, cut to the two
+// fields that are read.
+func TestToolEvalRunsOnlyOnAClaudePlan(t *testing.T) {
+	for _, tt := range []struct {
+		name, answer string
+		exit         int
+		ok           bool
+	}{
+		{"signed in with a plan", `{"authMethod":"claude.ai","apiProvider":"firstParty"}`, 0, true},
+		{"setup token", `{"authMethod":"oauth_token","apiProvider":"firstParty"}`, 0, true},
+		{"signed out", `{"authMethod":"none","apiProvider":"firstParty"}`, 1, false},
+		{"key helper in the settings", `{"authMethod":"api_key_helper","apiProvider":"firstParty"}`, 0, false},
+		{"vertex", `{"authMethod":"third_party","apiProvider":"vertex"}`, 0, false},
+		{"cli without auth status", "error: unknown command", 1, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := t.TempDir()
+			script := fmt.Sprintf("#!/bin/sh\necho '%s'\nexit %d\n", tt.answer, tt.exit)
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if err := (claudeRunner{}).checkPlan(t.Context()); (err == nil) != tt.ok {
+				t.Errorf("checkPlan = %v, want accepted = %t", err, tt.ok)
+			}
+		})
+	}
 }
 
 func TestToolEvalVerdict(t *testing.T) {
