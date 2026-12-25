@@ -223,7 +223,7 @@ func isValidShardEntry(shard, shardBase string, n os.DirEntry, rootInfo os.FileI
 }
 
 func isValidExecDirEntry(execDir string, rootInfo os.FileInfo, euid int64) bool {
-	execEntries, err := os.ReadDir(execDir)
+	execEntries, err := readCacheDir(execDir)
 	if err != nil {
 		return false
 	}

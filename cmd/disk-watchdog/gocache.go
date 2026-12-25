@@ -222,9 +222,48 @@ func cacheRootReadError(dir string) error {
 		return nil
 	}
 	for _, shard := range sampledShards(shards) {
-		if _, err := readCacheDir(shard); err != nil {
+		if err := shardReadError(shard); err != nil {
 			return fmt.Errorf("shard %s: %w", filepath.Base(shard), err)
 		}
+	}
+	return nil
+}
+
+// shardReadError repeats every read the structural proof makes inside one
+// shard, its listing, each entry's metadata, and each executable-cache
+// directory with its entries, and returns the first I/O failure. An entry
+// that vanished mid-read is a concurrent build's ordinary churn, not a fault.
+func shardReadError(shard string) error {
+	entries, err := readCacheDir(shard)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := entryReadError(e); err != nil {
+			return err
+		}
+		if !e.IsDir() || !strings.HasSuffix(e.Name(), "-d") {
+			continue
+		}
+		execEntries, err := readCacheDir(filepath.Join(shard, e.Name()))
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		for _, ee := range execEntries {
+			if err := entryReadError(ee); err != nil {
+				return fmt.Errorf("%s: %w", e.Name(), err)
+			}
+		}
+	}
+	return nil
+}
+
+func entryReadError(e os.DirEntry) error {
+	if _, err := e.Info(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }

@@ -218,3 +218,35 @@ func TestTrimCanonicalCaches_UnreadableSampledShardIsAnError(t *testing.T) {
 		t.Fatalf("Errors = %v, Skipped = %v; want an error for the unreadable shard", res.Errors, res.Skipped)
 	}
 }
+
+// DW-61: an unreadable executable-cache directory inside a sampled shard fails
+// the proof for an I/O reason too, even though the shard itself lists.
+func TestTrimCanonicalCaches_UnreadableExecDirIsAnError(t *testing.T) {
+	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	execDir := filepath.Join(dir, "00", "00"+strings.Repeat("a", 62)+"-d")
+	if err := os.MkdirAll(execDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !isGoBuildCacheRoot(dir) {
+		t.Fatal("fixture with an executable-cache directory must prove as a cache before the fault")
+	}
+	orig := readCacheDir
+	readCacheDir = func(p string) ([]os.DirEntry, error) {
+		if p == execDir {
+			return nil, syscall.EIO
+		}
+		return orig(p)
+	}
+	t.Cleanup(func() { readCacheDir = orig })
+
+	res := trimCanonicalCaches(canonicalCacheConfig{
+		Dirs: []string{dir}, MaxBytes: 0, Trim: true,
+	})
+
+	if len(res.Trimmed) != 0 {
+		t.Fatalf("a cache that failed its proof must never be trimmed: %+v", res)
+	}
+	if _, ok := res.Errors[dir]; !ok {
+		t.Fatalf("Errors = %v, Skipped = %v; want an error for the unreadable executable directory", res.Errors, res.Skipped)
+	}
+}
