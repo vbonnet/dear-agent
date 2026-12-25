@@ -49,8 +49,8 @@ maintain harness-specific policy copies or claim runtime discovery.
 
 - Go (the toolchain in `go.mod` downloads itself if yours is older)
 - Git
-- For `agm session` only: tmux, a running Dolt server, and `WORKSPACE` set to a
-  name of your choice
+- For `agm session` only: tmux, a coding agent, and a Dolt server that you
+  [set up once](#sessions)
 
 ### Install
 
@@ -117,6 +117,31 @@ ORDER BY r.started_at DESC LIMIT 20;
 ```
 
 ## Sessions
+
+`agm session` keeps its records in [Dolt](https://github.com/dolthub/dolt), a
+SQL database that runs as a local server. AGM doesn't start one for you, so set
+it up once. Install Dolt with `brew install dolt`, or see
+[its install guide](https://www.dolthub.com/docs/introduction/installation/), then:
+
+```bash
+# Create a database. Its name has to match WORKSPACE below.
+mkdir -p ~/.agm/dolt && cd ~/.agm/dolt
+dolt sql -q "CREATE DATABASE personal"
+
+# Start the server. It has to be running whenever you use agm session.
+nohup dolt sql-server --data-dir ~/.agm/dolt --host 127.0.0.1 --port 3307 \
+  > ~/.agm/dolt.log 2>&1 &
+
+# Add this line to your shell profile too.
+export WORKSPACE=personal
+
+# Check it. AGM creates its tables on the first run.
+agm session list
+```
+
+"WORKSPACE environment variable not set" means the `export` is missing.
+"connection refused" means the server isn't running, as after a restart.
+If port 3307 is taken, pick another and set `DOLT_PORT` to match.
 
 ```bash
 # Create and resume named sessions.
@@ -191,7 +216,7 @@ For a plain list of shell commands with dependencies, `agm workflow create` and
 │  session.RealTmux (strict existence/readiness/input)  │
 ├──────────────────────────────────────────────────────┤
 │              Storage & Coordination                   │
-│  loops.db  ·  runs.db  ·  Manifests  ·  Sandbox     │
+│  loops.db · runs.db · Dolt (sessions) · Sandbox       │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -242,8 +267,8 @@ golangci-lint run ./...
 - **Loops over dashboards.** Recurring, purpose-specific background work beats
   manual polling. If you're checking something more than once a day, it should
   be a loop.
-- **Substrate quality.** Every state transition is written to SQLite. Debugging
-  is `SELECT * FROM audit_events WHERE run_id = ?`, not log-grep.
+- **Substrate quality.** Workflow state transitions are written to SQLite.
+  Debugging is `SELECT * FROM audit_events WHERE run_id = ?`, not log-grep.
 - **Role-based model abstraction.** Workflows declare roles (`analyst`,
   `implementer`), not model IDs. One edit to `roles.yaml` moves the whole
   system to a new model.
