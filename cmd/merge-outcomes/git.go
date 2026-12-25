@@ -66,7 +66,9 @@ func (g gitRepo) requireFullHistory(ctx context.Context) error {
 
 // change is one commit on the tracked ref's first-parent line.
 type change struct {
-	Commit  string
+	Commit string
+	// Root is set on the first commit of the history, which replaces nothing.
+	Root    bool
 	At      time.Time
 	Author  string
 	Subject string
@@ -89,22 +91,22 @@ func (c change) isBot() bool { return strings.HasSuffix(c.Author, "[bot]") }
 func (g gitRepo) changesSince(ctx context.Context, ref string, since time.Time) ([]change, error) {
 	// --since would stop at the first commit older than the date, and one
 	// backdated commit would then hide every merge behind it.
-	out, err := g.run(ctx, "log", "--first-parent", "--no-show-signature", "--format=%H%x00%ct%x00%an%x00%s",
+	out, err := g.run(ctx, "log", "--first-parent", "--no-show-signature", "--format=%H%x00%P%x00%ct%x00%an%x00%s",
 		"--since-as-filter="+since.UTC().Format(time.RFC3339), "--end-of-options", ref, "--")
 	if err != nil {
 		return nil, err
 	}
 	var changes []change
 	for line := range strings.Lines(string(out)) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\x00", 4)
-		if len(fields) != 4 {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\x00", 5)
+		if len(fields) != 5 {
 			return nil, fmt.Errorf("git log: unexpected line %q", line)
 		}
-		seconds, err := strconv.ParseInt(fields[1], 10, 64)
+		seconds, err := strconv.ParseInt(fields[2], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("git log: commit time %q: %w", fields[1], err)
+			return nil, fmt.Errorf("git log: commit time %q: %w", fields[2], err)
 		}
-		c := change{Commit: fields[0], At: time.Unix(seconds, 0).UTC(), Author: fields[2], Subject: fields[3]}
+		c := change{Commit: fields[0], Root: fields[1] == "", At: time.Unix(seconds, 0).UTC(), Author: fields[3], Subject: fields[4]}
 		if m := prSuffix.FindStringSubmatch(c.Subject); m != nil {
 			c.PR, _ = strconv.Atoi(m[1])
 		}
@@ -252,7 +254,7 @@ func holdsBehavior(path string) bool {
 	}
 	for _, suffix := range []string{
 		".md", ".txt", ".jsonl", ".feature", ".bats", "_test.go", "_steps.go", ".test.ts", ".spec.ts", "_test.sh",
-		".sum", "go.mod", "package-lock.json", ".lock",
+		".sum", "go.mod", ".lock", ".lock.hcl", ".lock.json", "-lock.json", "-lock.yaml",
 	} {
 		if strings.HasSuffix(path, suffix) {
 			return false

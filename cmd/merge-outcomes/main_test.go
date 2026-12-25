@@ -170,11 +170,25 @@ func TestReadsPathsWithSpacesAndRenames(t *testing.T) {
 	}
 }
 
+func TestARepairTitledFirstCommitDoesNotStopTheReport(t *testing.T) {
+	h := &history{t: t, dir: t.TempDir()}
+	h.git(nil, "init", "-q", "-b", "main")
+	gittest.HardenRepo(t, h.dir)
+	h.merge(on(time.November, 4), "Ada", "fix: import corrected sources (#1)", map[string]string{"a.go": "one\n"})
+	h.merge(on(time.November, 5), "Ada", "feat: add (#2)", map[string]string{"b.go": "one\n"})
+	h.merge(on(time.November, 6), "renovate[bot]", "fix: correct (#3)", map[string]string{"b.go": "ONE\n"})
+	got := h.report().Current
+	// The repair counts although a bot wrote it, and the bot's own merge doesn't.
+	if want := []int{3}; got.Merged != 2 || !slices.Equal(fixedBy(got)[2], want) {
+		t.Fatalf("current = %+v, want 2 merged and #2 fixed by %v", got, want)
+	}
+}
+
 func TestHoldsBehavior(t *testing.T) {
 	for path, want := range map[string]bool{
 		"cmd/a/main.go": true, "scripts/a.sh": true, "app/package.json": true, ".githooks/test-gates.sh": true, "contest/a.go": true,
 		"": false, "a_test.go": false, "src/wire.test.ts": false, "agm/test/e2e/lib/a.sh": false, "tests/githooks/a.sh": false,
-		"smoke_test.sh": false, "a/testdata/b.go": false, "go.mod": false, "app/package-lock.json": false, "docs/a.md": false,
+		"smoke_test.sh": false, "a/testdata/b.go": false, "go.mod": false, "app/package-lock.json": false, "pnpm-lock.yaml": false, "infra/.terraform.lock.hcl": false, "docs/a.md": false,
 	} {
 		if got := holdsBehavior(path); got != want {
 			t.Errorf("holdsBehavior(%q) = %v, want %v", path, got, want)

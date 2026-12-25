@@ -101,7 +101,7 @@ func traceFixes(ctx context.Context, repo gitRepo, changes []change, settle time
 		fixes = make(map[string][]change)
 	)
 	for _, fix := range changes {
-		if fix.PR == 0 || !fix.isRepair() {
+		if fix.PR == 0 || fix.Root || !fix.isRepair() {
 			continue
 		}
 		wg.Go(func() {

@@ -25,7 +25,7 @@ something else, which would blind the measure.
 
 **MO-03** The system shall report the same measure for the preceding period of equal length, so that one number can be read as a direction.
 
-**MO-04** The system shall leave out pull requests written by bot accounts, and shall ignore replaced lines that are blank, comments, tests, prose, fixtures, or dependency locks, since a fix there does not repair behavior.
+**MO-04** The system shall not measure pull requests written by bot accounts, shall count a follow-up fix whoever wrote it, and shall ignore replaced lines that are blank, comments, tests, prose, fixtures, or dependency locks, since a fix there does not repair behavior.
 
 **MO-05** When no pull request merged in a period, the system shall report that nothing merged and shall give no rate, rather than report a rate of zero.
 
