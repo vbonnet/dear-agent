@@ -780,3 +780,24 @@ func TestPreflightFailureNamesTheGate(t *testing.T) {
 		})
 	}
 }
+
+func TestParseArgs_Fixes(t *testing.T) {
+	p, err := parseArgs([]string{"create", "--fixes", "1612", "--fixes", "#1634", "--title", "t"})
+	if err != nil {
+		t.Fatalf("parseArgs error: %v", err)
+	}
+	if len(p.req.FixesPRs) != 2 || p.req.FixesPRs[0] != 1612 || p.req.FixesPRs[1] != 1634 {
+		t.Errorf("FixesPRs = %v, want [1612 1634]", p.req.FixesPRs)
+	}
+	for _, a := range p.req.GhArgs {
+		if a == "--fixes" || a == "1612" || a == "#1634" {
+			t.Errorf("--fixes leaked into gh args: %v", p.req.GhArgs)
+		}
+	}
+	if _, err := parseArgs([]string{"create", "--fixes", "abc"}); err == nil {
+		t.Error("expected an error for a non-numeric --fixes value")
+	}
+	if _, err := parseArgs([]string{"create", "--fixes"}); err == nil {
+		t.Error("expected an error for --fixes without a value")
+	}
+}
