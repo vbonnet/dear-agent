@@ -41,6 +41,12 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-16** When effective required-check projection fails deterministically due to policy constraints, the classifier shall block and escalate the pull request rather than leaving it in pending.
 
+**MLP-17** If the agent-session inventory cannot be read or decoded completely (every page of `agm session list`, since its `total` counts only the returned page), then the driver shall defer and escalate any repair spawn for that pull request instead of treating the inventory as empty, and shall continue rebasing and merging independent pull requests.
+
+**MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
+
+**MLP-19** When a pull request has waited in CI_PENDING for longer than the configured CI-pending threshold in one uninterrupted wait, the driver shall record one durable escalation for that wait, and shall clear it when the pull request leaves CI_PENDING.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
