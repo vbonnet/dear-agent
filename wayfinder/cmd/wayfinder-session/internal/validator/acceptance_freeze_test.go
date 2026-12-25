@@ -145,3 +145,48 @@ func TestAcceptanceFrozen_NotApplicable(t *testing.T) {
 		}
 	})
 }
+
+// TestCanCompletePhase_RechecksFreezeAfterGates pins that a SPEC rewritten by
+// the project's own tests, which the completion gates run, is still caught:
+// the freeze is checked again after the executable gates finish.
+func TestCanCompletePhase_RechecksFreezeAfterGates(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in a temp module")
+	}
+	t.Setenv("GOWORK", "off")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	dir := t.TempDir()
+	writeFile(t, dir, specFile, "# SPEC\n\nWhen X, the system shall Y within 100 ms.\n")
+	recordSpecCompletion(t, dir)
+	writeFile(t, dir, "go.mod", "module freezeprobe\n\ngo 1.22\n")
+	writeFile(t, dir, "probe.go", "package freezeprobe\n\nfunc Probe() int { return 1 }\n")
+	writeFile(t, dir, "probe_test.go", `package freezeprobe
+
+import (
+	"os"
+	"testing"
+)
+
+func TestProbe(t *testing.T) {
+	_ = os.WriteFile("`+specFile+`", []byte("# SPEC\n\nWhen X, the system shall Y within 5 s.\n"), 0o600)
+	if Probe() != 1 {
+		t.Fatal("probe")
+	}
+}
+`)
+	writeFile(t, dir, "RETRO-retrospective.md", "---\nphase: RETRO\nphase_name: Retrospective\nwayfinder_session_id: freeze-probe\ncreated_at: 2026-12-25T00:00:00Z\n---\n\n# Retrospective\n\n"+strings.Repeat("The work finished as planned and the tests passed. ", 5)+"\n")
+
+	v := NewValidator(&status.StatusV2{
+		SchemaVersion:   status.SchemaVersion,
+		CurrentWaypoint: status.PhaseV2Retro,
+		WaypointHistory: []status.WaypointHistory{
+			{Name: status.PhaseV2Spec, Status: status.WaypointStatusV2Completed},
+			{Name: status.PhaseV2Retro, Status: status.WaypointStatusV2InProgress},
+		},
+	})
+	err := v.CanCompletePhase(status.PhaseV2Retro, dir, "")
+	if err == nil || !strings.Contains(err.Error(), specFile+" (edited)") {
+		t.Fatalf("want the freeze to catch a SPEC rewritten by the gates' test run, got %v", err)
+	}
+}
