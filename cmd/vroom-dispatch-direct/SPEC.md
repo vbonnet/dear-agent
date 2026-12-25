@@ -40,6 +40,8 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-12** When the system renders a worker completion contract, the prompt shall require evidence that the change is merged, deployed when applicable, and verified, and shall require the worker to record exactly one terminal outcome (DONE, DONE_WITH_CONCERNS, or FAILED) as the first token of its final bead note.
 
+**VDD-32** When the system renders a worker prompt, it shall tell the worker when to stop testing and by when to have a pull request open, and shall say that no delivery gate may be skipped to meet that time, since a worker given neither re-runs passing checks and picks work it cannot finish.
+
 **VDD-13** If a fail-closed ground-truth query (`bd ready`, `agm session list`, `gh pr list`) fails, then the system shall retry it with backoff before treating the failure as fatal.
 
 **VDD-14** When a fail-closed query is fatal, the system shall persist the failure to a heartbeat file (`-heartbeat-file`, default `~/.agm/vroom/heartbeat/dispatch-direct.json`) recording the consecutive-failure streak and the last error, and shall reset that streak to zero on the next run that completes without a fail-closed halt.
