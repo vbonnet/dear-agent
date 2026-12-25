@@ -108,6 +108,11 @@ func (v *Validator) CanStartPhase(phaseName, projectDir string) error {
 		)
 	}
 
+	// A RESEARCH decision to redirect or delay ends the path here.
+	if err := validateResearchRoute(projectDir, phaseName); err != nil {
+		return err
+	}
+
 	// DESIGN requires validated RESEARCH content.
 	if phaseName == "DESIGN" {
 		if err := validateResearchContent(projectDir); err != nil {
@@ -241,6 +246,11 @@ func (v *Validator) runDeliverableValidations(projectDir, phaseName string) erro
 
 // runContentValidations runs content and methodology validations.
 func (v *Validator) runContentValidations(projectDir, phaseName, hashMismatchReason string) error {
+	if phaseName == status.PhaseV2Research {
+		if err := validateResearchCompletion(projectDir); err != nil {
+			return err
+		}
+	}
 	if err := validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason); err != nil {
 		return err
 	}
