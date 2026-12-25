@@ -250,3 +250,35 @@ func TestTrimCanonicalCaches_UnreadableExecDirIsAnError(t *testing.T) {
 		t.Fatalf("Errors = %v, Skipped = %v; want an error for the unreadable executable directory", res.Errors, res.Skipped)
 	}
 }
+
+// faultyEntry is a directory entry whose metadata read fails, as an I/O error
+// on one top-level entry of a readable root would.
+type faultyEntry struct{ os.DirEntry }
+
+func (faultyEntry) Info() (fs.FileInfo, error) { return nil, syscall.EIO }
+
+// DW-61: a readable root whose top-level entry cannot be stat'ed fails the
+// proof for an I/O reason, so it is an error, not foreign content.
+func TestTrimCanonicalCaches_UnreadableRootEntryIsAnError(t *testing.T) {
+	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	orig := readCacheDir
+	readCacheDir = func(p string) ([]os.DirEntry, error) {
+		entries, err := orig(p)
+		if p == dir && err == nil && len(entries) > 0 {
+			entries[0] = faultyEntry{entries[0]}
+		}
+		return entries, err
+	}
+	t.Cleanup(func() { readCacheDir = orig })
+
+	res := trimCanonicalCaches(canonicalCacheConfig{
+		Dirs: []string{dir}, MaxBytes: 0, Trim: true,
+	})
+
+	if len(res.Trimmed) != 0 {
+		t.Fatalf("a cache that failed its proof must never be trimmed: %+v", res)
+	}
+	if _, ok := res.Errors[dir]; !ok {
+		t.Fatalf("Errors = %v, Skipped = %v; want an error for the unreadable root entry", res.Errors, res.Skipped)
+	}
+}

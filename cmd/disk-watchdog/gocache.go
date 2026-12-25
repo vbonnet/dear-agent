@@ -210,8 +210,14 @@ func cacheRootReadError(dir string) error {
 	if !info.IsDir() || !isOwner(info, int64(os.Geteuid())) {
 		return nil
 	}
-	if _, err := readCacheDir(dir); err != nil {
+	entries, err := readCacheDir(dir)
+	if err != nil {
 		return err
+	}
+	for _, e := range entries {
+		if err := entryReadError(e); err != nil {
+			return fmt.Errorf("%s: %w", e.Name(), err)
+		}
 	}
 	// The root read cleanly, but the proof also reads a sample of shards. A
 	// shard the proof could not read is the same remediation failure as an
