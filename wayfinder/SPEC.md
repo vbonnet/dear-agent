@@ -51,6 +51,8 @@
 
 **WAY-23** When a phase is completed with a methodology hash override reason, the system shall record that reason in the history log.
 
+**WAY-24** When a phase is completed, the system shall record in the history log and in a `Wayfinder-Verified` commit trailer each verification gate that passed or was skipped with its reason, and shall record `none` when no verification gate passed.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`

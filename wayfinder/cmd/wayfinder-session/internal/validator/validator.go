@@ -10,13 +10,21 @@ import (
 // Validator provides pre-transition validation logic
 type Validator struct {
 	status *status.StatusV2
+	ledger *GateLedger
 }
 
 // NewValidator creates a new Validator with the current status
 func NewValidator(s *status.StatusV2) *Validator {
 	return &Validator{
 		status: s,
+		ledger: &GateLedger{},
 	}
+}
+
+// Ledger returns which verification gates ran or were skipped during the
+// most recent CanCompletePhase call.
+func (v *Validator) Ledger() *GateLedger {
+	return v.ledger
 }
 
 // CanStartPhase validates if a phase can be started
@@ -131,6 +139,7 @@ func (v *Validator) isPhaseSkippedForStart(phase string) bool {
 // - Deliverable file is missing or invalid (size, frontmatter, hash)
 // - BUILD implementation is missing (for BUILD phase)
 func (v *Validator) CanCompletePhase(phaseName, projectDir, hashMismatchReason string) error {
+	v.ledger = &GateLedger{}
 	// Basic validations
 	if err := v.validatePhaseExists(phaseName); err != nil {
 		return err
@@ -252,7 +261,7 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 	if err := validateGitCommitStatus(projectDir, phaseName); err != nil {
 		return err
 	}
-	if err := validateCompilation(projectDir, phaseName); err != nil {
+	if err := validateCompilation(projectDir, phaseName, v.ledger); err != nil {
 		return err
 	}
 	if err := CheckChildrenComplete(projectDir); err != nil {
@@ -262,7 +271,7 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 			err.Error()+"\n\nComplete all child projects before completing parent phase.",
 		)
 	}
-	if err := ValidateGate(projectDir, phaseName, v.status); err != nil {
+	if err := ValidateGate(projectDir, phaseName, v.status, v.ledger); err != nil {
 		return err
 	}
 	// Documentation quality gate for SPEC and PLAN phases
@@ -270,7 +279,7 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 		return err
 	}
 	// Gate 9: Code verification gate for all phases with code deliverables
-	if err := validateCodeDeliverables(phaseName, projectDir); err != nil {
+	if err := validateCodeDeliverables(phaseName, projectDir, v.ledger); err != nil {
 		return err
 	}
 	return nil
