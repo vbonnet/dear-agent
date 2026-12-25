@@ -63,7 +63,7 @@ func run(ctx context.Context, args []string, now time.Time, stdout, stderr io.Wr
 
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	report, err := buildReport(ctx, gitRepo{dir: *repo}, *ref, now.UTC(), *window, *settle)
+	report, err := buildReport(ctx, *repo, *ref, now.UTC(), *window, *settle)
 	if err != nil {
 		fmt.Fprintf(stderr, "merge-outcomes: %v\n", err)
 		return exitDown

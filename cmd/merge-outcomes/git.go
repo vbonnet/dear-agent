@@ -40,6 +40,17 @@ func (g gitRepo) run(ctx context.Context, args ...string) ([]byte, error) {
 	return out, nil
 }
 
+// openRepo returns the clone that holds dir. Diff names files from the top of
+// the clone and blame reads them from where it runs, so everything runs there.
+func openRepo(ctx context.Context, dir string) (gitRepo, error) {
+	// The way up is empty at the top, and in a bare clone, which has no top.
+	up, err := gitRepo{dir: dir}.run(ctx, "rev-parse", "--show-cdup")
+	if err != nil {
+		return gitRepo{}, err
+	}
+	return gitRepo{dir: filepath.Join(dir, strings.TrimSuffix(string(up), "\n"))}, nil
+}
+
 // requireFullHistory refuses a shallow clone. Blame there credits every older
 // line to the oldest commit it can see, which would invent follow-up fixes.
 func (g gitRepo) requireFullHistory(ctx context.Context) error {

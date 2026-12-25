@@ -54,11 +54,15 @@ const minShare = 0.2
 // Both cohorts end at least settle before now, so every pull request in them has
 // had the same time to go wrong. Counting newer ones would make the latest work
 // look better simply for being recent.
-func buildReport(ctx context.Context, repo gitRepo, ref string, now time.Time, window, settle time.Duration) (Report, error) {
+func buildReport(ctx context.Context, dir, ref string, now time.Time, window, settle time.Duration) (Report, error) {
 	currentTo := now.Add(-settle)
 	currentFrom := currentTo.Add(-window)
 	previousFrom := currentFrom.Add(-window)
 
+	repo, err := openRepo(ctx, dir)
+	if err != nil {
+		return Report{}, err
+	}
 	if err := repo.requireFullHistory(ctx); err != nil {
 		return Report{}, err
 	}

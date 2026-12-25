@@ -182,6 +182,20 @@ func TestHoldsBehavior(t *testing.T) {
 	}
 }
 
+func TestRunsFromASubdirectoryOrABareClone(t *testing.T) {
+	h := newHistory(t)
+	h.merge(on(time.November, 5), "Ada", "feat: add (#1)", map[string]string{"dir/a.go": "one\n"})
+	h.merge(on(time.November, 6), "Ada", "fix: correct (#2)", map[string]string{"dir/a.go": "ONE\n"})
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	h.git(nil, "clone", "-q", "--bare", h.dir, bare)
+	for _, dir := range []string{filepath.Join(h.dir, "dir"), bare} {
+		h.dir = dir
+		if want := []int{2}; !slices.Equal(fixedBy(h.report().Current)[1], want) {
+			t.Errorf("%s: follow-ups = %v, want #1 fixed by %v", dir, fixedBy(h.report().Current), want)
+		}
+	}
+}
+
 func TestReadsPathsGitQuotes(t *testing.T) {
 	h := newHistory(t)
 	name := "a\"b\\c\t.go"
