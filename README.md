@@ -29,7 +29,7 @@ pr-blockers 123 --repo your-org/your-repo
 | [`agm loop`](agm/) | Runs a command on a schedule and keeps every run in SQLite | cron, to trigger it |
 | [`workflow-run`](docs/workflow-engine.md) | Runs multi-step YAML workflows and records every state change in SQLite | Nothing else |
 | [`wayfinder`](wayfinder/) | Walks an agent through nine phases, from charter to retro, with a gate on each | Git |
-| [`agm session`](agm/) | Runs coding agents in named, isolated tmux sessions | tmux and a [Dolt](agm/internal/dolt/README.md) server |
+| [`agm session`](agm/) | Runs coding agents in named, isolated tmux sessions | tmux and a [Dolt server](#sessions) |
 | [`engram`](engram/) | Stores what agents learn as markdown files and finds it again | Nothing else |
 | [Research Pipeline](research-pipeline/) | A skill for cited research with an independent review | A coding agent |
 
