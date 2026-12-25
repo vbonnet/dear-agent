@@ -133,6 +133,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Create the label if it is missing: `gh issue create --label` fails
+          # without it, and then this alert never reaches anyone. An existing label is
+          # left as it is, and failing here must not stop an existing issue's update.
+          timeout 30 gh label create monthly-audit --repo "$REPO" \
+            --color fbca04 --description "Monthly documentation and complexity findings" 2>/dev/null || true
           title="monthly-audit: findings $(date -u '+%Y-%m')"
           body=$(cat monthly-audit-report.md)
           existing=$(timeout 30 gh issue list \
