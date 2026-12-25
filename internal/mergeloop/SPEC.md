@@ -47,13 +47,25 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-19** When a pull request has waited in CI_PENDING for longer than the configured CI-pending threshold in one uninterrupted wait, the driver shall record one durable escalation for that wait, and shall clear it when the pull request leaves CI_PENDING.
 
-**MLP-20** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
+**MLP-20** If a pull request carries a block label, has a truncated or unreadable changed-file list, touches a path matching a sensitive glob on either side of a rename or copy, or has a changes-requested review, then the classifier shall not classify it green.
 
-**MLP-21** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
+**MLP-21** When the changed-file list of a pull request cannot be read, the classifier shall keep that pull request pending without preventing later independent pull requests from being driven.
 
-**MLP-22** When a pass has already handed the configured maximum number of merges to the merger, confirmed or not, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+**MLP-22** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
 
-**MLP-23** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes and shared by every process driving the same repository, shall persist each merge's allowance before the merge starts, shall hold the merge when that allowance cannot be persisted or no merge history is available, shall hold green pull requests once the cap is reached, shall return the allowance only when the merge was refused before it started, and shall not spend the cap in a dry run.
+**MLP-23** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
+
+**MLP-24** When a pass has already handed the configured maximum number of merges to the merger, confirmed or not, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
+
+**MLP-25** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes and shared by every process driving the same repository, shall persist each merge's allowance before the merge starts, shall hold the merge when that allowance cannot be persisted or no merge history is available, shall hold green pull requests once the cap is reached, shall return the allowance only when the merge was refused before it started, and shall not spend the cap in a dry run.
+
+## Verification
+
+MLP-20 is proved for a Lean model of the classifier in
+[`verify/mergeloop`](../../verify/mergeloop/README.md), whose pinned theorem
+statements are human-owned. `TestLeanGlobVectors` checks `matchGlob` against
+the Lean glob semantics, and `TestClassifyGreenImpliesCarveOutClear` checks
+MLP-20 on the Go code with property-based tests.
 
 ## BDD Traceability
 
