@@ -226,19 +226,22 @@ func parseReplacedLines(diff []byte) (map[string][]int, error) {
 
 // holdsBehavior reports whether a file can carry a defect worth counting.
 // Tests, prose, fixtures and dependency locks change alongside many fixes
-// without having caused them.
+// without having caused them. go.mod counts as a lock, because nearly all of it
+// is versions, and package.json doesn't, because it also holds scripts and entry
+// points.
 func holdsBehavior(path string) bool {
 	if path == "" {
 		return false
 	}
 	for part := range strings.SplitSeq(path, "/") {
-		if part == "testdata" || part == "vendor" || part == "node_modules" {
+		switch part {
+		case "test", "tests", "testdata", "vendor", "node_modules":
 			return false
 		}
 	}
 	for _, suffix := range []string{
-		".md", ".txt", ".jsonl", ".feature", ".bats", "_test.go", "_steps.go",
-		".sum", "go.mod", "package.json", "package-lock.json", ".lock",
+		".md", ".txt", ".jsonl", ".feature", ".bats", "_test.go", "_steps.go", ".test.ts", ".spec.ts", "_test.sh",
+		".sum", "go.mod", "package-lock.json", ".lock",
 	} {
 		if strings.HasSuffix(path, suffix) {
 			return false

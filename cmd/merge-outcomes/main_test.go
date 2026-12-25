@@ -170,6 +170,18 @@ func TestReadsPathsWithSpacesAndRenames(t *testing.T) {
 	}
 }
 
+func TestHoldsBehavior(t *testing.T) {
+	for path, want := range map[string]bool{
+		"cmd/a/main.go": true, "scripts/a.sh": true, "app/package.json": true, ".githooks/test-gates.sh": true, "contest/a.go": true,
+		"": false, "a_test.go": false, "src/wire.test.ts": false, "agm/test/e2e/lib/a.sh": false, "tests/githooks/a.sh": false,
+		"smoke_test.sh": false, "a/testdata/b.go": false, "go.mod": false, "app/package-lock.json": false, "docs/a.md": false,
+	} {
+		if got := holdsBehavior(path); got != want {
+			t.Errorf("holdsBehavior(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestReadsPathsGitQuotes(t *testing.T) {
 	h := newHistory(t)
 	name := "a\"b\\c\t.go"
