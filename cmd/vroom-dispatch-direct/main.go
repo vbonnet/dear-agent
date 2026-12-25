@@ -136,6 +136,7 @@ type pullRequest struct {
 	Number      int    `json:"number"`
 	HeadRefName string `json:"headRefName"`
 	Title       string `json:"title"`
+	Body        string `json:"body"`
 	MergedAt    string `json:"mergedAt"`
 }
 
@@ -167,7 +168,7 @@ var queryOpenPRs = func(ctx context.Context, repo string) ([]pullRequest, error)
 		"--repo", repo,
 		"--state", "open",
 		"--limit", "200",
-		"--json", "number,headRefName,title")
+		"--json", "number,headRefName,title,body")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, wrapExecErr("gh pr list", err)
@@ -192,7 +193,7 @@ var queryMergedPRs = func(ctx context.Context, repo string) ([]pullRequest, erro
 		"--repo", repo,
 		"--state", "merged",
 		"--limit", "200",
-		"--json", "number,headRefName,title,mergedAt")
+		"--json", "number,headRefName,title,body,mergedAt")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("gh pr list --state merged: %w", err)
@@ -365,11 +366,10 @@ func mentionsID(text, id string) bool {
 	return mentionsIDRe(id).MatchString(text)
 }
 
-// inFlightInPR reports whether any open PR already covers this bead, matching the
-// id against each PR's branch name and title.
+// inFlightInPR reports whether any open PR covers this bead (prCoversBead).
 func inFlightInPR(id string, prs []pullRequest) bool {
 	for _, pr := range prs {
-		if mentionsID(pr.HeadRefName, id) || mentionsID(pr.Title, id) {
+		if prCoversBead(pr, id) {
 			return true
 		}
 	}
