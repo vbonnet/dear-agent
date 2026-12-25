@@ -38,13 +38,6 @@
       "pulse": "sandbox-gc-tick"
     },
     {
-      "name": "token-refresher",
-      "launchd_label": "com.dear-agent.token-refresher",
-      "plist_path": "~/Library/LaunchAgents/com.dear-agent.token-refresher.plist",
-      "binary_path": "~/go/bin/token-refresher",
-      "pulse": "token-refresher-tick"
-    },
-    {
       "name": "absence-alarm",
       "launchd_label": "com.dear-agent.absence-alarm",
       "plist_path": "~/Library/LaunchAgents/com.dear-agent.absence-alarm.plist",

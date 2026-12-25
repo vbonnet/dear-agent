@@ -190,6 +190,14 @@ func updateReportCounts(report *Report, res *RetroResult) {
 }
 
 func finalizeReportStatus(report *Report, opts Options, hasAbsent bool) {
+	// Ratchet errors are a hard failure in every mode. Absence-alarm mode only
+	// changes how per-retro results roll up; it must not hide a stale baseline
+	// (RLINT-13).
+	if len(report.RatchetErrors) > 0 {
+		report.Status = StatusFail
+		return
+	}
+
 	if opts.AbsenceLookback > 0 {
 		if hasAbsent {
 			report.Status = StatusAbsent
@@ -199,7 +207,7 @@ func finalizeReportStatus(report *Report, opts Options, hasAbsent bool) {
 		return
 	}
 
-	if len(report.RatchetErrors) > 0 || report.Failed > 0 {
+	if report.Failed > 0 {
 		report.Status = StatusFail
 	} else {
 		report.Status = StatusPass
