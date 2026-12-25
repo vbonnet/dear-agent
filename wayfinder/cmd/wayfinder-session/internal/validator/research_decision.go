@@ -26,26 +26,44 @@ const (
 var researchDecisions = []string{DecisionReuse, DecisionAdapt, DecisionBuild, DecisionRedirect, DecisionDelay}
 
 // researchDecisionRe matches a "Decision: <word>" line, with optional Markdown
-// bold, list markers, or a heading marker in front.
-var researchDecisionRe = regexp.MustCompile(`(?im)^[\s>*#-]*\**Decision:\**\s*\**\s*([a-z]+)`)
+// bold, list markers, or a heading marker in front. Blockquoted lines are not
+// matched, because a quoted solution's decision is not this project's.
+var researchDecisionRe = regexp.MustCompile(`(?im)^[ \t*#-]*\**Decision:\**\s*\**\s*([a-z]+)`)
 
 const researchDeliverable = "RESEARCH-existing-solutions.md"
 
 // readResearchDecision returns the decision named in the RESEARCH deliverable.
 // found is false when the file or the field is absent.
 func readResearchDecision(projectDir string) (decision string, found bool, err error) {
-	data, err := os.ReadFile(filepath.Join(projectDir, researchDeliverable))
+	path := filepath.Join(projectDir, researchDeliverable)
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", false, nil
 		}
 		return "", false, err
 	}
-	match := researchDecisionRe.FindStringSubmatch(string(data))
-	if match == nil {
+	// Same bound as the RESEARCH content checks, applied before reading.
+	if info.Size() > maxFileSizeBytes {
+		return "", false, fmt.Errorf("%s is larger than the 1MB limit", researchDeliverable)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false, err
+	}
+	matches := researchDecisionRe.FindAllStringSubmatch(string(data), -1)
+	if len(matches) == 0 {
 		return "", false, nil
 	}
-	return strings.ToLower(match[1]), true, nil
+	decision = strings.ToLower(matches[0][1])
+	for _, m := range matches[1:] {
+		if other := strings.ToLower(m[1]); other != decision {
+			// Picking one silently could let a session continue past a
+			// stop decision, so conflicting lines are an error.
+			return "", false, fmt.Errorf("%s names conflicting decisions %q and %q", researchDeliverable, decision, other)
+		}
+	}
+	return decision, true, nil
 }
 
 // validateResearchCompletion gates RESEARCH completion. It runs the same
@@ -88,8 +106,17 @@ func validateResearchRoute(projectDir, phaseName string) error {
 		return nil
 	}
 	decision, found, err := readResearchDecision(projectDir)
-	if err != nil || !found {
-		return nil //nolint:nilerr // the content gates report unreadable RESEARCH files
+	if err != nil {
+		// Lite sessions never reach the DESIGN content check, so an
+		// unreadable decision must not let the session continue.
+		return NewValidationError(
+			"start "+phaseName,
+			fmt.Sprintf("cannot read the RESEARCH decision: %v", err),
+			"Make "+researchDeliverable+" readable and under 1MB, then start the phase again",
+		)
+	}
+	if !found {
+		return nil
 	}
 	if decision != DecisionRedirect && decision != DecisionDelay {
 		return nil

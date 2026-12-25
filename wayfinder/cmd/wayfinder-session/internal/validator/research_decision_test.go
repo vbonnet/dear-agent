@@ -124,3 +124,53 @@ func TestCanStartPhase_LiteProfileHonoursResearchRoute(t *testing.T) {
 		t.Fatal("lite session started SETUP after RESEARCH decided to redirect")
 	}
 }
+
+func TestResearchRoute_UnreadableOrOversizedDecisionBlocks(t *testing.T) {
+	t.Run("oversized", func(t *testing.T) {
+		dir := t.TempDir()
+		f, err := os.Create(filepath.Join(dir, researchDeliverable))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(maxFileSizeBytes + 1); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		err = validateResearchRoute(dir, status.PhaseV2Setup)
+		if err == nil || !strings.Contains(err.Error(), "larger than the 1MB limit") {
+			t.Fatalf("want size rejection before reading, got %v", err)
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		dir := t.TempDir()
+		// A directory in the deliverable's place fails the read for any user.
+		if err := os.Mkdir(filepath.Join(dir, researchDeliverable), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		err := validateResearchRoute(dir, status.PhaseV2Setup)
+		if err == nil || !strings.Contains(err.Error(), "cannot read the RESEARCH decision") {
+			t.Fatalf("want an unreadable decision to block, got %v", err)
+		}
+	})
+}
+
+func TestResearchDecision_QuotedAndConflictingLines(t *testing.T) {
+	quoted := writeResearch(t, "> Decision: build\n\nDecision: delay")
+	if got, found, err := readResearchDecision(quoted); err != nil || !found || got != DecisionDelay {
+		t.Errorf("blockquoted decision was read: got %q (found %v, err %v), want delay", got, found, err)
+	}
+	if err := validateResearchRoute(quoted, status.PhaseV2Design); err == nil {
+		t.Error("a quoted build decision let DESIGN start past this project's delay")
+	}
+
+	conflicting := writeResearch(t, "Decision: build\n\nDecision: delay")
+	if err := validateResearchCompletion(conflicting); err == nil || !strings.Contains(err.Error(), "conflicting decisions") {
+		t.Errorf("want conflicting decisions rejected at completion, got %v", err)
+	}
+	if err := validateResearchRoute(conflicting, status.PhaseV2Setup); err == nil {
+		t.Error("conflicting decisions let SETUP start")
+	}
+	if _, _, err := readResearchDecision(writeResearch(t, "Decision: build\n\n- Decision: Build")); err != nil {
+		t.Errorf("repeating the same decision rejected: %v", err)
+	}
+}
