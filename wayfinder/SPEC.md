@@ -57,6 +57,8 @@
 
 **WAY-26** When a phase after RESEARCH is started and RESEARCH decided to redirect or delay, the system shall reject the start and name how to close the session or rewind to RESEARCH.
 
+**WAY-27** When BUILD is completed for a session at risk level L or XL, the system shall require a BUILD deliverable with a Rollback section that names how to undo the change and what triggers it.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
