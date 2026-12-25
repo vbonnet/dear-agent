@@ -40,6 +40,22 @@ func killProcessTree(cmd *exec.Cmd) error {
 	return err
 }
 
+// terminateGroup kills whatever is left of the command's process group on the
+// interrupt path, after Wait has returned.
+//
+// classifyOutcome deliberately does not do this on an ordinary exit, because a
+// reaped leader's PID may no longer name its group. Here the kill is worth that
+// narrow risk: while any member of the group is alive the kernel cannot reuse
+// its ID, so a surviving worker is what the signal reaches, and a group with no
+// members left simply reports ESRCH. Without it, an interrupted gate leaves the
+// worker running and changing build output after the operator cancelled.
+func terminateGroup(cmd *exec.Cmd) {
+	if cmd.Process == nil || cmd.Process.Pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+}
+
 // endedByCancellation reports whether the cancellation kill is what ended the
 // process: cancellation must have reached it, and it must have died of the
 // SIGKILL that killProcessTree sends. A tool that crashed on its own, say with

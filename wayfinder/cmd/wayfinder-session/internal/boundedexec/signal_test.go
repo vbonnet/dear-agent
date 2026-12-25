@@ -351,3 +351,65 @@ func TestInterruptDuringProgressDrainIsNotSwallowed(t *testing.T) {
 		t.Fatalf("helper did not end by the interrupt: %v", helper.ProcessState)
 	}
 }
+
+const orphanWorkerEnv = "BOUNDEDEXEC_ORPHAN_WORKER_PIDFILE"
+
+// TestHelperProcessLauncherExitsLeavingWorker is not a test. Its launcher
+// backgrounds a worker that keeps the output pipes and then exits at once, so
+// Run is still draining the pipes when the interrupt arrives.
+func TestHelperProcessLauncherExitsLeavingWorker(t *testing.T) {
+	pidFile := os.Getenv(orphanWorkerEnv)
+	if pidFile == "" {
+		t.Skip("not the helper process")
+	}
+	Command{
+		Label:     "orphan worker",
+		Name:      "sh",
+		Args:      []string{"-c", "sleep 60 & echo $! > " + pidFile},
+		Timeout:   60 * time.Second,
+		WaitDelay: 5 * time.Second,
+		Heartbeat: time.Hour,
+		Progress:  os.Stderr,
+	}.Run()
+	time.Sleep(60 * time.Second)
+	os.Exit(0)
+}
+
+// TestInterruptKillsAWorkerItsLauncherLeftBehind: once the launcher has been
+// reaped, os/exec no longer calls Cancel, so an interrupt during the pipe drain
+// must still kill the worker before Wayfinder re-raises it.
+func TestInterruptKillsAWorkerItsLauncherLeftBehind(t *testing.T) {
+	pidFile := t.TempDir() + "/worker.pid"
+
+	helper := exec.Command(os.Args[0], "-test.run=TestHelperProcessLauncherExitsLeavingWorker", "-test.timeout=120s")
+	helper.Env = append(os.Environ(), orphanWorkerEnv+"="+pidFile)
+	helper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := helper.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-helper.Process.Pid, syscall.SIGKILL) })
+
+	worker := waitForPid(t, pidFile)
+	t.Cleanup(func() { _ = syscall.Kill(worker, syscall.SIGKILL) })
+	// Give the launcher time to exit, so Run is in its drain.
+	time.Sleep(time.Second)
+	if err := helper.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("interrupt helper: %v", err)
+	}
+
+	waited := make(chan error, 1)
+	go func() { waited <- helper.Wait() }()
+	select {
+	case <-waited:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the interrupt was swallowed: the caller kept running")
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for descendantIsRunning(t, worker) {
+		if time.Now().After(deadline) {
+			t.Fatalf("worker pid %d survived the interrupt after its launcher exited", worker)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

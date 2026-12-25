@@ -191,7 +191,17 @@ func runBuild(projectDir, lang string) *CompilationResult {
 		if len(pyFiles) == 0 {
 			return &CompilationResult{Success: true}
 		}
-		cmd.Name, cmd.Args = "python", append([]string{"-m", "py_compile"}, pyFiles...)
+		// Anchor each relative name to the project directory, so a module named
+		// like an option, such as -worker.py, is read as a filename. "--"
+		// would do the same only on Pythons whose py_compile uses argparse.
+		args := []string{"-m", "py_compile"}
+		for _, f := range pyFiles {
+			if !filepath.IsAbs(f) {
+				f = "." + string(filepath.Separator) + f
+			}
+			args = append(args, f)
+		}
+		cmd.Name, cmd.Args = "python", args
 	case "javascript", "typescript":
 		// Check if package.json has build script
 		if _, err := os.Stat(filepath.Join(projectDir, "package.json")); err != nil {

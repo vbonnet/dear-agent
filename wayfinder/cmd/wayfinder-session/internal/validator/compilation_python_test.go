@@ -92,6 +92,30 @@ func TestRunBuildCompilesPythonBelowTheRoot(t *testing.T) {
 	}
 }
 
+// TestRunBuildPassesOptionLikeModuleNamesAsFiles: a module named like an option,
+// such as -worker.py, must reach py_compile as a filename. Passed bare, it is
+// parsed as an option and BUILD rejects a valid project for its filename.
+func TestRunBuildPassesOptionLikeModuleNamesAsFiles(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"pyproject.toml": "",
+		"-worker.py":     "x = 1\n",
+	})
+
+	bin := t.TempDir()
+	// The stand-in fails, as py_compile's parser would, on any argument after
+	// "-m py_compile" that starts with a dash.
+	fake := "#!/bin/sh\nshift 2\nfor a in \"$@\"; do case \"$a\" in -*) echo \"unrecognized arguments: $a\" >&2; exit 2;; esac; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "python"), []byte(fake), 0o755); err != nil {
+		t.Fatalf("write fake python: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if res := runBuild(root, "python"); !res.Success {
+		t.Fatalf("BUILD rejected a valid project for a module named -worker.py: %q", res.Output)
+	}
+}
+
 // TestPythonSourcesResolvesASymlinkedRoot covers an explicitly configured
 // project directory that is itself a symlink: WalkDir does not traverse a
 // symlinked root, so without resolving it nothing would be compiled and BUILD

@@ -24,6 +24,10 @@ func killProcessTree(cmd *exec.Cmd) error {
 	return cmd.Process.Kill()
 }
 
+// terminateGroup is a no-op where process groups are unavailable; the direct
+// child has already been reaped by the time it would run.
+func terminateGroup(_ *exec.Cmd) {}
+
 // endedByCancellation falls back to whether cancellation ran, because Windows
 // reports every reaped process as Exited, including one killed at the deadline.
 // The state cannot separate a deadline kill from an ordinary exit there, so a

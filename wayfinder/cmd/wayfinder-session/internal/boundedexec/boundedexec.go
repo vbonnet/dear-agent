@@ -221,7 +221,15 @@ func (c Command) Run() Result {
 	interrupted := sigCtx.Err() != nil
 	stopSignals()
 	signal.Stop(arrived)
-	if sig, ok := pendingSignal(arrived); ok {
+	sig, pending := pendingSignal(arrived)
+	if pending || interrupted {
+		// os/exec stops watching the context once it has reaped the launcher,
+		// so an interrupt that lands while a backgrounded worker still holds
+		// the pipes never reaches Cancel. Kill what is left of the group here,
+		// before Wayfinder itself goes.
+		terminateGroup(cmd)
+	}
+	if pending {
 		reraise(sig)
 	}
 	if interrupted {
