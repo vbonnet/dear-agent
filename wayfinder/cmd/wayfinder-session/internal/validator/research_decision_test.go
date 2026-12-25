@@ -124,3 +124,32 @@ func TestCanStartPhase_LiteProfileHonoursResearchRoute(t *testing.T) {
 		t.Fatal("lite session started SETUP after RESEARCH decided to redirect")
 	}
 }
+
+func TestResearchRoute_UnreadableOrOversizedDecisionBlocks(t *testing.T) {
+	t.Run("oversized", func(t *testing.T) {
+		dir := t.TempDir()
+		f, err := os.Create(filepath.Join(dir, researchDeliverable))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(maxFileSizeBytes + 1); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		err = validateResearchRoute(dir, status.PhaseV2Setup)
+		if err == nil || !strings.Contains(err.Error(), "larger than the 1MB limit") {
+			t.Fatalf("want size rejection before reading, got %v", err)
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		dir := t.TempDir()
+		// A directory in the deliverable's place fails the read for any user.
+		if err := os.Mkdir(filepath.Join(dir, researchDeliverable), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		err := validateResearchRoute(dir, status.PhaseV2Setup)
+		if err == nil || !strings.Contains(err.Error(), "cannot read the RESEARCH decision") {
+			t.Fatalf("want an unreadable decision to block, got %v", err)
+		}
+	})
+}

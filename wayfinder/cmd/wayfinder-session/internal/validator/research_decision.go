@@ -34,11 +34,20 @@ const researchDeliverable = "RESEARCH-existing-solutions.md"
 // readResearchDecision returns the decision named in the RESEARCH deliverable.
 // found is false when the file or the field is absent.
 func readResearchDecision(projectDir string) (decision string, found bool, err error) {
-	data, err := os.ReadFile(filepath.Join(projectDir, researchDeliverable))
+	path := filepath.Join(projectDir, researchDeliverable)
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", false, nil
 		}
+		return "", false, err
+	}
+	// Same bound as the RESEARCH content checks, applied before reading.
+	if info.Size() > maxFileSizeBytes {
+		return "", false, fmt.Errorf("%s is larger than the 1MB limit", researchDeliverable)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return "", false, err
 	}
 	match := researchDecisionRe.FindStringSubmatch(string(data))
@@ -88,8 +97,17 @@ func validateResearchRoute(projectDir, phaseName string) error {
 		return nil
 	}
 	decision, found, err := readResearchDecision(projectDir)
-	if err != nil || !found {
-		return nil //nolint:nilerr // the content gates report unreadable RESEARCH files
+	if err != nil {
+		// Lite sessions never reach the DESIGN content check, so an
+		// unreadable decision must not let the session continue.
+		return NewValidationError(
+			"start "+phaseName,
+			fmt.Sprintf("cannot read the RESEARCH decision: %v", err),
+			"Make "+researchDeliverable+" readable and under 1MB, then start the phase again",
+		)
+	}
+	if !found {
+		return nil
 	}
 	if decision != DecisionRedirect && decision != DecisionDelay {
 		return nil
