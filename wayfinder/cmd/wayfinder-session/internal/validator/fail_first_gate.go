@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
@@ -81,7 +83,11 @@ func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2) e
 		return err
 	}
 	prover := failFirstProver{testTimeout: failFirstTestTimeout, runTimeout: failFirstRunTimeout}
-	return prover.prove(context.Background(), repo, declaration.base, declaration.tests)
+	// The tests run in their own process group, which an interrupt from the
+	// terminal does not reach. Stop them here, and remove the scratch folder.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	return prover.prove(ctx, repo, declaration.base, declaration.tests)
 }
 
 // readFailFirstDeclaration finds the first BUILD-*.md with a Fail-first proof
@@ -153,7 +159,7 @@ func parseFailFirstSection(lines []string) (failFirstDeclaration, error) {
 			declaration.waived = value
 		case "test":
 			parts := strings.Fields(value)
-			if len(parts) != 2 || !failFirstPackageRe.MatchString(parts[0]) || !failFirstTestRe.MatchString(parts[1]) {
+			if len(parts) != 2 || !failFirstPackageRe.MatchString(parts[0]) || strings.Contains(parts[0], "...") || !failFirstTestRe.MatchString(parts[1]) {
 				return reject(fmt.Sprintf("Fail-first proof Test %q is not one ./package and one TestName", value))
 			}
 			declaration.tests = append(declaration.tests, failFirstTest{pkg: parts[0], name: parts[1]})

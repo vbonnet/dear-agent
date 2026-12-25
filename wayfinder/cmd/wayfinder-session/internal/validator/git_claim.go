@@ -125,9 +125,13 @@ func getUncommittedFilesInProjectDir(projectDir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, string(output))
 	}
+	return uncommittedPaths(string(output)), nil
+}
 
+// uncommittedPaths lists the paths in git status --porcelain=v1 -z output.
+func uncommittedPaths(output string) []string {
 	var uncommittedFiles []string
-	entries := strings.Split(string(output), "\x00")
+	entries := strings.Split(output, "\x00")
 
 	for index := 0; index < len(entries); index++ {
 		entry := entries[index]
@@ -153,7 +157,7 @@ func getUncommittedFilesInProjectDir(projectDir string) ([]string, error) {
 		}
 	}
 
-	return uncommittedFiles, nil
+	return uncommittedFiles
 }
 
 func isWayfinderInternalPath(filePath string) bool {

@@ -21,11 +21,12 @@ something, in a `## Fail-first proof` section:
 - `Base:` a branch or commit without the fix (default: origin's default branch);
 - `Test:` a `./package` and a `TestName`, once per test.
 
-Completing BUILD runs each test itself, on committed code: it must fail without
-the fix and pass with it. A test that does not build without the fix proves
-nothing, so reach the bug through code that already existed, in a test file
-that uses nothing the fix added. When no Go test can show the bug, a
-`Waived: <reason>` line replaces the others.
+Completing BUILD runs each test itself, on a new copy of the committed code: it
+must fail without the fix and pass with it, and the failure is printed. A
+`go.work` file or a replaced module outside the commit is not there. A test that
+does not build without the fix proves nothing, so reach the bug through code
+that already existed, in a test file that uses nothing the fix added. When no Go
+test can show the bug, a `Waived: <reason>` line replaces the others.
 
 The generic deliverable rule is `<PHASE>-*.md`. Some gates require the exact
 names above. `SETUP` may be skipped only when the session was started with

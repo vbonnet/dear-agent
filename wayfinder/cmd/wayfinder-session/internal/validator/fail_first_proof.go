@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -23,11 +22,11 @@ const (
 	failFirstRunTimeout  = 10 * time.Minute // limit on one go test command, compilation included
 	failFirstGitTimeout  = 2 * time.Minute
 	failFirstWaitDelay   = 5 * time.Second
-	maxFailFirstOutput   = 4000 // bytes of output quoted in an error
+	maxFailFirstOutput   = 4000 // bytes of test output shown to the user
 )
 
-// failFirstProver runs tests against committed code in a throwaway clone, so
-// the user's worktree, index, and worktree list are never touched.
+// failFirstProver runs tests against committed code in a throwaway copy, so the
+// user's worktree, index, and worktree list are never touched.
 type failFirstProver struct {
 	testTimeout time.Duration
 	runTimeout  time.Duration
@@ -40,43 +39,39 @@ func (p failFirstProver) prove(ctx context.Context, repo, baseRef string, tests 
 	if err != nil {
 		return err
 	}
-	scratch, err := os.MkdirTemp("", "wayfinder-fail-first-")
+	scratch, err := newFailFirstScratch()
 	if err != nil {
-		return fmt.Errorf("fail-first proof: create scratch directory: %w", err)
+		return err
 	}
-	defer func() {
-		if err := os.RemoveAll(scratch); err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Could not remove %s: %v\n", scratch, err)
-		}
-	}()
-	clone := filepath.Join(scratch, "repo")
-	if _, err := failFirstGit(ctx, scratch, "clone", "--quiet", "--shared", "--no-checkout", "--", source.root, clone); err != nil {
-		return fmt.Errorf("fail-first proof: copy repository: %w", err)
-	}
-	dir := filepath.Join(clone, source.prefix)
+	defer scratch.remove()
 	declaredIn := make(map[failFirstTest][]string, len(tests))
 
 	// HEAD goes first: a misspelled or broken test is clearer to report there
 	// than as a missing failure on the base.
-	if err := checkoutFailFirst(ctx, clone, source.head); err != nil {
-		return err
-	}
 	for _, test := range tests {
-		run := p.run(ctx, dir, test)
-		if run.outcome != testPassed {
-			return headError(test, source, run)
+		if err := scratch.prepare(ctx, source, source.head, nil); err != nil {
+			return err
 		}
-		declaredIn[test] = filesDeclaring(clone, source.prefix, test)
-	}
-	for _, test := range tests {
-		run, err := p.runOnBase(ctx, clone, source, test, declaredIn[test])
+		declaredIn[test] = filesDeclaring(scratch.repo(), source.prefix, test)
+		run, err := p.run(ctx, scratch, source.prefix, test)
 		if err != nil {
 			return err
 		}
-		if run.outcome != testFailed {
+		if run.outcome != testPassed {
+			return headError(test, source, run)
+		}
+	}
+	for _, test := range tests {
+		run, err := p.runOnBase(ctx, scratch, source, test, declaredIn[test])
+		if err != nil {
+			return err
+		}
+		if run.outcome != testFailed && run.outcome != testPackageFailed {
 			return baseError(test, source, run)
 		}
-		fmt.Fprintf(os.Stderr, "✓ Fail-first proof: %s fails on %.12s and passes on %.12s\n", test, source.base, source.head)
+		// Show why it failed: only a reader can tell the bug from an unrelated failure.
+		fmt.Fprintf(os.Stderr, "✓ Fail-first proof: %s passes on %.12s and fails on %.12s%s:\n    %s\n",
+			test, source.head, source.base, run.note, strings.ReplaceAll(run.output, "\n", "\n    "))
 	}
 	return nil
 }
@@ -85,22 +80,21 @@ func (p failFirstProver) prove(ctx context.Context, repo, baseRef string, tests 
 // that uses something the fix added stops its whole package from building, and
 // fixes usually bring such tests along. If that happens, the test gets a second
 // chance with only the file that declares it.
-func (p failFirstProver) runOnBase(ctx context.Context, clone string, source failFirstSource, test failFirstTest, declaredIn []string) (failFirstRun, error) {
+func (p failFirstProver) runOnBase(ctx context.Context, scratch failFirstScratch, source failFirstSource, test failFirstTest, declaredIn []string) (failFirstRun, error) {
 	onlyThisTest := func(path string) bool { return isTestdata(path) || slices.Contains(declaredIn, path) }
-	var run failFirstRun
-	for _, wanted := range []func(string) bool{isGoTestFile, onlyThisTest} {
-		if err := checkoutFailFirst(ctx, clone, source.base); err != nil {
-			return run, err
-		}
-		if err := overlayTestFiles(ctx, clone, source, wanted); err != nil {
-			return run, err
-		}
-		run = p.run(ctx, filepath.Join(clone, source.prefix), test)
-		if run.outcome != testDidNotBuild {
-			break
-		}
+	if err := scratch.prepare(ctx, source, source.base, isGoTestFile); err != nil {
+		return failFirstRun{}, err
 	}
-	return run, nil
+	run, err := p.run(ctx, scratch, source.prefix, test)
+	if err != nil || run.outcome != testDidNotBuild {
+		return run, err
+	}
+	if err := scratch.prepare(ctx, source, source.base, onlyThisTest); err != nil {
+		return failFirstRun{}, err
+	}
+	run, err = p.run(ctx, scratch, source.prefix, test)
+	run.note = " with the base's other test files, because HEAD's do not build there"
+	return run, err
 }
 
 // filesDeclaring lists the checked-out test files that declare test, as
@@ -155,7 +149,7 @@ func openFailFirstSource(ctx context.Context, repo, baseRef string) (failFirstSo
 		return source, NewValidationError(failFirstAction,
 			fmt.Sprintf("Fail-first proof runs Go tests, and %s is not in a Go module", repo), failFirstFormat)
 	}
-	if err := requireCommittedGo(source.root); err != nil {
+	if err := requireCommittedGo(ctx, source.root); err != nil {
 		return source, err
 	}
 	if source.head, err = failFirstGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
@@ -179,12 +173,13 @@ func hasGoModule(root, prefix string) bool {
 
 // requireCommittedGo rejects uncommitted Go changes: the proof is about the
 // commit that will be delivered, not about what happens to be on disk.
-func requireCommittedGo(root string) error {
-	uncommitted, err := getUncommittedFilesInProjectDir(root)
+func requireCommittedGo(ctx context.Context, root string) error {
+	// Without optional locks, git status leaves the user's index as it is.
+	output, err := failFirstGit(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
-		return fmt.Errorf("fail-first proof: %w", err)
+		return fmt.Errorf("fail-first proof: git status: %w", err)
 	}
-	uncommitted = slices.DeleteFunc(uncommitted, func(path string) bool {
+	uncommitted := slices.DeleteFunc(uncommittedPaths(output), func(path string) bool {
 		name := filepath.Base(path)
 		return !strings.HasSuffix(name, ".go") && name != "go.mod" && name != "go.sum" && !isGoTestFile(path)
 	})
@@ -226,49 +221,6 @@ func failFirstBase(ctx context.Context, root, ref, head string) (string, error) 
 		"Set Base to a branch or commit without the fix")
 }
 
-func checkoutFailFirst(ctx context.Context, clone, commit string) error {
-	// The previous run may have left files behind; both sides start clean.
-	if _, err := failFirstGit(ctx, clone, "clean", "-ffdxq"); err != nil {
-		return fmt.Errorf("fail-first proof: clean scratch copy: %w", err)
-	}
-	if _, err := failFirstGit(ctx, clone, "checkout", "--quiet", "--force", "--detach", commit); err != nil {
-		return fmt.Errorf("fail-first proof: check out %.12s: %w", commit, err)
-	}
-	return nil
-}
-
-// overlayTestFiles gives the base checkout HEAD's version of every wanted file
-// that changed since the base, including removals: a helper that moved between
-// test files would otherwise be declared twice.
-func overlayTestFiles(ctx context.Context, clone string, source failFirstSource, wanted func(string) bool) error {
-	changed, err := failFirstGit(ctx, clone, "diff", "--name-status", "--no-renames", "-z", source.base, source.head)
-	if err != nil {
-		return fmt.Errorf("fail-first proof: list changed files: %w", err)
-	}
-	fields := strings.Split(changed, "\x00")
-	var overlay []string
-	for i := 0; i+1 < len(fields); i += 2 {
-		path := fields[i+1]
-		if !wanted(path) {
-			continue
-		}
-		if fields[i] != "D" {
-			overlay = append(overlay, path)
-			continue
-		}
-		if err := os.Remove(filepath.Join(clone, filepath.FromSlash(path))); err != nil {
-			return fmt.Errorf("fail-first proof: remove %s from the base: %w", path, err)
-		}
-	}
-	for chunk := range slices.Chunk(overlay, 200) {
-		args := append([]string{"--literal-pathspecs", "checkout", "--quiet", source.head, "--"}, chunk...)
-		if _, err := failFirstGit(ctx, clone, args...); err != nil {
-			return fmt.Errorf("fail-first proof: copy test files onto the base: %w", err)
-		}
-	}
-	return nil
-}
-
 func isGoTestFile(path string) bool {
 	return strings.HasSuffix(path, "_test.go") || isTestdata(path)
 }
@@ -281,6 +233,8 @@ const (
 	testDidNotRun testOutcome = iota
 	testPassed
 	testFailed
+	testPackageFailed // the test passed, then TestMain or a leak check failed
+	testParentFailed  // the subtest passed inside a test that failed
 	testSkipped
 	testDidNotBuild
 	testGaveUp // the go command itself ran out of time
@@ -289,20 +243,27 @@ const (
 type failFirstRun struct {
 	outcome testOutcome
 	output  string
+	note    string // what was unusual about the run, for the reader
 }
 
-// run executes one test and classifies what happened to that test, not what
-// happened to the go command: a build failure is not a test failure.
-func (p failFirstProver) run(parent context.Context, dir string, test failFirstTest) failFirstRun {
+// run executes one test in the prepared copy and classifies what happened to
+// that test, not what happened to the go command: a build failure is not a test
+// failure. The error is for a proof that was stopped from outside.
+func (p failFirstProver) run(parent context.Context, scratch failFirstScratch, prefix string, test failFirstTest) (failFirstRun, error) {
 	ctx, cancel := context.WithTimeout(parent, p.runTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "test", "-json", "-count=1",
 		"-timeout="+p.testTimeout.String(), "-run="+exactTestPattern(test.name), test.pkg)
-	cmd.Dir = dir
-	cmd.Env = failFirstEnv()
-	// A child of the test can hold the output pipe open after go is killed.
+	cmd.Dir = filepath.Join(scratch.repo(), prefix)
+	cmd.Env = scratch.testEnv()
+	// A child that left the process group can hold the output pipe open.
 	cmd.WaitDelay = failFirstWaitDelay
+	stop := ownProcessGroup(cmd)
 	output, err := cmd.CombinedOutput()
+	stop()
+	if parent.Err() != nil {
+		return failFirstRun{}, fmt.Errorf("fail-first proof stopped during %s: %w", test, parent.Err())
+	}
 	run := classifyGoTest(output, test.name)
 	if ctx.Err() != nil {
 		run.outcome = testGaveUp
@@ -310,10 +271,11 @@ func (p failFirstProver) run(parent context.Context, dir string, test failFirstT
 	if run.output == "" && err != nil {
 		run.output = err.Error()
 	}
-	if excess := len(run.output) - maxFailFirstOutput; excess > 0 {
-		run.output = "…" + strings.ToValidUTF8(run.output[excess:], "")
+	// The start names a hung test and the end holds the last failure.
+	if half := maxFailFirstOutput / 2; len(run.output) > maxFailFirstOutput {
+		run.output = strings.ToValidUTF8(run.output[:half]+"\n…\n"+run.output[len(run.output)-half:], "")
 	}
-	return run
+	return run, nil
 }
 
 // exactTestPattern matches one test and no test whose name merely contains it.
@@ -326,9 +288,8 @@ func exactTestPattern(name string) string {
 }
 
 func classifyGoTest(output []byte, name string) failFirstRun {
-	var run failFirstRun
 	var text strings.Builder
-	started, packageFailed := false, false
+	events := goTestEvents{own: map[string]bool{}}
 	for line := range bytes.Lines(output) {
 		var event struct {
 			Action, Test, Output, FailedBuild string
@@ -340,46 +301,69 @@ func classifyGoTest(output []byte, name string) failFirstRun {
 		text.WriteString(event.Output)
 		switch {
 		case event.Action == "build-fail" || event.FailedBuild != "":
-			run.outcome = testDidNotBuild
-		case event.Test == "" && event.Action == "fail":
-			packageFailed = true
-		case event.Test != name:
-		case event.Action == "run":
-			started = true
-		case event.Action == "pass":
-			run.outcome = testPassed
+			events.buildFailed = true
+		case event.Test == name:
+			events.own[event.Action] = true
+		case event.Action == "fail" && event.Test == "":
+			events.packageFailed = true
 		case event.Action == "fail":
-			run.outcome = testFailed
-		case event.Action == "skip":
-			run.outcome = testSkipped
+			events.otherFailed = true
 		}
 	}
-	// A deadlock, os.Exit, or go test's own timeout ends the binary without a
-	// verdict for the test that was running.
-	if run.outcome == testDidNotRun && started && packageFailed {
-		run.outcome = testFailed
+	return failFirstRun{outcome: events.outcome(), output: strings.TrimSpace(text.String())}
+}
+
+// goTestEvents is what go test -json said about one test. Its own actions add
+// up, because a package and its _test package can both declare the test.
+type goTestEvents struct {
+	own           map[string]bool
+	buildFailed   bool
+	packageFailed bool
+	otherFailed   bool // for the -run pattern used here, a test around this one
+}
+
+func (e goTestEvents) outcome() testOutcome {
+	switch {
+	case e.buildFailed:
+		return testDidNotBuild
+	case e.own["fail"]:
+		return testFailed
+	case e.own["pass"] && e.otherFailed:
+		return testParentFailed
+	case e.own["pass"] && e.packageFailed:
+		return testPackageFailed
+	case e.own["pass"]:
+		return testPassed
+	case e.own["skip"]:
+		return testSkipped
+	case e.own["run"] && e.packageFailed:
+		// A deadlock, os.Exit, or go test's own timeout ends the binary without
+		// a verdict for the test that was running.
+		return testFailed
 	}
-	run.output = strings.TrimSpace(text.String())
-	return run
+	return testDidNotRun
 }
 
 // verdict says what an unacceptable outcome means and how to fix it.
 type verdict struct{ reason, fix string }
 
 var headVerdicts = map[testOutcome]verdict{
-	testFailed:      {"fails", "Fix the code or the test until it passes"},
-	testSkipped:     {"is skipped", "Name a test that runs in this environment"},
-	testDidNotBuild: {"does not build", "Commit everything the test needs, then try again"},
-	testGaveUp:      {"did not finish in time", "Name a faster test that shows the same bug"},
-	testDidNotRun:   {"did not run", "Check the package path and the exact test name"},
+	testFailed:        {"fails", "Fix the code or the test until it passes"},
+	testPackageFailed: {"passes, but its package then fails", "Fix what TestMain or the leak check reports"},
+	testParentFailed:  {"passes inside a test that fails", "Fix the code or the test until both pass"},
+	testSkipped:       {"is skipped", "Name a test that runs in this environment"},
+	testDidNotBuild:   {"does not build", "Commit everything the test needs, then try again. The proof runs a copy of this commit alone, so a go.work file, a replaced module, or a submodule outside it is missing"},
+	testGaveUp:        {"did not finish in time", "Name a faster test that shows the same bug"},
+	testDidNotRun:     {"did not run", "Check the package path and the exact test name"},
 }
 
 var baseVerdicts = map[testOutcome]verdict{
-	testPassed:      {"also passes", "It does not show the bug. Change it until it fails for the reason the bug was reported"},
-	testSkipped:     {"is skipped", "Name a test that runs in this environment"},
-	testDidNotBuild: {"does not build", "That is not a failing test. Reach the bug through code that exists on both sides, in a test file that uses nothing the fix added, or waive the proof if that cannot be done"},
-	testGaveUp:      {"did not finish in time", "Make the test bound its own wait, so that it fails instead of hanging"},
-	testDidNotRun:   {"did not run", "Name a test that runs on both sides"},
+	testPassed:       {"also passes", "It does not show the bug. Change it until it fails for the reason the bug was reported. If the base already has the fix, set Base to the commit just before it"},
+	testParentFailed: {"passes inside a test that fails", "Name the test that fails"},
+	testSkipped:      {"is skipped", "Name a test that runs in this environment"},
+	testDidNotBuild:  {"does not build", "That is not a failing test. Reach the bug through code that exists on both sides, in a test file that uses nothing the fix added, or waive the proof if that cannot be done"},
+	testGaveUp:       {"did not finish in time", "Make the test bound its own wait, so that it fails instead of hanging"},
+	testDidNotRun:    {"did not run", "Name a test that runs on both sides"},
 }
 
 func headError(test failFirstTest, source failFirstSource, run failFirstRun) error {
@@ -392,39 +376,4 @@ func baseError(test failFirstTest, source failFirstSource, run failFirstRun) err
 	v := baseVerdicts[run.outcome]
 	return NewValidationError(failFirstAction,
 		fmt.Sprintf("Fail-first proof: %s %s without the fix (%.12s with HEAD's test files)", test, v.reason, source.base), v.fix+":\n"+run.output)
-}
-
-// failFirstGit runs git in dir and returns its trimmed standard output. Hooks
-// are off so that a global hooks path cannot act on the scratch clone.
-func failFirstGit(parent context.Context, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, failFirstGitTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = failFirstEnv()
-	cmd.WaitDelay = failFirstWaitDelay
-	output, err := cmd.Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-			return "", fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
-		}
-		return "", err
-	}
-	return strings.TrimSuffix(string(output), "\n"), nil
-}
-
-// failFirstEnv drops the variables that make git ignore the directory it runs
-// in. A hook exports them, and with them set a checkout meant for the scratch
-// clone would rewrite the user's worktree.
-func failFirstEnv() []string {
-	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		switch name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
-			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE":
-			return true
-		}
-		return false
-	})
 }

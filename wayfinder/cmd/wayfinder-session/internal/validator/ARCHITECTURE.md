@@ -30,14 +30,16 @@ adapter when configured. Document review removes one canonical leading YAML
 frontmatter block before checking the Markdown body; a malformed leading block
 fails closed. BUILD rejects placeholder-only evidence and runs bounded
 build/test checks for discovered code. For a bugfix session it runs each
-declared test in a temporary clone of the declared repository, on HEAD and on
-the base with HEAD's test files, and accepts only a pass and a fail. The
-deliverable names the test; it is never read as evidence of a result. Methodology hashing keeps the portable
-`phase_engram_path` representation in frontmatter and resolves relative values
-against the project directory only at the validation seam; absolute and `~/`
-values remain compatible. Home-relative recognition is boundary-aware: exact
-`~` and `~` followed by a platform path separator expand to the home directory,
-while other leading-tilde components remain project-relative.
+declared test in temporary clones of the declared repository, on HEAD and on
+the base with HEAD's test files, and accepts only a pass and a fail. Every run
+gets a new clone and temporary directory, so none can influence the next. The
+deliverable names the test; it is never read as evidence of a result.
+Methodology hashing keeps the portable `phase_engram_path` representation in
+frontmatter and resolves relative values against the project directory only at
+the validation seam; absolute and `~/` values remain compatible. Home-relative
+recognition is boundary-aware: exact `~` and `~` followed by a platform path
+separator expand to the home directory, while other leading-tilde components
+remain project-relative.
 
 ## Trust boundaries
 

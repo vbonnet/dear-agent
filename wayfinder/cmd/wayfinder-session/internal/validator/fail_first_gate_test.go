@@ -270,7 +270,7 @@ func TestFailFirstProof_LeavesTheRepositoryAlone(t *testing.T) {
 	if after := snapshot(); after != before {
 		t.Errorf("repository changed:\n%s\nwant:\n%s", after, before)
 	}
-	if left, err := filepath.Glob(filepath.Join(scratch, "wayfinder-fail-first-*")); err != nil || len(left) > 0 {
+	if left, err := filepath.Glob(filepath.Join(scratch, "wf-proof-*")); err != nil || len(left) > 0 {
 		t.Errorf("scratch copies left behind: %v (%v)", left, err)
 	}
 }
@@ -352,6 +352,7 @@ func TestFailFirstGate_Declaration(t *testing.T) {
 		{name: "package is a flag", section: heading + "- Test: -exec=sh TestB\n", reason: "is not one ./package and one TestName"},
 		{name: "package leaves the repo", section: heading + "- Test: ./../other TestB\n", reason: "is not one ./package and one TestName"},
 		{name: "package pattern", section: heading + "- Test: ./... TestB\n", reason: "is not one ./package and one TestName"},
+		{name: "package pattern with a prefix", section: heading + "- Test: ./a... TestB\n", reason: "is not one ./package and one TestName"},
 		{name: "test pattern", section: heading + "- Test: ./a Test.*\n", reason: "is not one ./package and one TestName"},
 		{name: "extra argument", section: heading + "- Test: ./a TestB -exec=sh\n", reason: "is not one ./package and one TestName"},
 	}
