@@ -15,8 +15,9 @@ import (
 const minRollbackWords = 15
 
 var (
-	rollbackHeadingRe = regexp.MustCompile(`(?im)^(#{1,6})\s+rollback\b.*$`)
-	anyHeadingRe      = regexp.MustCompile(`(?m)^(#{1,6})\s`)
+	rollbackHeadingRe = regexp.MustCompile(`(?i)^(#{1,6})\s+rollback\b`)
+	anyHeadingRe      = regexp.MustCompile(`^(#{1,6})\s`)
+	fenceRe           = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
 )
 
 // requiresRollbackPlan reports whether the session's risk level puts it in the
@@ -68,19 +69,44 @@ func validateRollbackPlan(projectDir string, st *status.StatusV2) error {
 
 // rollbackSectionWords counts the words under the first Rollback heading,
 // including its subsections, up to the next heading of the same or a higher
-// level.
+// level. Lines inside fenced code blocks are never headings, so a shell
+// comment such as "# restore the previous release" in a code example does not
+// end the section.
 func rollbackSectionWords(content string) (int, bool) {
-	loc := rollbackHeadingRe.FindStringSubmatchIndex(content)
-	if loc == nil {
-		return 0, false
-	}
-	level := loc[3] - loc[2]
-	body := content[loc[1]:]
-	for _, next := range anyHeadingRe.FindAllStringSubmatchIndex(body, -1) {
-		if next[3]-next[2] <= level {
-			body = body[:next[0]]
+	level, words := 0, 0
+	fence := ""
+	for line := range strings.SplitSeq(content, "\n") {
+		if m := fenceRe.FindStringSubmatch(line); m != nil {
+			switch {
+			case fence == "":
+				fence = m[1]
+			case closesFence(fence, m[1], m[2]):
+				fence = ""
+			}
+		}
+		if fence != "" || fenceRe.MatchString(line) {
+			if level > 0 {
+				words += len(strings.Fields(line))
+			}
+			continue
+		}
+		if level == 0 {
+			if m := rollbackHeadingRe.FindStringSubmatch(line); m != nil {
+				level = len(m[1])
+			}
+			continue
+		}
+		if m := anyHeadingRe.FindStringSubmatch(line); m != nil && len(m[1]) <= level {
 			break
 		}
+		words += len(strings.Fields(line))
 	}
-	return len(strings.Fields(body)), true
+	return words, level > 0
+}
+
+// closesFence reports whether a fence line with the given marker and trailing
+// text closes a block opened by open: same character, at least as long, and
+// nothing after it but spaces (CommonMark).
+func closesFence(open, marker, rest string) bool {
+	return marker[0] == open[0] && len(marker) >= len(open) && strings.TrimSpace(rest) == ""
 }

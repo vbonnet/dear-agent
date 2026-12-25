@@ -61,3 +61,22 @@ func TestRollbackPlan_SubsectionsCount(t *testing.T) {
 		t.Errorf("rollback split into subsections rejected: %v", err)
 	}
 }
+
+func TestRollbackPlan_FencedCommentsAreNotHeadings(t *testing.T) {
+	content := "## Rollback\n\n```sh\n# Restore previous release\ngit revert HEAD && make deploy\n```\n\nTrigger: revert when checkout errors pass 1% for ten minutes after deploy.\n\n## Notes\n\nNothing else.\n"
+	if err := validateRollbackPlan(buildDeliverable(t, content), risk(status.RiskLevelL)); err != nil {
+		t.Errorf("rollback with a fenced shell comment rejected: %v", err)
+	}
+	words, found := rollbackSectionWords(content)
+	if !found || words > 30 {
+		t.Errorf("section should end at ## Notes, got found=%v words=%d", found, words)
+	}
+}
+
+func TestRollbackPlan_HeadingInsideFenceIgnored(t *testing.T) {
+	content := "## Example\n\n```md\n## Rollback\n" + strings.Repeat("word ", 30) + "\n```\n"
+	err := validateRollbackPlan(buildDeliverable(t, content), risk(status.RiskLevelL))
+	if err == nil || !strings.Contains(err.Error(), "no Rollback section") {
+		t.Errorf("Rollback heading inside a code block should not count, got %v", err)
+	}
+}
