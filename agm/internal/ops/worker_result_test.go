@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -141,7 +142,12 @@ func TestCallerSession_FollowsARename(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not available")
 	}
-	socket := filepath.Join(t.TempDir(), "agm.sock")
+	dir, err := os.MkdirTemp("/tmp", "agm-caller-") //nolint:usetesting // t.TempDir paths exceed the tmux socket limit on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "agm.sock")
 	tmux := func(args ...string) string {
 		t.Helper()
 		out, err := exec.Command("tmux", append([]string{"-S", socket}, args...)...).CombinedOutput()
