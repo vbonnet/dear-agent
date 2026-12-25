@@ -45,8 +45,8 @@ type Session struct {
 	// BeadID is the bead this session's PR should close, if known. It is the
 	// first entry of the WAYFINDER-STATUS.md `beads:` list (wayfinder
 	// auto-creates one bead per task at SETUP). When set, safe-pr folds a
-	// "Closes <bead>" line into the create body so the PR auto-closes its bead
-	// on merge (bead-pr-sync scans the body for this reference).
+	// "Closes <bead>" line into the create body; vroom-dispatch-direct's
+	// reconcile reads that line to tie the merged PR back to its bead.
 	BeadID string
 }
 

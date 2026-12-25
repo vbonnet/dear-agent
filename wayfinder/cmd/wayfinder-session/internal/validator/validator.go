@@ -10,13 +10,21 @@ import (
 // Validator provides pre-transition validation logic
 type Validator struct {
 	status *status.StatusV2
+	ledger *GateLedger
 }
 
 // NewValidator creates a new Validator with the current status
 func NewValidator(s *status.StatusV2) *Validator {
 	return &Validator{
 		status: s,
+		ledger: &GateLedger{},
 	}
+}
+
+// Ledger returns which verification gates ran or were skipped during the
+// most recent CanCompletePhase call.
+func (v *Validator) Ledger() *GateLedger {
+	return v.ledger
 }
 
 // CanStartPhase validates if a phase can be started
@@ -100,6 +108,11 @@ func (v *Validator) CanStartPhase(phaseName, projectDir string) error {
 		)
 	}
 
+	// A RESEARCH decision to redirect or delay ends the path here.
+	if err := validateResearchRoute(projectDir, phaseName); err != nil {
+		return err
+	}
+
 	// DESIGN requires validated RESEARCH content.
 	if phaseName == "DESIGN" {
 		if err := validateResearchContent(projectDir); err != nil {
@@ -131,6 +144,7 @@ func (v *Validator) isPhaseSkippedForStart(phase string) bool {
 // - Deliverable file is missing or invalid (size, frontmatter, hash)
 // - BUILD implementation is missing (for BUILD phase)
 func (v *Validator) CanCompletePhase(phaseName, projectDir, hashMismatchReason string) error {
+	v.ledger = &GateLedger{}
 	// Basic validations
 	if err := v.validatePhaseExists(phaseName); err != nil {
 		return err
@@ -154,6 +168,12 @@ func (v *Validator) CanCompletePhase(phaseName, projectDir, hashMismatchReason s
 
 	// Gate validations
 	if err := v.runGateValidations(projectDir, phaseName); err != nil {
+		return err
+	}
+
+	// The gates above run project builds and tests, which could rewrite a
+	// SPEC file, so the freeze is checked again once they have finished.
+	if err := v.validateAcceptanceFrozen(projectDir, phaseName); err != nil {
 		return err
 	}
 
@@ -220,12 +240,20 @@ func (v *Validator) runDeliverableValidations(projectDir, phaseName string) erro
 		if err := validateBuildImplementation(projectDir); err != nil {
 			return err
 		}
+		if err := validateRollbackPlan(projectDir, v.status); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 // runContentValidations runs content and methodology validations.
 func (v *Validator) runContentValidations(projectDir, phaseName, hashMismatchReason string) error {
+	if phaseName == status.PhaseV2Research {
+		if err := validateResearchCompletion(projectDir); err != nil {
+			return err
+		}
+	}
 	if err := validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason); err != nil {
 		return err
 	}
@@ -233,6 +261,9 @@ func (v *Validator) runContentValidations(projectDir, phaseName, hashMismatchRea
 		return err
 	}
 	if err := v.validatePhaseBoundaries(phaseName, projectDir); err != nil {
+		return err
+	}
+	if err := v.validateAcceptanceFrozen(projectDir, phaseName); err != nil {
 		return err
 	}
 	return nil
@@ -243,7 +274,7 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 	if err := validateGitCommitStatus(projectDir, phaseName); err != nil {
 		return err
 	}
-	if err := validateCompilation(projectDir, phaseName); err != nil {
+	if err := validateCompilation(projectDir, phaseName, v.ledger); err != nil {
 		return err
 	}
 	if err := CheckChildrenComplete(projectDir); err != nil {
@@ -253,7 +284,7 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 			err.Error()+"\n\nComplete all child projects before completing parent phase.",
 		)
 	}
-	if err := ValidateGate(projectDir, phaseName, v.status); err != nil {
+	if err := ValidateGate(projectDir, phaseName, v.status, v.ledger); err != nil {
 		return err
 	}
 	// Documentation quality gate for SPEC and PLAN phases
@@ -261,7 +292,7 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 		return err
 	}
 	// Gate 9: Code verification gate for all phases with code deliverables
-	if err := validateCodeDeliverables(phaseName, projectDir); err != nil {
+	if err := validateCodeDeliverables(phaseName, projectDir, v.ledger); err != nil {
 		return err
 	}
 	return nil
