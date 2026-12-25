@@ -525,3 +525,24 @@ func TestEvent_Timestamp(t *testing.T) {
 		t.Errorf("event.Timestamp = %v, want between %v and %v", timestamp, before, after)
 	}
 }
+
+// TestReadAcceptsEventsLargerThanScannerLimit pins that an event bigger than
+// bufio.Scanner's 64 KiB default, such as a validation failure that carries
+// full test output, does not make the whole log unreadable.
+func TestReadAcceptsEventsLargerThanScannerLimit(t *testing.T) {
+	dir := t.TempDir()
+	h := New(dir)
+	if err := h.AppendEvent(EventTypeValidationFailed, "BUILD", map[string]interface{}{"error": strings.Repeat("x", 200*1024)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.AppendEvent(EventTypePhaseCompleted, "SPEC", map[string]interface{}{"outcome": "success"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := h.Read()
+	if err != nil {
+		t.Fatalf("Read failed on a large event: %v", err)
+	}
+	if len(events) != 2 || events[1].Phase != "SPEC" {
+		t.Fatalf("want both events back, got %d", len(events))
+	}
+}
