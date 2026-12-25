@@ -157,6 +157,12 @@ func (v *Validator) CanCompletePhase(phaseName, projectDir, hashMismatchReason s
 		return err
 	}
 
+	// The gates above run project builds and tests, which could rewrite a
+	// SPEC file, so the freeze is checked again once they have finished.
+	if err := v.validateAcceptanceFrozen(projectDir, phaseName); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -233,6 +239,9 @@ func (v *Validator) runContentValidations(projectDir, phaseName, hashMismatchRea
 		return err
 	}
 	if err := v.validatePhaseBoundaries(phaseName, projectDir); err != nil {
+		return err
+	}
+	if err := v.validateAcceptanceFrozen(projectDir, phaseName); err != nil {
 		return err
 	}
 	return nil

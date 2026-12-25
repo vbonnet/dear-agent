@@ -40,7 +40,10 @@ Starting a phase requires the nearest preceding non-skipped phase to be
 complete. Completing a phase requires an in-progress phase, a meaningful
 artifact, and all phase-specific gates. BUILD additionally requires real
 implementation evidence and successful applicable checks. For a bugfix
-session it also runs the declared test on both sides of the fix.
+session it also runs the declared test on both sides of the fix. Every phase
+after SPEC also requires the SPEC deliverables to match the hashes recorded in
+the history log when SPEC completed, so the acceptance bar moves only through a
+recorded rewind.
 
 The stop hook reads the same canonical state. Invalid active state blocks
 stopping; absence of a session remains a no-op.
