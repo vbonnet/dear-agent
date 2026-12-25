@@ -153,3 +153,24 @@ func TestResearchRoute_UnreadableOrOversizedDecisionBlocks(t *testing.T) {
 		}
 	})
 }
+
+func TestResearchDecision_QuotedAndConflictingLines(t *testing.T) {
+	quoted := writeResearch(t, "> Decision: build\n\nDecision: delay")
+	if got, found, err := readResearchDecision(quoted); err != nil || !found || got != DecisionDelay {
+		t.Errorf("blockquoted decision was read: got %q (found %v, err %v), want delay", got, found, err)
+	}
+	if err := validateResearchRoute(quoted, status.PhaseV2Design); err == nil {
+		t.Error("a quoted build decision let DESIGN start past this project's delay")
+	}
+
+	conflicting := writeResearch(t, "Decision: build\n\nDecision: delay")
+	if err := validateResearchCompletion(conflicting); err == nil || !strings.Contains(err.Error(), "conflicting decisions") {
+		t.Errorf("want conflicting decisions rejected at completion, got %v", err)
+	}
+	if err := validateResearchRoute(conflicting, status.PhaseV2Setup); err == nil {
+		t.Error("conflicting decisions let SETUP start")
+	}
+	if _, _, err := readResearchDecision(writeResearch(t, "Decision: build\n\n- Decision: Build")); err != nil {
+		t.Errorf("repeating the same decision rejected: %v", err)
+	}
+}

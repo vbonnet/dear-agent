@@ -26,8 +26,9 @@ const (
 var researchDecisions = []string{DecisionReuse, DecisionAdapt, DecisionBuild, DecisionRedirect, DecisionDelay}
 
 // researchDecisionRe matches a "Decision: <word>" line, with optional Markdown
-// bold, list markers, or a heading marker in front.
-var researchDecisionRe = regexp.MustCompile(`(?im)^[\s>*#-]*\**Decision:\**\s*\**\s*([a-z]+)`)
+// bold, list markers, or a heading marker in front. Blockquoted lines are not
+// matched, because a quoted solution's decision is not this project's.
+var researchDecisionRe = regexp.MustCompile(`(?im)^[ \t*#-]*\**Decision:\**\s*\**\s*([a-z]+)`)
 
 const researchDeliverable = "RESEARCH-existing-solutions.md"
 
@@ -50,11 +51,19 @@ func readResearchDecision(projectDir string) (decision string, found bool, err e
 	if err != nil {
 		return "", false, err
 	}
-	match := researchDecisionRe.FindStringSubmatch(string(data))
-	if match == nil {
+	matches := researchDecisionRe.FindAllStringSubmatch(string(data), -1)
+	if len(matches) == 0 {
 		return "", false, nil
 	}
-	return strings.ToLower(match[1]), true, nil
+	decision = strings.ToLower(matches[0][1])
+	for _, m := range matches[1:] {
+		if other := strings.ToLower(m[1]); other != decision {
+			// Picking one silently could let a session continue past a
+			// stop decision, so conflicting lines are an error.
+			return "", false, fmt.Errorf("%s names conflicting decisions %q and %q", researchDeliverable, decision, other)
+		}
+	}
+	return decision, true, nil
 }
 
 // validateResearchCompletion gates RESEARCH completion. It runs the same
