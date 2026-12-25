@@ -17,11 +17,6 @@ import (
 const (
 	processFixtureSetupTimeout = 30 * time.Second
 	processFixtureStopTimeout  = 5 * time.Second
-	// processFixtureCommandTimeout bounds the stub `go` command. It must exceed
-	// the readiness wait it is supposed to outlive: a watchdog shorter than that
-	// window fires first under load and reports exit code 124 instead of what
-	// the test is actually asserting.
-	processFixtureCommandTimeout = 30 * time.Second
 )
 
 type processPIDs struct {
@@ -126,11 +121,11 @@ func TestAwaitProcessFixtureReportsEarlyCommandExit(t *testing.T) {
 	// remove the scheduling race with awaitProcessFixture below): the stub
 	// exits immediately, but a hung command must still not block the test
 	// suite forever.
-	ctx, cancel := context.WithTimeout(context.Background(), processFixtureSetupTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result <- runGoTestCommand(
 		ctx,
-		processFixtureCommandTimeout,
+		time.Second,
 		options{root: root},
 		[]string{"example.com/m/a"},
 		&bytes.Buffer{},
@@ -175,7 +170,7 @@ func TestAwaitProcessFixtureTimeoutCancelsAndJoinsProcessGroup(t *testing.T) {
 	go func() {
 		result <- runGoTestCommand(
 			ctx,
-			processFixtureCommandTimeout,
+			time.Second,
 			options{root: root},
 			[]string{"example.com/m/a"},
 			&bytes.Buffer{},
