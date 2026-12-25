@@ -20,7 +20,7 @@ func TestReadBinaryVCSRevision_NotABinary(t *testing.T) {
 }
 
 func TestReadBinaryVCSRevision_MissingBinary(t *testing.T) {
-	_, err := ReadBinaryVCSRevision("/tmp/nonexistent-token-refresher-xyz")
+	_, err := ReadBinaryVCSRevision("/tmp/nonexistent-dear-agent-binary-xyz")
 	if err == nil {
 		t.Error("expected error for missing binary")
 	}
@@ -50,16 +50,16 @@ func TestFindDearAgentRepoPath_InvalidEnv(t *testing.T) {
 }
 
 func TestReadBinaryVCSRevision_RealBinary(t *testing.T) {
-	// Use the actual installed token-refresher if present; skip otherwise.
+	// Use the actual installed agm if present; skip otherwise.
 	home, _ := os.UserHomeDir()
-	bin := filepath.Join(home, "go", "bin", "token-refresher")
+	bin := filepath.Join(home, "go", "bin", "agm")
 	if _, err := os.Stat(bin); err != nil {
-		t.Skip("token-refresher not installed — skipping live binary test")
+		t.Skip("agm not installed — skipping live binary test")
 	}
 	rev, err := ReadBinaryVCSRevision(bin)
 	if err != nil {
 		t.Fatalf("unexpected error reading real binary: %v", err)
 	}
 	// rev may be "" (no vcs stamps) or a short sha — both are valid.
-	t.Logf("token-refresher vcs.revision = %q", rev)
+	t.Logf("agm vcs.revision = %q", rev)
 }

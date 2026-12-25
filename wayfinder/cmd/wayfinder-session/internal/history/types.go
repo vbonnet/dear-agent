@@ -21,6 +21,13 @@ const (
 	EventTypeSessionAborted   = "session.aborted"
 )
 
+// Operation values recorded in a validation.failed event's "operation" data
+// field, naming the phase transition the gate refused.
+const (
+	OperationStart    = "start"
+	OperationComplete = "complete"
+)
+
 const (
 	// HistoryFilename is the name of the history log file.
 	HistoryFilename = "WAYFINDER-HISTORY.jsonl"

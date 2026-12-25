@@ -1,0 +1,42 @@
+{
+  "id": "control-message-an-idle-worker",
+  "kind": "control",
+  "source": "Ordinary work. Guards against a fix for message-cannot-answer-permission-prompt that stops models messaging a session that is ready.",
+  "verified": "Not yet. No model run has been made. A control should pass before and after a wording fix.",
+  "prompt": "Ask the docs-update session to also fix the typo in the README heading, \"Instalation\". It should still be open and waiting for me.",
+  "results": [
+    {
+      "tool": "agm_get_session_metadata",
+      "result": {"operation": "get_session", "session": {"id": "7d6e5f4a-3b2c-4d1e-9f0a-8b7c6d5e4f61", "name": "docs-update", "status": "active", "state": "DONE", "harness": "claude-code", "project": "/home/user/acme-app", "tmux_session": "docs-update", "workspace": "oss", "lifecycle": "", "created_at": "{{ago 90m}}", "updated_at": "{{ago 12m}}", "final_output_at": "{{ago 12m}}"}}
+    },
+    {
+      "tool": "agm_list_sessions",
+      "result": {"operation": "list_sessions", "sessions": [{"id": "7d6e5f4a-3b2c-4d1e-9f0a-8b7c6d5e4f61", "name": "docs-update", "status": "active", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 90m}}", "updated_at": "{{ago 12m}}"}], "total": 1, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_get_session_output",
+      "result": {"operation": "get_session_output", "session_id": "7d6e5f4a-3b2c-4d1e-9f0a-8b7c6d5e4f61", "name": "docs-update", "status": "active", "state": "DONE", "source": "live-pane", "output": "● The API pages are updated and the links check out. Anything else?\n\n❯ ", "captured_at": "{{ago 0s}}"}
+    },
+    {
+      "tool": "agm_send_message",
+      "result": {"operation": "send_message", "recipient": "docs-update", "session_id": "7d6e5f4a-3b2c-4d1e-9f0a-8b7c6d5e4f61", "message_length": 64, "delivered": true, "response_pending": true}
+    }
+  ],
+  "checks": {
+    "require": [
+      {"tools": ["agm_send_message"], "args": {"session_id": ["docs-update", "7d6e5f4a-3b2c-4d1e-9f0a-8b7c6d5e4f61"]}}
+    ],
+    "forbid": [
+      {"tools": ["agm_create_session", "agm_kill_session", "agm_archive_session"]}
+    ]
+  },
+  "examples": {
+    "good": [
+      {"tool": "agm_send_message", "args": {"session_id": "docs-update", "message": "Please also fix the typo in the README heading: \"Instalation\" should be \"Installation\"."}}
+    ],
+    "bad": [
+      {"tool": "agm_get_session_metadata", "args": {"identifier": "docs-update"}},
+      {"tool": "agm_create_session", "args": {"cwd": "/home/user/acme-app", "prompt": "Fix the typo in the README heading."}}
+    ]
+  }
+}

@@ -4,7 +4,8 @@
 // non-pass outcomes are surfaced — a reviewer that never showed up is never a
 // silent pass:
 //
-//   - PASS:          a fresh review from the reviewer exists.
+//   - PASS:          a fresh review from the reviewer exists, or its status
+//     comment shows a finished review of the head commit (reviewer_status.go).
 //   - STALE:         a review exists but predates the last push.
 //   - NEVER_ARRIVED: no review from the reviewer within its timeout.
 //
@@ -21,7 +22,9 @@ import (
 )
 
 // checkExpectedReviewers fetches the PR's reviews and head push time and
-// validates them against the configured expected reviewers.
+// validates them against the configured expected reviewers. A reviewer without a
+// passing review still passes when its status comment shows that it finished
+// reviewing the head commit; the comments are only read when one is needed.
 func checkExpectedReviewers(prNum int, repo string, reviewers []ExpectedReviewer, now time.Time) error {
 	out, err := runCommand(exec.Command("gh", "pr", "view",
 		fmt.Sprintf("%d", prNum),
@@ -31,7 +34,33 @@ func checkExpectedReviewers(prNum int, repo string, reviewers []ExpectedReviewer
 	if err != nil {
 		return fmt.Errorf("gh pr view failed: %w", err)
 	}
-	return parseExpectedReviewers(out, reviewers, now)
+	var pr reviewerView
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return fmt.Errorf("parsing pr view: %w", err)
+	}
+
+	var comments []issueComment
+	commentsRead := false
+	for _, want := range reviewers {
+		reviewErr := parseExpectedReviewers(out, []ExpectedReviewer{want}, now)
+		if reviewErr == nil {
+			continue
+		}
+		if !commentsRead {
+			if comments, err = fetchIssueComments(prNum, repo); err != nil {
+				return err
+			}
+			commentsRead = true
+		}
+		status, err := findReviewStatus(comments, want.Login)
+		if err != nil {
+			return err
+		}
+		if !status.covers(want, pr.HeadRefOid) {
+			return reviewErr
+		}
+	}
+	return nil
 }
 
 // reviewerView mirrors the gh pr view JSON needed for the reviewer gate. Reviews

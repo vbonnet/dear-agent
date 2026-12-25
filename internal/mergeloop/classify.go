@@ -98,15 +98,43 @@ var DefaultSensitiveGlobs = []string{
 	// merge, push, or be told about.
 	"**/mergeloop/**",
 
-	// The launchd templates that CONFIGURE those control surfaces. These are
-	// not covered by the globs above: "**/mergeloop/**" needs a path segment
-	// named mergeloop, and the template is
+	// Pinned statements of what a proof under verify/ establishes. Agents may
+	// rewrite proofs freely, because the Lean checker decides; a change to
+	// what is proved is a person's call (ADR-040).
+	"verify/**/Statements.lean",
+
+	// The host-job configuration that CONFIGURES those control surfaces:
+	// launchd templates, the recovery-loop job list, absence-alarm pulses and
+	// the deploy manifest. "**/mergeloop/**" needs a path segment named
+	// mergeloop, and the loop's own template is
 	// deploy/launchd/com.dear-agent.mergeloop.plist, where the name appears
 	// only inside the filename. Without this entry a PR touching only that
 	// file classified green, so the loop could autonomously merge a change to
 	// the backpressure cap that decides how much work it accepts, to its own
-	// schedule, or to the arguments it runs with.
-	"deploy/launchd/**",
+	// schedule, or to the arguments it runs with. The rest of deploy/ decides
+	// which watchdogs run and what they restart, which is the same surface.
+	"deploy/**",
+
+	// CI and review machinery. The required checks ARE the merge gate, so a
+	// change to a workflow, to who must review, or to the safe-merge approval
+	// taxonomy changes what every later autonomous merge is judged by.
+	".github/workflows/**",
+	"CODEOWNERS",
+	".github/CODEOWNERS",
+	".safe-merge.yml",
+
+	// Guard, credential and merge-tooling commands not covered by the
+	// segment globs above.
+	"cmd/pretool-*/**",
+	"cmd/babysit-prs/**",
+	"cmd/pr-blockers/**",
+	"cmd/merge-audit/**",
+	"cmd/override-ledger-append/**",
+	"cmd/resolve-review-threads/**",
+
+	// Unattended-permission controls: what an agent may run without a prompt.
+	"**/permissionparity/**",
+	"**/cross_check*.go",
 	"**/safegit/**",
 	"**/fsguard/**",
 	"cmd/safe-merge/**",
@@ -218,12 +246,18 @@ func (p Policy) Classify(pr PR, attempts int, agentActive bool) Classification {
 }
 
 // policyBlock reports a human-only block from labels, sensitive changed paths,
-// or a human changes-requested review.
+// or a human changes-requested review. It also stops classification, with a
+// pending state, when the changed-file list is unavailable: sensitive paths
+// cannot be ruled out, and nothing later in Classify may return green.
 func (p Policy) policyBlock(pr PR) (Classification, bool) {
 	for _, l := range p.BlockLabels {
 		if pr.hasLabel(l) {
 			return Classification{StateBlockedPolicy, "labeled " + l + " (human review required)"}, true
 		}
+	}
+	if pr.ChangedFilesError != "" {
+		return Classification{StateCIPending,
+			"changed-file list unavailable, so sensitive paths cannot be ruled out: " + pr.ChangedFilesError}, true
 	}
 	if pr.ChangedFilesTruncated {
 		return Classification{StateBlockedPolicy,
@@ -337,3 +371,18 @@ func isPermanentProjectionError(errStr string) bool {
 		strings.Contains(lower, "reconciling") ||
 		strings.Contains(lower, "normalizing")
 }
+
+// DefaultCap is the backpressure ceiling: a tick that sees more open PRs than
+// this does nothing at all.
+//
+// This constant only NAMES the threshold that was already hardcoded at two
+// call sites; it deliberately does not change its value. Raising the ceiling
+// is an operational change with its own blast radius (it multiplies the work
+// each tick accepts), so it belongs in its own reviewed change rather than
+// riding along with a severity fix. Operators who need headroom today can
+// pass --cap without waiting for that.
+//
+// Backpressure exists to stop the loop thrashing a queue it cannot drain, not
+// to switch it off. When the open-PR count approaches this number, raise the
+// ceiling rather than let it silently bind into a no-op tick.
+const DefaultCap = 50
