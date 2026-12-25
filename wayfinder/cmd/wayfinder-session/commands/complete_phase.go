@@ -152,6 +152,11 @@ func runCompletePhase(cmd *cobra.Command, args []string) (retErr error) {
 			// completion that could not record it must not report success.
 			return fmt.Errorf("record SPEC snapshot in history: %w", err)
 		}
+		if hashMismatchReason != "" {
+			// WAY-23: an override without its recorded reason is an
+			// unaudited override, so it must not report success either.
+			return fmt.Errorf("record hash override reason in history: %w", err)
+		}
 		fmt.Fprintf(os.Stderr, "Warning: failed to log wayfinder.phase.completed to history: %v\n", err)
 	}
 
