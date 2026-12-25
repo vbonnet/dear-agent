@@ -361,15 +361,26 @@ var recurrenceKeywords = []string{
 var priorReferenceRe = regexp.MustCompile(`(?i)\b(prior|previous|previously|earlier|last (time|week|month|quarter)|same root|happened before|again|duplicate of|regression of|recurrence of|see also incident)\b`)
 
 // priorInstanceBeads returns the bead IDs that refer to earlier occurrences:
-// those on a line that says so, or in a section whose heading does. A section
-// runs until the next heading at its own level or above, so its subsections
-// stay inside it. Follow-up and tracking beads elsewhere are not counted.
+// those in a paragraph or list item that says so, or in a section whose
+// heading does. A soft-wrapped paragraph is read as one block, so a citation
+// split across lines still counts. A section runs until the next heading at
+// its own level or above, so its subsections stay inside it. Follow-up and
+// tracking beads elsewhere are not counted.
 func priorInstanceBeads(content string) []string {
 	var ids []string
 	priorLevel := 0 // heading level of the open prior-incident section; 0 = none
+	var block []string
+	flush := func() {
+		text := strings.Join(block, "\n")
+		if priorLevel > 0 || priorReferenceRe.MatchString(text) {
+			ids = append(ids, beadRe.FindAllString(text, -1)...)
+		}
+		block = block[:0]
+	}
 	for line := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if m := headingRe.FindStringSubmatch(trimmed); m != nil {
+			flush()
 			level := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
 			if priorLevel == 0 || level <= priorLevel {
 				priorLevel = 0
@@ -382,10 +393,15 @@ func priorInstanceBeads(content string) []string {
 			}
 			continue
 		}
-		if priorLevel > 0 || priorReferenceRe.MatchString(line) {
-			ids = append(ids, beadRe.FindAllString(line, -1)...)
+		// A list item starts a new block even without a blank line before it.
+		if trimmed == "" || listItemRe.MatchString(line) {
+			flush()
+		}
+		if trimmed != "" {
+			block = append(block, line)
 		}
 	}
+	flush()
 	return uniqueSorted(ids)
 }
 

@@ -202,6 +202,21 @@ func TestAnalyzeRetro_PriorSectionSubsectionsAndHeadings(t *testing.T) {
 	}
 }
 
+// A citation soft-wrapped across lines counts, but a prior-reference word in
+// one list item does not pull in the beads of the next item.
+func TestAnalyzeRetro_SoftWrappedCitationAndListItems(t *testing.T) {
+	retro := "# Retro: flaky merge gate (ce-own1)\n\n## Define\n\nThis failure was previously documented in\nce-old1 and ce-old2.\n\n" +
+		"## Refine\n\n- [ ] Same fix as earlier, kept for reference\n- [ ] Pin the gate (ce-new1)\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-old1,ce-old2" {
+		t.Fatalf("PriorInstances = %v, want [ce-old1 ce-old2]", rec.PriorInstances)
+	}
+}
+
 func TestAnalyzeRetro_Errors(t *testing.T) {
 	if _, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: ""}); err == nil {
 		t.Error("expected error for empty input path")
