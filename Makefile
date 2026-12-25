@@ -77,7 +77,6 @@ override _GOVERNED_BUILD_TARGETS := \
 	build-safe-push \
 	build-safe-merge \
 	build-safe-rebase \
-	build-token-refresher \
 	build-safe-pr \
 	build-src-recovery \
 	build-safe-unlock \
@@ -212,8 +211,6 @@ override _GOVERNED_BUILD_TARGETS := \
 #   install-merge-audit     Install merge-audit to ~/go/bin
 #   build-merge-health      Build merge-health: merge-pipeline absence probe (jaeger-health sibling)
 #   install-merge-health    Install merge-health to ~/go/bin
-#   install-token-refresher-launchagent   Schedule the OAuth token-refresher idle backstop (macOS, ce-cs3v)
-#   uninstall-token-refresher-launchagent Remove the token-refresher launch agent
 #   build-dear-deploy       Build dear-deploy: atomic host-artifact deployer (cmd/dear-deploy)
 #   install-dear-deploy     Install dear-deploy to ~/go/bin
 #   dear-deploy-sync        Deploy host artifacts from deploy/manifest.yaml (build guards first)
@@ -228,7 +225,7 @@ override _GOVERNED_BUILD_TARGETS := \
 #   build-session-skill-extractor  Build session-skill-extractor: extract reusable SKILL candidates from sessions (ce-ouvr)
 #   install-session-skill-extractor Install session-skill-extractor to ~/go/bin
 
-.PHONY: lint-specs preflight preflight-tests preflight-race preflight-full health-check install-preflight-hook install-post-merge-hook build-routing-guard install-routing-guard-hook act-validate act-lint act-test install-hooks test test-affected test-affected-print test-shell build-configure-settings install-configure-settings build-safe-push install-safe-push build-safe-merge install-safe-merge build-safe-rebase install-safe-rebase build-safe-pr install-safe-pr build-write-guards install-write-guards uninstall codegraph codegraph-all codegraph-install sync-main deepsec-incremental deepsec-staged install-deepsec-hook uninstall-deepsec-hook build-bumblebee bumblebee-install bumblebee-scan install-bumblebee-launchagent uninstall-bumblebee-launchagent structural-health structural-health-baseline build-src-recovery install-src-recovery build-safe-unlock install-safe-unlock build-jaeger-health install-jaeger-health build-bead-pr-sync install-bead-pr-sync install-bead-pr-sync-launchagent uninstall-bead-pr-sync-launchagent build-bead-pr-guard install-bead-pr-guard build-codex-hook-json install-codex-hook-json build-bead-close-guard install-bead-close-guard build-babysit-prs install-babysit-prs build-external-pr-reviewer install-external-pr-reviewer build-pr-linkify install-pr-linkify build-mergeloop install-mergeloop install-mergeloop-launchagent uninstall-mergeloop-launchagent build-drift-check install-drift-check drift-check drift-check-legacy deploy-status build-fd-pressure install-fd-pressure build-gopls-watchdog install-gopls-watchdog install-gopls-watchdog-launchagent uninstall-gopls-watchdog-launchagent uninstall-sandbox-gc-launchagent install-sandbox-gc-launchagent build-disk-watchdog install-disk-watchdog install-disk-watchdog-launchagent uninstall-disk-watchdog-launchagent build-override-audit-launchdaemon-installer install-override-audit-launchdaemon uninstall-override-audit-launchdaemon build-override-audit-systemd-installer install-override-audit-systemd uninstall-override-audit-systemd install-gobin-guard install-gobin-guard-launchagent uninstall-gobin-guard-launchagent build-vroom-dispatch install-vroom-dispatch build-vroom-mesh install-vroom-mesh build-agm-bus build-vroom-prompt-gen install-vroom-prompt-gen build-resolve-review-threads install-resolve-review-threads build-pr-blockers install-pr-blockers build-merge-audit install-merge-audit build-token-refresher install-token-refresher install-token-refresher-launchagent uninstall-token-refresher-launchagent build-dear-deploy install-dear-deploy dear-deploy-sync build-agm-job install-agm-job build-src-health install-src-health build-burndown-maint install-burndown-maint install-fd-limit-launchdaemon uninstall-fd-limit-launchdaemon build-otel-local install-otel-local otel-up build-vroom-governor install-vroom-governor build-agm install-agm build-agm-mcp-server install-agm-mcp-server build-engram-mcp install-engram-mcp
+.PHONY: lint-specs preflight preflight-tests preflight-race preflight-full health-check install-preflight-hook install-post-merge-hook build-routing-guard install-routing-guard-hook act-validate act-lint act-test install-hooks test test-affected test-affected-print test-shell build-configure-settings install-configure-settings build-safe-push install-safe-push build-safe-merge install-safe-merge build-safe-rebase install-safe-rebase build-safe-pr install-safe-pr build-write-guards install-write-guards uninstall codegraph codegraph-all codegraph-install sync-main deepsec-incremental deepsec-staged install-deepsec-hook uninstall-deepsec-hook build-bumblebee bumblebee-install bumblebee-scan install-bumblebee-launchagent uninstall-bumblebee-launchagent structural-health structural-health-baseline build-src-recovery install-src-recovery build-safe-unlock install-safe-unlock build-jaeger-health install-jaeger-health build-bead-pr-sync install-bead-pr-sync install-bead-pr-sync-launchagent uninstall-bead-pr-sync-launchagent build-bead-pr-guard install-bead-pr-guard build-codex-hook-json install-codex-hook-json build-bead-close-guard install-bead-close-guard build-babysit-prs install-babysit-prs build-external-pr-reviewer install-external-pr-reviewer build-pr-linkify install-pr-linkify build-mergeloop install-mergeloop install-mergeloop-launchagent uninstall-mergeloop-launchagent build-drift-check install-drift-check drift-check drift-check-legacy deploy-status build-fd-pressure install-fd-pressure build-gopls-watchdog install-gopls-watchdog install-gopls-watchdog-launchagent uninstall-gopls-watchdog-launchagent uninstall-sandbox-gc-launchagent install-sandbox-gc-launchagent build-disk-watchdog install-disk-watchdog install-disk-watchdog-launchagent uninstall-disk-watchdog-launchagent build-override-audit-launchdaemon-installer install-override-audit-launchdaemon uninstall-override-audit-launchdaemon build-override-audit-systemd-installer install-override-audit-systemd uninstall-override-audit-systemd install-gobin-guard install-gobin-guard-launchagent uninstall-gobin-guard-launchagent build-vroom-dispatch install-vroom-dispatch build-vroom-mesh install-vroom-mesh build-agm-bus build-vroom-prompt-gen install-vroom-prompt-gen build-resolve-review-threads install-resolve-review-threads build-pr-blockers install-pr-blockers build-merge-audit install-merge-audit build-dear-deploy install-dear-deploy dear-deploy-sync build-agm-job install-agm-job build-src-health install-src-health build-burndown-maint install-burndown-maint install-fd-limit-launchdaemon uninstall-fd-limit-launchdaemon build-otel-local install-otel-local otel-up build-vroom-governor install-vroom-governor build-agm install-agm build-agm-mcp-server install-agm-mcp-server build-engram-mcp install-engram-mcp
 .PHONY: build-session-skill-extractor install-session-skill-extractor
 .PHONY: build-absence-alarm install-absence-alarm install-absence-alarm-launchagent uninstall-absence-alarm-launchagent
 .PHONY: build-recovery-loop install-recovery-loop install-recovery-loop-launchagent uninstall-recovery-loop-launchagent
@@ -491,64 +488,6 @@ build-safe-rebase:
 # Install safe-rebase to GOPATH/bin.
 install-safe-rebase: build-safe-rebase
 	$(call install-go-bin,bin/safe-rebase)
-
-# Build token-refresher: single-owner, file-locked Claude Code OAuth refresher
-# for the VROOM supervisor mesh. Keeps ~/.claude/.credentials.json fresh so
-# expired access tokens stop killing the mesh (ce-rnpt / ce-f3e3).
-build-token-refresher:
-	@echo "Building token-refresher..."
-	go build $(BUILD_STAMP_FLAGS) -o bin/token-refresher ./cmd/token-refresher/
-	@echo "Built: bin/token-refresher"
-
-# Install token-refresher to GOPATH/bin.
-install-token-refresher: build-token-refresher
-	$(call install-go-bin,bin/token-refresher)
-
-# Wire token-refresher into the supervisor mesh (ce-cs3v): deploy the launchd
-# idle-backstop that checks ~/.claude/.credentials.json every 30 minutes and
-# refreshes only near access-token expiry, then print the single host-side,
-# ask-gated activation step for you to run yourself.
-#
-# The scheduled job is the ONLY sanctioned wiring. Do NOT also point Claude
-# Code's apiKeyHelper at this binary: since claude-code 2.1.205 a configured
-# apiKeyHelper is treated as an external API key that SHADOWS a healthy OAuth
-# login and refuses to fall back to it, so the CLI fails with "Invalid API key"
-# even when credentials.json is perfectly fresh (anthropics/claude-code#11587,
-# #9694, #23568). That wiring used to be step 2 here; it caused a multi-day mesh
-# outage and was removed from the host on 2026-07-10. See cmd/token-refresher/
-# README.md ("Retired wiring").
-install-token-refresher-launchagent: install-token-refresher
-	@mkdir -p $(HOME)/Library/LaunchAgents
-	@mkdir -p $(HOME)/.local/state/dear-agent
-	@sed 's|__HOME__|$(HOME)|g' deploy/launchd/com.dear-agent.token-refresher.plist \
-		> $(HOME)/Library/LaunchAgents/com.dear-agent.token-refresher.plist
-	@echo "Staged: $(HOME)/Library/LaunchAgents/com.dear-agent.token-refresher.plist"
-	@echo "Activate it yourself (ask-gated host action):"
-	@echo "  Reload the idle backstop (bootout first -- a bare 'launchctl load' is a"
-	@echo "  no-op against an already-loaded label and keeps running the STALE"
-	@echo "  in-memory ProgramArguments, not what's on disk):"
-	@echo "     launchctl bootout gui/\$$(id -u)/com.dear-agent.token-refresher 2>/dev/null || true"
-	@echo "     launchctl bootstrap gui/\$$(id -u) $(HOME)/Library/LaunchAgents/com.dear-agent.token-refresher.plist"
-	@if grep -q '"apiKeyHelper"' $(HOME)/.claude/settings.json 2>/dev/null; then \
-		echo ""; \
-		echo "  WARNING: this host still has a retired apiKeyHelper in ~/.claude/settings.json."; \
-		echo "  It shadows healthy OAuth (claude-code >=2.1.205) and will keep breaking auth"; \
-		echo "  even with this launch agent running. Clear it:"; \
-		echo "     configure-claude-settings remove apiKeyHelper"; \
-	fi
-
-# Uninstall still tells you to clear the retired apiKeyHelper. Setup guidance
-# for it is gone (see install target), but a host that followed the OLD steps
-# has the harmful value sitting in ~/.claude/settings.json, where it keeps
-# shadowing healthy OAuth long after this launch agent is gone. Removing the
-# setup step without keeping the cleanup step would strand exactly those hosts.
-uninstall-token-refresher-launchagent:
-	@echo "Disable it yourself, then remove the plist:"
-	@echo "  launchctl bootout gui/$$(id -u)/com.dear-agent.token-refresher"
-	@echo "If this host ever followed the retired apiKeyHelper instructions, clear it too:"
-	@echo "  configure-claude-settings remove apiKeyHelper"
-	@rm -f $(HOME)/Library/LaunchAgents/com.dear-agent.token-refresher.plist
-	@echo "Removed plist (if present)."
 
 # Build safe-pr: wayfinder-traced wrapper for gh pr create/close.
 build-safe-pr:
