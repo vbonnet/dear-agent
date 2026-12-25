@@ -1,108 +1,135 @@
 ---
 name: hill-climb-judgment
-description: Use when someone asks an agent to learn a judgment call they make again and again and that has a short list of possible answers, such as which PRs to send back or which escalations deserve a human. Turns their past decisions into scored cases, tunes a draft skill against them, and tests it on cases it never saw. Trigger on "learn how I decide this", "tune this skill against my past calls", or "hill climb on my judgment".
+description: Learns a judgment call that a person makes again and again, with a short closed list of answers, from the decisions they already made. Turns those decisions into scored cases, tunes a skill against them, and tests it once on a sealed holdout. Use when the owner of the call asks an agent to learn how they decide something, such as which PRs to send back or which escalations need a human, or to tune an existing skill against their past decisions. Not for a one-off decision, or for writing a skill from a rule its owner can already state.
 ---
 
 # Hill-climb a judgment
 
 A skill written from memory records the rule its owner believes they follow.
 Their past decisions show the rule they do follow. This workflow turns those
-decisions into cases, improves a draft skill until it makes the same calls, and
-checks the result on cases kept out of sight.
+decisions into cases, improves a skill until it decides the same way, and tests
+the result on a sealed holdout.
 
-The case set decides what gets learned. A label that isn't the owner's judgment
-teaches the wrong rule and still raises the score, so most of the care here goes
-into the cases and little into the wording of the skill.
+The cases decide what gets learned. A label that isn't the owner's judgment
+teaches the wrong rule and still raises the score, so spend the care on the
+cases and little on the wording of the skill.
 
-It lives in dear-agent because this repository owns the rule it protects: a
-measured skill may recommend, and only policy decides what an agent may do alone.
-
-**Everything but the finished skill stays private.** Evidence, decisions, drafts,
+**Only the finished skill leaves the private side.** Cases, decisions, drafts
 and scores live in a worktree of the research repository named by
-[`.dear-agent.yml`](../../../.dear-agent.yml), never here.
+[`.dear-agent.yml`](../../../.dear-agent.yml).
+
+One word per thing: a **decision** is what the owner did, an **answer** is one
+entry of the closed list, a **prediction** is what an agent answered, and a
+**pass** is one prediction for every case in a set.
 
 ## Workflow
 
-1. **Frame the call with its owner.** Write the question in one sentence, the
-   closed list of answers, and what each wrong answer costs relative to the
-   others. The owner sets the costs. Merging a PR they would have sent back and
-   sending back one they would have merged are rarely equally bad.
+1. **Frame the call with its owner.** Write `frame.md`: the question in one
+   sentence, the closed list of answers, and a round budget for step 6. Write
+   `costs.json`: what each wrong answer costs against the others, keyed
+   `owner>agent`, such as `{"send-back>merge": 5, "merge>send-back": 1}`. The
+   owner sets the costs. Tell them now what the work asks of them: confirming
+   about 100 decisions and talking through about ten.
 
-2. **Collect cases, uncommitted.** Git history would keep the answers readable
-   after step 4 hides them.
-   - `cases/<id>.md`: only what the owner could see when they decided.
+2. **Collect cases, uncommitted**, so that git history can't show the holdout
+   after step 4 seals it.
+   - `cases/<id>.md`: only what the owner could see when they decided, such as
+     the diff at the commit they reviewed.
    - `decisions.jsonl`: one `{"id", "group", "decision", "reason"}` per case.
      Related cases, such as PRs in one stack, share a `group`.
 
-   Read each case file for leaks: a later comment, a final status, or a title
-   edited afterwards gives the answer away. Dozens of cases are enough to tune
-   on. The holdout needs about 30 to be evidence, which takes roughly 100 cases
-   in all; with fewer, call the final result a sanity check.
+   Take every case in a date range, so the set arrives the way the call does
+   and not the way it is remembered. Read each case file for leaks: a later
+   comment, a final status, or a title edited afterwards gives the decision
+   away. Aim for about 100 cases, with at least 10 decisions of each answer
+   whose miss costs most. A 30-case holdout moves three points of agreement
+   per case; below that, or with fewer than 3 of the costly answer in the
+   holdout, the final result is a sanity check and the report says so.
 
-3. **Keep only the owner's own calls.** Have the owner confirm each decision or
-   drop it. An account name is not proof when agents act under a person's login.
-   Also drop calls that were won by persistence or a deadline, that turned on
-   facts missing from the case file, or that the owner would make differently
-   today. Record every drop and its reason.
+3. **Keep only the owner's own decisions.** The owner confirms each one or
+   drops it. An account name is not proof when agents act under a person's
+   login. Drop decisions that were won by persistence or a deadline, that
+   turned on facts missing from the case file, or that the owner would make
+   differently today. Record every drop and its reason in `dropped.jsonl`.
 
-4. **Seal a holdout before tuning.** Pick it by hash, so nobody chooses:
+   **A rule short enough to state ends the climb here.** When the reasons on
+   record add up to a few lines, write that rule as a draft skill, make one
+   step 6 pass with it over the kept decisions, and score it. Show the owner
+   the rule and every miss with the list to confirm, and ask whether the rule
+   is the whole of it. A miss they explain with a reason outside the rule
+   means "it depends": go on to step 4. If they say yes and every miss is a
+   label they drop or correct, commit the cases and the draft, since nothing
+   is sealed. The draft then answers their next 30 or so cases, each
+   prediction recorded before they decide and shown to them only afterwards.
+   Report where the two differ; the skill leaves the private side after that
+   report. Skip steps 4 to 7; the limits on authority in step 8 still hold.
+
+4. **Seal the holdout, then hand off.** Pick it by hash, so nobody chooses:
 
    ```bash
-   # prints "holdout" for about 3 in 10 groups
-   case "$(printf '%s' "$group" | git hash-object --stdin | cut -c1)" in
-     [0-4]) echo holdout ;; *) echo tuning ;;
-   esac
+   # about 3 in 10 groups go to the holdout (5 of 16 hex digits)
+   jq -r .group decisions.jsonl | sort -u | while read -r g; do
+     case "$(printf '%s' "$g" | git hash-object --stdin | cut -c1)" in
+       [0-4]) echo "$g holdout" ;; *) echo "$g tuning" ;; esac
+   done
    ```
 
-   Move the holdout's case files and decisions out of the worktree to a place the
-   owner picks, then commit the tuning set. Tune in a new session: the one that
-   collected the cases has seen every answer.
+   Move the holdout's case files and decisions to a place the owner picks,
+   outside the worktree, and commit what remains. This session has seen every
+   holdout decision, so it ends here. A new session, started in this repository
+   so that it loads this skill, picks up at step 5 from `frame.md`, `costs.json`
+   and the committed tuning set.
 
-5. **Draft the skill from the cases.** Walk the owner through about ten tuning
-   cases, starting with pairs that look inconsistent, such as a small request
-   accepted beside a large one refused. Ask what they knew that settled it. The
-   reasons they never wrote down are the first version of the skill.
+5. **Measure the floor, then draft.** Run step 6's pass on the tuning set with
+   no skill, and score the constant answer that costs least. If no skill
+   already costs close to nothing, stop and report that there is nothing to
+   learn. Otherwise walk the owner through about ten tuning cases, starting
+   with pairs that look inconsistent, such as a small request accepted beside
+   a large one refused, and ask what they knew that settled it. Those unwritten
+   reasons are version 1 of the skill. An existing skill is version 1 instead,
+   and the interview covers its misses. Commit version 1 with its score.
 
 6. **Climb.** Each round:
-   - Give an agent the step 1 question, answers, and costs, the skill, and one
-     case file, in a fresh context in an empty directory with no tools and no
-     network, so it can't look up what happened. Run each case three times and
-     record the majority answer in `predictions.jsonl` as `{"id", "decision"}`.
-   - Score with the command below. The script does the arithmetic, not the model.
-   - Read the misses, make one change to the skill, and run the whole set again.
-     Keep the change only if the total cost fell by more than it moves between
-     two runs of the same version. Commit each kept version with its score.
-   - When a miss looks like a bad label, ask the owner instead of writing a rule
-     around it. A rule that names one person, PR, or date fits one case; leave
-     it out.
+   - Make three passes over the tuning set. For each case, a fresh context
+     gets the question and answers from `frame.md`, `costs.json`, the skill and
+     that one case file, with no tools, network or other files, so it can't
+     look up what happened. Ask for one answer from the list and nothing else.
+     Each pass writes `{"id", "decision"}` lines to its own predictions file.
+   - Score each pass with the command below. The script does the arithmetic.
+   - Read the misses and make one change to the skill. Keep it only if the
+     new version's worst pass costs less than the old version's best pass.
+     Commit each kept version with its three scores.
+   - When a miss looks like a bad label, ask the owner. A rule that names one
+     person, PR or date fits one case, so write the reason behind it or
+     nothing.
 
-   Stop after three rounds in a row without a kept change.
+   Stop after three rounds in a row without a kept change, or when the round
+   budget is spent.
 
-7. **Test once on the holdout.** Freeze the skill, then run the holdout three
-   ways on the same model: with the skill, with everything except the skill, and
-   with the one constant answer that cost least on the tuning cases. An opened
-   holdout is spent: another round of tuning needs new cases.
+7. **Test once on the holdout.** Freeze the skill and ask the owner for the
+   holdout. On the same model, make three passes each with the final skill,
+   with version 1, and with no skill, and score the constant answer from
+   step 5. An opened holdout is spent: more tuning needs new cases.
 
-8. **Report, and leave authority alone.** Give the owner the three costs, how
-   many cases the skill fixed and how many it broke, the worst misses, and what
-   was dropped in step 3. If the skill doesn't beat both other runs, say so and
-   don't ship it; that is a valid outcome. If it does, it may *recommend*. It
-   never widens what an agent may do alone: the human-only categories in
+8. **Report, and leave authority alone.** Give the owner every holdout score,
+   how many cases the final skill fixed and broke against no skill, the worst
+   misses, the drops from step 3, and the rounds and passes spent. Ship the
+   final skill only if its worst pass beats the best pass of no skill and the
+   constant answer. If it doesn't beat version 1 the same way, ship version 1
+   and say the climb added nothing. Shipping nothing is a valid outcome.
+   A shipped skill *recommends*. The human-only categories in
    [autonomous merge](../../../docs/policies/autonomous-merge.ai.md) stay
-   human-only whatever the score.
+   human-only whatever the score. It goes where
+   [skill placement](../../../docs/skill-placement.md) says.
 
-Put the finished skill where [skill placement](../../../docs/skill-placement.md)
-says it belongs.
+## Score a pass
 
-## Score a round
-
-Cost keys read `owner>agent`. An id without a prediction, an extra or repeated
-id, or a pair without a cost is an error, so a crashed run can't pass for a good
-one.
+Needs `jq`. An id without a prediction, an extra or repeated id, or a pair
+without a cost is an error, so a crashed pass can't read as a good one.
 
 ```bash
-jq -n --slurpfile d decisions.jsonl --slurpfile p predictions.jsonl \
-  --argjson cost '{"send-back>merge": 5, "merge>send-back": 1}' '
+jq -n --slurpfile d decisions.jsonl --slurpfile p "$predictions" \
+  --slurpfile c costs.json '
   def ids: map(.id) | sort;
   if ($d | ids) != ($p | ids) or ($d | ids) != ($d | ids | unique)
   then error("decisions and predictions must cover the same ids once each")
@@ -110,7 +137,7 @@ jq -n --slurpfile d decisions.jsonl --slurpfile p predictions.jsonl \
   | [$d[] | {id, pair: "\(.decision)>\($by[.id].decision)",
              same: (.decision == $by[.id].decision)}]
   | map(. + {cost: (if .same then 0
-                    else $cost[.pair] // error("no cost for \(.pair)") end)})
+                    else $c[0][.pair] // error("no cost for \(.pair)") end)})
   | {cases: length, agreed: (map(select(.same)) | length),
      cost: (map(.cost) | add), misses: map(select(.same | not) | {id, pair, cost})}
   end'
@@ -118,19 +145,22 @@ jq -n --slurpfile d decisions.jsonl --slurpfile p predictions.jsonl \
 
 ## Verification
 
-- Every decision used was confirmed by its owner, and the dropped cases are
-  listed with reasons.
-- The holdout was chosen by hash before the first draft and scored once, after
-  the skill was frozen.
-- The report shows the three holdout costs from the scoring command, and says
-  "sanity check" when the holdout has fewer than 30 cases.
+When step 3 ended the climb, only the first and last items apply, plus this
+one: the report lists each of the next cases with the owner's decision beside
+the prediction recorded before it.
+
+- `decisions.jsonl` holds only decisions the owner confirmed, and
+  `dropped.jsonl` lists the rest with reasons.
+- In the worktree's `git log`, the tuning-set commit comes before version 1,
+  and no commit holds a holdout case or decision.
+- The report shows three holdout scores each for the final skill, version 1
+  and no skill, plus the constant answer, all from the scoring command, and
+  says "sanity check" when step 2's sizes weren't met.
 - In this repository, `git diff --name-only origin/main...HEAD` and
-  `git log origin/main..HEAD` show no case, decision, or score.
+  `git log origin/main..HEAD` show no case, decision or score.
 
 ## References
 
-- [Harness hygiene](../../../docs/policies/harness-hygiene.ai.md): rerun the
-  comparison in step 7 with new cases on each new frontier model, and retire a
-  skill that no longer helps.
-- Nate B Jones, "3 AI Skills For 2027" (YouTube, 2026-12-23): the idea. The text
-  and scoring here were written for this repository.
+- [Harness hygiene](../../../docs/policies/harness-hygiene.ai.md): on each new
+  frontier model, repeat step 7 with new cases and retire a skill that no
+  longer beats no skill.
