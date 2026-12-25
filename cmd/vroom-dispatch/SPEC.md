@@ -57,21 +57,31 @@ harness when a supervisor is stale.
 
 **VD-22** Where event wakes are selected, when a condition that a supervisor's role acts on appears, changes, or a live worker ends, the system shall prompt that supervisor for one tick and name what changed, using identifiers and states only.
 
-**VD-23** Where event wakes are selected, the system shall leave at least the role's tick interval between two wakes of one supervisor and shall send no further wake until the supervisor's own heartbeat acknowledges the last one or five minutes have passed.
+**VD-23** Where event wakes are selected, the system shall leave at least the role's tick interval between two wakes of one supervisor, shall keep at most one wake outstanding, and shall repeat a wake that the supervisor's own heartbeat has not acknowledged only after five minutes, doubling that wait after each repeat up to the fallback interval.
 
 **VD-24** Where event wakes are selected, when no wake was due for the fallback interval, the system shall wake the supervisor anyway.
 
 **VD-25** Where event wakes are selected, while ready work that the Orchestrator can place has no worker session, the system shall wake the Orchestrator again after its tick interval and shall double that wait after each such wake, up to the fallback interval.
 
-**VD-26** Where event wakes are selected, when three consecutive attempts to observe a role's conditions fail, the system shall wake that supervisor at its tick interval until an observation succeeds, and shall never treat a failed observation as an unchanged one.
+**VD-26** Where event wakes are selected, when three consecutive attempts to observe a role's conditions fail, the system shall wake that supervisor at its tick interval until an observation succeeds, and shall never treat a failed observation, including one in which AGM reports a worker's status as unknown, as an unchanged one or as an ended worker.
 
-**VD-27** Where event wakes are selected, while a supervisor has acknowledged its last wake, no wake is due, its harness process is verified alive, and no turn is running, the system shall refresh the timestamp of its authoritative heartbeat and shall preserve every other field of the record.
+**VD-27** Where event wakes are selected, while a supervisor has acknowledged its last wake, no wake is due, its harness process is verified alive, and its pane on AGM's tmux socket shows no running turn, the system shall refresh the timestamp of its authoritative heartbeat and shall preserve every other field of the record.
 
 **VD-28** Where event wakes are selected, while a wake is due, undelivered, or unacknowledged, the system shall leave the authoritative heartbeat to the supervisor so that an unresponsive supervisor becomes stale to every reader.
 
-**VD-29** Where event wakes are selected, when a supervisor session already runs its own `/loop` or is absent from the dispatcher's session state, the system shall leave it on its own schedule and shall report that once.
+**VD-29** Where event wakes are selected, when a supervisor session is recorded as running its own `/loop`, the system shall leave it on that schedule and shall report that once.
 
-**VD-30** Where event wakes are selected, the system shall record in the dispatch trail each delivered wake with its reason, each failed wake with its error, and the start of each run of failed observations.
+**VD-30** Where event wakes are selected, the system shall record in the dispatch trail each delivered, queued, or unconfirmed wake with its reason, each failed wake with its error, and the start of each run of failed observations.
+
+**VD-31** Where event wakes are selected, while AGM's message queue still holds a prompt from the dispatcher for a supervisor, the system shall send that supervisor no wake.
+
+**VD-32** Where event wakes are selected, when AGM reports a wake as queued, fails after reporting its delivery, or is cut off before it answers, the system shall treat that wake as outstanding and not as failed.
+
+**VD-33** Where event wakes are selected, when recreating a recorded supervisor session fails, the system shall keep the record, except that it shall drop a record of a `/loop` when AGM does not report that the session still exists.
+
+**VD-34** Where event wakes are selected, when a live supervisor session is absent from the dispatcher's session state, the system shall leave it alone while its heartbeat advances, and shall start waking it once five minutes of health checks show an idle composer and no new heartbeat.
+
+**VD-35** Where event wakes are selected, when the wall clock is set back, the system shall keep counting wake intervals from the corrected time.
 
 Rationale: a tick costs a model turn, and on the clock the mesh spends 2,880 a
 day whether or not anything changed. The source of changes is a diff of the
@@ -87,5 +97,5 @@ their heartbeats go stale, whereas a `/loop` keeps running without it.
 - Feature: `agm/test/bdd/features/harness_parity.feature`
 - Feature: `agm/test/bdd/features/stall_detection.feature`
 - No BDD change, with reason: the stale-observation payload is a deterministic Dispatch adapter projection pinned by `TestStaleSupervisorTrailDetailsIdentifyAuthoritativeRecord`; no process orchestration or user-visible scenario changes.
-- No BDD change, with reason: VD-20 to VD-30 are timing and failure-direction rules of one daemon. They are pinned by a clock-injected decision core and by whole cycles against fake probes; the BDD harness has no seam for advancing the dispatcher's clock.
-- Package tests: `cmd/vroom-dispatch/main_test.go`, `cmd/vroom-dispatch/coverage_test.go`, `cmd/vroom-dispatch/wake_test.go`, `cmd/vroom-dispatch/wake_probe_test.go`
+- No BDD change, with reason: VD-20 to VD-35 are timing and failure-direction rules of one daemon. They are pinned by a clock-injected decision core and by whole cycles against fake probes; the BDD harness has no seam for advancing the dispatcher's clock.
+- Package tests: `cmd/vroom-dispatch/main_test.go`, `cmd/vroom-dispatch/coverage_test.go`, `cmd/vroom-dispatch/wake_test.go`, `cmd/vroom-dispatch/wake_probe_test.go`, `cmd/vroom-dispatch/wake_mesh_test.go`

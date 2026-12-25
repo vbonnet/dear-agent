@@ -23,13 +23,14 @@ func snap(backlog int, facts map[string]string, workers ...string) *wakeSnapshot
 // wakeRig plays one supervisor against its decision core. Every wake is
 // answered with a heartbeat ackDelay later unless mute is set.
 type wakeRig struct {
-	t     *testing.T
-	role  *roleWake
-	now   time.Time
-	beat  time.Time
-	mute  bool
-	idle  bool
-	wakes []wakeReason
+	t      *testing.T
+	role   *roleWake
+	now    time.Time
+	beat   time.Time
+	mute   bool
+	idle   bool
+	queued bool // agm still holds the last wake
+	wakes  []wakeReason
 }
 
 const ackDelay = 10 * time.Second
@@ -40,10 +41,11 @@ func newWakeRig(t *testing.T, interval, fallback time.Duration) *wakeRig {
 
 func (r *wakeRig) step(s *wakeSnapshot) wakeDecision {
 	r.now = r.now.Add(healthCheckInterval)
-	d := r.role.decide(wakeObservation{now: r.now, beat: r.beat, idle: r.idle, snapshot: s})
+	o := wakeObservation{now: r.now, beat: r.beat, idle: r.idle, queued: r.queued, snapshot: s}
+	d := r.role.decide(o)
 	if d.reason != wakeNone {
 		r.wakes = append(r.wakes, d.reason)
-		r.role.delivered(r.now, d.reason)
+		r.role.handedOver(o, d.reason, !r.queued)
 		if !r.mute {
 			r.beat = r.now.Add(ackDelay)
 		}
@@ -174,6 +176,82 @@ func TestUnacknowledgedWakeGoesStaleAndIsRepeated(t *testing.T) {
 	r.step(changed)
 	r.expect(wakeStart, wakeChanged, wakeUnacknowledged)
 	r.run(5*time.Minute, changed)
+	r.expect(wakeStart, wakeChanged, wakeUnacknowledged)
+}
+
+func TestUnansweredWakesBackOffToTheFallback(t *testing.T) {
+	r := newWakeRig(t, time.Minute, 30*time.Minute)
+	r.mute = true
+	var gaps []time.Duration
+	last := time.Time{}
+	for len(r.wakes) < 6 {
+		if d := r.step(snap(0, nil)); d.refreshBeat {
+			t.Fatal("heartbeat refreshed while a wake was unanswered")
+		} else if d.reason != wakeNone {
+			if !last.IsZero() {
+				gaps = append(gaps, r.now.Sub(last))
+			}
+			last = r.now
+		}
+	}
+	want := []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute}
+	if !slices.Equal(gaps, want) {
+		t.Fatalf("re-send gaps = %v, want %v", gaps, want)
+	}
+	// One answer ends it, and the next unanswered wake starts over.
+	r.beat = r.now.Add(time.Second)
+	r.wakes = nil
+	r.run(37*time.Minute, snap(0, nil))
+	r.expect(wakeFallback, wakeUnacknowledged)
+}
+
+func TestQueuedWakeIsNotRepeatedAndGoesStale(t *testing.T) {
+	r := newWakeRig(t, time.Minute, 30*time.Minute)
+	r.run(5*time.Minute, snap(0, nil))
+	r.mute = true
+	changed := snap(0, map[string]string{"disk pressure": "is critical"})
+	r.step(changed)
+	r.queued = true
+	held := r.beat
+	// The turn that keeps the session busy may beat, which answers nothing.
+	r.beat = r.now.Add(time.Second)
+	r.run(10*time.Hour, changed)
+	r.expect(wakeStart, wakeChanged)
+	if r.now.Sub(r.beat) < 9*time.Hour || r.beat.Before(held) {
+		t.Fatalf("heartbeat of a stuck supervisor is %s old", r.now.Sub(r.beat))
+	}
+	// Once agm lets go of it, the supervisor gets the usual time to answer.
+	r.queued = false
+	r.run(wakeAckTimeout-healthCheckInterval, changed)
+	r.expect(wakeStart, wakeChanged)
+	r.beat = r.now.Add(time.Second)
+	r.run(10*time.Minute, changed)
+	r.expect(wakeStart, wakeChanged)
+}
+
+func TestClockSetBackDoesNotSilenceWakes(t *testing.T) {
+	const back = 6 * time.Hour
+	quiet, critical := snap(0, nil), snap(0, map[string]string{"disk pressure": "is critical"})
+
+	r := newWakeRig(t, time.Minute, 30*time.Minute)
+	r.run(10*time.Minute, quiet)
+	r.now = r.now.Add(-back)
+	r.step(quiet)
+	if r.beat.After(r.now) {
+		t.Errorf("idle heartbeat was left %s in the future", r.beat.Sub(r.now))
+	}
+	r.run(time.Minute, critical)
+	r.expect(wakeStart, wakeChanged)
+	r.run(31*time.Minute, critical)
+	r.expect(wakeStart, wakeChanged, wakeFallback)
+
+	// An old heartbeat that now lies in the future answers nothing.
+	r = newWakeRig(t, time.Minute, 30*time.Minute)
+	r.run(10*time.Minute, quiet)
+	r.mute = true
+	r.step(critical)
+	r.now = r.now.Add(-back)
+	r.run(6*time.Minute, critical)
 	r.expect(wakeStart, wakeChanged, wakeUnacknowledged)
 }
 

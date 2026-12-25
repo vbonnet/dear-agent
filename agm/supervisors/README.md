@@ -33,7 +33,8 @@ vroom-dispatch --status         # show mesh health
 `--wake events` is off by default. It replaces each session's fixed interval with
 one prompt per change, at most one per interval and at least one per
 `--wake-fallback` (30 minutes). It applies to sessions it creates; a session
-that already runs a `/loop` keeps it until archived. `vroom-dispatch` must stay
+that already runs a `/loop` keeps it until archived, and one missing from
+`sessions.json` is left alone until it stops ticking. `vroom-dispatch` must stay
 running for the mesh to tick. Restart it without the flag to give every session
 its `/loop` back. Compare the cost with:
 

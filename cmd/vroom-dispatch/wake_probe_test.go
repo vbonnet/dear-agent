@@ -123,6 +123,11 @@ func TestFailedProbeBlindsOnlyTheRolesThatUseIt(t *testing.T) {
 		"unverifiable process": {func(s *wakeSources) {
 			s.liveness["vroom-orchestrator"] = supervisorLiveness{Reason: "process liveness unverified: tmux timed out"}
 		}, []string{"vroom-orchestrator"}},
+		"tmux out of agm's sight": {func(s *wakeSources) {
+			for i := range s.workers {
+				s.workers[i].Status = "unknown"
+			}
+		}, []string{"vroom-orchestrator", "vroom-overseer"}},
 		"zombie is an answer": {func(s *wakeSources) {
 			s.liveness["vroom-orchestrator"] = supervisorLiveness{Zombie: true, Reason: "ZOMBIE"}
 		}, nil},
@@ -190,12 +195,12 @@ func TestWakePromptAsksForOneTick(t *testing.T) {
 // TestCycleDrivesOnlyLoopFreeSessions runs whole cycles against fake probes and
 // a real heartbeat store.
 func TestCycleDrivesOnlyLoopFreeSessions(t *testing.T) {
-	origProbe, origPane, origSend, origPressure := flowProbeOutput, captureSupervisorPane, sendWake, hostPressure
+	origProbe, origPane, origSend, origPressure := flowProbeOutput, captureWakePane, sendWake, hostPressure
 	t.Cleanup(func() {
-		flowProbeOutput, captureSupervisorPane, sendWake, hostPressure = origProbe, origPane, origSend, origPressure
+		flowProbeOutput, captureWakePane, sendWake, hostPressure = origProbe, origPane, origSend, origPressure
 	})
 	pane := "ready"
-	captureSupervisorPane = func(string) (string, error) { return pane, nil }
+	captureWakePane = func(context.Context, string, string) (string, error) { return pane, nil }
 	hostPressure = func(context.Context) (map[string]string, error) { return map[string]string{}, nil }
 	flowProbeOutput = func(_ context.Context, name string, _ ...string) ([]byte, error) {
 		if name == "bd" {
@@ -210,11 +215,12 @@ func TestCycleDrivesOnlyLoopFreeSessions(t *testing.T) {
 	}
 	var sent []string
 	var sendErr error
-	sendWake = func(_ context.Context, sup supervisor, _ string) error {
-		if sendErr == nil {
-			sent = append(sent, sup.Name)
+	sendWake = func(_ context.Context, sup supervisor, _ string) (wakeDelivery, error) {
+		if sendErr != nil {
+			return wakeNotDelivered, sendErr
 		}
-		return sendErr
+		sent = append(sent, sup.Name)
+		return wakeDelivered, nil
 	}
 
 	home := t.TempDir()

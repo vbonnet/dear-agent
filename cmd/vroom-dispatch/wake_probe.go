@@ -18,7 +18,19 @@ import (
 )
 
 const (
-	wakeSendTimeout = time.Minute
+	// wakeSendTimeout covers agm's longest regular send: after delivering to an
+	// agy session it does not know the conversation of, agm waits up to 60s for
+	// the prompt to return and about 10s more to record the conversation. Cutting
+	// that short would make it wait again on every later send.
+	wakeSendTimeout = 90 * time.Second
+
+	paneProbeTimeout = 10 * time.Second
+
+	// strayQuietCycles is how many health checks in a row a session missing from
+	// sessions.json may sit idle without a new heartbeat before it is taken to
+	// have no /loop. Checks are counted, not time, so a laptop that slept does
+	// not make a looping session look quiet.
+	strayQuietCycles = int(wakeAckTimeout / healthCheckInterval)
 
 	// peerStaleAfter matches the default of `agm supervisor status --stale-after`,
 	// which is what a woken peer will see when it looks.
@@ -41,7 +53,15 @@ type waker struct {
 	store    supervisorheartbeat.Store
 	fallback time.Duration
 	roles    map[string]*roleWake
-	skipped  map[string]bool // sessions left alone because this process did not start them loop-free
+	looping  map[string]bool // sessions reported as running their own /loop
+	strays   map[string]*straySession
+}
+
+// straySession is a live supervisor session that sessions.json does not know, so
+// whether it runs a /loop has to be seen from its heartbeat.
+type straySession struct {
+	beat  time.Time
+	quiet int // consecutive checks with an idle composer and no new heartbeat
 }
 
 // newWaker validates the -wake flags. It returns nil in clock mode.
@@ -61,13 +81,13 @@ func newWaker(home, mode string, fallback time.Duration, bootOnly bool) (*waker,
 		store:    supervisorheartbeat.New(filepath.Join(home, ".agm", "supervisors")),
 		fallback: fallback,
 		roles:    map[string]*roleWake{},
-		skipped:  map[string]bool{},
+		looping:  map[string]bool{},
+		strays:   map[string]*straySession{},
 	}
 	for _, sup := range supervisors {
 		if fallback < sup.TickInterval {
 			return nil, fmt.Errorf("-wake-fallback %s is shorter than %s's %s clock interval", fallback, sup.Name, sup.TickInterval)
 		}
-		w.roles[sup.Name] = newRoleWake(sup.TickInterval, fallback)
 	}
 	return w, nil
 }
@@ -87,22 +107,63 @@ func (w *waker) cycle(ctx context.Context, state *sessionState, health map[strin
 	}
 	src := w.gather(ctx, workers, workersErr)
 	for _, sup := range supervisors {
+		// The wake state is kept: a session can look dead because the check
+		// failed, and a wake sent to it before then is still outstanding.
 		if health[sup.Name] == healthDead || health[sup.Name] == healthAuthFailed {
-			w.roles[sup.Name] = newRoleWake(sup.TickInterval, w.fallback)
 			continue
 		}
-		// A session with a running /loop must not be driven twice, and one that
-		// is not in our state may have one.
-		if info, ours := state.Sessions[sup.Name]; !ours || info.LoopSent {
-			if !w.skipped[sup.Name] {
-				w.skipped[sup.Name] = true
+		info, recorded := state.Sessions[sup.Name]
+		if !recorded {
+			if !w.adopt(ctx, state, sup, src) {
+				continue
+			}
+			info = state.Sessions[sup.Name]
+		}
+		// A session with a running /loop must not be driven twice.
+		if info.LoopSent {
+			if !w.looping[sup.Name] {
+				w.looping[sup.Name] = true
 				fmt.Printf("[%s] keeps its own /loop clock; archive the session to move it to event wakes\n", sup.Name)
 				writeTrail(w.home, "dispatch.supervisor_keeps_loop", map[string]any{"supervisor": sup.Name})
 			}
 			continue
 		}
+		if role := w.roles[sup.Name]; role == nil || role.session != info.CreatedAt {
+			w.roles[sup.Name] = newRoleWake(sup.TickInterval, w.fallback)
+			w.roles[sup.Name].session = info.CreatedAt
+		}
 		w.drive(ctx, sup, src)
 	}
+}
+
+// adopt decides whether to drive a live session that sessions.json does not
+// know, left behind by a lost state file or by a create that failed halfway. It
+// is left alone while its heartbeat moves by itself, because then it has a /loop.
+func (w *waker) adopt(ctx context.Context, state *sessionState, sup supervisor, src wakeSources) bool {
+	stray := w.strays[sup.Name]
+	if stray == nil {
+		stray = &straySession{}
+		w.strays[sup.Name] = stray
+		fmt.Printf("[%s] is running but not in %s; it is left alone unless it stops ticking\n", sup.Name, sessionsFile)
+		writeTrail(w.home, "dispatch.supervisor_unrecorded", map[string]any{"supervisor": sup.Name})
+	}
+	var beat time.Time
+	if record := src.records[sup.Name]; record != nil {
+		beat = record.LastBeatUTC
+	}
+	if !beat.Equal(stray.beat) || !w.composerIdle(ctx, sup) {
+		stray.beat, stray.quiet = beat, 0
+		return false
+	}
+	if stray.quiet++; stray.quiet < strayQuietCycles {
+		return false
+	}
+	delete(w.strays, sup.Name)
+	state.Sessions[sup.Name] = sessionInfo{Name: sup.Name, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	saveState(w.home, state)
+	fmt.Printf("[%s] sat idle without a heartbeat, so it has no /loop; waking it from now on\n", sup.Name)
+	writeTrail(w.home, "dispatch.supervisor_adopted", map[string]any{"supervisor": sup.Name})
+	return true
 }
 
 func (w *waker) drive(ctx context.Context, sup supervisor, src wakeSources) {
@@ -121,12 +182,19 @@ func (w *waker) drive(ctx context.Context, sup supervisor, src wakeSources) {
 	if record != nil {
 		o.beat = record.LastBeatUTC
 	}
-	o.idle = src.liveness[sup.Name].ProcessAlive && !supervisorTurnRunning(sup.Name)
+	o.idle = src.liveness[sup.Name].ProcessAlive && !w.turnRunning(ctx, sup.Name)
+	if role.mayBeQueued {
+		queued, err := promptQueued(ctx, sup.Name)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[%s] cannot see agm's queue: %v\n", sup.Name, err)
+		}
+		o.queued, role.mayBeQueued = queued, queued || err != nil
+	}
 
 	d := role.decide(o)
 	switch {
 	case d.reason != wakeNone:
-		w.wake(ctx, sup, role, now, d)
+		w.wake(ctx, sup, role, o, d)
 	case d.refreshBeat:
 		// Only the timestamp moves: who the supervisor is and the tmux session
 		// its process is checked in stay as it reported them.
@@ -137,25 +205,29 @@ func (w *waker) drive(ctx context.Context, sup supervisor, src wakeSources) {
 	}
 }
 
-func (w *waker) wake(ctx context.Context, sup supervisor, role *roleWake, now time.Time, d wakeDecision) {
+func (w *waker) wake(ctx context.Context, sup supervisor, role *roleWake, o wakeObservation, d wakeDecision) {
 	payload := map[string]any{"supervisor": sup.Name, "reason": string(d.reason)}
 	if len(d.changes) > 0 {
 		payload["changes"] = d.changes
 	}
 	if !role.lastWake.IsZero() {
-		payload["since_last_wake"] = now.Sub(role.lastWake).Round(time.Second).String()
+		payload["since_last_wake"] = o.now.Sub(role.lastWake).Round(time.Second).String()
 	}
-	if err := sendWake(ctx, sup, buildWakePrompt(sup, d, w.fallback)); err != nil {
-		// Not delivered: the wake stays due and is retried next cycle, and with
-		// a wake due the heartbeat is not refreshed.
+	delivery, err := sendWake(ctx, sup, buildWakePrompt(sup, d, w.fallback))
+	if err != nil {
 		payload["error"] = err.Error()
+	}
+	if delivery == wakeNotDelivered {
+		// The wake stays due and is retried next cycle, and with a wake due the
+		// heartbeat is not refreshed.
 		writeTrail(w.home, "dispatch.supervisor_wake_failed", payload)
 		fmt.Fprintf(os.Stderr, "[%s] wake failed: %v\n", sup.Name, err)
 		return
 	}
-	role.delivered(now, d.reason)
+	payload["delivery"] = string(delivery)
+	role.handedOver(o, d.reason, delivery == wakeDelivered)
 	writeTrail(w.home, "dispatch.supervisor_woken", payload)
-	fmt.Printf("[%s] woken (%s) %s\n", sup.Name, d.reason, strings.Join(d.changes, "; "))
+	fmt.Printf("[%s] woken (%s, %s) %s\n", sup.Name, d.reason, delivery, strings.Join(d.changes, "; "))
 }
 
 // buildWakePrompt asks for exactly one tick. Changes name ids and states only,
@@ -172,9 +244,18 @@ func buildWakePrompt(sup supervisor, d wakeDecision, fallback time.Duration) str
 		why, sup.TickPrompt, fallback)
 }
 
-// sendWake hands one tick prompt to a supervisor. agm refuses or durably queues
-// it when the session is busy. Overridable in tests.
-var sendWake = func(parent context.Context, sup supervisor, prompt string) error {
+// wakeDelivery is what is known about a wake after `agm send msg` returned.
+type wakeDelivery string
+
+const (
+	wakeNotDelivered wakeDelivery = "not_delivered"
+	wakeDelivered    wakeDelivery = "delivered"
+	wakeQueued       wakeDelivery = "queued"      // held by agm until the session is ready
+	wakeUnconfirmed  wakeDelivery = "unconfirmed" // the supervisor may have it, so it must not be repeated at once
+)
+
+// sendWake hands one tick prompt to a supervisor. Overridable in tests.
+var sendWake = func(parent context.Context, sup supervisor, prompt string) (wakeDelivery, error) {
 	ctx, cancel := context.WithTimeout(parent, wakeSendTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "agm", "send", "msg", sup.Name,
@@ -182,21 +263,99 @@ var sendWake = func(parent context.Context, sup supervisor, prompt string) error
 		"--autonomous",
 		"--prompt", prompt)
 	cmd.Env = scrubAPIKey(os.Environ())
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("agm send msg: %w: %s", err, strings.TrimSpace(string(output)))
+	cmd.WaitDelay = time.Second // a tmux child must not keep a killed agm's pipe open
+	output, err := cmd.CombinedOutput()
+	delivery := classifyWakeSend(string(output), err, ctx.Err() != nil && cmd.Process != nil)
+	if err != nil {
+		err = fmt.Errorf("agm send msg: %w: %s", err, strings.TrimSpace(string(output)))
 	}
-	return nil
+	return delivery, err
 }
 
-// supervisorTurnRunning reports whether the harness shows a turn in progress, by
-// the two signs agm itself uses: the interrupt hint and a braille spinner. A pane
-// that cannot be read counts as running, so it is never vouched for.
-func supervisorTurnRunning(name string) bool {
-	content, err := captureSupervisorPane(name)
-	if err != nil {
-		return true
+// classifyWakeSend reads agm's own receipt before its exit status: agm exits 0
+// for a message it only queued, and can exit non-zero, or be cut off, after the
+// message reached the session.
+func classifyWakeSend(output string, err error, cutOff bool) wakeDelivery {
+	switch {
+	case strings.Contains(output, "Queued to '"):
+		return wakeQueued
+	case err == nil, strings.Contains(output, "Sent to '"):
+		return wakeDelivered
+	case cutOff, strings.Contains(output, "submission acknowledgement is uncertain"):
+		return wakeUnconfirmed
 	}
-	recent := strings.Join(recentSupervisorPaneLines(content), "\n")
+	return wakeNotDelivered
+}
+
+// promptQueued reports whether agm still holds a prompt from this dispatcher for
+// name. The list has no JSON form, so an output without its summary is an error
+// and not an empty queue.
+func promptQueued(parent context.Context, name string) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, readyBeadsProbeTimeout)
+	defer cancel()
+	out, err := flowProbeOutput(ctx, "agm", "session", "queue", "list", "--status", "queued", "--limit", "1000")
+	if err != nil {
+		return false, fmt.Errorf("agm session queue list: %w", err)
+	}
+	if !strings.Contains(string(out), "Pending:") {
+		return false, errors.New("agm session queue list: unrecognized output")
+	}
+	for line := range strings.Lines(string(out)) {
+		if strings.HasPrefix(line, "⏳") && strings.Contains(line, " vroom-dispatch → "+name+" ") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// captureWakePane reads a pane on agm's own tmux server. It mirrors agm's
+// tmux.GetSocketPath, which cmd/ cannot import. captureSupervisorPane asks
+// tmux's default server when AGM_TMUX_SOCKET is unset, where agm has no
+// sessions. Overridable in tests.
+var captureWakePane = func(parent context.Context, home, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, paneProbeTimeout)
+	defer cancel()
+	socket := os.Getenv("AGM_TMUX_SOCKET")
+	if socket == "" {
+		socket = filepath.Join(home, ".agm", "agm.sock")
+	}
+	out, err := exec.CommandContext(ctx, "tmux", "-S", socket, "capture-pane", "-t", name, "-p", "-S", "-80").Output()
+	return string(out), err
+}
+
+// turnRunning reports whether the harness shows a turn in progress. A pane that
+// cannot be read counts as running, so it is never vouched for.
+func (w *waker) turnRunning(ctx context.Context, name string) bool {
+	content, err := captureWakePane(ctx, w.home, name)
+	return err != nil || paneShowsTurn(recentSupervisorPaneLines(content))
+}
+
+// composerIdle reports whether the harness is positively waiting for input, as
+// opposed to running, blocked on a dialog, or unreadable.
+func (w *waker) composerIdle(ctx context.Context, sup supervisor) bool {
+	content, err := captureWakePane(ctx, w.home, sup.Name)
+	if err != nil {
+		return false
+	}
+	lines := recentSupervisorPaneLines(content)
+	if paneShowsTurn(lines) {
+		return false
+	}
+	switch sup.Harness {
+	case "claude-code":
+		return claudePaneReady(lines)
+	case "codex-cli":
+		return codexPaneReady(lines)
+	case "agy":
+		return agyPaneReady(lines)
+	}
+	return false
+}
+
+// paneShowsTurn looks for the two signs agm itself uses: the interrupt hint and
+// a braille spinner.
+func paneShowsTurn(lines []string) bool {
+	recent := strings.Join(lines, "\n")
 	return strings.Contains(recent, "esc to interrupt") || strings.ContainsAny(recent, "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 }
 
@@ -336,11 +495,11 @@ func snapshotFor(sup supervisor, src wakeSources) (*wakeSnapshot, error) {
 		errs = append(errs, src.beadsErr)
 		addReadyBeads(s, src.beads, false)
 	case vroomsupervisor.RoleOrchestrator:
-		errs = append(errs, src.beadsErr, src.workersErr)
+		errs = append(errs, src.beadsErr, src.workersErr, unobservedWorkers(src.workers))
 		addWorkers(s, src.workers, true)
 		addReadyBeads(s, src.beads, true)
 	case vroomsupervisor.RoleOverseer:
-		errs = append(errs, src.workersErr, src.pressureErr)
+		errs = append(errs, src.workersErr, unobservedWorkers(src.workers), src.pressureErr)
 		addWorkers(s, src.workers, false)
 		maps.Copy(s.facts, src.pressure)
 	}
@@ -360,6 +519,17 @@ func unverifiedProcess(src wakeSources, name string) error {
 		return nil
 	}
 	return errors.New(row.Reason)
+}
+
+// unobservedWorkers reports a reading in which agm could not see tmux. It then
+// calls workers "unknown" and exits 0, which says nothing about them having ended.
+func unobservedWorkers(workers []healthEntry) error {
+	for _, entry := range workers {
+		if strings.HasPrefix(entry.Name, "worker-") && entry.Status == "unknown" {
+			return fmt.Errorf("agm could not observe %s", entry.Name)
+		}
+	}
+	return nil
 }
 
 // addMesh adds what every role answers for: escalations it holds and peers that

@@ -671,9 +671,8 @@ func ensureSessions(ctx context.Context, home string, state *sessionState, model
 				continue
 			}
 			fmt.Printf("    %s: dead, recreating...\n", sup.Name)
-			delete(state.Sessions, sup.Name)
 		}
-		createAndBootSession(ctx, home, sup, state, model)
+		recreateSession(ctx, home, sup, state, model)
 	}
 }
 
@@ -875,7 +874,8 @@ func minDuration(a, b time.Duration) time.Duration {
 // createAndBootSession spawns one supervisor session and walks it through the
 // create → boot → loop lifecycle, each step in its own span so a trace shows
 // where spawn time goes (the two fixed sleeps dominate) and which step failed.
-func createAndBootSession(ctx context.Context, home string, sup supervisor, state *sessionState, model string) {
+// It returns the error it has already reported when no session was created.
+func createAndBootSession(ctx context.Context, home string, sup supervisor, state *sessionState, model string) error {
 	ctx, span := otel.Tracer(tracerName).Start(ctx, "vroom.session.spawn",
 		trace.WithAttributes(
 			attribute.String("supervisor.name", sup.Name),
@@ -893,7 +893,7 @@ func createAndBootSession(ctx context.Context, home string, sup supervisor, stat
 		createSpan.End()
 		span.SetStatus(codes.Error, "session create failed")
 		fmt.Printf("FAILED: %v\n", err)
-		return
+		return err
 	}
 	createSpan.End()
 	fmt.Println("created")
@@ -921,6 +921,7 @@ func createAndBootSession(ctx context.Context, home string, sup supervisor, stat
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		LoopSent:  loopSent,
 	}
+	return nil
 }
 
 // tickResilienceGuard frames every supervisor tick so a single failing iteration
@@ -1081,10 +1082,9 @@ func runHealthMonitor(parent context.Context, home string, state *sessionState, 
 					})
 					continue
 				}
-				delete(state.Sessions, sup.Name)
 				recreateCtx, recreateSpan := otel.Tracer(tracerName).Start(ctx, "vroom.session.recreate",
 					trace.WithAttributes(attribute.String("supervisor.name", sup.Name), attribute.String("supervisor.restart_reason", "auth_failed")))
-				createAndBootSession(recreateCtx, home, sup, state, model)
+				recreateSession(recreateCtx, home, sup, state, model)
 				recreateSpan.End()
 				saveState(home, state)
 
@@ -1111,12 +1111,11 @@ func runHealthMonitor(parent context.Context, home string, state *sessionState, 
 				})
 
 				tracker.recordAttempt(sup.Name)
-				delete(state.Sessions, sup.Name)
 				// Each recreation is its own trace root: a long-lived monitor
 				// must not accumulate children under one ever-open span.
 				recreateCtx, recreateSpan := otel.Tracer(tracerName).Start(ctx, "vroom.session.recreate",
 					trace.WithAttributes(attribute.String("supervisor.name", sup.Name)))
-				createAndBootSession(recreateCtx, home, sup, state, model)
+				recreateSession(recreateCtx, home, sup, state, model)
 				recreateSpan.End()
 				saveState(home, state)
 			}

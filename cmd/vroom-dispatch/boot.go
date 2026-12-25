@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // loopCadence and eventCadence tell a booting supervisor what will make it tick.
@@ -18,6 +20,21 @@ when something you act on changes, and after a long quiet period. Execute your
 role's tick steps once per prompt, starting with the heartbeat, which is how
 vroom-dispatch knows you received it. Never start a /loop of your own.`
 )
+
+// recreateSession creates a supervisor's session and replaces what is recorded
+// about the old one. agm refuses to create it while the old one still exists,
+// which is the case when the check that called it dead was what failed. On the
+// clock the old /loop then keeps ticking, but with event wakes a forgotten
+// session has nobody left to wake it, so its entry is put back. An entry with a
+// /loop is put back only when agm says that the session is still there.
+func recreateSession(ctx context.Context, home string, sup supervisor, state *sessionState, model string) {
+	old, recorded := state.Sessions[sup.Name]
+	delete(state.Sessions, sup.Name)
+	err := createAndBootSession(ctx, home, sup, state, model)
+	if err != nil && recorded && state.waker != nil && (!old.LoopSent || strings.Contains(err.Error(), "already exists")) {
+		state.Sessions[sup.Name] = old
+	}
+}
 
 // sendBootPrompt sends the full SKILL + protocol content as the initial message.
 // This large static payload gets cached by Claude's prompt cache, making subsequent

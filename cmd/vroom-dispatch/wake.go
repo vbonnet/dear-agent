@@ -29,7 +29,8 @@ const (
 	// wakeAckTimeout is how long a delivered wake may go without the heartbeat
 	// every tick starts with. It equals the mesh-wide staleness threshold
 	// (`agm supervisor status --stale-after`), so a second wake is sent when the
-	// supervisor has become stale to its peers, not before.
+	// supervisor has become stale to its peers, not before. Each further one
+	// waits twice as long, up to the fallback interval.
 	wakeAckTimeout = 5 * time.Minute
 
 	// wakeProbeFailureLimit is how many consecutive blind cycles are tolerated
@@ -69,6 +70,7 @@ type wakeObservation struct {
 	now      time.Time
 	beat     time.Time     // authoritative heartbeat; zero when missing or unreadable
 	idle     bool          // harness process verified alive and no turn running
+	queued   bool          // agm is known to still hold a prompt of ours for this supervisor
 	snapshot *wakeSnapshot // nil when a probe this role depends on failed
 }
 
@@ -83,9 +85,15 @@ type wakeDecision struct {
 type roleWake struct {
 	interval time.Duration // the role's clock interval; also the shortest gap between wakes
 	fallback time.Duration
+	session  string // creation time of the session this state belongs to
 
-	lastWake      time.Time // when the last delivered wake was sent; zero before the first
-	awaitingAck   bool
+	lastLook    time.Time
+	lastWake    time.Time // when the last wake was sent, or last seen in agm's queue; zero before the first
+	beatThen    time.Time // the heartbeat on record at lastWake
+	awaitingAck bool
+	ackWait     time.Duration
+	mayBeQueued bool // a prompt of ours may sit in agm's queue, so look before deciding
+
 	seen          *wakeSnapshot
 	pending       map[string]string // changes no delivered wake has mentioned yet
 	backlogWait   time.Duration
@@ -93,7 +101,14 @@ type roleWake struct {
 }
 
 func newRoleWake(interval, fallback time.Duration) *roleWake {
-	return &roleWake{interval: interval, fallback: fallback, pending: map[string]string{}, backlogWait: interval}
+	return &roleWake{
+		interval:    interval,
+		fallback:    fallback,
+		ackWait:     wakeAckTimeout,
+		mayBeQueued: true, // a boot prompt, or a wake from before a restart
+		pending:     map[string]string{},
+		backlogWait: interval,
+	}
 }
 
 // decide folds one observation into the state and returns what to do about it.
@@ -103,16 +118,35 @@ func newRoleWake(interval, fallback time.Duration) *roleWake {
 // outstanding. That is what makes the heartbeat usable as the acknowledgement,
 // and what lets an unanswered wake go stale for every reader.
 func (r *roleWake) decide(o wakeObservation) wakeDecision {
+	r.followClock(o.now)
 	r.fold(o.snapshot)
-	if r.awaitingAck && o.beat.After(r.lastWake) {
-		r.awaitingAck = false
+	if o.queued {
+		// The supervisor cannot have read it yet, and agm never expires it, so a
+		// second one would only pile up behind it.
+		if r.awaitingAck {
+			r.lastWake, r.beatThen = o.now, o.beat
+		}
+		return wakeDecision{}
+	}
+	if r.awaitingAck && o.beat.After(r.lastWake) && !o.beat.Equal(r.beatThen) {
+		r.awaitingAck, r.ackWait = false, wakeAckTimeout
 	}
 	if reason := r.due(o.now); reason != wakeNone {
 		return wakeDecision{reason: reason, changes: describeChanges(r.pending)}
 	}
+	age := o.now.Sub(o.beat) // negative after the clock was set back
 	return wakeDecision{
-		refreshBeat: !r.awaitingAck && o.idle && !o.beat.IsZero() && o.now.Sub(o.beat) >= r.interval/2,
+		refreshBeat: !r.awaitingAck && o.idle && !o.beat.IsZero() && (age >= r.interval/2 || age < 0),
 	}
+}
+
+// followClock moves lastWake along when the wall clock is set back. Left in the
+// future, it would hold every wake until the clock caught up.
+func (r *roleWake) followClock(now time.Time) {
+	if back := r.lastLook.Sub(now); back > 0 && !r.lastWake.IsZero() {
+		r.lastWake = r.lastWake.Add(-back)
+	}
+	r.lastLook = now
 }
 
 func (r *roleWake) due(now time.Time) wakeReason {
@@ -120,7 +154,7 @@ func (r *roleWake) due(now time.Time) wakeReason {
 	switch {
 	case r.lastWake.IsZero():
 		return wakeStart
-	case r.awaitingAck && since >= wakeAckTimeout:
+	case r.awaitingAck && since >= r.ackWait:
 		return wakeUnacknowledged
 	case r.awaitingAck || since < r.interval:
 		return wakeNone
@@ -163,17 +197,21 @@ func (r *roleWake) fold(s *wakeSnapshot) {
 	r.seen = s
 }
 
-// delivered records a wake that agm accepted. at must be taken before the send,
-// or a fast supervisor's heartbeat could predate the wake it answers.
-func (r *roleWake) delivered(at time.Time, reason wakeReason) {
-	r.lastWake, r.awaitingAck = at, true
+// handedOver records a wake that agm delivered, queued, or may have delivered.
+// o must be from before the send, or a fast supervisor's heartbeat could predate
+// the wake it answers.
+func (r *roleWake) handedOver(o wakeObservation, reason wakeReason, confirmed bool) {
+	r.lastWake, r.beatThen, r.awaitingAck = o.now, o.beat, true
+	r.mayBeQueued = !confirmed
 	r.pending = map[string]string{}
 	switch reason {
 	case wakeBacklog:
 		r.backlogWait = min(2*r.backlogWait, r.fallback)
 	case wakeStart, wakeChanged:
 		r.backlogWait = r.interval
-	case wakeNone, wakeFallback, wakeProbeFailed, wakeUnacknowledged:
+	case wakeUnacknowledged:
+		r.ackWait = min(2*r.ackWait, max(r.fallback, wakeAckTimeout))
+	case wakeNone, wakeFallback, wakeProbeFailed:
 	}
 }
 
