@@ -303,11 +303,11 @@ func reconcileBead(hasOpenPR, hasMergedPR bool, mergedEvidence, notes string, pr
 	}
 }
 
-// findMergedEvidence reports whether a merged PR mentions id (by branch name
-// or title) and, if so, a human-readable citation for the close reason.
+// findMergedEvidence reports whether a merged PR covers id (see prCoversBead)
+// and, if so, a human-readable citation for the close reason.
 func findMergedEvidence(id string, mergedPRs []pullRequest) (evidence string, ok bool) {
 	for _, pr := range mergedPRs {
-		if mentionsID(pr.HeadRefName, id) || mentionsID(pr.Title, id) {
+		if prCoversBead(pr, id) {
 			evidence = fmt.Sprintf("merged: PR #%d %q", pr.Number, pr.Title)
 			if pr.MergedAt != "" {
 				evidence += " (merged " + pr.MergedAt + ")"

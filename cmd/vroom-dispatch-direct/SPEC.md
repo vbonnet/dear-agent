@@ -77,3 +77,5 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 **VDD-29** When `-max-dispatch` is 0 or unset, the system shall preserve unlimited dispatch (every eligible candidate, bounded only by spawn backpressure), and when it is negative the system shall exit with an error rather than treating the misconfigured cap as unlimited.
 
 **VDD-30** While determining whether a bead is human-gated, the system shall consult the shared `internal/vroomgate` list rather than a command-local copy.
+
+**VDD-31** When the system decides whether an open or merged pull request covers a bead, the system shall match only the bead's id in the title, the bead's id or session-normalized id as a whole branch segment that is not followed by a child suffix, or a `Closes <id>` line in the body.
