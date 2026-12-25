@@ -630,6 +630,7 @@ func reapSandboxWithRetry(
 		err := checker.ReapContext(attemptCtx, sandboxDir)
 		cancelAttempt()
 		if err == nil {
+			forgetClaudeSandboxTrust(sandboxDir)
 			slog.Info("Removed sandbox directory", "session", sessionID, "path", sandboxDir)
 			return true, true, ""
 		}

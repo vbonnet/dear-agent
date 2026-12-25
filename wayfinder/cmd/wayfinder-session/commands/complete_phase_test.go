@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -165,5 +166,110 @@ func TestAdvanceWaypointRejectsUnknownWaypoint(t *testing.T) {
 
 	if _, err := advanceWaypoint(st, "NOT-A-WAYPOINT"); err == nil {
 		t.Fatal("advanceWaypoint accepted an unknown current waypoint")
+	}
+}
+
+// TestRunCompletePhaseRecordsHashOverrideReason pins WAY-23: a completion that
+// overrides the methodology hash check leaves its reason in the history log.
+func TestRunCompletePhaseRecordsHashOverrideReason(t *testing.T) {
+	projectDir := t.TempDir()
+	previousProjectDir, previousOutcome, previousReason := projectDirectory, phaseOutcome, hashMismatchReason
+	projectDirectory = projectDir
+	phaseOutcome = status.OutcomeSuccess
+	hashMismatchReason = "Reviewed methodology changes, deliverable still valid"
+	t.Cleanup(func() {
+		projectDirectory, phaseOutcome, hashMismatchReason = previousProjectDir, previousOutcome, previousReason
+	})
+
+	st := status.NewStatusV2("complete-phase-override", "feature", "M")
+	st.UpdatePhase(status.WaypointV2Charter, status.PhaseStatusInProgress, "")
+	st.SetCurrentWaypoint(status.WaypointV2Charter)
+	if err := status.WriteV2ToDir(st, projectDir); err != nil {
+		t.Fatalf("seed status file: %v", err)
+	}
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	if err := runCompletePhase(cmd, []string{status.WaypointV2Charter}); err != nil {
+		t.Fatalf("runCompletePhase: %v", err)
+	}
+
+	events, err := history.New(projectDir).GetEventsByType(history.EventTypePhaseCompleted)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("want one completion event, got %d (err %v)", len(events), err)
+	}
+	if got := events[0].Data["hash_override_reason"]; got != hashMismatchReason {
+		t.Errorf("hash_override_reason = %v, want %q", got, hashMismatchReason)
+	}
+}
+
+// TestRunCompletePhaseFailsWhenOverrideReasonCannotBeRecorded pins WAY-23's
+// audit trail: an override whose reason cannot be written must not succeed.
+func TestRunCompletePhaseFailsWhenOverrideReasonCannotBeRecorded(t *testing.T) {
+	projectDir := t.TempDir()
+	previousProjectDir, previousOutcome, previousReason := projectDirectory, phaseOutcome, hashMismatchReason
+	projectDirectory = projectDir
+	phaseOutcome = status.OutcomeSuccess
+	hashMismatchReason = "Reviewed methodology changes, deliverable still valid"
+	t.Cleanup(func() {
+		projectDirectory, phaseOutcome, hashMismatchReason = previousProjectDir, previousOutcome, previousReason
+	})
+
+	st := status.NewStatusV2("complete-phase-override-unrecorded", "feature", "M")
+	st.UpdatePhase(status.WaypointV2Charter, status.PhaseStatusInProgress, "")
+	st.SetCurrentWaypoint(status.WaypointV2Charter)
+	if err := status.WriteV2ToDir(st, projectDir); err != nil {
+		t.Fatalf("seed status file: %v", err)
+	}
+	// A directory where the history file should be makes every append fail,
+	// whoever runs the test.
+	if err := os.Mkdir(filepath.Join(projectDir, history.HistoryFilename), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	err := runCompletePhase(cmd, []string{status.WaypointV2Charter})
+	if err == nil || !strings.Contains(err.Error(), "record hash override reason") {
+		t.Fatalf("want failure naming the unrecorded override, got %v", err)
+	}
+	got, readErr := status.ParseV2FromDir(projectDir)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if phase := got.GetPhaseStatus(status.WaypointV2Charter); phase == status.PhaseStatusCompleted {
+		t.Error("CHARTER was marked completed although its override reason was not recorded")
+	}
+}
+
+// TestRunCompletePhaseRecordsVerificationStamp pins WAY-24: the completion
+// event says which verification gates ran, and "none" when none did.
+func TestRunCompletePhaseRecordsVerificationStamp(t *testing.T) {
+	projectDir := t.TempDir()
+	previousProjectDir, previousOutcome := projectDirectory, phaseOutcome
+	projectDirectory = projectDir
+	phaseOutcome = status.OutcomeSuccess
+	t.Cleanup(func() { projectDirectory, phaseOutcome = previousProjectDir, previousOutcome })
+
+	st := status.NewStatusV2("complete-phase-stamp", "feature", "M")
+	st.UpdatePhase(status.WaypointV2Charter, status.PhaseStatusInProgress, "")
+	st.SetCurrentWaypoint(status.WaypointV2Charter)
+	if err := status.WriteV2ToDir(st, projectDir); err != nil {
+		t.Fatalf("seed status file: %v", err)
+	}
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	if err := runCompletePhase(cmd, []string{status.WaypointV2Charter}); err != nil {
+		t.Fatalf("runCompletePhase: %v", err)
+	}
+
+	events, err := history.New(projectDir).GetEventsByType(history.EventTypePhaseCompleted)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("want one completion event, got %d (err %v)", len(events), err)
+	}
+	// CHARTER in an empty project: the only gate that applies finds no code.
+	if got, want := events[0].Data["verification"], "none; code-verification=skipped (no code files)"; got != want {
+		t.Errorf("verification = %v, want %q", got, want)
 	}
 }
