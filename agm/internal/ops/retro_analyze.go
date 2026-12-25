@@ -362,47 +362,72 @@ var priorReferenceRe = regexp.MustCompile(`(?i)\b(prior|previous|previously|earl
 
 // priorInstanceBeads returns the bead IDs that refer to earlier occurrences:
 // those in a paragraph or list item that says so, or in a section whose
-// heading does. A soft-wrapped paragraph is read as one block, so a citation
+// heading does, or in a list introduced by such a line ending in a colon.
+// A soft-wrapped paragraph is read as one block, so a citation
 // split across lines still counts. A section runs until the next heading at
 // its own level or above, so its subsections stay inside it. Follow-up and
 // tracking beads elsewhere are not counted.
 func priorInstanceBeads(content string) []string {
-	var ids []string
-	priorLevel := 0 // heading level of the open prior-incident section; 0 = none
-	var block []string
-	flush := func() {
-		text := strings.Join(block, "\n")
-		if priorLevel > 0 || priorReferenceRe.MatchString(text) {
-			ids = append(ids, beadRe.FindAllString(text, -1)...)
-		}
-		block = block[:0]
-	}
+	var sc priorScanner
 	for line := range strings.SplitSeq(content, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if m := headingRe.FindStringSubmatch(trimmed); m != nil {
-			flush()
-			level := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
-			if priorLevel == 0 || level <= priorLevel {
-				priorLevel = 0
-				if priorReferenceRe.MatchString(m[1]) {
-					priorLevel = level
-				}
-			}
-			if priorLevel > 0 {
-				ids = append(ids, beadRe.FindAllString(m[1], -1)...)
-			}
-			continue
-		}
-		// A list item starts a new block even without a blank line before it.
-		if trimmed == "" || listItemRe.MatchString(line) {
-			flush()
-		}
-		if trimmed != "" {
-			block = append(block, line)
+		sc.line(line)
+	}
+	sc.flush()
+	return uniqueSorted(sc.ids)
+}
+
+// priorScanner walks a retro line by line for priorInstanceBeads.
+type priorScanner struct {
+	ids        []string
+	priorLevel int      // heading level of the open prior-incident section; 0 = none
+	leadIn     bool     // a "Prior incidents:" line opens the list that follows it
+	block      []string // the current paragraph or list item
+}
+
+func (sc *priorScanner) line(line string) {
+	trimmed := strings.TrimSpace(line)
+	if m := headingRe.FindStringSubmatch(trimmed); m != nil {
+		sc.flush()
+		sc.heading(trimmed, m[1])
+		return
+	}
+	// A list item starts a new block even without a blank line before it.
+	if trimmed == "" || listItemRe.MatchString(line) {
+		sc.flush()
+	}
+	if trimmed != "" {
+		sc.block = append(sc.block, line)
+	}
+}
+
+func (sc *priorScanner) heading(trimmed, text string) {
+	sc.leadIn = false
+	level := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
+	if sc.priorLevel == 0 || level <= sc.priorLevel {
+		sc.priorLevel = 0
+		if priorReferenceRe.MatchString(text) {
+			sc.priorLevel = level
 		}
 	}
-	flush()
-	return uniqueSorted(ids)
+	if sc.priorLevel > 0 {
+		sc.ids = append(sc.ids, beadRe.FindAllString(text, -1)...)
+	}
+}
+
+func (sc *priorScanner) flush() {
+	if len(sc.block) == 0 {
+		return
+	}
+	text := strings.Join(sc.block, "\n")
+	isList := listItemRe.MatchString(sc.block[0])
+	prior := priorReferenceRe.MatchString(text)
+	if sc.priorLevel > 0 || prior || (isList && sc.leadIn) {
+		sc.ids = append(sc.ids, beadRe.FindAllString(text, -1)...)
+	}
+	if !isList {
+		sc.leadIn = prior && strings.HasSuffix(strings.TrimSpace(text), ":")
+	}
+	sc.block = sc.block[:0]
 }
 
 // analyzeRecurrence scores how often this pattern has appeared. PriorInstances

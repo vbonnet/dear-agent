@@ -217,6 +217,21 @@ func TestAnalyzeRetro_SoftWrappedCitationAndListItems(t *testing.T) {
 	}
 }
 
+// A prose lead-in such as "Prior incidents:" covers the list under it, and
+// stops at the next paragraph.
+func TestAnalyzeRetro_PriorLeadInList(t *testing.T) {
+	retro := "# Retro: flaky merge gate (ce-own1)\n\n## Define\n\nPrior incidents:\n- ce-old1\n\n- ce-old2\n\n" +
+		"Follow-ups we filed:\n- ce-new1\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-old1,ce-old2" {
+		t.Fatalf("PriorInstances = %v, want [ce-old1 ce-old2]", rec.PriorInstances)
+	}
+}
+
 func TestAnalyzeRetro_Errors(t *testing.T) {
 	if _, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: ""}); err == nil {
 		t.Error("expected error for empty input path")
