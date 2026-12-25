@@ -247,6 +247,15 @@ func TestTrimCanonicalCaches_UnmeasurableShardIsReported(t *testing.T) {
 	}
 }
 
+// TestDirBytesStrict_IgnoresAVanishedPath: Go's own cache cleanup can remove an
+// entry between a listing and its stat. That is churn, not a measurement
+// failure, so it must not engage the brake (DW-62).
+func TestDirBytesStrict_IgnoresAVanishedPath(t *testing.T) {
+	if n, err := dirBytesStrict(filepath.Join(t.TempDir(), "gone")); err != nil || n != 0 {
+		t.Fatalf("dirBytesStrict(vanished) = %d, %v; want 0, nil", n, err)
+	}
+}
+
 // TestTrimOversizedCanonicalCaches_OnlyUnderDiskPressure: measuring a 48 GB
 // cache means walking hundreds of thousands of files. That cost is justified
 // when writes are failing and pointless every five minutes on a healthy host.

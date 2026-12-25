@@ -319,17 +319,25 @@ func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, boo
 
 // dirBytesStrict is dirBytes for the budget decision: it returns the first
 // I/O error it meets instead of skipping it, so a partial sum is never taken
-// for the whole.
+// for the whole. An entry that vanished mid-walk is skipped, not an error.
 func dirBytesStrict(dir string) (int64, error) {
 	var total int64
 	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		// An entry Go's own cache cleanup removed after the listing is churn,
+		// not a fault: it holds no bytes and needs no remediation.
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 		if d.IsDir() {
 			return nil
 		}
 		info, ierr := d.Info()
+		if errors.Is(ierr, fs.ErrNotExist) {
+			return nil
+		}
 		if ierr != nil {
 			return ierr
 		}
