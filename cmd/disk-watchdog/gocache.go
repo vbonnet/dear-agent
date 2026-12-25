@@ -65,10 +65,23 @@ type canonicalCacheConfig struct {
 	Trim bool
 
 	sizeOf func(path string) int64
-	remove func(path string) error
+	// measure sizes one shard for the budget decision and reports any I/O
+	// error. A shard that cannot be walked must not count as zero bytes: that
+	// would let an unreadable, over-budget cache pass as within budget with
+	// Errors empty, leaving the admission brake disengaged (DW-62).
+	measure func(path string) (int64, error)
+	remove  func(path string) error
 }
 
 func (c canonicalCacheConfig) withDefaults() canonicalCacheConfig {
+	if c.measure == nil {
+		if c.sizeOf != nil {
+			sizeOf := c.sizeOf
+			c.measure = func(p string) (int64, error) { return sizeOf(p), nil }
+		} else {
+			c.measure = dirBytesStrict
+		}
+	}
 	if c.sizeOf == nil {
 		c.sizeOf = dirBytes
 	}
@@ -139,6 +152,9 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 			if !ok {
 				res.Skipped[dir] = "cache root became unreadable while measuring it"
 				continue
+			}
+			for shard, merr := range m.errs {
+				res.Errors[shard] = fmt.Sprintf("cannot measure shard, size is a lower bound: %v", merr)
 			}
 			measured = append(measured, m)
 			total += m.total
@@ -223,7 +239,9 @@ type cacheMeasurement struct {
 	// toward the budget would let a corpus push an in-budget cache over the
 	// line and wipe newly warmed shards on every breached tick without ever
 	// bringing the measured size down.
-	total int64
+	total int64 // errs holds shards whose size could not be fully read. Their bytes are a
+	// lower bound, so the pass reports each one as an error.
+	errs map[string]error
 }
 
 // measureRemovable walks each shard of dir exactly once.
@@ -234,11 +252,41 @@ func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, boo
 	}
 	m := cacheMeasurement{root: dir, shards: shards, sizes: make(map[string]int64, len(shards))}
 	for _, shard := range shards {
-		size := g.sizeOf(shard)
+		size, err := g.measure(shard)
+		if err != nil {
+			if m.errs == nil {
+				m.errs = map[string]error{}
+			}
+			m.errs[shard] = err
+		}
 		m.sizes[shard] = size
 		m.total += size
 	}
 	return m, true
+}
+
+// dirBytesStrict is dirBytes for the budget decision: it returns the first
+// I/O error it meets instead of skipping it, so a partial sum is never taken
+// for the whole.
+func dirBytesStrict(dir string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
+		}
+		if info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
 }
 
 // trimCacheShards empties each measured shard and returns the bytes deletion

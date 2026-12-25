@@ -199,3 +199,5 @@ would worsen an outage rather than resolve it.
 **DW-60** When an abandoned build cache holds a fuzz corpus, the system shall keep it and record the reason, because the abandoned-cache path removes the whole cache root and a corpus is the one thing in a cache that cannot be regenerated on demand.
 
 **DW-61** If a configured canonical-cache path, or a directory directly under a configured parent that is examined as a candidate cache root under DW-59, cannot be read to run the structural proof for any reason other than being absent, not a directory, or owned by another user, then the system shall delete nothing there and shall record the path as a trim error, so a breached tick engages the admission brake under the same rule as a failed shard trim. Those three cases shall remain an ordinary skip.
+
+**DW-62** If a shard of a proven canonical cache cannot be fully walked to measure its size, then the system shall record that shard as a trim error rather than count its unread bytes as zero, so an unmeasurable cache cannot pass as within budget and a breached tick engages the admission brake.

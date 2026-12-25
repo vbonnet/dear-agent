@@ -222,6 +222,31 @@ func TestTrimCanonicalCaches_ShardRemovalFailureIsReported(t *testing.T) {
 	}
 }
 
+// TestTrimCanonicalCaches_UnmeasurableShardIsReported: a shard the walk cannot
+// read must surface as an error, not count as zero bytes. Otherwise an
+// over-budget cache whose large shard is unreadable reads as within budget
+// with Errors empty, and the admission brake stays off (DW-62).
+func TestTrimCanonicalCaches_UnmeasurableShardIsReported(t *testing.T) {
+	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	bad := filepath.Join(dir, "ff")
+
+	res := trimCanonicalCaches(canonicalCacheConfig{
+		Dirs:     []string{dir},
+		MaxBytes: 1 << 40,
+		Trim:     true,
+		measure: func(p string) (int64, error) {
+			if p == bad {
+				return 0, errors.New("permission denied")
+			}
+			return dirBytesStrict(p)
+		},
+	})
+
+	if _, ok := res.Errors[bad]; !ok {
+		t.Fatalf("Errors = %v, want an entry for the unreadable shard %s", res.Errors, bad)
+	}
+}
+
 // TestTrimOversizedCanonicalCaches_OnlyUnderDiskPressure: measuring a 48 GB
 // cache means walking hundreds of thousands of files. That cost is justified
 // when writes are failing and pointless every five minutes on a healthy host.
