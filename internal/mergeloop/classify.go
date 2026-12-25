@@ -98,6 +98,11 @@ var DefaultSensitiveGlobs = []string{
 	// merge, push, or be told about.
 	"**/mergeloop/**",
 
+	// Pinned statements of what a proof under verify/ establishes. Agents may
+	// rewrite proofs freely, because the Lean checker decides; a change to
+	// what is proved is a person's call (ADR-040).
+	"verify/**/Statements.lean",
+
 	// The launchd templates that CONFIGURE those control surfaces. These are
 	// not covered by the globs above: "**/mergeloop/**" needs a path segment
 	// named mergeloop, and the template is
@@ -218,12 +223,18 @@ func (p Policy) Classify(pr PR, attempts int, agentActive bool) Classification {
 }
 
 // policyBlock reports a human-only block from labels, sensitive changed paths,
-// or a human changes-requested review.
+// or a human changes-requested review. It also stops classification, with a
+// pending state, when the changed-file list is unavailable: sensitive paths
+// cannot be ruled out, and nothing later in Classify may return green.
 func (p Policy) policyBlock(pr PR) (Classification, bool) {
 	for _, l := range p.BlockLabels {
 		if pr.hasLabel(l) {
 			return Classification{StateBlockedPolicy, "labeled " + l + " (human review required)"}, true
 		}
+	}
+	if pr.ChangedFilesError != "" {
+		return Classification{StateCIPending,
+			"changed-file list unavailable, so sensitive paths cannot be ruled out: " + pr.ChangedFilesError}, true
 	}
 	if pr.ChangedFilesTruncated {
 		return Classification{StateBlockedPolicy,

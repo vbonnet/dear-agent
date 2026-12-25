@@ -736,11 +736,16 @@ func checkRecovered(repo, workflow, check string, stderr io.Writer) bool {
 	// carries the workflow's own name as its check. No workflow has a job named
 	// after itself, so looking for one would keep such an incident open
 	// forever; a later successful run of the workflow is what closes it.
+	//
+	// As with jobs below, only the newest completed run decides: asking for
+	// the latest *successful* run found the success that preceded a startup
+	// failure and closed the incident on it.
 	if check == workflow {
 		out, ok := gh(stderr, "run", "list", "--repo", repo, "--branch", "main",
-			"--workflow", workflow, "--limit", "1", "--status", "success",
-			"--json", "databaseId", "--jq", ".[].databaseId")
-		return ok && strings.TrimSpace(string(out)) != ""
+			"--workflow", workflow, "--limit", "20",
+			"--json", "status,conclusion",
+			"--jq", `.[] | "\(.status) \(.conclusion)"`)
+		return ok && newestCompletedRunSucceeded(string(out))
 	}
 
 	// Only a success AFTER the failure counts. Scanning recent runs without a
@@ -772,6 +777,20 @@ func checkRecovered(repo, workflow, check string, stderr io.Writer) bool {
 		}
 		_ = conclusion
 		return state == "success"
+	}
+	return false
+}
+
+// newestCompletedRunSucceeded reads "status conclusion" lines, newest first,
+// and reports whether the newest completed run succeeded. Runs still queued or
+// in progress carry no verdict and are skipped.
+func newestCompletedRunSucceeded(lines string) bool {
+	for line := range strings.SplitSeq(strings.TrimSpace(lines), "\n") {
+		status, conclusion, found := strings.Cut(strings.TrimSpace(line), " ")
+		if !found || status != "completed" {
+			continue
+		}
+		return conclusion == "success"
 	}
 	return false
 }

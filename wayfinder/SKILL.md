@@ -62,6 +62,12 @@ In a Git repository, `complete-phase` commits the canonical status, history,
 and phase Markdown artifacts as one scoped commit. It preserves unrelated
 staged and unstaged changes.
 
+`complete-phase` prints and records which verification gates passed and which
+were skipped (`Verified:` in the output, `Wayfinder-Verified:` in the commit).
+A skipped gate does not block, but it is not evidence: if BUILD reports
+`none`, or a skipped or not-passed build, tests, or review, say so in `BUILD-evidence.md`
+instead of claiming verified work.
+
 Do not bypass a failed gate. Read the error, repair the artifact or
 implementation, rerun the relevant verification, and complete the phase again.
 Use `--reason` only for the explicit hash-mismatch override described by
@@ -89,7 +95,10 @@ authoritative gate contract.
 
 ## Rewind and close
 
-When new evidence invalidates earlier work, rewind explicitly and record why:
+Once SPEC completes, its `SPEC-*.md` files are the bar BUILD is judged
+against, and later phases refuse to complete if they change. When new
+evidence invalidates earlier work, the bar included, rewind explicitly and
+record why:
 
 ```sh
 wayfinder -C <project-dir> session rewind-to <PHASE> --reason "<reason>"

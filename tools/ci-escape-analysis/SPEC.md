@@ -54,7 +54,7 @@ pair that drifts the first time a class or a threshold moves.
 
 **CI-ESCAPE-15** When sweeping, the system shall file one brief per red workflow, shall comment on an existing open brief rather than opening a duplicate, and shall reopen and requeue a closed brief when the same check fails again.
 
-**CI-ESCAPE-16** When sweeping, the system shall close a brief only when a later run of the same failing job succeeded, and shall skip reconciliation entirely when any workflow's run lookup failed, so a transient API failure cannot be read as recovery.
+**CI-ESCAPE-16** When sweeping, the system shall close a brief only when a later run of the same failing job succeeded (for a workflow-level brief, only when the newest completed run of that workflow succeeded), and shall skip reconciliation entirely when any workflow's run lookup failed, so a transient API failure cannot be read as recovery.
 
 **CI-ESCAPE-17** When the system files a brief, the system shall mark it queued; when a sweep completes with every mutation successful, the system shall hand off at most one queued brief by naming its title and number, and shall leave the queue label in place until the dispatch is acknowledged, so simultaneous incidents are worked one at a time and a dispatch that never ran leaves its incident queued rather than stranded.
 

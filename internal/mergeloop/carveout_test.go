@@ -38,6 +38,7 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"governance — policy documents", "docs/policies/autonomous-merge.ai.md"},
 
 		{"control surface — merge classification", "internal/mergeloop/classify.go"},
+		{"governance — pinned proof statements", "verify/fsguard/Statements.lean"},
 		{"control surface — git guard", "internal/safegit/push.go"},
 		{"control surface — filesystem guard", "internal/fsguard/bash.go"},
 		{"control surface — safe-merge", "cmd/safe-merge/main.go"},
@@ -92,9 +93,8 @@ func TestClassify_RoutinePathsAreNotCarvedOut(t *testing.T) {
 	}
 }
 
-// gh emits `files(first: 100)` for a pull request's file connection and never
-// paginates it, so a governance or control-surface path beyond the cap is
-// simply absent from ChangedFiles. Matching globs against a partial list would
+// GitHub's REST files endpoint stops at 3000 files, so a governance or
+// control-surface path beyond the cap is simply absent from ChangedFiles. Matching globs against a partial list would
 // clear a PR nobody fully inspected, so classification fails closed instead.
 func TestClassify_TruncatedChangedFilesFailsClosed(t *testing.T) {
 	policy := NewPolicy()
