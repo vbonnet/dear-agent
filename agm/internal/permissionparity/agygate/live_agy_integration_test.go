@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 // liveAgyGate opts in to the test that runs the installed, signed-in AGY. It
@@ -266,9 +268,7 @@ func liveWorkspace(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", dir, "init", "-q", "-b", "live-gate-branch").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
+	gittest.Run(t, dir, "init", "-q", "-b", "live-gate-branch")
 	return dir
 }
 
