@@ -67,14 +67,21 @@ func validateRollbackPlan(projectDir string, st *status.StatusV2) error {
 	)
 }
 
-// rollbackSectionWords counts the words under the first Rollback heading,
-// including its subsections, up to the next heading of the same or a higher
-// level. Lines inside fenced code blocks are never headings, so a shell
-// comment such as "# restore the previous release" in a code example does not
-// end the section.
+// rollbackSectionWords counts the words under the first Rollback heading.
 func rollbackSectionWords(content string) (int, bool) {
-	level, words := 0, 0
+	lines, found := sectionLines(content, rollbackHeadingRe)
+	return len(strings.Fields(strings.Join(lines, "\n"))), found
+}
+
+// sectionLines returns the lines under the first heading that matches heading,
+// including its subsections, up to the next heading of the same or a higher
+// level. The first group of heading must capture the "#" markers. Lines inside
+// fenced code blocks are never headings, so a shell comment such as
+// "# restore the previous release" in a code example does not end the section.
+func sectionLines(content string, heading *regexp.Regexp) ([]string, bool) {
+	level := 0
 	fence := ""
+	var lines []string
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := fenceRe.FindStringSubmatch(line); m != nil {
 			switch {
@@ -86,12 +93,12 @@ func rollbackSectionWords(content string) (int, bool) {
 		}
 		if fence != "" || fenceRe.MatchString(line) {
 			if level > 0 {
-				words += len(strings.Fields(line))
+				lines = append(lines, line)
 			}
 			continue
 		}
 		if level == 0 {
-			if m := rollbackHeadingRe.FindStringSubmatch(line); m != nil {
+			if m := heading.FindStringSubmatch(line); m != nil {
 				level = len(m[1])
 			}
 			continue
@@ -99,9 +106,9 @@ func rollbackSectionWords(content string) (int, bool) {
 		if m := anyHeadingRe.FindStringSubmatch(line); m != nil && len(m[1]) <= level {
 			break
 		}
-		words += len(strings.Fields(line))
+		lines = append(lines, line)
 	}
-	return words, level > 0
+	return lines, level > 0
 }
 
 // closesFence reports whether a fence line with the given marker and trailing

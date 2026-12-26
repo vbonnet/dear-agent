@@ -68,10 +68,14 @@ func readResearchDecision(projectDir string) (decision string, found bool, err e
 
 // validateResearchCompletion gates RESEARCH completion. It runs the same
 // content checks DESIGN start runs, so sessions whose profile skips DESIGN
-// are checked too, and it requires an explicit routing decision.
+// are checked too, and it requires a look at past lessons and an explicit
+// routing decision.
 func validateResearchCompletion(projectDir string) error {
 	const op = "complete RESEARCH"
 	if err := validateResearchContentFor(projectDir, op); err != nil {
+		return err
+	}
+	if err := validatePriorLessons(projectDir, op); err != nil {
 		return err
 	}
 	decision, found, err := readResearchDecision(projectDir)
