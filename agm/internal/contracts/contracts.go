@@ -229,6 +229,7 @@ func Defaults() *SLOContracts {
 				"permission_churn":     -1,
 				"quality_gate_failure": -10,
 				"gc_archived":          0,
+				"escaped_failure":      0,
 			},
 			MinDispatchScore: 30,
 			PreferredScore:   60,

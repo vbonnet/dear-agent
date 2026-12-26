@@ -184,6 +184,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Required:      escape.RequiredContexts,
 		RequiredKnown: escape.RequiredKnown,
 		WindowDays:    *windowDays,
+		PRNumber:      escape.PRNumber,
 	}
 
 	fmt.Fprint(stdout, retro.Body())

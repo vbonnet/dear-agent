@@ -31,6 +31,7 @@ The score is shown to operators (`agm trust`, `agm session list --trust`, sessio
 | `permission_churn` | -1 | Excessive permission prompts |
 | `quality_gate_failure` | -10 | Quality gate check failed |
 | `gc_archived` | 0 | Informational: collected by GC (no score impact) |
+| `escaped_failure` | 0 | Evidence: a pull request the session opened turned `main` red (no score impact) |
 
 **Error conditions:**
 - Empty `SessionName` -> `ErrInvalidInput`
@@ -77,6 +78,20 @@ The score is shown to operators (`agm trust`, `agm session list --trust`, sessio
 **Output:** `TrustBySubjectResult` — one entry per subject with the number of sessions, the total events and a count per event type, sorted by total events (descending). It reports counts, not a score. Events without a harness or model are grouped as `unknown`. CLI: `agm trust subjects --by <group>`.
 
 Each `TrustEvent` carries optional `harness` and `model` fields, stamped from the session manifest (`model` prefers the statusline-reported model). Archive and GC stamp them directly; `ops.TrustRecord` looks the session up in storage when an `OpContext` with storage is given, and records the event without them otherwise.
+
+### Record Escapes (`ops.TrustRecordEscapes`)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `Repo` | `string` | yes | GitHub repository, `owner/name` |
+| `Escapes` | `[]EscapeRef` | yes | Pull request number, `main` commit and classification for each escape |
+| `DryRun` | `bool` | no | Report without writing |
+
+**Output:** `TrustRecordEscapesResult` — the `escaped_failure` events recorded, how many were already recorded, and the pull requests no session named.
+
+Each escape is attributed to the earliest session whose trust events name the same repository and pull request. On archive, a session with a confirmed open pull request records its number and the `origin` repository on the archive event. Later sessions on the same pull request (for example a merge-loop fix-up) are not blamed. An escape already recorded for that session, pull request and `main` commit is skipped, so the operation is idempotent.
+
+Escapes come from the `<!-- ci-escape: pr=N sha=S class=C -->` marker that `pkg/cihealth` writes into the main-health watchdog's incident briefs whenever the introducing pull request is known. Post-merge-only detections get no marker. CLI: `agm trust escapes --repo owner/name [--dry-run]` reads those briefs with `gh`. It reads only the issue body and comments by the issue's author.
 
 ### Internal: `RecordTrustEventForSession`
 
@@ -128,7 +143,7 @@ Other automatic recorders go through `ops.TrustRecord`:
 1. **Score is always in [0, 100]** — clamped after computation regardless of event history.
 2. **Base score is 50** — new sessions with no events start at 50/100.
 3. **Events are append-only** — the JSONL file is only appended to, never rewritten or truncated.
-4. **`gc_archived` has zero score impact** — it is an audit marker, not a quality judgement.
+4. **`gc_archived` and `escaped_failure` have zero score impact** — they are audit and evidence markers, not automatic quality judgements.
 5. **`false_completion` is the heaviest penalty (-15)** — claiming completion without commits is the most penalized behavior.
 6. **Trust recording never blocks operations** — all callers (archive, GC) treat trust failures as best-effort.
 7. **Leaderboard includes all sessions with trust data** — no filtering by lifecycle state; archived sessions remain in rankings.
@@ -136,4 +151,4 @@ Other automatic recorders go through `ops.TrustRecord`:
 ## Known Limitations
 
 - **Per-session score.** Scores are keyed by session name, and most sessions live for one task, so a score rarely builds up evidence; the leaderboard ranks one-off sessions. `agm trust subjects` pools the same events by harness and model instead.
-- **Commits stand in for outcomes.** `success` and `false_completion` from archive and `agm verify` record whether the branch has commits, not whether the work held up after merge.
+- **Commits stand in for outcomes.** `success` and `false_completion` from archive and `agm verify` record whether the branch has commits, not whether the work held up after merge. `escaped_failure` adds the post-merge signal, but only for pull requests a session had open at archive.
