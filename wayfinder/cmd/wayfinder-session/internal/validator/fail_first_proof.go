@@ -198,31 +198,24 @@ func requireCommittedGo(ctx context.Context, root string) error {
 // failFirstBase resolves the commit without the fix: the merge base of HEAD
 // and ref, or of HEAD and origin's default branch when ref is empty.
 func failFirstBase(ctx context.Context, root, ref, head string) (string, error) {
-	refs := []string{ref}
-	if ref == "" {
-		refs = []string{"origin/HEAD", "origin/main", "origin/master"}
+	found := lookupChangeBase(ctx, root, ref, head)
+	switch found.problem {
+	case baseFound:
+		return found.commit, nil
+	case baseUnrelated:
+		return "", NewValidationError(failFirstAction,
+			fmt.Sprintf("Fail-first proof found no common history between %s and HEAD: %v", found.ref, found.err),
+			"Fetch the missing history, or set Base to the commit just before the fix")
+	case baseHasHead:
+		return "", NewValidationError(failFirstAction,
+			fmt.Sprintf("Fail-first proof has nothing to compare: %s already contains HEAD (%.12s), so the fix is on both sides", found.ref, head),
+			"Set Base to the commit just before the fix")
+	case baseMissing:
+		return "", NewValidationError(failFirstAction,
+			fmt.Sprintf("Fail-first proof cannot find the base (tried %s)", strings.Join(found.tried, ", ")),
+			"Set Base to a branch or commit without the fix")
 	}
-	for _, candidate := range refs {
-		commit, err := failFirstGit(ctx, root, "rev-parse", "--verify", "--quiet", "--end-of-options", candidate+"^{commit}")
-		if err != nil {
-			continue
-		}
-		base, err := failFirstGit(ctx, root, "merge-base", commit, head)
-		if err != nil {
-			return "", NewValidationError(failFirstAction,
-				fmt.Sprintf("Fail-first proof found no common history between %s and HEAD: %v", candidate, err),
-				"Fetch the missing history, or set Base to the commit just before the fix")
-		}
-		if base == head {
-			return "", NewValidationError(failFirstAction,
-				fmt.Sprintf("Fail-first proof has nothing to compare: %s already contains HEAD (%.12s), so the fix is on both sides", candidate, head),
-				"Set Base to the commit just before the fix")
-		}
-		return base, nil
-	}
-	return "", NewValidationError(failFirstAction,
-		fmt.Sprintf("Fail-first proof cannot find the base (tried %s)", strings.Join(refs, ", ")),
-		"Set Base to a branch or commit without the fix")
+	return "", fmt.Errorf("fail-first proof: unknown base lookup result %d", found.problem)
 }
 
 func isGoTestFile(path string) bool {
