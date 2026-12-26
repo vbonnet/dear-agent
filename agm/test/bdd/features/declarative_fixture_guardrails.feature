@@ -9,9 +9,6 @@
 # RELATED-SPEC: pkg/config-loader/testdata/SPEC.md
 # RELATED-SPEC: pkg/workspace/testdata/SPEC.md
 # RELATED-SPEC: tools/dod-enforcer/examples/SPEC.md
-# RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/eslint/SPEC.md
-# RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/golangci/SPEC.md
-# RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/python/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/status/testdata/SPEC.md
 Feature: Declarative fixture guardrails
   Golden data and deliberately valid, invalid, archived, corrupt, and
@@ -36,9 +33,6 @@ Feature: Declarative fixture guardrails
       | pkg/config-loader/testdata                                                       |
       | pkg/workspace/testdata                                                           |
       | tools/dod-enforcer/examples                                                      |
-      | wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/eslint             |
-      | wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/golangci           |
-      | wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/python             |
       | wayfinder/cmd/wayfinder-session/internal/status/testdata                         |
 
   Scenario Outline: Fixture contracts are invariant across active routes

@@ -115,7 +115,7 @@ schedules, and deployment outside the same parity contract as Go code.
 
 **Drives:** manifest and provenance testdata, golden configuration and agent
 interactions, archived and corrupt session states, installer images, benchmark
-baselines, configuration loaders, lint contexts, and canonical status fixtures.
+baselines, configuration loaders, and canonical status fixtures.
 
 **Key scenarios:**
 - Every declarative fixture directory has a co-located strict EARS
@@ -693,7 +693,7 @@ non-Claude harnesses need an executable path to the same workflow.
 
 **File:** [`wayfinder_status_guardrails.feature`](../test/bdd/features/wayfinder_status_guardrails.feature)
 
-**Drives:** Wayfinder V2 status and phase dependency package SPEC coverage.
+**Drives:** Wayfinder V2 status package SPEC coverage.
 
 **Key scenarios:**
 - Wayfinder core status packages keep co-located SPEC coverage.
@@ -1609,9 +1609,8 @@ canonical V2 and broken-windows policies.
 
 **File:** [`wayfinder_internal_package_guardrails.feature`](../test/bdd/features/wayfinder_internal_package_guardrails.feature)
 
-**Drives:** canonical command entrypoint, Beads, configuration, Git, history,
-lint context, telemetry, tracker, project-discovery, and preset package
-specifications.
+**Drives:** canonical command entrypoint, Beads, Git, history, telemetry,
+tracker, and preset package specifications.
 
 **Key scenarios:**
 - Every surviving Wayfinder support package keeps a co-located strict EARS SPEC.
@@ -1700,7 +1699,7 @@ maintained contract discoverable and test-enforced.
 **File:** [`cross_language_implementation_guardrails.feature`](../test/bdd/features/cross_language_implementation_guardrails.feature)
 
 **Drives:** repository wrappers, harness hooks, AGM and Engram shell/TypeScript
-surfaces, migrations, infrastructure, test suites, and Wayfinder shell support.
+surfaces, migrations, infrastructure, and test suites.
 
 **Key scenarios:**
 - Every executable implementation directory has a co-located strict EARS
