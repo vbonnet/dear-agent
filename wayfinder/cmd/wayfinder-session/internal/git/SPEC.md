@@ -16,7 +16,7 @@
 
 **WAYFINDER-GIT-04** When no tracked transition files changed or the project is not a Git repository, the system shall complete commit helpers as non-destructive no-ops.
 
-**WAYFINDER-GIT-05** When uncommitted files are queried, the system shall report only files contained by the project directory.
+**WAYFINDER-GIT-05** When uncommitted files are queried, the system shall report only files contained by the project directory, excluding Wayfinder bookkeeping that it writes itself (`.wayfinder/`, the `.wayfinder-cache/` gate cache, and `WAYFINDER-HISTORY.jsonl`).
 
 **WAYFINDER-GIT-06** When a rewind changes canonical status, history, retrospective markers, and its complete archive in a Git repository, the system shall commit those files and that exact archive without sweeping unrelated staged changes or sibling archives.
 
