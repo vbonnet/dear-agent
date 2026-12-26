@@ -104,6 +104,10 @@ func TestClassifyMergeError(t *testing.T) {
 	if got := classifyMergeError(errors.New("soak window not elapsed")); !errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("soft gate: got %v, want ErrNotReady", got)
 	}
+	persona := fmt.Errorf("%w: qa-engineer, HIGH: drops data", safegit.ErrPersonaGate)
+	if got := classifyMergeError(persona); !errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("persona block: got %v, want ErrNotReady so the stall clock keeps running", got)
+	}
 	other := errors.New("merge confirmation timed out")
 	if got := classifyMergeError(other); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("ambiguous error must keep the allowance: got %v", got)
