@@ -28,6 +28,11 @@ const (
 	// pass rather than archived manually. Score impact is zero — it is an
 	// informational audit marker, not a quality judgement.
 	TrustEventGCArchived TrustEventType = "gc_archived"
+	// TrustEventEscapedFailure is recorded when a pull request the session
+	// opened is named by CI as having turned main red (see TrustRecordEscapes).
+	// Score impact is zero: it is evidence for review, counted per subject,
+	// not an automatic penalty.
+	TrustEventEscapedFailure TrustEventType = "escaped_failure"
 )
 
 // ValidTrustEventTypes returns all recognized trust event types.
@@ -40,6 +45,7 @@ func ValidTrustEventTypes() []TrustEventType {
 		TrustEventPermissionChurn,
 		TrustEventQualityGateFailure,
 		TrustEventGCArchived,
+		TrustEventEscapedFailure,
 	}
 }
 
@@ -104,6 +110,11 @@ type TrustEvent struct {
 	// manifest was not available.
 	Harness string `json:"harness,omitempty"`
 	Model   string `json:"model,omitempty"`
+	// Repo ("owner/name") and PRNumber name the pull request the event is
+	// about, when known: the session's open pull request at archive, or the
+	// pull request CI named for an escaped failure.
+	Repo     string `json:"repo,omitempty"`
+	PRNumber int    `json:"pr_number,omitempty"`
 }
 
 // TrustRecordRequest is the input for recording a trust event.

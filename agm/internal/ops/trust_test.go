@@ -322,7 +322,7 @@ func TestTrustScore_AllEventTypes(t *testing.T) {
 	cleanup := setupTrustDir(t)
 	defer cleanup()
 
-	// One of each: 50 + 5 - 15 - 5 - 3 - 1 - 10 + 0(gc_archived) = 21
+	// One of each: 50 + 5 - 15 - 5 - 3 - 1 - 10 + 0(gc_archived) + 0(escaped_failure) = 21
 	for _, et := range ValidTrustEventTypes() {
 		if _, err := TrustRecord(nil, &TrustRecordRequest{
 			SessionName: "all-types",
@@ -340,11 +340,11 @@ func TestTrustScore_AllEventTypes(t *testing.T) {
 	if result.Score != 21 {
 		t.Errorf("Score = %d, want 21", result.Score)
 	}
-	if result.TotalEvents != 7 {
-		t.Errorf("TotalEvents = %d, want 7", result.TotalEvents)
+	if result.TotalEvents != 8 {
+		t.Errorf("TotalEvents = %d, want 8", result.TotalEvents)
 	}
-	if len(result.Breakdown) != 7 {
-		t.Errorf("Breakdown length = %d, want 7", len(result.Breakdown))
+	if len(result.Breakdown) != 8 {
+		t.Errorf("Breakdown length = %d, want 8", len(result.Breakdown))
 	}
 }
 

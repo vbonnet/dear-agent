@@ -53,6 +53,7 @@ trust_protocol:
     permission_churn: -1
     quality_gate_failure: -10
     gc_archived: 0
+    escaped_failure: 0
   min_dispatch_score: 30
   preferred_score: 60
   probation_score: 20
