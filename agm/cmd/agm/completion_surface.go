@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/pkg/notify"
 )
@@ -299,9 +301,46 @@ func fullOutputHint(event ops.CompletionEvent) string {
 }
 
 func completionBody(event ops.CompletionEvent) string {
+	detail := tailExcerpt(event.Output, 500)
+	if event.Result != nil {
+		detail = resultText(event.Result)
+	}
 	return fmt.Sprintf("Session %q (%s) %s.\n%s",
-		event.SessionName, event.Harness, describeTransition(event.TransitionType),
-		tailExcerpt(event.Output, 500))
+		event.SessionName, event.Harness, describeTransition(event.TransitionType), detail)
+}
+
+// maxRelayedResult leaves room for the longest status, summary, concerns and
+// blocker AGM accepts, so only long pull request or check lists are ever cut.
+const maxRelayedResult = 5000
+
+// resultText renders a submitted result for a reader in another session.
+func resultText(r *manifest.WorkerResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Result: %s (submitted %s)\nSummary: %s", r.Status, r.SubmittedAt.UTC().Format(time.RFC3339), r.Summary)
+	if r.Concerns != "" {
+		fmt.Fprintf(&b, "\nConcerns: %s", r.Concerns)
+	}
+	if r.Blocker != "" {
+		fmt.Fprintf(&b, "\nBlocker: %s", r.Blocker)
+	}
+	if len(r.PullRequests) > 0 {
+		fmt.Fprintf(&b, "\nPull requests: %s", strings.Join(r.PullRequests, " "))
+	}
+	for _, outcome := range []string{manifest.EvidenceFailed, manifest.EvidenceSkipped, manifest.EvidencePassed} {
+		var checks []string
+		for _, e := range r.Evidence {
+			if e.Outcome == outcome {
+				checks = append(checks, e.Check)
+			}
+		}
+		if len(checks) > 0 {
+			fmt.Fprintf(&b, "\nChecks %s: %s", outcome, strings.Join(checks, ", "))
+		}
+	}
+	if text := b.String(); len(text) > maxRelayedResult {
+		return strings.ToValidUTF8(text[:maxRelayedResult], "") + "... (cut)"
+	}
+	return b.String()
 }
 
 func describeTransition(transition string) string {

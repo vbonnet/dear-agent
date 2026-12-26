@@ -199,9 +199,11 @@ func (m *MockAdapter) UpdateSession(session *manifest.Manifest) error {
 	}
 
 	// Check session exists
-	if _, exists := m.sessions[session.SessionID]; !exists {
+	stored, exists := m.sessions[session.SessionID]
+	if !exists {
 		return fmt.Errorf("session not found: %s", session.SessionID)
 	}
+	session.WorkerResult = manifest.NewerWorkerResult(session.WorkerResult, stored.WorkerResult.Clone())
 
 	// Update UpdatedAt timestamp
 	session.UpdatedAt = time.Now()
@@ -360,6 +362,7 @@ func (m *MockAdapter) copyManifest(src *manifest.Manifest) *manifest.Manifest {
 		StateSource:      src.StateSource,
 		FinalOutput:      src.FinalOutput,
 		FinalOutputAt:    src.FinalOutputAt,
+		WorkerResult:     src.WorkerResult.Clone(),
 		Context: manifest.Context{
 			Project: src.Context.Project,
 			Purpose: src.Context.Purpose,
