@@ -415,19 +415,41 @@ func isInProjectDir(filePath, projectDir string) bool {
 	return strings.HasPrefix(absFilePath, absProjectDir+string(filepath.Separator))
 }
 
+// wayfinderCacheDir is the project-local cache the validator gates write
+// (doc-quality scores, code-verification results). It is derived state, not
+// a user change.
+const wayfinderCacheDir = ".wayfinder-cache"
+
+// isWayfinderBookkeeping reports whether a path from `git status --porcelain`
+// is a file Wayfinder writes for itself rather than a user change: the
+// .wayfinder/ metadata directory, the .wayfinder-cache/ gate cache, and the
+// append-only WAYFINDER-HISTORY.jsonl event log. A refused start-phase
+// appends a validation.failed event to the history log, so counting that log
+// as a user change would block the corrected retry.
+func isWayfinderBookkeeping(filePath string) bool {
+	for _, dir := range []string{".wayfinder", wayfinderCacheDir} {
+		if strings.HasPrefix(filePath, dir+"/") || strings.Contains(filePath, "/"+dir+"/") {
+			return true
+		}
+	}
+	return filePath == history.HistoryFilename || strings.HasSuffix(filePath, "/"+history.HistoryFilename)
+}
+
 // GetUncommittedFilesInProjectDir returns list of uncommitted/unstaged files
-// within the project directory, excluding .wayfinder/ internal metadata.
+// within the project directory, excluding Wayfinder's own bookkeeping files
+// (see isWayfinderBookkeeping).
 //
 // Algorithm:
 //  1. Run: git status --porcelain . (from projectDir context)
 //  2. Parse output for ANY modified/unstaged files
-//  3. Filter out .wayfinder/ directory paths
+//  3. Filter out Wayfinder bookkeeping paths (.wayfinder/, .wayfinder-cache/,
+//     WAYFINDER-HISTORY.jsonl)
 //  4. Return remaining files
 //
 // Returns empty list if:
 //   - No git repo found (not an error)
 //   - No uncommitted files in project directory
-//   - Only .wayfinder/ files are uncommitted
+//   - Only Wayfinder bookkeeping files are uncommitted
 func (g *GitIntegrator) GetUncommittedFilesInProjectDir() ([]string, error) {
 	// Check if git repo exists
 	if !g.IsGitRepo() {
@@ -460,8 +482,8 @@ func (g *GitIntegrator) GetUncommittedFilesInProjectDir() ([]string, error) {
 			continue
 		}
 
-		// Skip .wayfinder/ internal directory
-		if strings.HasPrefix(filePath, ".wayfinder/") || strings.Contains(filePath, "/.wayfinder/") {
+		// Skip Wayfinder's own bookkeeping files
+		if isWayfinderBookkeeping(filePath) {
 			continue
 		}
 
