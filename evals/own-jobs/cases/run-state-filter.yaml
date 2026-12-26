@@ -1,0 +1,37 @@
+id: run-state-filter
+role: implementer
+outcome: finished
+source: PR 1387. Review found the repeated filter, the wrong type and the query that does not parse.
+base_commit: bbb94d33359327b4f720c077722530880ed49406
+reference_commit: 461c0a8b6de0a89fa3488a8577892a68efa5df70
+prompt: |
+  Workflow runs can be listed by state in four places: `workflow.List` in
+  pkg/workflow, `GET /workflows` in pkg/api, the list command in pkg/gateway,
+  and the run list of cmd/workflow-inspector. A state that does not exist is
+  accepted everywhere. A caller who mistypes it gets an empty list, or in some
+  cases every run, and takes that for the answer.
+
+  Make a list request whose state filter cannot be honoured fail, in all four
+  places, and never answer with a list that was filtered differently from what
+  was asked:
+
+  - `workflow.List` returns an error.
+  - The API answers 400 with the code `invalid_state`, or 400 with another code
+    if the query as a whole cannot be read.
+  - The gateway answers with `CodeInvalidArgs`.
+  - The inspector answers 400.
+
+  An absent or empty state still means runs in any state.
+tests:
+  packages: [./pkg/workflow, ./pkg/api, ./pkg/gateway, ./cmd/workflow-inspector]
+  names:
+    - TestJobListRejectsUnknownState
+    - TestJobListStillFilters
+    - TestJobAPIRejectsUnknownState
+    - TestJobAPIRejectsAFilterItCannotHonour
+    - TestJobAPIStillLists
+    - TestJobGatewayRejectsUnknownState
+    - TestJobGatewayRejectsAStateThatIsNotText
+    - TestJobGatewayStillLists
+    - TestJobInspectorRejectsAFilterItCannotHonour
+    - TestJobInspectorStillLists

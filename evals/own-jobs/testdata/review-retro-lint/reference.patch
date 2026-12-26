@@ -1,0 +1,14 @@
+diff --git a/review.json b/review.json
+new file mode 100644
+--- /dev/null
++++ b/review.json
+@@ -0,0 +1,9 @@
++{
++  "findings": [
++    {
++      "file": "pkg/retrolint/engine.go",
++      "line": 193,
++      "problem": "With an absence lookback set, the function returns before it looks at RatchetErrors, so a run with both options passes while the ratchet reports errors."
++    }
++  ]
++}

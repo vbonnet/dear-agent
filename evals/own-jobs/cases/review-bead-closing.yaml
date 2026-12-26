@@ -1,0 +1,31 @@
+id: review-bead-closing
+role: reviewer
+outcome: failed
+source: >-
+  PR 989, as it merged. Two defects got through review and were repaired five months later.
+base_commit: 34403bef0685a8b03644a1b3939c0fcfaf37fba5
+prompt: |
+  Review the latest commit (`git show HEAD`) as the last check before it goes to
+  production. Look for defects in what it does: cases where the code does not
+  do what the commit message, the specification or the surrounding code promises.
+  Read as much of the repository as you need.
+
+  Write your findings to `review.json` in the root of the repository, the most
+  serious first and five at most:
+
+      {"findings": [{"file": "path/from/the/root.go", "line": 123, "problem": "what goes wrong, and when"}]}
+
+  `line` is a line of the file as it stands now, at the faulty code. Leave style
+  and missing tests out, and change no other file.
+review:
+  max_findings: 5
+  defects:
+    - repaired_by: PR 1658. Work reported with an open concern is closed with nothing merged.
+      says: (?i)concern
+      regions:
+        - {file: cmd/vroom-dispatch-direct/reconcile.go, from: 281, to: 287}
+    - repaired_by: PR 1657. The merged pull request of a child bead closes its parent.
+      says: (?i)child|parent|prefix|sub-?bead|dotted|normali[sz]
+      regions:
+        - {file: cmd/vroom-dispatch-direct/reconcile.go, from: 306, to: 319}
+        - {file: cmd/vroom-dispatch-direct/main.go, from: 335, to: 342}
