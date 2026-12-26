@@ -55,15 +55,36 @@ const recordResultAttempts = 3
 // CallerSession names the session this process runs in. It asks AGM's tmux
 // server first, because AGM_SESSION_NAME is fixed at launch and still holds the
 // old name after a rename. Outside a pane of that server tmux would answer for
-// some other session, so only the variable counts there.
-func CallerSession() string {
+// some other session, so only the variable counts there. When AGM's server does
+// not answer, the variable is no substitute: another session may have taken the
+// old name since.
+func CallerSession() (string, error) {
 	socket, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
-	if os.Getenv("TMUX_PANE") != "" && socket == inttmux.GetSocketPath() {
-		if name, err := inttmux.GetCurrentSessionName(); err == nil && name != "" {
-			return name
-		}
+	if os.Getenv("TMUX_PANE") == "" || socket != inttmux.GetSocketPath() {
+		return os.Getenv("AGM_SESSION_NAME"), nil
 	}
-	return os.Getenv("AGM_SESSION_NAME")
+	name, err := inttmux.GetCurrentSessionName()
+	if err == nil && name == "" {
+		err = errors.New("tmux returned an empty session name")
+	}
+	if err != nil {
+		return "", errCallerLookup(err)
+	}
+	return name, nil
+}
+
+// errCallerLookup is for a caller that runs in a pane of AGM's tmux server
+// while that server does not say which one.
+func errCallerLookup(cause error) *OpError {
+	e := ErrTmuxNotRunning()
+	e.Title = "Tmux did not say which session is calling"
+	e.Detail = fmt.Sprintf("AGM's tmux server did not answer: %v. Nothing was recorded, because AGM_SESSION_NAME can hold a name that another session has taken since.", cause)
+	e.Suggestions = []string{
+		"Submit the same result again; nothing in it needs to change.",
+		fmt.Sprintf("Check that the AGM tmux socket is reachable: `tmux -S %s list-sessions`.", inttmux.GetSocketPath()),
+	}
+	e.cause = cause
+	return e
 }
 
 // SubmitWorkerResult validates a worker's result and records it on the

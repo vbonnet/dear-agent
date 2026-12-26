@@ -171,9 +171,24 @@ func TestCallerSession_FollowsARename(t *testing.T) {
 	} {
 		t.Setenv("TMUX", tt.server)
 		t.Setenv("TMUX_PANE", tt.pane)
-		if got := CallerSession(); got != tt.want {
-			t.Errorf("%s: caller = %q, want %q", tt.name, got, tt.want)
+		if got, err := CallerSession(); err != nil || got != tt.want {
+			t.Errorf("%s: caller = %q, %v, want %q", tt.name, got, err, tt.want)
 		}
+	}
+}
+
+// Falling back to AGM_SESSION_NAME here could hand the result to another
+// session that took the caller's old name.
+func TestCallerSession_RefusesWhenTmuxDoesNotAnswer(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "gone.sock")
+	t.Setenv("AGM_TMUX_SOCKET", socket)
+	t.Setenv("AGM_SESSION_NAME", "worker-a")
+	t.Setenv("TMUX", socket+",1,0")
+	t.Setenv("TMUX_PANE", "%0")
+	got, err := CallerSession()
+	var opErr *OpError
+	if got != "" || !errors.As(err, &opErr) || opErr.Status != 503 || opErr.Unwrap() == nil {
+		t.Fatalf("caller = %q, %v, want no name and a temporary failure that keeps its cause", got, err)
 	}
 }
 

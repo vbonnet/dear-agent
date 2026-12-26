@@ -65,7 +65,11 @@ func runSessionSubmitResult(cmd *cobra.Command, _ []string) error {
 		defer func() { _ = f.Close() }()
 		input = f
 	}
-	req, err := decodeSubmitResult(input, ops.CallerSession())
+	caller, err := ops.CallerSession()
+	if err != nil {
+		return handleError(err)
+	}
+	req, err := decodeSubmitResult(input, caller)
 	if err != nil {
 		return handleError(err)
 	}

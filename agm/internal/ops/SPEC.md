@@ -271,7 +271,7 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 ### Worker results
 
-**OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the caller's own session, which `CallerSession` reads from the AGM tmux pane the process runs in and otherwise from `AGM_SESSION_NAME`, shall use an explicit session identifier only when neither names one, and shall refuse without writing when the identifier names a different session.
+**OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the caller's own session, which `CallerSession` reads from the AGM tmux pane the process runs in and, outside such a pane, from `AGM_SESSION_NAME`, shall refuse without writing when the process runs in such a pane and tmux does not name its session, shall use an explicit session identifier only when neither names one, and shall refuse without writing when the identifier names a different session.
 
 **OPS-123** When a submitted result has an unknown status or evidence outcome, lacks a summary, claims `done` beside a failed check, concerns, or a blocker, omits the concerns or blocker its status requires, exceeds a size limit, or contains terminal control characters, the system shall refuse it with an invalid-input error that names the field and how to correct it.
 

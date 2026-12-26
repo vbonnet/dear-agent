@@ -702,7 +702,11 @@ func addSubmitResultToolWithFactory(server *mcp.Server, newOpContext mcpOpContex
 
 		// The harness starts this server inside its session, so the process
 		// identifies the caller better than anything the model could type.
-		result, opErr := ops.SubmitWorkerResult(opCtx, submitResultRequestFromMCP(input, ops.CallerSession()))
+		caller, err := ops.CallerSession()
+		if err != nil {
+			return mcpError(err), nil, nil
+		}
+		result, opErr := ops.SubmitWorkerResult(opCtx, submitResultRequestFromMCP(input, caller))
 		if opErr != nil {
 			return mcpError(opErr), nil, nil
 		}
