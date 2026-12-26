@@ -122,6 +122,52 @@ func TestOpusCostsMoreThanSonnet(t *testing.T) {
 	}
 }
 
+// TestLookup_NewModels2026_09 pins the rate cards for the two models wired in
+// 2026-09. Fable 5.1 shares Fable 5's base input/output rates (they differ only
+// in cache-read multiplier, which this table does not model); Gemini 3.8 Flash
+// is a new rate that previously fell through to UnknownModel.
+func TestLookup_NewModels2026_09(t *testing.T) {
+	cases := []struct {
+		model string
+		in    float64
+		out   float64
+	}{
+		{"claude-fable-5-1", 10.00, 50.00},
+		{"3.8-flash", 0.75, 3.75},
+		{"gemini-3.8-flash", 0.75, 3.75},
+	}
+	for _, c := range cases {
+		p := Lookup(c.model)
+		if p.InputPerMillion != c.in || p.OutputPerMillion != c.out {
+			t.Errorf("Lookup(%q) = {%f, %f}, want {%f, %f}",
+				c.model, p.InputPerMillion, p.OutputPerMillion, c.in, c.out)
+		}
+	}
+}
+
+// TestGemini38FlashDoesNotShadowOlderFlashRates guards the substring-match
+// fallback: "gemini-3.8-flash" must not collide with the older "3-flash" or
+// "2.5-flash" entries, which are priced differently.
+func TestGemini38FlashDoesNotShadowOlderFlashRates(t *testing.T) {
+	if got := Lookup("gemini-3.5-flash"); got.InputPerMillion == 0.75 {
+		t.Errorf("gemini-3.5-flash wrongly resolved to the 3.8 Flash rate: %+v", got)
+	}
+	if got := Lookup("gemini-3-flash-preview"); got.InputPerMillion != 0.30 {
+		t.Errorf("gemini-3-flash-preview = %+v, want the 3-flash rate 0.30", got)
+	}
+}
+
+// TestNewModelRatesAreSourced enforces PRICING-07's auditability rule for the
+// entries added in 2026-09: a published rate card and an as-of date.
+func TestNewModelRatesAreSourced(t *testing.T) {
+	for _, model := range []string{"claude-fable-5-1", "3.8-flash"} {
+		p := Lookup(model)
+		if p.Source == "" || p.AsOf == "" {
+			t.Errorf("Lookup(%q) = %+v, want a non-empty Source and AsOf", model, p)
+		}
+	}
+}
+
 // TestAstraPricedAboveTerra guards the substring trap in Lookup. "gpt-6-astra"
 // shares no prefix with the 5.x rows, so before it had its own row it matched
 // nothing and priced at zero. Astra is the most expensive OpenAI tier we route
@@ -144,5 +190,26 @@ func TestAstraPricedAboveTerra(t *testing.T) {
 func TestAstraAliasResolves(t *testing.T) {
 	if got := Lookup("astra"); got.InputPerMillion != 10.00 {
 		t.Errorf("Lookup(astra) = %+v, want the $10.00 input rate", got)
+	}
+}
+
+// TestLookup_AGYDisplayLabels covers the identifier AGY sessions persist: the
+// public display label such as "Gemini 3.8 Flash (Medium)", not the hyphenated
+// slug. Cost reports pass that stored label to Lookup, so without label
+// normalization the 3.8 Flash row is unreachable and the session reports as
+// unknown at zero cost.
+func TestLookup_AGYDisplayLabels(t *testing.T) {
+	for _, label := range []string{
+		"Gemini 3.8 Flash (Low)",
+		"Gemini 3.8 Flash (Medium)",
+		"Gemini 3.8 Flash (High)",
+	} {
+		p := Lookup(label)
+		if p.InputPerMillion != 0.75 || p.OutputPerMillion != 3.75 {
+			t.Errorf("Lookup(%q) = %+v, want the 3.8 Flash rate 0.75/3.75", label, p)
+		}
+	}
+	if IsKnown("Gemini 9.9 Nonexistent (High)") {
+		t.Error("an unrecognized AGY label must stay unknown")
 	}
 }

@@ -34,6 +34,12 @@ other model families.
 
 **PRICING-11** When a model prices in bands that a single-rate table cannot express, such as a long-context band or a faster service tier, the system shall record the band the fleet actually launches with and document the remaining bands in `docs/model-registry.md`.
 
+**PRICING-12** When a model generation is priced differently from an earlier generation whose identifier is a substring of it, the system shall return the newer generation's rate rather than letting the substring fallback resolve to the older entry.
+
+**PRICING-13** When a model carries time-limited introductory pricing, the system shall record the rate-card source, the as-of date, and the date the introductory rate ends.
+
+**PRICING-14** When pricing is looked up by an AGY display label such as `Gemini 3.8 Flash (Medium)` that matches no alias directly, the system shall retry the match against the label's slug form (`gemini-3.8-flash`) before returning `UnknownModel`.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/quota_parity.feature`
