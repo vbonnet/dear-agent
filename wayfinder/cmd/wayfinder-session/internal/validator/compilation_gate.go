@@ -46,7 +46,18 @@ func validateCompilation(projectDir, phaseName string, ledger *GateLedger) error
 		return nil //nolint:nilerr // intentional: the skip is recorded in the ledger
 	}
 
-	// Run build verification
+	if err := ledger.run(GateBuild, func() error {
+		return validateBuild(projectDir, lang, ledger)
+	}); err != nil {
+		return err
+	}
+	return ledger.run(GateTests, func() error {
+		return validateTests(projectDir, lang, ledger)
+	})
+}
+
+// validateBuild runs the project's build command and records the outcome.
+func validateBuild(projectDir, lang string, ledger *GateLedger) error {
 	buildResult := runBuild(projectDir, lang)
 
 	if !buildResult.Success {
@@ -62,8 +73,11 @@ func validateCompilation(projectDir, phaseName string, ledger *GateLedger) error
 	} else {
 		ledger.pass(GateBuild, "")
 	}
+	return nil
+}
 
-	// Run test verification
+// validateTests runs the project's test command and records the outcome.
+func validateTests(projectDir, lang string, ledger *GateLedger) error {
 	testResult, err := runTests(projectDir, lang)
 	if err != nil {
 		return NewValidationError(

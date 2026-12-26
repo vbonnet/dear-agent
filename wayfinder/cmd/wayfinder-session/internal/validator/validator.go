@@ -109,15 +109,17 @@ func (v *Validator) CanStartPhase(phaseName, projectDir string) error {
 	}
 
 	// A RESEARCH decision to redirect or delay ends the path here.
-	if err := validateResearchRoute(projectDir, phaseName); err != nil {
+	if err := v.ledger.run(gateResearchRoute, func() error {
+		return validateResearchRoute(projectDir, phaseName)
+	}); err != nil {
 		return err
 	}
 
 	// DESIGN requires validated RESEARCH content.
 	if phaseName == "DESIGN" {
-		if err := validateResearchContent(projectDir); err != nil {
-			return err
-		}
+		return v.ledger.run(gateResearchRecheck, func() error {
+			return validateResearchContent(projectDir)
+		})
 	}
 
 	return nil
@@ -144,7 +146,7 @@ func (v *Validator) isPhaseSkippedForStart(phase string) bool {
 // - Deliverable file is missing or invalid (size, frontmatter, hash)
 // - BUILD implementation is missing (for BUILD phase)
 func (v *Validator) CanCompletePhase(phaseName, projectDir, hashMismatchReason string) error {
-	v.ledger = &GateLedger{}
+	v.ledger = v.ledger.next()
 	// Basic validations
 	if err := v.validatePhaseExists(phaseName); err != nil {
 		return err
@@ -173,11 +175,14 @@ func (v *Validator) CanCompletePhase(phaseName, projectDir, hashMismatchReason s
 
 	// The gates above run project builds and tests, which could rewrite a
 	// SPEC file, so the freeze is checked again once they have finished.
-	if err := v.validateAcceptanceFrozen(projectDir, phaseName); err != nil {
-		return err
-	}
+	return v.runSpecFreeze(projectDir, phaseName)
+}
 
-	return nil
+// runSpecFreeze applies the SPEC freeze gate.
+func (v *Validator) runSpecFreeze(projectDir, phaseName string) error {
+	return v.ledger.run(gateSpecFreeze, func() error {
+		return v.validateAcceptanceFrozen(projectDir, phaseName)
+	})
 }
 
 // validatePhaseExists checks if phase exists in Wayfinder workflow.
@@ -230,19 +235,25 @@ func (v *Validator) validatePhaseInProgress(phaseName string) error {
 
 // runDeliverableValidations runs deliverable file validations.
 func (v *Validator) runDeliverableValidations(projectDir, phaseName string) error {
-	if err := validateDeliverableExists(projectDir, phaseName); err != nil {
+	if err := v.ledger.run(gateDeliverableExists, func() error {
+		return validateDeliverableExists(projectDir, phaseName)
+	}); err != nil {
 		return err
 	}
-	if err := validateDeliverableSize(projectDir, phaseName); err != nil {
+	if err := v.ledger.run(gateDeliverableSize, func() error {
+		return validateDeliverableSize(projectDir, phaseName)
+	}); err != nil {
 		return err
 	}
 	if phaseName == "BUILD" {
-		if err := validateBuildImplementation(projectDir); err != nil {
+		if err := v.ledger.run(gateBuildEvidence, func() error {
+			return validateBuildImplementation(projectDir)
+		}); err != nil {
 			return err
 		}
-		if err := validateRollbackPlan(projectDir, v.status); err != nil {
-			return err
-		}
+		return v.ledger.run(gateRollbackPlan, func() error {
+			return validateRollbackPlan(projectDir, v.status)
+		})
 	}
 	return nil
 }
@@ -250,34 +261,39 @@ func (v *Validator) runDeliverableValidations(projectDir, phaseName string) erro
 // runContentValidations runs content and methodology validations.
 func (v *Validator) runContentValidations(projectDir, phaseName, hashMismatchReason string) error {
 	if phaseName == status.PhaseV2Research {
-		if err := validateResearchCompletion(projectDir); err != nil {
+		if err := validateResearchCompletion(projectDir, v.ledger); err != nil {
 			return err
 		}
 	}
-	if err := validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason); err != nil {
+	if err := validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason, v.ledger); err != nil {
 		return err
 	}
-	if err := validatePhaseQuestions(projectDir, phaseName); err != nil {
+	if err := v.ledger.run(gateQuestions, func() error {
+		return validatePhaseQuestions(projectDir, phaseName)
+	}); err != nil {
 		return err
 	}
-	if err := v.validatePhaseBoundaries(phaseName, projectDir); err != nil {
+	if err := v.ledger.run(gatePhaseBoundary, func() error {
+		return v.validatePhaseBoundaries(phaseName, projectDir)
+	}); err != nil {
 		return err
 	}
-	if err := v.validateAcceptanceFrozen(projectDir, phaseName); err != nil {
-		return err
-	}
-	return nil
+	return v.runSpecFreeze(projectDir, phaseName)
 }
 
 // runGateValidations runs completion gate validations.
 func (v *Validator) runGateValidations(projectDir, phaseName string) error {
-	if err := validateGitCommitStatus(projectDir, phaseName); err != nil {
+	if err := v.ledger.run(gateGitCommitted, func() error {
+		return validateGitCommitStatus(projectDir, phaseName)
+	}); err != nil {
 		return err
 	}
 	if err := validateCompilation(projectDir, phaseName, v.ledger); err != nil {
 		return err
 	}
-	if err := CheckChildrenComplete(projectDir); err != nil {
+	if err := v.ledger.run(gateChildren, func() error {
+		return CheckChildrenComplete(projectDir)
+	}); err != nil {
 		return NewValidationError(
 			"complete "+phaseName,
 			"child projects must be completed first",
@@ -288,14 +304,15 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 		return err
 	}
 	// Documentation quality gate for SPEC and PLAN phases
-	if err := validateDocQuality(phaseName, projectDir); err != nil {
+	if err := v.ledger.run(docQualityGate(phaseName), func() error {
+		return validateDocQuality(phaseName, projectDir)
+	}); err != nil {
 		return err
 	}
 	// Gate 9: Code verification gate for all phases with code deliverables
-	if err := validateCodeDeliverables(phaseName, projectDir, v.ledger); err != nil {
-		return err
-	}
-	return nil
+	return v.ledger.run(GateCodeVerification, func() error {
+		return validateCodeDeliverables(phaseName, projectDir, v.ledger)
+	})
 }
 
 // CanRewindTo validates if can rewind to target phase

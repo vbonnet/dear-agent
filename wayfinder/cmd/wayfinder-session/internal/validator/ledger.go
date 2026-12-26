@@ -3,6 +3,7 @@ package validator
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Verification gate names recorded in the ledger.
@@ -43,6 +44,19 @@ func (e GateEntry) String() string {
 // A nil ledger records nothing.
 type GateLedger struct {
 	entries []GateEntry
+
+	// switchedOff names the one gate an ablation run leaves out. Nothing
+	// outside this package's tests sets it (WFVALID-38), so a real session
+	// always runs every gate.
+	switchedOff string
+	// observe, when set, is told what each gate that ran took and returned.
+	observe func(gate string, took time.Duration, err error)
+}
+
+// next returns an empty ledger for another transition of the same run, so a
+// switched-off gate stays off and stays on the record.
+func (l *GateLedger) next() *GateLedger {
+	return &GateLedger{switchedOff: l.switchedOff, observe: l.observe}
 }
 
 func (l *GateLedger) record(gate, result, reason string) {
@@ -65,8 +79,16 @@ func (l *GateLedger) Entries() []GateEntry {
 
 // Stamp summarises the ledger for a commit trailer and the history log.
 // It returns "none" when no verification gate passed, so unverified
-// completions can be found with one query.
+// completions can be found with one query. A run with a gate switched off
+// starts with that gate's name, so it can never be read as a full run.
 func (l *GateLedger) Stamp() string {
+	if l != nil && l.switchedOff != "" {
+		return "gate-off=" + l.switchedOff + "; " + l.outcomes()
+	}
+	return l.outcomes()
+}
+
+func (l *GateLedger) outcomes() string {
 	entries := l.Entries()
 	anyPassed := false
 	parts := make([]string, 0, len(entries))

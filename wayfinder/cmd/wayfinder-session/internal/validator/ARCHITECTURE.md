@@ -49,7 +49,30 @@ while other leading-tilde components remain project-relative.
 
 Add a gate only for an observable phase invariant. Put its behavior in
 `SPEC-solution-requirements.md`, implement it as a focused function, and cover both accept and
-reject paths. Do not add prose-only thresholds or a second state machine.
+reject paths. Run it through `GateLedger.run` under its own name. Do not add prose-only thresholds or a second state machine.
+
+## Measuring a gate
+
+`gate_ablation_test.go` runs labeled projects through whole transitions with
+every gate on, then repeats each rejected one with only the rejecting gate off.
+The table it prints shows, per gate, what nothing else stops, what another gate
+also stops, what gets through, and which sound projects are refused:
+
+```sh
+go test ./wayfinder/cmd/wayfinder-session/internal/validator -run TestGateAblation -v
+```
+
+A label records what the gates do today, so a gate that gets better or worse
+fails the test until its label is updated. A new gate needs a labeled defect.
+The labels are examples, not a sample: they show what a gate can and cannot
+stop, not how often that defect occurs.
+
+Gates run through `GateLedger.run`, which skips the one named in the ledger's
+`switchedOff` field. Only this package's tests can set it, and the verification
+stamp then starts with `gate-off=<gate>`. Three things cannot be switched off
+even there: the phase-order rules, the phase and status checks in front of each
+completion, and the persona review, whose blocking PLAN tier includes the
+security reviewer.
 
 ## Verification
 

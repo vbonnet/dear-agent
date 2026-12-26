@@ -59,8 +59,13 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-20** When BUILD is completed at risk level L or XL, the system shall require a `Rollback` heading in a `BUILD-*.md` deliverable with at least 15 words under it, including its subsections and fenced code blocks, and shall not treat lines inside fenced code blocks as headings.
 
+**WFVALID-37** When an ablation run leaves a gate out, the system shall start that run's verification stamp with the name of the gate that was off.
+
+**WFVALID-38** The system shall provide no command, flag, environment variable, or file that leaves a gate out of a session.
+
 ## Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
+- Gate ablation (WFVALID-37, WFVALID-38): `gate_ablation_test.go`. No BDD change, with reason: the switch is reachable only from this package's tests, so no command surface can exercise it.
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
