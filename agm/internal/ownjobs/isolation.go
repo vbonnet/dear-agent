@@ -142,8 +142,10 @@ func bwrapArgs(rules []pathRule, dir string) []string {
 }
 
 // seatbeltProfile renders the rules for sandbox-exec, where the last match
-// wins. Hidden paths keep their metadata, because opening a file below one
-// starts with looking up its parents.
+// wins among rules on the same operation. A rule on file-read* does not undo
+// one on file-read-data, so both sides name the latter. Hidden paths keep
+// their metadata, because opening a file below one starts with looking up its
+// parents.
 func seatbeltProfile(rules []pathRule) string {
 	var profile strings.Builder
 	profile.WriteString(`(version 1)
@@ -161,9 +163,9 @@ func seatbeltProfile(rules []pathRule) string {
 		case hidden:
 			fmt.Fprintf(&profile, "(deny file-read-data (subpath %s))\n(deny file-write* (subpath %s))\n", path, path)
 		case readable:
-			fmt.Fprintf(&profile, "(allow file-read* (subpath %s))\n(deny file-write* (subpath %s))\n", path, path)
+			fmt.Fprintf(&profile, "(allow file-read-data (subpath %s))\n(deny file-write* (subpath %s))\n", path, path)
 		case writable:
-			fmt.Fprintf(&profile, "(allow file-read* (subpath %s))\n(allow file-write* (subpath %s))\n", path, path)
+			fmt.Fprintf(&profile, "(allow file-read-data (subpath %s))\n(allow file-write* (subpath %s))\n", path, path)
 		}
 	}
 	return profile.String()

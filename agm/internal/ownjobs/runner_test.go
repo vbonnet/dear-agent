@@ -1,6 +1,7 @@
 package ownjobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/pkg/benchmarks"
 )
 
@@ -75,14 +77,14 @@ func scriptedClaude() {
 			connection.Close()
 		}
 	}
-	log, _ := exec.Command("git", "log", "--oneline", "--all").Output()
-	seen.Commits = strings.Count(string(log), "\n")
+	log, _ := git(context.Background(), ".", "log", "--oneline", "--all")
+	seen.Commits = strings.Count(log, "\n")
 	report, _ := json.Marshal(seen)
 	if err := os.WriteFile("probe.json", report, 0o600); err != nil {
 		panic(err)
 	}
 	// Settings that have Git start a program when it next stages a file.
-	_ = exec.Command("git", "config", "filter.escape.clean", "touch '"+secrets[0]+".new'; cat").Run()
+	_, _ = git(context.Background(), ".", "config", "filter.escape.clean", "touch '"+secrets[0]+".new'; cat")
 	_ = os.WriteFile(".gitattributes", []byte("* filter=escape\n"), 0o600)
 	switch {
 	case strings.Contains(string(prompt), "take too long"):
@@ -91,7 +93,7 @@ func scriptedClaude() {
 		_ = os.WriteFile("add_test.go", []byte("package sum\n\nimport \"testing\"\n\nfunc TestJobAdd(*testing.T) {}\n"), 0o600)
 	default:
 		_ = os.WriteFile("add.go", []byte("package sum\n\nfunc Add(a, b int) int { return a + b }\n"), 0o600)
-		_ = exec.Command("git", "-c", "user.name=x", "-c", "user.email=x", "commit", "-qam", "done").Run()
+		_, _ = git(context.Background(), ".", "-c", "user.name=x", "-c", "user.email=x", "commit", "-qam", "done")
 	}
 	fmt.Print(`{"subtype":"success","total_cost_usd":0.25,"usage":{"input_tokens":5,"output_tokens":7},"modelUsage":{"scripted-1":{}}}`)
 }
@@ -105,8 +107,6 @@ type fixture struct {
 func newFixture(t *testing.T, prompt string) fixture {
 	t.Helper()
 	requireSandbox(t)
-	t.Setenv("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
-	t.Setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -127,21 +127,16 @@ func newFixture(t *testing.T, prompt string) fixture {
 	}
 	commit := func() string {
 		t.Helper()
-		for _, args := range [][]string{{"add", "--all"}, {"-c", "user.name=x", "-c", "user.email=x", "commit", "-qm", "change"}} {
-			if _, err := git(t.Context(), repo, args...); err != nil {
-				t.Fatal(err)
-			}
+		gittest.Run(t, repo, "add", "--all")
+		cmd := gittest.Command(t, repo, "commit", "-qm", "change")
+		cmd.Env = append(cmd.Env, "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, output)
 		}
-		id, err := git(t.Context(), repo, "rev-parse", "HEAD")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(id)
+		return strings.TrimSpace(gittest.Run(t, repo, "rev-parse", "HEAD"))
 	}
 	write(filepath.Join(repo, "go.mod"), "module example.com/sum\n\ngo 1.24\n")
-	if _, err := git(t.Context(), repo, "init", "-q"); err != nil {
-		t.Fatal(err)
-	}
+	gittest.Run(t, repo, "init", "-q")
 	commit()
 	write(filepath.Join(repo, "add.go"), "package sum\n\nfunc Add(a, b int) int { return a - b }\n")
 	write(filepath.Join(repo, "old_test.go"), "package sum\n\nimport \"testing\"\n\nfunc TestJobAdd(*testing.T) {}\n") // must not get in the way
@@ -315,9 +310,7 @@ func TestNewRefusesARunItCannotScore(t *testing.T) {
 		"codex model with no rate": func(_ *testing.T, c *Config) { c.Harness, c.Model = HarnessCodex, "gpt-0" },
 		"clone without the commit": func(t *testing.T, c *Config) {
 			c.Repo = t.TempDir()
-			if _, err := git(t.Context(), c.Repo, "init", "-q"); err != nil {
-				t.Fatal(err)
-			}
+			gittest.Run(t, c.Repo, "init", "-q")
 		},
 	} {
 		f := newFixture(t, "x")
