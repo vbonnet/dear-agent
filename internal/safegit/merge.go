@@ -200,6 +200,9 @@ func watchMergeWithAttempt(
 		if errors.Is(err, errProviderAuthDenied) {
 			return err
 		}
+		if errors.Is(err, errPersonaReviewDidNotRun) {
+			return err
+		}
 		if watchCtx.Err() != nil {
 			return contextResult(err)
 		}
@@ -350,6 +353,10 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		fmt.Fprintln(os.Stderr, "safe-merge: ✓ expected reviewers have fresh reviews")
 	}
 
+	if err := requirePersonaReviews(ctx, cfg, now); err != nil {
+		return err
+	}
+
 	headInfo := prHeadResult{SHA: attemptState.HeadRefOid, Branch: attemptState.HeadRefName, Repo: attemptState.HeadRepo()}
 	if headInfo.SHA == "" || headInfo.Branch == "" {
 		return fmt.Errorf("state gate returned no headRefOid or headRefName; cannot anchor merge")
@@ -450,6 +457,25 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			return fmt.Errorf("provider merge transaction: %w", failure.err)
 		}
 	}
+	return nil
+}
+
+// requirePersonaReviews is the P4 required-persona gate. It runs only when
+// .safe-merge.yml lists required_personas, and after the cheaper gates, so a
+// model is only asked about a pull request that is otherwise ready.
+func requirePersonaReviews(ctx context.Context, cfg MergeConfig, now time.Time) error {
+	if cfg.config == nil || len(cfg.config.RequiredPersonas) == 0 {
+		return nil
+	}
+	names := strings.Join(cfg.config.RequiredPersonas, ", ")
+	if err := runGate(ctx, "personas", func() error {
+		return checkRequiredPersonas(ctx, cfg.PRNumber, cfg.Repo, cfg.config.RequiredPersonas, now)
+	}); err != nil {
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "personas: "+err.Error())
+		return fmt.Errorf("%w: %w", ErrPersonaGate, err)
+	}
+	appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "personas: passed "+names)
+	fmt.Fprintf(os.Stderr, "safe-merge: ✓ required personas found nothing that must be fixed (%s)\n", names)
 	return nil
 }
 

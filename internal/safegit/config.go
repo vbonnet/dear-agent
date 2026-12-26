@@ -5,12 +5,15 @@
 //     submitted a review newer than the head SHA push before a merge is allowed.
 //     A review that never arrives — or one that predates the last push — is a
 //     distinct, surfaced outcome, never a silent pass.
+//   - required_personas: review personas (pkg/reviewpersona) that must review the
+//     diff and find nothing that must be fixed. safe-merge runs the review itself,
+//     on whichever model backend is configured.
 //   - flaky_checks: checks that may be retried once (the "flake valve"); a second
 //     failure is treated as a real failure that blocks the merge.
 //   - approval_policy: the auto-approve decision taxonomy (bead ce-onj5).
 //     AUTO-APPROVE by default; HUMAN required only for the named high-stakes
 //     categories (security boundaries, money/spend, product decisions,
-//     irreversible infra, …). Unlike the two gates above it does not affect P4
+//     irreversible infra, …). Unlike the gates above it does not affect P4
 //     reviewer/flake gating; it is the policy consumed by the VROOM escalation
 //     classifier via Config.EscalationPolicy. Absent ⇒ the built-in
 //     escalation.DefaultApprovalPolicy is used.
@@ -45,7 +48,9 @@ const DefaultReviewerTimeoutMinutes = 30
 // (or one with only unrelated keys) yields a zero Config that gates on nothing.
 type Config struct {
 	ExpectedReviewers []ExpectedReviewer `yaml:"expected_reviewers"`
-	FlakyChecks       []FlakyCheck       `yaml:"flaky_checks"`
+	// RequiredPersonas lists review persona IDs from the shared registry.
+	RequiredPersonas []string     `yaml:"required_personas"`
+	FlakyChecks      []FlakyCheck `yaml:"flaky_checks"`
 	// ApprovalPolicy is the auto-approve decision taxonomy (DEAR retro
 	// 2026-06-12): AUTO-APPROVE by default, HUMAN only for the named high-stakes
 	// categories. It is independent of the P4 reviewer/flake gates — a config
@@ -110,10 +115,10 @@ type FlakyCheck struct {
 	MaxRetries int `yaml:"max_retries"`
 }
 
-// IsEmpty reports whether the config gates on nothing (no reviewers, no flaky
-// checks). Callers use it to skip the P4 gates silently.
+// IsEmpty reports whether the config gates on nothing (no reviewers, no
+// personas, no flaky checks). Callers use it to skip the P4 gates silently.
 func (c *Config) IsEmpty() bool {
-	return c == nil || (len(c.ExpectedReviewers) == 0 && len(c.FlakyChecks) == 0)
+	return c == nil || (len(c.ExpectedReviewers) == 0 && len(c.RequiredPersonas) == 0 && len(c.FlakyChecks) == 0)
 }
 
 // LoadConfig loads .safe-merge.yml. When path is non-empty it is read directly
@@ -191,6 +196,9 @@ func ParseConfig(data []byte) (*Config, error) {
 		if r.Login == "" {
 			return nil, fmt.Errorf("expected_reviewers[%d] has no login", i)
 		}
+	}
+	if err := validateRequiredPersonas(cfg.RequiredPersonas); err != nil {
+		return nil, err
 	}
 	for i, f := range cfg.FlakyChecks {
 		if f.Name == "" {

@@ -135,6 +135,11 @@ P4 gates (only when a .safe-merge.yml is present — see below):
     such as Codex, also passes when its status comment shows a finished review
     of the head commit. A review that never arrives, or one that predates the
     last push (stale), is surfaced — never a silent pass.
+  - required_personas: safe-merge asks each listed persona to review the diff
+    and blocks on anything it says must be fixed first. Which model answers
+    doesn't matter; the persona registry (pkg/reviewpersona) decides who may
+    block. A review that can't run or breaks also blocks. The same diff is
+    reviewed once.
   - flaky_checks: a failing flaky check gets one sanctioned rerun
     (gh run rerun --failed); a second failure is a real block.
 
@@ -143,6 +148,7 @@ P4 gates (only when a .safe-merge.yml is present — see below):
     - login: "some-reviewer[bot]"
       timeout_minutes: 30
       require_newer_than_push: true
+  required_personas: [security-engineer, qa-engineer]
   flaky_checks:
     - name: "TestFullLifecycle"
       max_retries: 1

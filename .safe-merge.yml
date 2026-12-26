@@ -1,10 +1,10 @@
 # .safe-merge.yml — per-repo safe-merge policy.
 #
 # This file currently carries ONLY the auto-approve decision taxonomy
-# (approval_policy). It deliberately omits expected_reviewers and flaky_checks,
-# so the P4 reviewer/flake merge gates remain skipped (Config.IsEmpty stays
-# true) and safe-merge's merge behaviour is unchanged. Add those sections only
-# when you intend to turn the P4 gates on.
+# (approval_policy). It deliberately omits expected_reviewers,
+# required_personas and flaky_checks, so the P4 merge gates remain skipped
+# (Config.IsEmpty stays true) and safe-merge's merge behaviour is unchanged.
+# Add those sections only when you intend to turn the P4 gates on.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # approval_policy — the auto-approve decision taxonomy (bead ce-onj5).

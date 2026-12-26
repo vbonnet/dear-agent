@@ -100,6 +100,14 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-42** When an expected reviewer has no passing review, the system shall accept that reviewer's own status comment showing a finished review of the pull request's head commit, and shall not accept one that a different account posted, that covers another commit while freshness is required, that is unfinished, that is not exactly one well-formed state marker in its own place, or that is not the only such status, since some review bots post a review only when they have findings and would otherwise never satisfy the gate on a clean pull request.
 
+**SAFEGIT-43** When `.safe-merge.yml` lists required personas, the system shall merge only after each of them has reviewed the pull request's current diff and reported no CRITICAL or HIGH finding, whichever model backend answered.
+
+**SAFEGIT-44** If a required persona's review cannot run for want of a sign-in, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again.
+
+**SAFEGIT-45** When a persona has already reviewed the same diff under the same instructions, the system shall reuse that review, and shall ask for a new one when either changes.
+
+**SAFEGIT-46** If a listed persona is unknown, is listed twice, or cannot block, then the system shall reject the configuration.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
