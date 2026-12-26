@@ -245,6 +245,10 @@ func endIfInterrupted(cmd *exec.Cmd, arrived <-chan os.Signal, interrupted bool)
 	reraise(os.Interrupt)
 }
 
+// EndWithSignal ends Wayfinder as the signal sig would have. It is for a gate
+// that caught sig itself, to clean up before it goes, and it never returns.
+func EndWithSignal(sig os.Signal) { reraise(sig) }
+
 // pendingSignal reports a signal that the handlers caught and nobody has acted
 // on yet.
 func pendingSignal(arrived <-chan os.Signal) (os.Signal, bool) {

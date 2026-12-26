@@ -59,8 +59,27 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-20** When BUILD is completed at risk level L or XL, the system shall require a `Rollback` heading in a `BUILD-*.md` deliverable with at least 15 words under it, including its subsections and fenced code blocks, and shall not treat lines inside fenced code blocks as headings.
 
+**WFVALID-26** When BUILD is completed for a bugfix session, the system shall run each test declared under a `Fail-first proof` heading in a `BUILD-*.md` deliverable, and require it and its package to pass on HEAD and the test to fail on the merge base of HEAD and the declared base once HEAD's Go test files are laid over that base.
+
+**WFVALID-27** When HEAD's Go test files stop a declared test's package from building on the base, the system shall retry with only the file that declares the test and changed `testdata` laid over the base.
+
+**WFVALID-28** When a declared test still does not build, is skipped, does not run, or does not finish on the base, the system shall reject completion rather than count that as the test failing.
+
+**WFVALID-29** When a bugfix BUILD waives the fail-first proof, the system shall require a reason of at least eight words, print that reason to standard error, and record the gate as skipped with that reason.
+
+**WFVALID-30** When the fail-first proof runs, the system shall test committed code in a temporary copy of the repository, and leave the declared repository's files, index, refs, and worktree list unchanged, also when that copy lies inside the repository.
+
+**WFVALID-31** When the fail-first proof runs a declared test, the system shall give that run a new copy of the repository, with a clean Git status and no remote, its own temporary directory, and no `go.work` file from outside the copy that the environment names.
+
+**WFVALID-32** When a declared test passes on the base but its package then fails and no other test does, as with a leak check in `TestMain`, the system shall count that as the test failing.
+
+**WFVALID-33** When a declared test fails on the base, the system shall print that run's output, shortened to a fixed limit, to standard error.
+
+**WFVALID-34** When a fail-first test run ends, reaches its time limit, or is interrupted, the system shall stop the processes left in its process group on Unix systems, and remove the temporary copy when the proof ends.
+
 ## Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
+- Fail-first proof (WFVALID-26 to WFVALID-34): `fail_first_gate_test.go` and `fail_first_isolation_test.go` run the real gate against temporary Git repositories, and `fail_first_interrupt_test.go` covers WFVALID-21 and WFVALID-24 for it. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.

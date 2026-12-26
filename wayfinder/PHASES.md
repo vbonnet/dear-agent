@@ -25,6 +25,20 @@ At risk level L or XL, BUILD evidence must also include a `## Rollback`
 section: how to undo the change, and the observable signal that should
 trigger it, specific enough to act on without a meeting.
 
+For a `bugfix` project, BUILD evidence must also show that the fix fixes
+something, in a `## Fail-first proof` section:
+
+- `Repo:` path to the worktree that holds the fix (default: the session's repository);
+- `Base:` a branch or commit without the fix (default: origin's default branch);
+- `Test:` a `./package` and a `TestName`, once per test.
+
+Completing BUILD runs each test itself, on a new copy of the committed code: it
+must fail without the fix and pass with it, and the failure is printed. A
+`go.work` file or a replaced module outside the commit is not there. A test that
+does not build without the fix proves nothing, so reach the bug through code
+that already existed, in a test file that uses nothing the fix added. When no Go
+test can show the bug, a `Waived: <reason>` line replaces the others.
+
 The generic deliverable rule is `<PHASE>-*.md`. Some gates require the exact
 names above. `SETUP` may be skipped only when the session was started with
 `--skip-roadmap`.

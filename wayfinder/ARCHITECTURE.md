@@ -39,9 +39,10 @@ callers must not mutate the file directly.
 Starting a phase requires the nearest preceding non-skipped phase to be
 complete. Completing a phase requires an in-progress phase, a meaningful
 artifact, and all phase-specific gates. BUILD additionally requires real
-implementation evidence and successful applicable checks. Every phase after SPEC
-also requires the SPEC deliverables to match the hashes recorded in the
-history log when SPEC completed, so the acceptance bar moves only through a
+implementation evidence and successful applicable checks. For a bugfix
+session it also runs the declared test on both sides of the fix. Every phase
+after SPEC also requires the SPEC deliverables to match the hashes recorded in
+the history log when SPEC completed, so the acceptance bar moves only through a
 recorded rewind.
 
 Gates that cannot run (no recognized language, no test command, no review

@@ -7,6 +7,7 @@ import (
 
 // Verification gate names recorded in the ledger.
 const (
+	GateFailFirst        = "fail-first"
 	GateBuild            = "build"
 	GateTests            = "tests"
 	GateCodeVerification = "code-verification"
