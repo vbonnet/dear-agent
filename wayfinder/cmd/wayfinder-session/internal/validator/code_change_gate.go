@@ -1,0 +1,329 @@
+package validator
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
+)
+
+// codeChangeAction is the phase text every code-change ValidationError carries.
+const codeChangeAction = "complete BUILD"
+
+// codeChangeSectionName is the heading BUILD evidence names its code under.
+const codeChangeSectionName = "Code change"
+
+const codeChangeFormat = `Add this section to BUILD-evidence.md:
+
+## Code change
+
+- Repo: <path to the worktree that holds the change; default: the Fail-first proof's Repo, then this session's repository>
+- Base: <branch or commit the change starts from; default: origin's default branch>
+
+Wayfinder builds and tests that worktree, and needs at least one committed
+change between the merge base of Base and HEAD, and HEAD.
+If this project changes no code, replace those lines with
+- No code change: <why, in at least 8 words>`
+
+var (
+	codeChangeHeadingRe = regexp.MustCompile(`(?i)^(#{1,6})\s+code changes?\b`)
+	codeChangeFieldRe   = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+)?(repo|base|no code change)\s*:\s*(\S.*?)\s*$`)
+)
+
+// codeCheck is how much BUILD's code checks ask of a project type.
+type codeCheck int
+
+const (
+	// codeNotChecked: BUILD delivers findings, not code, so the build and
+	// test gates keep looking at the session folder and record their skips.
+	codeNotChecked codeCheck = iota
+	// codeChanged: a committed change must exist, and the build and test
+	// gates run on it where they recognise its language. Infrastructure is
+	// often OpenTofu, shell or CI files, which have no toolchain here, and
+	// those gates record a skip that names what they looked at.
+	codeChanged
+	// codeBuilt: a committed change must exist and build and pass its tests.
+	codeBuilt
+)
+
+// codeCheckFor says how much BUILD's code checks ask of a project type. An
+// empty or unknown type keeps the checks that ran before there were any.
+func codeCheckFor(projectType string) codeCheck {
+	switch projectType {
+	case status.ProjectTypeFeature, status.ProjectTypeBugfix, status.ProjectTypeRefactor:
+		return codeBuilt
+	case status.ProjectTypeInfrastructure:
+		return codeChanged
+	default:
+		return codeNotChecked
+	}
+}
+
+// codeChangeDeclaration is what a BUILD deliverable says about its code. It
+// says where to look, never that anything was built.
+type codeChangeDeclaration struct {
+	code     declaredCode
+	noChange string // why a code project changes no code
+}
+
+// codeChange is the committed change BUILD's code checks looked at.
+type codeChange struct {
+	dir   string // where the build and tests run
+	base  string // the merge base the change starts from
+	head  string
+	files []string // changed paths, from the top of the worktree
+}
+
+func (c codeChange) String() string {
+	noun := "files"
+	if len(c.files) == 1 {
+		noun = "file"
+	}
+	return fmt.Sprintf("%s %.12s..%.12s, %d %s", c.dir, c.base, c.head, len(c.files), noun)
+}
+
+// validateCodeChange finds the repository that holds a code project's BUILD
+// and requires a committed change there, and returns the directory the build,
+// test and code-verification gates should run in. Phase documents usually
+// live in a research repository while the code lives in another, so checking
+// the session folder alone let a Markdown file pass for an implementation.
+func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) (string, error) {
+	if phaseName != status.PhaseV2Build || st == nil {
+		return projectDir, nil
+	}
+	check := codeCheckFor(st.ProjectType)
+	if check == codeNotChecked {
+		return projectDir, nil
+	}
+	declaration, err := readCodeChangeDeclaration(projectDir)
+	if err != nil {
+		return "", err
+	}
+	if declaration.noChange != "" {
+		fmt.Fprintf(os.Stderr, "⚠️  No code change: %s\n", declaration.noChange)
+		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
+		return projectDir, nil
+	}
+	failFirst, err := readFailFirstCode(projectDir)
+	if err != nil {
+		return "", err
+	}
+	repo, err := resolveCodeRepo(projectDir, st.Repository, declaration.code, failFirst)
+	if err != nil {
+		return "", err
+	}
+	where := repo
+	if declaration.code.repo == "" && failFirst.repo == "" && !isLocalRepository(projectDir, st.Repository) {
+		where = "the session folder " + repo + " (BUILD evidence names no Repo, and the status names no local repository)"
+	}
+	change, err := inspectCodeChange(context.Background(), repo, declaredBase(declaration.code, failFirst), projectDir, where)
+	if err != nil {
+		return "", err
+	}
+	if err := requireRecognisedCode(repo, where, check); err != nil {
+		return "", err
+	}
+	fmt.Fprintf(os.Stderr, "✓ Code change: %s\n", change)
+	ledger.pass(GateCodeChange, change.String())
+	return repo, nil
+}
+
+// declaredBase is the first Base the sections name, or "".
+func declaredBase(declared ...declaredCode) string {
+	for _, d := range declared {
+		if d.base != "" {
+			return d.base
+		}
+	}
+	return ""
+}
+
+// readCodeChangeDeclaration parses the Code change section of the BUILD
+// deliverable. A deliverable without one asks for the defaults.
+func readCodeChangeDeclaration(projectDir string) (codeChangeDeclaration, error) {
+	declaration := codeChangeDeclaration{code: declaredCode{section: codeChangeSectionName}}
+	lines, found, err := readBuildSection(projectDir, codeChangeHeadingRe)
+	if err != nil || !found {
+		return declaration, err
+	}
+	reject := func(reason string) (codeChangeDeclaration, error) {
+		return codeChangeDeclaration{}, NewValidationError(codeChangeAction, reason, codeChangeFormat)
+	}
+	for _, line := range lines {
+		field := codeChangeFieldRe.FindStringSubmatch(strings.NewReplacer("`", "", "**", "").Replace(line))
+		if field == nil {
+			continue
+		}
+		switch value := field[2]; strings.ToLower(field[1]) {
+		case "repo":
+			declaration.code.repo = value
+		case "base":
+			if !failFirstBaseRe.MatchString(value) {
+				return reject(fmt.Sprintf("Code change Base %q is not a branch or commit", value))
+			}
+			declaration.code.base = value
+		default:
+			declaration.noChange = value
+		}
+	}
+	words := len(strings.Fields(declaration.noChange))
+	switch {
+	case words > 0 && (declaration.code.repo != "" || declaration.code.base != ""):
+		return reject("Code change section both names a Repo or Base and says no code changed")
+	case words > 0 && words < minWaiverWords:
+		return reject(fmt.Sprintf("Code change \"No code change\" reason is too thin (%d words < %d)", words, minWaiverWords))
+	}
+	return declaration, nil
+}
+
+// readFailFirstCode returns the Repo and Base of the Fail-first proof section,
+// if there is one. The fail-first gate itself judges the rest of the section.
+func readFailFirstCode(projectDir string) (declaredCode, error) {
+	code := declaredCode{section: failFirstSectionName}
+	lines, found, err := readBuildSection(projectDir, failFirstHeadingRe)
+	if err != nil || !found {
+		return code, err
+	}
+	for _, line := range lines {
+		field := failFirstFieldRe.FindStringSubmatch(strings.NewReplacer("`", "", "**", "").Replace(line))
+		if field == nil {
+			continue
+		}
+		switch strings.ToLower(field[1]) {
+		case "repo":
+			code.repo = field[2]
+		case "base":
+			if !failFirstBaseRe.MatchString(field[2]) {
+				return code, NewValidationError(codeChangeAction,
+					fmt.Sprintf("Fail-first proof Base %q is not a branch or commit", field[2]), failFirstFormat)
+			}
+			code.base = field[2]
+		}
+	}
+	return code, nil
+}
+
+// inspectCodeChange requires dir to be in a Git worktree with no uncommitted
+// code and at least one committed change between the merge base of baseRef
+// and HEAD, and HEAD. Wayfinder's own documents for the session in projectDir
+// do not count as a change. where names dir for messages.
+func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where string) (codeChange, error) {
+	change := codeChange{dir: dir}
+	reject := func(reason, fix string) (codeChange, error) {
+		return codeChange{}, NewValidationError(codeChangeAction, reason, fix+"\n\n"+codeChangeFormat)
+	}
+	root, err := failFirstGit(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return reject(fmt.Sprintf("BUILD checks the committed code change, and %s is not in a Git worktree: %v", where, err),
+			"Set Repo to the local worktree that holds the change")
+	}
+	// Without optional locks, git status leaves the user's index as it is.
+	porcelain, err := failFirstGit(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".")
+	if err != nil {
+		return codeChange{}, fmt.Errorf("code change: git status in %s: %w", dir, err)
+	}
+	if uncommitted := checkCodeFiles(dir, status.PhaseV2Build, uncommittedPaths(porcelain)); len(uncommitted) > 0 {
+		return reject(fmt.Sprintf("BUILD checks committed code, and %s has uncommitted code: %s", where, strings.Join(uncommitted, ", ")),
+			"Commit the change, then complete BUILD again")
+	}
+	if change.head, err = failFirstGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
+		return reject(fmt.Sprintf("BUILD checks the committed code change, and %s has no commit: %v", where, err),
+			"Commit the change, then complete BUILD again")
+	}
+	found := lookupChangeBase(ctx, root, baseRef, change.head)
+	switch found.problem {
+	case baseFound:
+		change.base = found.commit
+	case baseMissing:
+		return reject(fmt.Sprintf("BUILD cannot find the commit the change in %s starts from (tried %s)", where, strings.Join(found.tried, ", ")),
+			"Set Base to the branch or commit the change starts from")
+	case baseUnrelated:
+		return reject(fmt.Sprintf("BUILD found no common history between %s and HEAD in %s: %v", found.ref, where, found.err),
+			"Fetch the missing history, or set Base to the commit the change starts from")
+	case baseHasHead:
+		return reject(fmt.Sprintf("%s has no committed change: %s already contains HEAD (%.12s)", where, found.ref, change.head),
+			"Commit the change on a branch, or set Base to the commit it starts from")
+	}
+	listed, err := failFirstGit(ctx, dir, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", change.base, change.head, "--", ".")
+	if err != nil {
+		return codeChange{}, fmt.Errorf("code change: git diff in %s: %w", dir, err)
+	}
+	isSessionDocument := sessionDocuments(root, projectDir)
+	for file := range strings.SplitSeq(listed, "\x00") {
+		if file != "" && !isSessionDocument(file) {
+			change.files = append(change.files, file)
+		}
+	}
+	if len(change.files) == 0 {
+		return reject(fmt.Sprintf("%s has no committed change between %.12s and HEAD (%.12s) apart from this session's Wayfinder documents", where, change.base, change.head),
+			"Commit the change, or set Repo to the worktree that holds it")
+	}
+	return change, nil
+}
+
+// sessionDocuments reports whether a changed path, from the top of the
+// worktree at root, is one of the Wayfinder documents of the session in
+// projectDir. Those change in every session, so they never show that code did.
+func sessionDocuments(root, projectDir string) func(string) bool {
+	never := func(string) bool { return false }
+	project, err := filepath.EvalSymlinks(projectDir)
+	if err != nil {
+		return never
+	}
+	top, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return never
+	}
+	relative, err := filepath.Rel(top, project)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return never
+	}
+	session := filepath.ToSlash(relative)
+	return func(file string) bool {
+		dir := path.Dir(file)
+		if session != "." && dir != session && !strings.HasPrefix(dir, session+"/") {
+			return false
+		}
+		if dir == session && isWayfinderDocument(path.Base(file)) {
+			return true
+		}
+		inside := strings.TrimPrefix(file, session+"/")
+		return isWayfinderInternalPath(inside) || strings.HasPrefix(inside, ".wayfinder-cache/")
+	}
+}
+
+// isWayfinderDocument reports whether a file name is one Wayfinder writes or
+// commits in a session folder: its status and history, a phase deliverable,
+// and the architecture and decision records DESIGN commits.
+func isWayfinderDocument(name string) bool {
+	if strings.HasPrefix(name, "WAYFINDER-") || name == "ARCHITECTURE.md" {
+		return true
+	}
+	prefix, _, found := strings.Cut(name, "-")
+	return found && strings.HasSuffix(name, ".md") && (prefix == "ADR" || slices.Contains(status.AllPhases(), prefix))
+}
+
+// requireRecognisedCode requires dir to hold code the build and test gates
+// can run, unless the project type only needs a change to exist.
+func requireRecognisedCode(dir, where string, check codeCheck) error {
+	files, err := findCodeFiles(dir)
+	if err != nil {
+		return NewValidationError(codeChangeAction, fmt.Sprintf("failed to find code files in %s: %v", where, err),
+			"Check the directory's permissions")
+	}
+	if _, langErr := detectProjectLanguage(dir); langErr == nil && len(files) > 0 {
+		return nil
+	}
+	if check == codeChanged {
+		return nil
+	}
+	return NewValidationError(codeChangeAction,
+		fmt.Sprintf("BUILD builds and tests the change, and %s has no code it recognises", where),
+		"Set Repo to the directory that holds the project's go.mod, package.json, Cargo.toml, pom.xml, build.gradle, requirements.txt or setup.py\n\n"+codeChangeFormat)
+}

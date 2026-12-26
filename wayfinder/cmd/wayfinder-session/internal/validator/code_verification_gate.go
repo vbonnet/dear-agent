@@ -35,8 +35,10 @@ type CodeVerificationCache struct {
 
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
 // Returns ValidationError if any verification check fails.
-// This is Gate 9: Working Code Verification.
-func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) error {
+// This is Gate 9: Working Code Verification. It builds and tests codeDir, the
+// repository that holds the change, and keeps its cache in projectDir, so a
+// check never leaves files in the code repository.
+func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *GateLedger) error {
 	// ADR-001 scopes the build and test commands to BUILD completion: they are
 	// evidence that an implementation works. Every other phase delivers prose,
 	// so running the project's whole toolchain there verifies nothing about the
@@ -48,8 +50,8 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 		return nil
 	}
 
-	// Find all code files in project directory
-	codeFiles, err := findCodeFiles(projectDir)
+	// Find all code files in the code repository
+	codeFiles, err := findCodeFiles(codeDir)
 	if err != nil {
 		return NewValidationError(
 			"complete "+phaseName,
@@ -84,17 +86,17 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 	}
 
 	// Run build command
-	if err := runBuildCommand(projectDir, language); err != nil {
+	if err := runBuildCommand(codeDir, language); err != nil {
 		return err
 	}
 
 	// Run test command (test hygiene gate)
-	if err := runTestCommand(projectDir, language); err != nil {
+	if err := runTestCommand(codeDir, language); err != nil {
 		return err
 	}
 
 	// Verify artifacts exist
-	if err := validateArtifactsExist(projectDir, language); err != nil {
+	if err := validateArtifactsExist(codeDir, language); err != nil {
 		return err
 	}
 

@@ -274,10 +274,16 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 	if err := validateGitCommitStatus(projectDir, phaseName); err != nil {
 		return err
 	}
+	// BUILD's code checks run where the change is, which is usually not the
+	// folder that holds the phase documents.
+	codeDir, err := validateCodeChange(projectDir, phaseName, v.status, v.ledger)
+	if err != nil {
+		return err
+	}
 	if err := validateFailFirstProof(projectDir, phaseName, v.status, v.ledger); err != nil {
 		return err
 	}
-	if err := validateCompilation(projectDir, phaseName, v.ledger); err != nil {
+	if err := validateCompilation(codeDir, phaseName, v.ledger); err != nil {
 		return err
 	}
 	if err := CheckChildrenComplete(projectDir); err != nil {
@@ -295,7 +301,7 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 		return err
 	}
 	// Gate 9: Code verification gate for all phases with code deliverables
-	if err := validateCodeDeliverables(phaseName, projectDir, v.ledger); err != nil {
+	if err := validateCodeDeliverables(phaseName, projectDir, codeDir, v.ledger); err != nil {
 		return err
 	}
 	return nil

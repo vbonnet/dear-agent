@@ -99,12 +99,20 @@ func resolveCodeRepo(projectDir, sessionRepository string, declared ...declaredC
 			fmt.Sprintf("%s Repo %q is not a directory", d.section, d.repo),
 			"Point Repo at the local worktree that holds the "+codeNoun(d.section))
 	}
-	if sessionRepository != "" {
-		if path, err := resolvePhaseEngramPath(projectDir, sessionRepository); err == nil && isDirectory(path) {
-			return path, nil
-		}
+	if isLocalRepository(projectDir, sessionRepository) {
+		return resolvePhaseEngramPath(projectDir, sessionRepository)
 	}
 	return projectDir, nil
+}
+
+// isLocalRepository reports whether the status's repository field names a
+// local directory. It may also hold a remote name such as owner/repo.
+func isLocalRepository(projectDir, sessionRepository string) bool {
+	if sessionRepository == "" {
+		return false
+	}
+	path, err := resolvePhaseEngramPath(projectDir, sessionRepository)
+	return err == nil && isDirectory(path)
 }
 
 // codeNoun names what the section's repository holds, for its messages.

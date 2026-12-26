@@ -85,13 +85,20 @@ func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2, l
 		ledger.skip(GateFailFirst, "waived: "+declaration.waived)
 		return nil
 	}
-	repo, err := resolveCodeRepo(projectDir, st.Repository, declaration.code())
+	// A Code change section names the same repository for every BUILD check,
+	// so the proof falls back to it before the session's repository.
+	codeChange, err := readCodeChangeDeclaration(projectDir)
 	if err != nil {
 		return err
 	}
+	repo, err := resolveCodeRepo(projectDir, st.Repository, declaration.code(), codeChange.code)
+	if err != nil {
+		return err
+	}
+	base := declaredBase(declaration.code(), codeChange.code)
 	prover := failFirstProver{testTimeout: failFirstTestTimeout, runTimeout: failFirstRunTimeout}
 	if err := untilInterrupted(func(ctx context.Context) error {
-		return prover.prove(ctx, repo, declaration.base, declaration.tests)
+		return prover.prove(ctx, repo, base, declaration.tests)
 	}); err != nil {
 		return err
 	}
