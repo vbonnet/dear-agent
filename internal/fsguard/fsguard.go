@@ -185,6 +185,35 @@ func (g *Guard) isWritableCarveout(p string) bool {
 	return false
 }
 
+// isClaudeMemory reports whether p is inside Claude Code's per-session memory
+// store at ~/.claude/projects/<project-slug>/memory/ and below.
+//
+// That store is generated runtime state the memory system has to write, not
+// chezmoi-managed configuration, but it sits under a home dotfile and so was
+// caught by the blanket dotfile rule — the guard told the agent to "create a
+// worktree for the dotfiles repo" for a path chezmoi does not manage. The
+// equivalent Python guard in the dotfiles tree has carried this carve-out for
+// some time; this is the compiled guard, which is what actually runs, catching
+// up.
+//
+// Deliberately narrow: only the memory/ directory of a project is exempt.
+// Everything else under ~/.claude/projects (notably the session transcripts)
+// stays blocked, and the slug may not escape upwards.
+func (g *Guard) isClaudeMemory(p string) bool {
+	projects := filepath.Join(g.Home, ".claude", "projects")
+	if !under(p, projects) || p == projects {
+		return false
+	}
+	rel := strings.Split(strings.TrimPrefix(p, projects+string(os.PathSeparator)),
+		string(os.PathSeparator))
+	for _, seg := range rel {
+		if seg == ".." {
+			return false
+		}
+	}
+	return len(rel) >= 2 && rel[1] == "memory"
+}
+
 // repoName extracts the first path component beneath ~/src for use in the
 // "create a worktree" guidance, falling back to the {repo} placeholder.
 func (g *Guard) repoName(p, src string) string {
@@ -235,6 +264,9 @@ func (g *Guard) ClassifyResolved(p string) (allowed bool, message string) {
 		return false, "You're trying to write to " + prot + ", a protected " +
 			"path. Do your work in a worktree under ~/worktrees/ instead, then " +
 			"merge back."
+	}
+	if g.isClaudeMemory(p) {
+		return true, ""
 	}
 	if under(p, g.Home) {
 		rest := strings.TrimPrefix(p, g.Home+string(os.PathSeparator))
