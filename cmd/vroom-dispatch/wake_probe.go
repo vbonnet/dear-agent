@@ -322,32 +322,26 @@ func promptQueued(parent context.Context, name string) (bool, error) {
 	return false, nil
 }
 
-// captureWakePane reads a pane on agm's own tmux server. It mirrors agm's
-// tmux.GetSocketPath, which cmd/ cannot import. captureSupervisorPane asks
-// tmux's default server when AGM_TMUX_SOCKET is unset, where agm has no
-// sessions. Overridable in tests.
-var captureWakePane = func(parent context.Context, home, name string) (string, error) {
+// captureWakePane reads a supervisor's pane like captureSupervisorPane, within
+// the time that one health check can spare. Overridable in tests.
+var captureWakePane = func(parent context.Context, name string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, paneProbeTimeout)
 	defer cancel()
-	socket := os.Getenv("AGM_TMUX_SOCKET")
-	if socket == "" {
-		socket = filepath.Join(home, ".agm", "agm.sock")
-	}
-	out, err := exec.CommandContext(ctx, "tmux", "-S", socket, "capture-pane", "-t", name, "-p", "-S", "-80").Output()
+	out, err := exec.CommandContext(ctx, "tmux", "-S", agmTmuxSocket(), "capture-pane", "-t", name, "-p", "-S", "-80").Output()
 	return string(out), err
 }
 
 // turnRunning reports whether the harness shows a turn in progress. A pane that
 // cannot be read counts as running, so it is never vouched for.
 func (w *waker) turnRunning(ctx context.Context, name string) bool {
-	content, err := captureWakePane(ctx, w.home, name)
+	content, err := captureWakePane(ctx, name)
 	return err != nil || paneShowsTurn(recentSupervisorPaneLines(content))
 }
 
 // composerIdle reports whether the harness is positively waiting for input, as
 // opposed to running, blocked on a dialog, or unreadable.
 func (w *waker) composerIdle(ctx context.Context, sup supervisor) bool {
-	content, err := captureWakePane(ctx, w.home, sup.Name)
+	content, err := captureWakePane(ctx, sup.Name)
 	if err != nil {
 		return false
 	}

@@ -92,10 +92,15 @@ still need this poll behind it. Event wakes make the dispatcher a single point
 of failure for ticking: while it is down, event-driven supervisors stay idle and
 their heartbeats go stale, whereas a `/loop` keeps running without it.
 
+**VD-36** When `vroom-dispatch` reads a supervisor's pane, the system shall ask the tmux server that AGM keeps its sessions on, which is `AGM_TMUX_SOCKET` when set and otherwise `~/.agm/agm.sock`.
+
+**VD-37** When the latest entry above a Claude Code supervisor's composer is a turn that ended because its sign-in is missing, expired, revoked, or refused, the system shall classify that supervisor as auth-failed although the composer is visible, and shall not do so once anything newer is shown.
+
 ## BDD traceability
 
 - Feature: `agm/test/bdd/features/harness_parity.feature`
 - Feature: `agm/test/bdd/features/stall_detection.feature`
 - No BDD change, with reason: the stale-observation payload is a deterministic Dispatch adapter projection pinned by `TestStaleSupervisorTrailDetailsIdentifyAuthoritativeRecord`; no process orchestration or user-visible scenario changes.
 - No BDD change, with reason: VD-20 to VD-35 are timing and failure-direction rules of one daemon. They are pinned by a clock-injected decision core and by whole cycles against fake probes; the BDD harness has no seam for advancing the dispatcher's clock.
-- Package tests: `cmd/vroom-dispatch/main_test.go`, `cmd/vroom-dispatch/coverage_test.go`, `cmd/vroom-dispatch/wake_test.go`, `cmd/vroom-dispatch/wake_probe_test.go`, `cmd/vroom-dispatch/wake_mesh_test.go`
+- No BDD change, with reason: VD-36 and VD-37 read one pane; `TestSignedOutSupervisorIsFoundOnAGMsTmuxServer` does so on a real tmux server, which the BDD harness does not start.
+- Package tests: `cmd/vroom-dispatch/main_test.go`, `cmd/vroom-dispatch/coverage_test.go`, `cmd/vroom-dispatch/wake_test.go`, `cmd/vroom-dispatch/wake_probe_test.go`, `cmd/vroom-dispatch/wake_mesh_test.go`, `cmd/vroom-dispatch/signed_out_test.go`

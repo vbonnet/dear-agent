@@ -59,6 +59,7 @@ esac`)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("MESH", m.home)
+	t.Setenv("HOME", m.home)
 	t.Setenv("AGM_TMUX_SOCKET", "")
 	m.write("queue", noQueue)
 	m.write("pane", idleClaude)

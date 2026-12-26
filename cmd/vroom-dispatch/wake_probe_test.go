@@ -200,7 +200,7 @@ func TestCycleDrivesOnlyLoopFreeSessions(t *testing.T) {
 		flowProbeOutput, captureWakePane, sendWake, hostPressure = origProbe, origPane, origSend, origPressure
 	})
 	pane := "ready"
-	captureWakePane = func(context.Context, string, string) (string, error) { return pane, nil }
+	captureWakePane = func(context.Context, string) (string, error) { return pane, nil }
 	hostPressure = func(context.Context) (map[string]string, error) { return map[string]string{}, nil }
 	flowProbeOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch {
