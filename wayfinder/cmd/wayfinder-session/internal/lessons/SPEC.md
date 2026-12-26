@@ -21,3 +21,4 @@
 
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/lessons/*_test.go`
 - Command: `wayfinder/cmd/wayfinder-session/commands/lessons.go`
+- BDD: `agm/test/bdd/features/wayfinder_internal_package_guardrails.feature`
