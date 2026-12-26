@@ -11,6 +11,7 @@ import (
 var (
 	trustEventType   string
 	trustEventDetail string
+	trustSubjectBy   string
 )
 
 var trustCmd = &cobra.Command{
@@ -54,7 +55,20 @@ var trustLeaderboardCmd = &cobra.Command{
 	RunE:  runTrustLeaderboard,
 }
 
+var trustSubjectsCmd = &cobra.Command{
+	Use:   "subjects",
+	Short: "Show trust evidence pooled by harness and model",
+	Long: `Show trust events pooled across sessions by the configuration that did
+the work. Sessions usually live for one task, so per-session scores rarely
+build up evidence; this view counts events per harness, model, or both.
+It reports counts, not a score. Events recorded before subjects were
+captured are grouped as "unknown".`,
+	Args: cobra.NoArgs,
+	RunE: runTrustSubjects,
+}
+
 func init() {
+	trustSubjectsCmd.Flags().StringVar(&trustSubjectBy, "by", string(ops.TrustGroupHarnessModel), "Group by: harness, model, harness-model")
 	trustRecordCmd.Flags().StringVar(&trustEventType, "event", "", "Event type (required): success, false_completion, stall, error_loop, permission_churn")
 	trustRecordCmd.Flags().StringVar(&trustEventDetail, "detail", "", "Optional detail message")
 	_ = trustRecordCmd.MarkFlagRequired("event")
@@ -63,6 +77,7 @@ func init() {
 	trustCmd.AddCommand(trustHistoryCmd)
 	trustCmd.AddCommand(trustRecordCmd)
 	trustCmd.AddCommand(trustLeaderboardCmd)
+	trustCmd.AddCommand(trustSubjectsCmd)
 	rootCmd.AddCommand(trustCmd)
 }
 
@@ -176,5 +191,39 @@ func printTrustLeaderboardText(r *ops.TrustLeaderboardResult) {
 	fmt.Println(strings.Repeat("-", 45))
 	for _, e := range r.Entries {
 		fmt.Printf("%-30s  %5d  %6d\n", e.SessionName, e.Score, e.TotalEvents)
+	}
+}
+
+func runTrustSubjects(_ *cobra.Command, _ []string) error {
+	opCtx := newOpContext()
+
+	result, err := ops.TrustBySubject(opCtx, &ops.TrustBySubjectRequest{
+		By: ops.TrustSubjectGroup(trustSubjectBy),
+	})
+	if err != nil {
+		return handleError(err)
+	}
+
+	return printResult(result, func() {
+		printTrustSubjectsText(result)
+	})
+}
+
+func printTrustSubjectsText(r *ops.TrustBySubjectResult) {
+	if len(r.Entries) == 0 {
+		fmt.Println("No sessions with trust data.")
+		return
+	}
+
+	fmt.Printf("%-40s  %8s  %6s  %s\n", strings.ToUpper(string(r.By)), "SESSIONS", "EVENTS", "COUNTS")
+	fmt.Println(strings.Repeat("-", 80))
+	for _, e := range r.Entries {
+		var parts []string
+		for _, et := range ops.ValidTrustEventTypes() {
+			if n := e.Counts[et]; n > 0 {
+				parts = append(parts, fmt.Sprintf("%s=%d", et, n))
+			}
+		}
+		fmt.Printf("%-40s  %8d  %6d  %s\n", e.Subject, e.Sessions, e.TotalEvents, strings.Join(parts, " "))
 	}
 }

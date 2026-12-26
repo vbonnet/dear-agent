@@ -68,9 +68,19 @@ The score is shown to operators (`agm trust`, `agm session list --trust`, sessio
 
 **Output:** `TrustLeaderboardResult` — all sessions ranked by trust score (descending).
 
+### By Subject (`ops.TrustBySubject`)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `By` | `string` | no | `harness`, `model` or `harness-model` (default) |
+
+**Output:** `TrustBySubjectResult` — one entry per subject with the number of sessions, the total events and a count per event type, sorted by total events (descending). It reports counts, not a score. Events without a harness or model are grouped as `unknown`. CLI: `agm trust subjects --by <group>`.
+
+Each `TrustEvent` carries optional `harness` and `model` fields, stamped from the session manifest (`model` prefers the statusline-reported model). Archive and GC stamp them directly; `ops.TrustRecord` looks the session up in storage when an `OpContext` with storage is given, and records the event without them otherwise.
+
 ### Internal: `RecordTrustEventForSession`
 
-Low-level helper used by archive and GC to record events without requiring an `OpContext`. Called automatically:
+Low-level helper that records events without requiring an `OpContext`; `RecordTrustEventForManifest` does the same and stamps the subject. Archive and GC use the manifest form. Called automatically:
 - On archive: `success` (if commits exist) or `false_completion` (if no commits)
 - On GC collection: `gc_archived` (informational, score impact = 0)
 
@@ -125,5 +135,5 @@ Other automatic recorders go through `ops.TrustRecord`:
 
 ## Known Limitations
 
-- **Per-session subject.** Scores are keyed by session name, and most sessions live for one task, so a score rarely builds up evidence. The leaderboard ranks one-off sessions.
+- **Per-session score.** Scores are keyed by session name, and most sessions live for one task, so a score rarely builds up evidence; the leaderboard ranks one-off sessions. `agm trust subjects` pools the same events by harness and model instead.
 - **Commits stand in for outcomes.** `success` and `false_completion` from archive and `agm verify` record whether the branch has commits, not whether the work held up after merge.

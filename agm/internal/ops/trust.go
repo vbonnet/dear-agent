@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/contracts"
+	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 )
 
 // TrustEventType classifies the type of trust event recorded.
@@ -66,11 +67,24 @@ func trustEventDeltas() map[TrustEventType]int {
 // requiring an OpContext. It is the low-level helper used by archive and GC
 // to record events automatically.
 func RecordTrustEventForSession(sessionName string, eventType TrustEventType, detail string) error {
+	return recordTrustEventWithSubject(sessionName, TrustSubject{}, eventType, detail)
+}
+
+// RecordTrustEventForManifest is RecordTrustEventForSession for callers that
+// hold the session manifest: the event also records the session's harness and
+// model, so evidence can be read per configuration (see TrustBySubject).
+func RecordTrustEventForManifest(m *manifest.Manifest, eventType TrustEventType, detail string) error {
+	return recordTrustEventWithSubject(m.Name, trustSubjectFromManifest(m), eventType, detail)
+}
+
+func recordTrustEventWithSubject(sessionName string, subject TrustSubject, eventType TrustEventType, detail string) error {
 	event := TrustEvent{
 		Timestamp:   time.Now(),
 		EventType:   eventType,
 		Detail:      detail,
 		SessionName: sessionName,
+		Harness:     subject.Harness,
+		Model:       subject.Model,
 	}
 	return appendTrustEvent(sessionName, event)
 }
@@ -85,6 +99,11 @@ type TrustEvent struct {
 	EventType   TrustEventType `json:"event_type"`
 	Detail      string         `json:"detail,omitempty"`
 	SessionName string         `json:"session_name"`
+	// Harness and Model identify the configuration that did the work. They
+	// are empty on events recorded before they existed, or when the session
+	// manifest was not available.
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
 }
 
 // TrustRecordRequest is the input for recording a trust event.
@@ -155,7 +174,7 @@ func trustFilePath(sessionName string) string {
 }
 
 // TrustRecord records a trust event for a session.
-func TrustRecord(_ *OpContext, req *TrustRecordRequest) (*TrustRecordResult, error) {
+func TrustRecord(ctx *OpContext, req *TrustRecordRequest) (*TrustRecordResult, error) {
 	if req.SessionName == "" {
 		return nil, ErrInvalidInput("session_name", "session name is required")
 	}
@@ -168,11 +187,14 @@ func TrustRecord(_ *OpContext, req *TrustRecordRequest) (*TrustRecordResult, err
 			fmt.Sprintf("invalid event type %q; valid types: %v", req.EventType, valid))
 	}
 
+	subject := lookupTrustSubject(ctx, req.SessionName)
 	event := TrustEvent{
 		Timestamp:   time.Now(),
 		EventType:   TrustEventType(req.EventType),
 		Detail:      req.Detail,
 		SessionName: req.SessionName,
+		Harness:     subject.Harness,
+		Model:       subject.Model,
 	}
 
 	if err := appendTrustEvent(req.SessionName, event); err != nil {
