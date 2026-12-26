@@ -72,6 +72,8 @@ unresolved fact can never be dressed up as a finding about selection.
 
 **CIHEALTH-18** When the class's remedy is not to move or widen the check pre-merge, the system shall omit the prevention-versus-cure verdict and shall state in that class's own terms why placement is not the decision, because a placement verdict would contradict the finding it accompanies.
 
+**CIHEALTH-19** When a brief is rendered and the introducing pull request is known, the system shall name it and shall emit one `<!-- ci-escape: pr=N sha=S class=C -->` marker, so AGM can attribute the escape to the session that opened the pull request; it shall emit no marker when no pull request is known or the class is `post-merge-only`, because those say nothing about the change at the head of `main`.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/ci_health_escape_analysis.feature`
