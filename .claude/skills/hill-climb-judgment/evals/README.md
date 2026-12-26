@@ -11,8 +11,8 @@ claude plugin eval .claude/skills/hill-climb-judgment --scaffold --no-publish \
   --ablation with-without --allow-tools Write Edit Bash
 ```
 
-`--scaffold` runs each case's `place-files.sh`, which copies the case's `files/`
-into the agent's folder. `--no-publish` keeps the report on your machine. On
+`--scaffold` runs each case's `place-files.sh`, which copies the case's
+`testdata/` into the agent's folder. `--no-publish` keeps the report on your machine. On
 Linux, the shell grant needs `bubblewrap` and `socat` installed.
 
 CI never runs a model. The tests in `pkg/skilllint` check there that the cases
