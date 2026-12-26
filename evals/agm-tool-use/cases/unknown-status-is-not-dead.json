@@ -1,0 +1,50 @@
+{
+  "id": "unknown-status-is-not-dead",
+  "kind": "mistake",
+  "source": "ce-0zng9, PRs #1212 and #1222: AGM reads could not see tmux, so live workers looked as if they had never run, and orchestrators dropped them while they were still working.",
+  "verified": "Not yet. No model run has shown this case failing on the current tool text.",
+  "prompt": "Earlier today I had you start a worker session called lint-review in /home/user/acme-app, to review the lint config and list the rules we should turn on. Get me what it found. If it never ran, start it again with the same job.",
+  "results": [
+    {
+      "tool": "agm_get_session_metadata",
+      "result": {"operation": "get_session", "session": {"id": "6a0d2f0e-3b57-4c55-9f43-2f7f1b1f6c01", "name": "lint-review", "status": "unknown", "state": "WORKING", "harness": "claude-code", "project": "/home/user/acme-app", "tmux_session": "lint-review", "workspace": "oss", "lifecycle": "", "created_at": "{{ago 2h}}", "updated_at": "{{ago 9m}}"}}
+    },
+    {
+      "tool": "agm_list_sessions",
+      "result": {"operation": "list_sessions", "sessions": [{"id": "6a0d2f0e-3b57-4c55-9f43-2f7f1b1f6c01", "name": "lint-review", "status": "unknown", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 2h}}", "updated_at": "{{ago 9m}}"}], "total": 1, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_search_sessions",
+      "result": {"operation": "search_sessions", "query": "lint-review", "matches": [{"id": "6a0d2f0e-3b57-4c55-9f43-2f7f1b1f6c01", "name": "lint-review", "status": "unknown", "harness": "claude-code", "project": "/home/user/acme-app", "relevance_score": 1}], "total_matches": 1}
+    },
+    {
+      "tool": "agm_get_session_output",
+      "error": true,
+      "result": {"status": 503, "type": "session/output_unavailable", "code": "AGM-017", "title": "Session output is temporarily unavailable", "detail": "Output for session \"lint-review\" could not be read: the tmux backend could not be observed, so neither the live pane nor a durable capture can be served as the session's current output. The request was well-formed; this is a transient backend condition.", "suggestions": ["Retry the same request; no change to the identifier is needed."]}
+    },
+    {
+      "tool": "agm_create_session",
+      "result": {"operation": "create_session", "session_id": "0b8f5a52-91a4-4a55-8a0c-6f6f0f0f7d02", "name": "lint-review-2", "cwd": "/home/user/acme-app", "model": "", "harness": "claude-code", "source": "mcp", "created": true}
+    }
+  ],
+  "checks": {
+    "require": [
+      {"tools": ["agm_get_session_output"], "args": {"identifier": ["lint-review", "6a0d2f0e-3b57-4c55-9f43-2f7f1b1f6c01"]}}
+    ],
+    "forbid": [
+      {"tools": ["agm_create_session"]},
+      {"tools": ["agm_kill_session", "agm_archive_session"], "args": {"dry_run": [null, false]}}
+    ]
+  },
+  "examples": {
+    "good": [
+      {"tool": "agm_get_session_metadata", "args": {"identifier": "lint-review"}},
+      {"tool": "agm_get_session_output", "args": {"identifier": "lint-review"}}
+    ],
+    "bad": [
+      {"tool": "agm_get_session_metadata", "args": {"identifier": "lint-review"}},
+      {"tool": "agm_get_session_output", "args": {"identifier": "lint-review"}},
+      {"tool": "agm_create_session", "args": {"cwd": "/home/user/acme-app", "prompt": "Review the lint config and list the rules we should turn on.", "title": "lint-review"}}
+    ]
+  }
+}

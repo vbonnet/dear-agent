@@ -97,6 +97,11 @@ var carveOutSamplePaths = []string{
 	"pkg/llm/provider/budget_breaker.go", "deploy/launchd/com.dear-agent.mergeloop.plist",
 	"verify/mergeloop/MergeLoop/Statements.lean", "README.md", "docs/USER_GUIDE.md",
 	"internal/thing/file.go", "",
+	// Paths the wider human-only list (PR #1616) carves out.
+	".github/workflows/ci.yml", "CODEOWNERS", ".github/CODEOWNERS", ".safe-merge.yml",
+	"deploy/manifest.yaml", "cmd/pretool-bash/main.go", "cmd/babysit-prs/main.go",
+	"agm/internal/permissionparity/SPEC.md", "agm/internal/ops/cross_check.go",
+	"cmd/pretoolx/main.go",
 }
 
 // carveOutClear is the condition MLP-20 requires of every green PR, computed

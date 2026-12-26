@@ -51,6 +51,14 @@
 
 **WAY-23** When a phase is completed with a methodology hash override reason, the system shall record that reason in the history log.
 
+**WAY-24** When a phase is completed, the system shall record in the history log and in a `Wayfinder-Verified` commit trailer each verification gate that passed or was skipped with its reason, and shall record `none` when no verification gate passed.
+
+**WAY-25** When RESEARCH is completed, the system shall validate the RESEARCH evidence and require a decision of reuse, adapt, build, redirect, or delay.
+
+**WAY-26** When a phase after RESEARCH is started and RESEARCH decided to redirect or delay, the system shall reject the start and name how to close the session or rewind to RESEARCH.
+
+**WAY-27** When BUILD is completed for a session at risk level L or XL, the system shall require a BUILD deliverable with a Rollback section that names how to undo the change and what triggers it.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
