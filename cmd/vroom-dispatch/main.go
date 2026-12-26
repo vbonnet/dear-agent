@@ -303,11 +303,7 @@ func (t *supervisorDiagnosticTracker) shouldReportHeartbeatReadError(name string
 // captureSupervisorPane returns the most recent supervisor pane text. It is a
 // package variable so tests can cover auth classification without shelling out.
 var captureSupervisorPane = func(name string) (string, error) {
-	args := []string{"capture-pane", "-t", name, "-p", "-S", "-80"}
-	if socket := os.Getenv("AGM_TMUX_SOCKET"); socket != "" {
-		args = append([]string{"-S", socket}, args...)
-	}
-	cmd := exec.Command("tmux", args...)
+	cmd := exec.Command("tmux", "-S", agmTmuxSocket(), "capture-pane", "-t", name, "-p", "-S", "-80")
 	out, err := cmd.Output()
 	return string(out), err
 }
@@ -395,6 +391,11 @@ func agyPaneReady(lines []string) bool {
 }
 
 func claudePaneAuthFailed(lines []string, lower string) bool {
+	// Claude Code keeps its composer on screen while it is signed out, so with
+	// one in view only the last turn counts.
+	if composer := claudeComposer(lines); composer >= 0 {
+		return claudeLastTurnSignedOut(lines[:composer])
+	}
 	if claudePaneReady(lines) {
 		return false
 	}
@@ -449,7 +450,8 @@ func recentSupervisorPaneLines(content string) []string {
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	var lines []string
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		// Claude Code puts a no-break space after the prompt sign.
+		line := strings.TrimSpace(strings.ReplaceAll(scanner.Text(), "\u00a0", " "))
 		if line != "" {
 			lines = append(lines, strings.ToLower(line))
 		}
