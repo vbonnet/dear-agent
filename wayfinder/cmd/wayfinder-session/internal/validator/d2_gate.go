@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,6 +55,13 @@ func validateResearchContentFor(projectDir, op string) error {
 
 	// Extract and validate overlap percentage
 	overlap, err := extractOverlapPercentage(content)
+	if errors.Is(err, errOverlapOutOfRange) {
+		return NewValidationError(
+			op,
+			fmt.Sprintf("RESEARCH overlap assessment is invalid: %v", err),
+			"Set 'Overlap: X%' in RESEARCH-existing-solutions.md to a value from 0% to 100%",
+		)
+	}
 	if err != nil {
 		return NewValidationError(
 			op,
@@ -66,8 +74,8 @@ func validateResearchContentFor(projectDir, op string) error {
 	if overlap < 100 && !hasSearchMethodology(content) {
 		return NewValidationError(
 			op,
-			"RESEARCH missing search methodology (required for overlap < 100%)",
-			"Add 'Search methodology' section documenting how search was conducted",
+			"RESEARCH missing search methodology heading (required for overlap < 100%)",
+			"Add a '## Search methodology' heading with a section documenting how search was conducted",
 		)
 	}
 
@@ -79,13 +87,19 @@ func validateResearchContentFor(projectDir, op string) error {
 	return nil
 }
 
+// errOverlapOutOfRange marks an overlap field that parsed as a number but
+// cannot be a percentage of reuse.
+var errOverlapOutOfRange = errors.New("overlap percentage out of range")
+
+// overlapPattern matches "Overlap: X%" with optional markdown bold stars.
+var overlapPattern = regexp.MustCompile(`\*?\*?Overlap:\*?\*?\s*(\d+)%`)
+
 // extractOverlapPercentage parses "Overlap: X%" field from RESEARCH content.
 // Returns the percentage as integer, or error if not found/malformed.
+// A value outside 0-100% wraps errOverlapOutOfRange.
 // Handles markdown formatting like **Overlap:** or plain Overlap:
 func extractOverlapPercentage(content string) (int, error) {
-	// Pattern: optional markdown stars, "Overlap:", whitespace, digits, "%"
-	re := regexp.MustCompile(`\*?\*?Overlap:\*?\*?\s*(\d+)%`)
-	matches := re.FindStringSubmatch(content)
+	matches := overlapPattern.FindStringSubmatch(content)
 
 	if len(matches) < 2 {
 		return 0, fmt.Errorf("overlap percentage not found (expected 'Overlap: X%%' format)")
@@ -93,20 +107,27 @@ func extractOverlapPercentage(content string) (int, error) {
 
 	percentage, err := strconv.Atoi(matches[1])
 	if err != nil {
-		return 0, fmt.Errorf("invalid overlap percentage: %w", err)
+		return 0, fmt.Errorf("%w: %s%% is not a valid percentage", errOverlapOutOfRange, matches[1])
+	}
+	if percentage < 0 || percentage > 100 {
+		return 0, fmt.Errorf("%w: %d%% is outside 0-100%%", errOverlapOutOfRange, percentage)
 	}
 
 	return percentage, nil
 }
 
-// hasSearchMethodology checks if RESEARCH content contains a search methodology section.
-// Accepts both "Search methodology" and "Search Methodology" (case variations).
+// searchMethodologyHeading matches a Markdown heading whose text starts with
+// "Search methodology", case-insensitively: an ATX heading of any level
+// ("## Search Methodology", optionally bold) or a setext heading underlined
+// with = or -. A mention inside prose does not match.
+var searchMethodologyHeading = regexp.MustCompile(
+	`(?im)^ {0,3}(?:#{1,6}[ \t]+\**search methodology\b|\**search methodology\b.*\r?\n {0,3}(?:=+|-+)[ \t]*$)`,
+)
+
+// hasSearchMethodology reports whether RESEARCH content has a search
+// methodology section, identified by its Markdown heading.
 func hasSearchMethodology(content string) bool {
-	// Check both header formats and inline mentions
-	return strings.Contains(content, "Search methodology") ||
-		strings.Contains(content, "Search Methodology") ||
-		strings.Contains(content, "## Search methodology") ||
-		strings.Contains(content, "## Search Methodology")
+	return searchMethodologyHeading.MatchString(content)
 }
 
 // validateWordCount checks if RESEARCH content meets minimum word count requirement.
