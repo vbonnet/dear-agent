@@ -36,6 +36,7 @@ Subscription logins keep review costs down, and the API path stays supported.
 
 ## Traceability
 
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`, which completes Wayfinder phases through the gate that uses this package
 - Package tests: `pkg/reviewpersona/reviewpersona_test.go`
 - Registry: `pkg/reviewpersona/personas.yaml`
 - Consumer: the Wayfinder multi-persona gate, `wayfinder/cmd/wayfinder-session/internal/validator/multi_persona_gate.go`
