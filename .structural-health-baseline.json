@@ -84,17 +84,15 @@
       "agm/cmd/agm/archive_test.go (1440 lines)",
       "agm/cmd/agm/new.go (1097 lines)",
       "agm/cmd/agm/send_msg.go (1191 lines)",
-      "agm/cmd/agm/supervisor.go (1056 lines)",
-      "agm/cmd/agm/supervisor_test.go (1004 lines)",
       "agm/internal/agent/agy_adapter_test.go (1376 lines)",
       "agm/internal/agent/openai_adapter_test.go (2405 lines)",
       "agm/internal/codexhooks/verify.go (2881 lines)",
       "agm/internal/dolt/adapter_test.go (1032 lines)",
       "agm/internal/dolt/sessions.go (1709 lines)",
-      "agm/internal/harnessexec/exec.go (1291 lines)",
-      "agm/internal/harnessexec/handoff.go (1733 lines)",
+      "agm/internal/harnessexec/exec.go (1295 lines)",
+      "agm/internal/harnessexec/handoff.go (1736 lines)",
       "agm/internal/harnessexec/handoff_test.go (2194 lines)",
-      "agm/internal/ops/session_create.go (1219 lines)",
+      "agm/internal/ops/session_create.go (1220 lines)",
       "agm/internal/ops/session_create_test.go (1962 lines)",
       "agm/internal/ops/session_mutation_test.go (1143 lines)",
       "agm/internal/ops/session_resume_test.go (1323 lines)",
@@ -116,20 +114,20 @@
       "cmd/ai-review/spec_contract.go (2666 lines)",
       "cmd/merge-audit/main.go (1031 lines)",
       "cmd/vroom-dispatch-direct/main.go (1173 lines)",
-      "cmd/vroom-dispatch/main.go (1618 lines)",
-      "cmd/vroom-dispatch/main_test.go (1240 lines)",
+      "cmd/vroom-dispatch/main.go (1614 lines)",
+      "cmd/vroom-dispatch/main_test.go (1179 lines)",
       "engram/hooks-bin/internal/validator/validator_bdd_test.go (1009 lines)",
       "engram/internal/health/checks.go (1461 lines)",
-      "internal/safegit/merge.go (1141 lines)",
+      "internal/safegit/merge.go (1112 lines)",
       "pkg/headerlint/headerlint_test.go (1334 lines)",
       "pkg/instructionlint/instructionlint_test.go (1239 lines)",
       "pkg/llm/provider/provider_test.go (1307 lines)",
       "pkg/override/override.go (1036 lines)",
-      "pkg/workflow/runner.go (1296 lines)",
+      "pkg/workflow/runner.go (1270 lines)",
       "tests/githooks/post_merge_test.go (1452 lines)",
       "tools/specaudit/main.go (6093 lines)",
       "tools/specaudit/main_test.go (3756 lines)",
-      "wayfinder/cmd/wayfinder-session/internal/git/git_test.go (1249 lines)"
+      "wayfinder/cmd/wayfinder-session/internal/git/git_test.go (1220 lines)"
     ],
     "goroutine-recover": [
       "agm/cmd/agm-bus/main.go:269",
@@ -149,8 +147,8 @@
       "agm/internal/bus/server.go:147",
       "agm/internal/circuitbreaker/providers.go:161",
       "agm/internal/harnessexec/handoff.go:42",
-      "agm/internal/harnessexec/handoff.go:815",
-      "agm/internal/harnessexec/handoff.go:874",
+      "agm/internal/harnessexec/handoff.go:818",
+      "agm/internal/harnessexec/handoff.go:877",
       "agm/internal/monitor/opencode/publisher.go:91",
       "agm/internal/monitor/opencode/sse_adapter.go:118",
       "agm/internal/monitor/opencode/sse_adapter.go:93",
@@ -164,7 +162,6 @@
     ],
     "raw-mem-gate": [],
     "zero-test": [
-      "github.com/vbonnet/dear-agent/cmd/merge-velocity",
       "github.com/vbonnet/dear-agent/cmd/workflow-cancel",
       "github.com/vbonnet/dear-agent/cmd/workflow-list",
       "github.com/vbonnet/dear-agent/cmd/workflow-logs",
@@ -1165,6 +1162,57 @@
         "raw-mem-gate": [],
         "zero-test": []
       }
+    },
+    {
+      "previous_baseline_sha256": "95e07d61f317300d5edba7938dbad7bb1c3d837676eda8b56f9fcfa8248c597d",
+      "previous_scanner_version": 2,
+      "scanner_version": 2,
+      "added": {
+        "dead-package": [],
+        "doc-path": [],
+        "file-size": [
+          "agm/internal/harnessexec/exec.go (1295 lines)",
+          "agm/internal/harnessexec/handoff.go (1736 lines)",
+          "agm/internal/ops/session_create.go (1220 lines)",
+          "cmd/vroom-dispatch/main.go (1614 lines)",
+          "cmd/vroom-dispatch/main_test.go (1179 lines)",
+          "internal/safegit/merge.go (1112 lines)",
+          "pkg/workflow/runner.go (1270 lines)",
+          "wayfinder/cmd/wayfinder-session/internal/git/git_test.go (1220 lines)"
+        ],
+        "goroutine-recover": [
+          "agm/internal/harnessexec/handoff.go:818",
+          "agm/internal/harnessexec/handoff.go:877"
+        ],
+        "raw-mem-gate": [],
+        "zero-test": []
+      },
+      "removed": {
+        "dead-package": [],
+        "doc-path": [],
+        "file-size": [
+          "agm/cmd/agm/supervisor.go (1056 lines)",
+          "agm/cmd/agm/supervisor_test.go (1004 lines)",
+          "agm/internal/harnessexec/exec.go (1291 lines)",
+          "agm/internal/harnessexec/handoff.go (1733 lines)",
+          "agm/internal/ops/session_create.go (1219 lines)",
+          "cmd/vroom-dispatch/main.go (1618 lines)",
+          "cmd/vroom-dispatch/main_test.go (1240 lines)",
+          "internal/safegit/merge.go (1141 lines)",
+          "pkg/workflow/runner.go (1296 lines)",
+          "wayfinder/cmd/wayfinder-session/internal/git/git_test.go (1249 lines)"
+        ],
+        "goroutine-recover": [
+          "agm/internal/harnessexec/handoff.go:815",
+          "agm/internal/harnessexec/handoff.go:874"
+        ],
+        "raw-mem-gate": [],
+        "zero-test": [
+          "github.com/vbonnet/dear-agent/cmd/merge-velocity"
+        ]
+      },
+      "reason": "AGY permission gate: three call sites in already-admitted launch files grow by 1 to 4 lines (the gate logic lives in new files), and the two handoff.go goroutine keys shift by 3 lines with unchanged bodies",
+      "reference": "vbonnet/dear-agent#1611"
     }
   ]
 }

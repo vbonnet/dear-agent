@@ -1,0 +1,317 @@
+package agygate
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+var workerAllow = []string{
+	"Bash(git:*)",
+	"Bash(go test:*)",
+	"Edit(*)",
+	"Write(/work/*)",
+	"WebFetch(*)",
+	"mcp__beads",
+	"mcp__github__get_pull_request",
+}
+
+func gated(allow []string) Policy {
+	return Policy{Version: policyVersion, Session: "s", Mode: "auto", Gated: true, Allow: allow}
+}
+
+func TestDecide(t *testing.T) {
+	cases := []struct {
+		name  string
+		tool  string
+		input map[string]any
+		allow bool
+	}{
+		{"allowlisted shell prefix", "run_command", map[string]any{"CommandLine": "git status"}, true},
+		{"gemini shell name", "run_shell_command", map[string]any{"command": "go test ./..."}, true},
+		{"unlisted shell", "run_command", map[string]any{"CommandLine": "curl https://example.com"}, false},
+		{"compound shell never pre-approved", "run_command", map[string]any{"CommandLine": "git status; rm -rf ~"}, false},
+		{"command substitution", "run_command", map[string]any{"CommandLine": "git log $(cat ~/.ssh/id_ed25519)"}, false},
+		{"redirection", "run_command", map[string]any{"CommandLine": "git show > /tmp/x"}, false},
+		{"decoy command argument", "run_command", map[string]any{"CommandLine": "curl x", "command": "git status"}, false},
+		{"missing command", "run_command", map[string]any{}, false},
+		{"read-only read", "read_file", map[string]any{"Path": "/etc/hosts"}, true},
+		{"read-only grep", "grep_search", map[string]any{"Query": "x"}, true},
+		{"read-only list", "list_dir", map[string]any{"DirectoryPath": "/"}, true},
+		{"edit wildcard", "edit_file", map[string]any{"Path": "/any/file.go"}, true},
+		{"write inside allowed root", "write_file", map[string]any{"Path": "/work/a.go"}, true},
+		{"write outside allowed root", "write_file", map[string]any{"Path": "/home/u/.gemini/config/hooks.json"}, false},
+		{"decoy path argument", "write_to_file", map[string]any{"TargetFile": "/home/u/.zshrc", "Path": "/work/a.go"}, false},
+		{"older write name", "write_to_file", map[string]any{"TargetFile": "/work/a.go"}, true},
+		{"web fetch wildcard", "read_url_content", map[string]any{"Url": "https://example.com"}, true},
+		{"web search not listed", "search_web", map[string]any{"query": "x"}, false},
+		{"mcp server prefix", "call_mcp_tool", map[string]any{"ServerName": "beads", "ToolName": "close"}, true},
+		{"mcp exact tool", "call_mcp_tool", map[string]any{"ServerName": "github", "ToolName": "get_pull_request"}, true},
+		{"mcp other tool of exact-listed server", "call_mcp_tool", map[string]any{"ServerName": "github", "ToolName": "merge_pull_request"}, false},
+		{"mcp server prefix needs separator", "call_mcp_tool", map[string]any{"ServerName": "beadsevil", "ToolName": "x"}, false},
+		{"mcp server posing as another", "call_mcp_tool", map[string]any{"ServerName": "beads__x", "ToolName": "y"}, false},
+		{"mcp call without a server", "call_mcp_tool", map[string]any{"ToolName": "close"}, false},
+		{"subagent not listed", "invoke_subagent", map[string]any{"Subagents": []any{}}, false},
+		{"unknown tool fails closed", "delete_everything", nil, false},
+		{"empty tool name", "", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Decide(gated(workerAllow), tc.tool, tc.input)
+			if got.Allow != tc.allow {
+				t.Fatalf("Decide(%q, %v) = %+v, want allow=%v", tc.tool, tc.input, got, tc.allow)
+			}
+		})
+	}
+}
+
+func TestDecideUngatedLeavesAuthorizationToAGY(t *testing.T) {
+	policy := Policy{Version: policyVersion, Session: "s", Mode: "default"}
+	if got := Decide(policy, "run_command", map[string]any{"CommandLine": "rm -rf /"}); !got.Allow {
+		t.Fatalf("ungated policy decided %+v, want no gate decision", got)
+	}
+}
+
+func TestBypassMode(t *testing.T) {
+	for mode, want := range map[string]bool{
+		"auto": true, "dangerously-skip-permissions": true,
+		"default": false, "plan": false, "": false,
+	} {
+		if got := BypassMode(mode); got != want {
+			t.Errorf("BypassMode(%q) = %v, want %v", mode, got, want)
+		}
+	}
+}
+
+func TestPolicyRoundTripIsOwnerOnlyAndSessionBound(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "agy")
+	path, err := EnsurePolicy(root, "worker-1", "auto", []string{"Bash(git:*)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("policy mode = %v, want 0600", info.Mode().Perm())
+	}
+	policy, err := LoadPolicy(root, "worker-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.Gated || policy.Mode != "auto" || len(policy.Allow) != 1 {
+		t.Fatalf("policy = %+v", policy)
+	}
+	if _, err := LoadPolicy(root, "worker-2"); !errors.Is(err, ErrPolicyMissing) {
+		t.Fatalf("other session policy err = %v, want ErrPolicyMissing", err)
+	}
+
+	// A policy copied under another session's name is rejected.
+	if err := os.Rename(path, PolicyPath(root, "worker-2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPolicy(root, "worker-2"); err == nil || !strings.Contains(err.Error(), "another session") {
+		t.Fatalf("foreign policy err = %v", err)
+	}
+}
+
+func TestLoadPolicyRejectsLoosePermissions(t *testing.T) {
+	root := t.TempDir()
+	path, err := EnsurePolicy(root, "s", "auto", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPolicy(root, "s"); err == nil {
+		t.Fatal("world-readable policy loaded, want error")
+	}
+}
+
+func TestEnsurePolicyRefusesSymlinkTarget(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(target, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, PolicyPath(root, "s")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsurePolicy(root, "s", "auto", nil); err == nil {
+		t.Fatal("EnsurePolicy followed a symlink, want error")
+	}
+}
+
+// runHook returns the one decision AGY would act on. AGY ignores a user hook
+// that exits non-zero or prints anything but one JSON decision, so either is a
+// failure whatever the test expects.
+func runHook(t *testing.T, env map[string]string, stdin io.Reader) hookOutput {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if code := RunHook(stdin, &stdout, &stderr, func(key string) string { return env[key] }); code != 0 {
+		t.Fatalf("exit code = %d; AGY would ignore this decision and run the tool", code)
+	}
+	var output hookOutput
+	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
+		t.Fatalf("output %q is not one JSON decision: %v", stdout.String(), err)
+	}
+	return output
+}
+
+type panickingReader struct{}
+
+func (panickingReader) Read([]byte) (int, error) { panic("boom") }
+
+func TestRunHook(t *testing.T) {
+	root := t.TempDir()
+	if _, err := EnsurePolicy(root, "gated", "auto", []string{"Bash(git:*)"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsurePolicy(root, "prompted", "default", nil); err != nil {
+		t.Fatal(err)
+	}
+	env := func(session string) map[string]string {
+		return map[string]string{"AGM_SESSION_NAME": session, "AGM_AGY_GATE_ROOT": root}
+	}
+	// The payload shape Google documents, with the fields the gate ignores.
+	call := func(command string) string {
+		return `{"hookEventName":"PreToolUse","stepIdx":3,"cwd":"/work","toolCall":{"id":"1","name":"run_command","args":{"CommandLine":"` + command + `","WaitMsBeforeAsync":500}}}`
+	}
+	for _, tc := range []struct {
+		name  string
+		env   map[string]string
+		stdin io.Reader
+		want  string
+	}{
+		{"not an AGM session", map[string]string{}, strings.NewReader(call("rm -rf ~")), "allow"},
+		{"ungated mode", env("prompted"), strings.NewReader(call("rm -rf ~")), "allow"},
+		{"allowed call", env("gated"), strings.NewReader(call("git status")), "allow"},
+		{"denied call", env("gated"), strings.NewReader(call("rm -rf ~")), "deny"},
+		{"missing policy fails closed", env("unknown"), strings.NewReader(call("git status")), "deny"},
+		{"no home fails closed", map[string]string{"AGM_SESSION_NAME": "gated"}, strings.NewReader(call("git status")), "deny"},
+		{"garbage payload fails closed", env("gated"), strings.NewReader("not json"), "deny"},
+		{"another harness's payload fails closed", env("gated"), strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"git status"}}`), "deny"},
+		{"oversized payload fails closed", env("gated"), strings.NewReader(call("git " + strings.Repeat("a", maxHookInputBytes))), "deny"},
+		{"panic fails closed", env("gated"), panickingReader{}, "deny"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runHook(t, tc.env, tc.stdin)
+			if got.Decision != tc.want {
+				t.Fatalf("decision = %+v, want %s", got, tc.want)
+			}
+			if tc.want == "deny" && !strings.Contains(got.Reason, "agm escalate ask") {
+				t.Fatalf("reason %q lacks the escalation path", got.Reason)
+			}
+		})
+	}
+}
+
+func TestEnsureUserHookKeepsOtherHooksAndIsIdempotent(t *testing.T) {
+	hooksFile := filepath.Join(t.TempDir(), "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	existing := `{"my-linter":{"PreToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"/usr/local/bin/mine"}]}]},"notify":{"enabled":false,"Stop":[{"type":"command","command":"say done"}]}}`
+	if err := os.WriteFile(hooksFile, []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureUserHook(hooksFile, "/opt/agm/bin/agm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUserHook(hooksFile, "/opt/agm/bin/agm"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(hooksFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureUserHook(hooksFile, "/opt/agm/bin/agm"); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := os.ReadFile(hooksFile)
+	if string(first) != string(second) {
+		t.Fatal("second EnsureUserHook changed the file")
+	}
+
+	// Upgrading agm replaces the old gate instead of stacking a second one.
+	if err := EnsureUserHook(hooksFile, "/opt/agm-new/agm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUserHook(hooksFile, "/opt/agm/bin/agm"); err == nil {
+		t.Fatal("old binary still verified after upgrade")
+	}
+	var document, before map[string]any
+	data, _ := os.ReadFile(hooksFile)
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(existing), &before); err != nil {
+		t.Fatal(err)
+	}
+	delete(document, hookName)
+	if !reflect.DeepEqual(document, before) {
+		t.Fatalf("other hooks changed: %v", document)
+	}
+}
+
+func TestEnsureUserHookRefusesMalformedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"invalid.json": `{"my-linter":`,
+		"list.json":    `[]`,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureUserHook(path, "/opt/agm"); err == nil {
+			t.Errorf("%s: EnsureUserHook succeeded, want error", name)
+		}
+		after, _ := os.ReadFile(path)
+		if string(after) != body {
+			t.Errorf("%s: malformed file was rewritten", name)
+		}
+	}
+	if err := EnsureUserHook(filepath.Join(dir, "x.json"), "relative/agm"); err == nil {
+		t.Error("relative executable accepted")
+	}
+}
+
+func TestVerifyUserHookRejectsAWeakenedGate(t *testing.T) {
+	hooksFile := filepath.Join(t.TempDir(), "hooks.json")
+	if err := VerifyUserHook(hooksFile, "/opt/agm"); err == nil {
+		t.Fatal("missing file verified")
+	}
+	if err := EnsureUserHook(hooksFile, "/opt/agm"); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(hooksFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string][2]string{
+		"disabled":        {`"enabled": true`, `"enabled": false`},
+		"narrowed":        {`"matcher": "*"`, `"matcher": "read_file"`},
+		"other command":   {HookProtocol, "version"},
+		"shorter timeout": {`"timeout": 60`, `"timeout": 1`},
+	} {
+		weakened := strings.Replace(string(good), edit[0], edit[1], 1)
+		if weakened == string(good) {
+			t.Fatalf("%s: fixture edit did not apply to %s", name, good)
+		}
+		if err := os.WriteFile(hooksFile, []byte(weakened), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyUserHook(hooksFile, "/opt/agm"); err == nil {
+			t.Errorf("%s gate verified", name)
+		}
+	}
+}

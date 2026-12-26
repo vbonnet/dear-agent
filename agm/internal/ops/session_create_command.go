@@ -29,6 +29,9 @@ type HarnessLaunchSpec struct {
 	DisableOAuth    bool
 	MaxBudgetUSD    float64
 	ExtraAddDirs    []string
+	// PermissionAllow is the resolved AGM allowlist. AGY's PreToolUse gate
+	// enforces it when AGM launches AGY without its own prompts.
+	PermissionAllow []string
 	// BypassCodexHookTrust authorizes Codex to trust the exact attested hook
 	// materialization without an interactive per-path review. Only codex-cli
 	// consumes it; other harnesses ignore it.
@@ -494,6 +497,7 @@ func agyLaunch(spec HarnessLaunchSpec, conversationID string) (harnessexec.AgyLa
 		ConversationID:         conversationID,
 		Persistent:             spec.Persistent,
 		DeferUntilProducerExit: spec.DeferredUntilCallerExit,
+		PermissionAllow:        spec.PermissionAllow,
 	}
 	return launch, modeApplied
 }

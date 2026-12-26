@@ -1,0 +1,127 @@
+package agygate
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/vbonnet/dear-agent/agm/internal/shellquote"
+)
+
+// hookName is AGM's own entry in AGY's hooks file, which is a map of named
+// hooks. AGM only ever writes this entry.
+const hookName = "agm-permission-gate"
+
+// hookTimeoutSeconds is generous because AGY runs the tool when a user hook
+// times out.
+const hookTimeoutSeconds = 60
+
+// UserHooksPath returns AGY's user-level hooks file. AGM_AGY_HOOKS_FILE
+// overrides it for tests and for an AGY install that keeps hooks elsewhere.
+func UserHooksPath() (string, error) {
+	if path := os.Getenv("AGM_AGY_HOOKS_FILE"); path != "" {
+		return path, nil
+	}
+	if testing.Testing() {
+		return "", errors.New("tests must set AGM_AGY_HOOKS_FILE; refusing to edit the real AGY hooks file")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home for AGY hooks: %w", err)
+	}
+	return filepath.Join(home, ".gemini", "config", "hooks.json"), nil
+}
+
+// HookCommand is the exact command AGM registers for executable.
+func HookCommand(executable string) string {
+	return shellquote.Quote(executable) + " " + HookProtocol
+}
+
+// gateEntry is the named hook AGM registers for executable. Its position does
+// not matter: AGY runs every matching hook and any deny wins.
+func gateEntry(executable string) map[string]any {
+	return map[string]any{
+		"enabled": true,
+		"PreToolUse": []any{map[string]any{
+			"matcher": "*",
+			"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": HookCommand(executable),
+				"timeout": float64(hookTimeoutSeconds),
+			}},
+		}},
+	}
+}
+
+// EnsureUserHook registers AGM's PreToolUse gate in AGY's user-level hooks
+// file, keeping every other entry. It is idempotent and replaces an AGM entry
+// that points at an older agm binary.
+func EnsureUserHook(hooksFile, executable string) error {
+	if !filepath.IsAbs(executable) {
+		return fmt.Errorf("agy permission gate needs an absolute agm path, got %q", executable)
+	}
+	document, err := readHooksDocument(hooksFile)
+	if err != nil {
+		return err
+	}
+	document[hookName] = gateEntry(executable)
+	encoded, err := json.MarshalIndent(document, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode AGY hooks file: %w", err)
+	}
+	encoded = append(encoded, '\n')
+	if current, readErr := os.ReadFile(hooksFile); readErr == nil && string(current) == string(encoded) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(hooksFile), 0o700); err != nil {
+		return fmt.Errorf("create AGY hooks directory: %w", err)
+	}
+	if err := writePrivateFile(hooksFile, encoded, 0o600); err != nil {
+		return fmt.Errorf("install AGM gate in AGY hooks file: %w", err)
+	}
+	return nil
+}
+
+// VerifyUserHook reports whether AGM's gate for executable is registered in
+// AGY's user-level hooks file exactly as EnsureUserHook writes it, so an entry
+// that was disabled, narrowed or pointed elsewhere does not pass.
+func VerifyUserHook(hooksFile, executable string) error {
+	document, err := readHooksDocument(hooksFile)
+	if err != nil {
+		return err
+	}
+	entry, ok := document[hookName]
+	if !ok {
+		return errors.New("agm permission gate is not registered in AGY's user hooks")
+	}
+	if !reflect.DeepEqual(entry, any(gateEntry(executable))) {
+		return fmt.Errorf("agm permission gate entry %q was changed or belongs to another agm binary", hookName)
+	}
+	return nil
+}
+
+func readHooksDocument(hooksFile string) (map[string]any, error) {
+	data, err := os.ReadFile(hooksFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read AGY hooks file: %w", err)
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return map[string]any{}, nil
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf("agy hooks file %q is not valid JSON: %w", hooksFile, err)
+	}
+	if document == nil {
+		document = map[string]any{}
+	}
+	return document, nil
+}

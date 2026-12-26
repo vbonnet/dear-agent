@@ -15,7 +15,7 @@ func TestBuildGeminiResearchArgs(t *testing.T) {
 	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"--print", "--dangerously-skip-permissions", "--disable-slash-commands",
+		"--print", "--mode", "plan", "--disable-slash-commands",
 		"--print-timeout 1m30s", "--effort high", "--model gemini-x", "--add-dir /frames", "-p",
 	} {
 		if !strings.Contains(joined, want) {
