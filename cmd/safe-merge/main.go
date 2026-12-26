@@ -131,8 +131,10 @@ Gates enforced before merging:
 
 P4 gates (only when a .safe-merge.yml is present — see below):
   - expected_reviewers: each listed reviewer must have a review newer than the
-    head SHA push. A review that never arrives, or one that predates the last
-    push (stale), is surfaced — never a silent pass.
+    head SHA push. A reviewer that posts a review only when it has findings,
+    such as Codex, also passes when its status comment shows a finished review
+    of the head commit. A review that never arrives, or one that predates the
+    last push (stale), is surfaced — never a silent pass.
   - flaky_checks: a failing flaky check gets one sanctioned rerun
     (gh run rerun --failed); a second failure is a real block.
 

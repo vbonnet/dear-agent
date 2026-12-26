@@ -431,3 +431,50 @@ func TestValidateAllowsCleanPRText(t *testing.T) {
 		})
 	}
 }
+
+func TestTrailerFixesPRs(t *testing.T) {
+	r := Request{Verb: "create", Session: sess(), FixesPRs: []int{1612, 1634}}
+	tr := r.Trailer()
+	want := "---\nWayfinder-Session: abc-123\nWayfinder-Project: proj\nFixes-PR: #1612\nFixes-PR: #1634"
+	if tr != want {
+		t.Errorf("trailer = %q, want %q", tr, want)
+	}
+	joined := strings.Join(r.StampedArgs(), "\x00")
+	if !strings.Contains(joined, "Fixes-PR: #1612\nFixes-PR: #1634") {
+		t.Errorf("fixes lines not stamped into the body: %q", joined)
+	}
+
+	plain := Request{Verb: "create", Session: sess()}
+	if strings.Contains(plain.Trailer(), "Fixes-PR") {
+		t.Errorf("trailer without --fixes carries a Fixes-PR line: %q", plain.Trailer())
+	}
+}
+
+func TestValidateFixesPRs(t *testing.T) {
+	cases := []struct {
+		name    string
+		req     Request
+		wantErr string
+	}{
+		{name: "create with fixes", req: Request{Verb: "create", Session: sess(),
+			GhArgs: []string{"--title", "t"}, FixesPRs: []int{12}}},
+		{name: "non-positive number", req: Request{Verb: "create", Session: sess(),
+			GhArgs: []string{"--title", "t"}, FixesPRs: []int{0}}, wantErr: "is not a pull request number"},
+		{name: "close with fixes", req: Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"42", "--comment", "c"}, FixesPRs: []int{12}}, wantErr: "applies only to safe-pr create"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.req.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}

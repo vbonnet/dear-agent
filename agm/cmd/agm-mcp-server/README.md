@@ -83,6 +83,10 @@ agm-mcp-server
 go test ./agm/cmd/agm-mcp-server/...
 ```
 
+**Check that a model understands the tools**, after changing a name, description
+or argument: see [`evals/agm-tool-use`](../../../evals/agm-tool-use/README.md).
+It asks a real model, so it runs by hand and not in CI.
+
 ## Files
 
 ```
