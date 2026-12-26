@@ -34,8 +34,9 @@ const (
 	wakeAckTimeout = 5 * time.Minute
 
 	// wakeProbeFailureLimit is how many consecutive blind cycles are tolerated
-	// before a role goes back to its clock interval. "Could not look" must never
-	// be read as "nothing changed" for long.
+	// before a role goes back to its clock interval, or gets a due wake although
+	// agm's queue cannot be read. "Could not look" must never be read as "nothing
+	// changed" for long.
 	wakeProbeFailureLimit = 3
 
 	// maxWakeChanges bounds the list of changes quoted in one wake prompt.
@@ -71,6 +72,7 @@ type wakeObservation struct {
 	beat     time.Time     // authoritative heartbeat; zero when missing or unreadable
 	idle     bool          // harness process verified alive and no turn running
 	queued   bool          // agm is known to still hold a prompt of ours for this supervisor
+	noQueue  bool          // agm may hold one, and its queue could not be read
 	snapshot *wakeSnapshot // nil when a probe this role depends on failed
 }
 
@@ -98,6 +100,7 @@ type roleWake struct {
 	pending       map[string]string // changes no delivered wake has mentioned yet
 	backlogWait   time.Duration
 	probeFailures int
+	queueFailures int // consecutive failed looks into agm's queue
 }
 
 func newRoleWake(interval, fallback time.Duration) *roleWake {
@@ -120,6 +123,11 @@ func newRoleWake(interval, fallback time.Duration) *roleWake {
 func (r *roleWake) decide(o wakeObservation) wakeDecision {
 	r.followClock(o.now)
 	r.fold(o.snapshot)
+	if o.noQueue {
+		r.queueFailures++
+	} else {
+		r.queueFailures = 0
+	}
 	if o.queued {
 		// The supervisor cannot have read it yet, and agm never expires it, so a
 		// second one would only pile up behind it.
@@ -132,6 +140,11 @@ func (r *roleWake) decide(o wakeObservation) wakeDecision {
 		r.awaitingAck, r.ackWait = false, wakeAckTimeout
 	}
 	if reason := r.due(o.now); reason != wakeNone {
+		if o.noQueue && r.queueFailures < wakeProbeFailureLimit {
+			// Look again before adding to a queue that may hold the last one. Not
+			// for long: with no wake at all the supervisor would never tick again.
+			return wakeDecision{}
+		}
 		return wakeDecision{reason: reason, changes: describeChanges(r.pending)}
 	}
 	age := o.now.Sub(o.beat) // negative after the clock was set back

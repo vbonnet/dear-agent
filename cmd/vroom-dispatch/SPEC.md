@@ -73,7 +73,7 @@ harness when a supervisor is stale.
 
 **VD-30** Where event wakes are selected, the system shall record in the dispatch trail each delivered, queued, or unconfirmed wake with its reason, each failed wake with its error, and the start of each run of failed observations.
 
-**VD-31** Where event wakes are selected, while AGM's message queue still holds a prompt from the dispatcher for a supervisor, the system shall send that supervisor no wake.
+**VD-31** Where event wakes are selected, while AGM's message queue still holds a prompt from the dispatcher for a supervisor, the system shall send that supervisor no wake, and when it cannot read that queue, it shall hold a due wake back until it can or until three consecutive attempts have failed.
 
 **VD-32** Where event wakes are selected, when AGM reports a wake as queued, fails after reporting its delivery, or is cut off before it answers, the system shall treat that wake as outstanding and not as failed.
 

@@ -202,9 +202,12 @@ func TestCycleDrivesOnlyLoopFreeSessions(t *testing.T) {
 	pane := "ready"
 	captureWakePane = func(context.Context, string, string) (string, error) { return pane, nil }
 	hostPressure = func(context.Context) (map[string]string, error) { return map[string]string{}, nil }
-	flowProbeOutput = func(_ context.Context, name string, _ ...string) ([]byte, error) {
-		if name == "bd" {
+	flowProbeOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "bd":
 			return []byte(`[]`), nil
+		case slices.Contains(args, "queue"):
+			return []byte(noQueue), nil
 		}
 		rows := []supervisorLiveness{}
 		for _, sup := range supervisors {

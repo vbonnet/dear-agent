@@ -248,6 +248,38 @@ func TestQueuedWakeBlocksFurtherWakesUntilItLeavesTheQueue(t *testing.T) {
 	m.expectSent("after the queue let go of it", agySup)
 }
 
+// A failed look into the queue says nothing about what is in it, but it must not
+// silence a supervisor for good either.
+func TestUnreadableQueueHoldsADueWakeBackOnlyBriefly(t *testing.T) {
+	m := newFakeMesh(t)
+	m.state.Sessions[agySup] = sessionInfo{Name: agySup}
+	m.write("on-send", sendQueued)
+	m.beat(agySup, time.Now().Add(-time.Hour))
+	m.cycle(t.Context())
+	m.expectSent("first cycle", agySup)
+
+	dueAgain := func() {
+		ageLastWake(m.w.roles[agySup], time.Hour)
+		m.cycle(t.Context())
+	}
+	for range 2 { // each time the queue is readable again, the count starts over
+		m.write("queue", "agm is busy")
+		for range wakeProbeFailureLimit - 1 {
+			dueAgain()
+		}
+		m.expectSent("while the queue cannot be read")
+		m.write("queue", noQueue)
+		dueAgain()
+		m.expectSent("once the queue is known to be empty", agySup)
+	}
+
+	m.write("queue", "agm is busy")
+	for range wakeProbeFailureLimit {
+		dueAgain()
+	}
+	m.expectSent("after three failed looks", agySup)
+}
+
 // agm can fail, or be cut off, after the prompt reached the session.
 func TestWakeThatMayHaveArrivedIsNotRepeatedAtOnce(t *testing.T) {
 	for name, tc := range map[string]struct {

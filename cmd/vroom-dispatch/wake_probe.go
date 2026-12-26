@@ -188,7 +188,8 @@ func (w *waker) drive(ctx context.Context, sup supervisor, src wakeSources) {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[%s] cannot see agm's queue: %v\n", sup.Name, err)
 		}
-		o.queued, role.mayBeQueued = queued, queued || err != nil
+		o.queued, o.noQueue = queued, err != nil
+		role.mayBeQueued = queued || err != nil
 	}
 
 	d := role.decide(o)
