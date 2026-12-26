@@ -110,7 +110,7 @@ func completedStatusBytes(projectName string) []byte {
 	for i, phase := range phases {
 		fmt.Fprintf(&history, "  - {name: %s, status: completed, started_at: 2026-07-20T12:%02d:00Z, completed_at: 2026-07-20T12:%02d:30Z}\n", phase, i, i)
 	}
-	return []byte(fmt.Sprintf(`---
+	return fmt.Appendf(nil, `---
 schema_version: "2.0"
 project_name: %s
 project_type: feature
@@ -122,5 +122,5 @@ updated_at: 2026-07-20T12:30:00Z
 completion_date: 2026-07-20T12:30:00Z
 waypoint_history:
 %s---
-`, projectName, history.String()))
+`, projectName, history.String())
 }
