@@ -48,6 +48,7 @@ type Manifest struct {
 	Resources               *ResourceManifest `yaml:"resources,omitempty"`                  // Git worktrees and branches created by this session
 	FinalOutput             string            `yaml:"final_output,omitempty"`               // Tail of the session's terminal output, captured at completion so results survive pane teardown
 	FinalOutputAt           time.Time         `yaml:"final_output_at,omitempty"`            // When FinalOutput was captured
+	WorkerResult            *WorkerResult     `yaml:"worker_result,omitempty"`              // Typed result the session's worker submitted, if any
 }
 
 // PermissionPolicy records the resolved role/profile permission policy used

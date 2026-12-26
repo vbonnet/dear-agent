@@ -70,8 +70,8 @@ exactly. Each item above is represented by separate operation-, path-, and
 dimension-specific records in the compiled contract test; no prose row acts as
 a wildcard.
 
-The compiled server also owns four exact non-registry tools:
-`agm_create_session`, `agm_send_message`,
+The compiled server also owns five exact non-registry tools:
+`agm_create_session`, `agm_send_message`, `agm_submit_result`,
 `engram_list_wayfinder_sessions`, and `engram_get_wayfinder_session`.
 `ops.ListOps` projects these names together with the compiled logical registry
 operations and does not advertise uncompiled operations.
