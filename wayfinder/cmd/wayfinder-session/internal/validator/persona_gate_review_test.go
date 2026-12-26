@@ -1,0 +1,224 @@
+package validator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vbonnet/dear-agent/pkg/reviewpersona"
+)
+
+// planPersonas are the PLAN gate's required personas, all of which can block.
+var planPersonas = []string{"tech-lead", "security-engineer", "qa-engineer"}
+
+const threeApproachPlan = `# PLAN Design
+
+## Approach A: Microservices
+
+Split the service by domain so each team deploys alone.
+
+**Pros:**
+- Independent deploys
+
+**Cons:**
+- Operational complexity
+
+**Complexity:** high, with a long timeline and rollout risks.
+
+## Approach B: Modular monolith
+
+Keep one deployable with strict module boundaries enforced in CI.
+
+**Pros:**
+- Simple operations
+
+**Cons:**
+- Shared release train
+
+**Complexity:** medium, with a short timeline and few risks.
+
+## Approach C: Serverless functions
+
+Move each endpoint to a managed function behind the gateway.
+
+**Pros:**
+- No servers to run
+
+**Cons:**
+- Cold starts and vendor lock-in
+
+**Complexity:** medium, with a medium timeline and cost risks.
+`
+
+func writePlan(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "PLAN-design.md"), []byte(threeApproachPlan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// voteAs returns a reviewer whose personas vote as given, with the persona's
+// real power to block from the registry.
+func voteAs(verdicts map[string]string) personaReviewer {
+	return func(persona, _, _, phase string) (*Vote, error) {
+		v, ok := verdicts[persona]
+		if !ok {
+			return nil, fmt.Errorf("no verdict scripted for %s", persona)
+		}
+		vote := &Vote{Persona: persona, Phase: phase, Verdict: v, CanBlock: reviewpersona.CanBlock(persona)}
+		if v == "NO-GO" {
+			vote.Blockers = []string{persona + " found a blocker"}
+		}
+		return vote, nil
+	}
+}
+
+func allGO() map[string]string {
+	return map[string]string{"tech-lead": "GO", "security-engineer": "GO", "qa-engineer": "GO", "product-manager": "GO"}
+}
+
+func api() []reviewpersona.Backend { return []reviewpersona.Backend{reviewpersona.BackendAPI} }
+
+func TestPlanGatePassesWhenEveryBlockingPersonaVotesGO(t *testing.T) {
+	withReview(t, api(), nil, voteAs(allGO()))
+	l := &GateLedger{}
+	if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
+		t.Fatalf("ValidateGate: %v", err)
+	}
+	if got := l.Stamp(); got != "review=passed" {
+		t.Errorf("Stamp() = %q, want review=passed", got)
+	}
+}
+
+// TestPlanGateDoesNotBlockWithoutCredentials pins the owner's rule: a missing
+// key (or a CLI that is not signed in) skips the review and records it.
+func TestPlanGateDoesNotBlockWithoutCredentials(t *testing.T) {
+	cases := map[string]func(t *testing.T){
+		"nothing configured": func(t *testing.T) { withReview(t, nil, nil, voteAs(allGO())) },
+		"every backend refused its credentials": func(t *testing.T) {
+			withReview(t, api(), nil, func(string, string, string, string) (*Vote, error) {
+				return nil, fmt.Errorf("%w (oauth: not logged in)", reviewpersona.ErrNoCredentials)
+			})
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			setup(t)
+			l := &GateLedger{}
+			if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
+				t.Fatalf("PLAN blocked without credentials: %v", err)
+			}
+			entries := l.Entries()
+			if len(entries) != 1 || entries[0].Result != ResultSkipped {
+				t.Fatalf("want one skipped review, got %v", entries)
+			}
+		})
+	}
+}
+
+// TestPlanGateBlocksWhenTheReviewBreaks pins the other half: a review that
+// was set up to run and never produced a vote holds PLAN.
+func TestPlanGateBlocksWhenTheReviewBreaks(t *testing.T) {
+	withReview(t, api(), nil, func(persona, _, _, _ string) (*Vote, error) {
+		if persona == "security-engineer" {
+			return nil, errors.New("review answer holds no JSON object")
+		}
+		return voteAs(allGO())(persona, "", "", "PLAN")
+	})
+	err := ValidateGate(writePlan(t), "PLAN", nil, &GateLedger{})
+	if err == nil || !strings.Contains(err.Error(), "CONDITIONAL") {
+		t.Fatalf("want a CONDITIONAL block, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "security-engineer review failed") {
+		t.Errorf("block does not say which review broke: %v", err)
+	}
+}
+
+func TestMisconfiguredBackendBlocksPlanButOnlyWarnsOnAdvisoryGates(t *testing.T) {
+	withReview(t, nil, errors.New("DEAR_AGENT_REVIEW_BACKEND names unknown backend \"gpt\""), voteAs(allGO()))
+	if err := ValidateGate(writePlan(t), "PLAN", nil, &GateLedger{}); err == nil {
+		t.Fatal("PLAN passed with a misconfigured review backend")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "SPEC-solution-requirements.md"), []byte("# SPEC\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := &GateLedger{}
+	if err := ValidateGate(dir, "SPEC", nil, l); err != nil {
+		t.Fatalf("advisory gate blocked: %v", err)
+	}
+	if e := l.Entries(); len(e) != 1 || e[0].Result != ResultNotPassed {
+		t.Fatalf("want review=not-passed, got %v", e)
+	}
+}
+
+func TestOnlyPersonasThatCanBlockHoldABlockingGate(t *testing.T) {
+	if reviewpersona.CanBlock("product-manager") {
+		t.Fatal("test assumes product-manager cannot block")
+	}
+	gate := NewMultiPersonaGate(t.TempDir(), nil)
+	config := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: append([]string{"product-manager"}, planPersonas...)}
+
+	goVotes := []Vote{
+		{Persona: "tech-lead", Verdict: "GO", CanBlock: true},
+		{Persona: "security-engineer", Verdict: "GO", CanBlock: true},
+		{Persona: "qa-engineer", Verdict: "GO", CanBlock: true},
+	}
+	if r := gate.aggregateVotes(append(goVotes, Vote{Persona: "product-manager", Verdict: "NO-GO"}), nil, config); r.Status != "PASSED" {
+		t.Errorf("NO-GO from a persona that cannot block gave %s, want PASSED", r.Status)
+	}
+	if r := gate.aggregateVotes(goVotes, nil, config); r.Status != "PASSED" {
+		t.Errorf("missing vote from a persona that cannot block gave %s, want PASSED", r.Status)
+	}
+	noGo := []Vote{goVotes[0], goVotes[1], {Persona: "qa-engineer", Verdict: "NO-GO", CanBlock: true}}
+	if r := gate.aggregateVotes(noGo, []string{"qa"}, config); r.Status != "BLOCKED" {
+		t.Errorf("NO-GO from a persona that can block gave %s, want BLOCKED", r.Status)
+	}
+	onlyAdvisers := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"product-manager"}}
+	if r := gate.aggregateVotes([]Vote{{Persona: "product-manager", Verdict: "GO"}}, nil, onlyAdvisers); r.Status != "CONDITIONAL" {
+		t.Errorf("blocking gate with no persona able to block gave %s, want CONDITIONAL", r.Status)
+	}
+}
+
+// TestGatePersonasAreInTheRegistry keeps the gate table and the shared
+// registry in step: an unknown persona would fail every review.
+func TestGatePersonasAreInTheRegistry(t *testing.T) {
+	gate := NewMultiPersonaGate(t.TempDir(), nil)
+	for _, phase := range []string{"SPEC", "PLAN", "SETUP", "BUILD"} {
+		for _, id := range gate.getGateConfig(phase).RequiredPersonas {
+			if _, err := reviewpersona.Lookup(id); err != nil {
+				t.Errorf("%s gate: %v", phase, err)
+			}
+		}
+	}
+	for _, id := range planPersonas {
+		if !reviewpersona.CanBlock(id) {
+			t.Errorf("PLAN persona %s cannot block", id)
+		}
+	}
+}
+
+func TestReviewWithMapsTheRegistryAndBackendIntoTheVote(t *testing.T) {
+	runner := reviewpersona.Runner{
+		Backends: api(),
+		CallAPI: func(context.Context, string, string, string) (string, error) {
+			return `{"summary":"one blocker","findings":[{"severity":"HIGH","message":"no rollback"}]}`, nil
+		},
+	}
+	vote, err := reviewWith(runner)("qa-engineer", "PLAN-design.md", threeApproachPlan, "PLAN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vote.Verdict != "NO-GO" || !vote.CanBlock || vote.Backend != "api" {
+		t.Errorf("vote = %+v, want a blocking NO-GO from the api backend", vote)
+	}
+	if _, err := reviewWith(runner)("ml-wizard", "PLAN-design.md", "x", "PLAN"); err == nil {
+		t.Error("a persona missing from the registry was reviewed")
+	}
+}

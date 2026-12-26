@@ -1,6 +1,6 @@
 # Wayfinder validator requirements specification
 
-<!-- Last audited at: 2026-07-17 -->
+<!-- Last audited at: 2026-12-26 -->
 
 **Status:** Active
 **Scope:** Deterministic start and completion gates.
@@ -59,8 +59,17 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-20** When BUILD is completed at risk level L or XL, the system shall require a `Rollback` heading in a `BUILD-*.md` deliverable with at least 15 words under it, including its subsections and fenced code blocks, and shall not treat lines inside fenced code blocks as headings.
 
+**WFVALID-26** When a multi-persona review gate finds no review credentials, or every review backend turns its credentials down, the system shall skip the review and record the skip without blocking the phase.
+
+**WFVALID-27** If a multi-persona review was configured to run and a required persona that can block cast no vote because its review failed, then the system shall hold a blocking gate and name the failed review.
+
+**WFVALID-28** When a blocking multi-persona gate is decided, the system shall pass it only when every required persona that can block voted GO, and a NO-GO or missing vote from a persona that cannot block shall not hold the gate.
+
+**WFVALID-29** If the review backend configuration is invalid, then the system shall hold a blocking gate and record an advisory gate as not passed.
+
 ## Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
+- Persona registry and review backends (WFVALID-26 to WFVALID-29): `pkg/reviewpersona/SPEC.md`
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`

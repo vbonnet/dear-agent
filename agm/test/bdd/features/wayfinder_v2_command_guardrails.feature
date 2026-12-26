@@ -6,6 +6,7 @@
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/taskmanager/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/retrospective/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/validator/SPEC.md
+# RELATED-SPEC: pkg/reviewpersona/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/statusread/SPEC.md
 # RELATED-SPEC: wayfinder/hooks/cmd/stop-wayfinder-guard/SPEC.md
 # RELATED-SPEC: wayfinder/coordinator/SPEC.md

@@ -1,8 +1,6 @@
 package validator
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -580,7 +578,7 @@ func TestVoteAggregation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			config := &GateConfig{
 				Tier:             tt.tier,
-				RequiredPersonas: make([]string, tt.requiredCount),
+				RequiredPersonas: planPersonas[:tt.requiredCount],
 			}
 
 			result := gate.aggregateVotes(tt.votes, tt.blockers, config)
@@ -781,60 +779,5 @@ func TestGateEnforcement(t *testing.T) {
 				t.Errorf("Expected error containing '%s', got: %v", tt.errorMsg, err)
 			}
 		})
-	}
-}
-
-// TestValidateGateIntegration tests full gate validation flow
-func TestValidateGateIntegration(t *testing.T) {
-	// Skip test if multi-persona-review CLI not available
-	// (Integration testing requires the CLI to be installed)
-	t.Skip("Skipping integration test (requires multi-persona-review CLI)")
-
-	tmpDir := t.TempDir()
-
-	// Create PLAN-design.md deliverable
-	deliverablePath := filepath.Join(tmpDir, "PLAN-design.md")
-	content := `# PLAN Design
-
-## Approach A: Microservices
-
-**Pros:**
-- Scalable
-
-**Cons:**
-- Complex
-
-## Approach B: Monolith
-
-**Pros:**
-- Simple
-
-**Cons:**
-- Limited
-
-## Approach C: Serverless
-
-**Pros:**
-- No infrastructure
-
-**Cons:**
-- Cold starts
-`
-
-	if err := os.WriteFile(deliverablePath, []byte(content), 0644); err != nil {
-		t.Fatalf("Failed to create test deliverable: %v", err)
-	}
-
-	st := &status.StatusV2{
-		ProjectName:     "test",
-		CurrentWaypoint: "PLAN",
-	}
-
-	// Test gate validation (should pass Lateral Thinking, persona review via CLI)
-	err := ValidateGate(tmpDir, "PLAN", st, nil)
-
-	// Should pass: Lateral Thinking validates 3 approaches, personas vote via CLI
-	if err != nil {
-		t.Errorf("Expected no error from gate validation, got: %v", err)
 	}
 }

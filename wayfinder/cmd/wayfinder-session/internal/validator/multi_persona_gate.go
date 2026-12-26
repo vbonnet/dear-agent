@@ -1,14 +1,15 @@
 package validator
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
+	"github.com/vbonnet/dear-agent/pkg/reviewpersona"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
@@ -37,6 +38,11 @@ type Vote struct {
 	Rationale       string    `json:"rationale"`       // Why this verdict
 	Blockers        []string  `json:"blockers"`        // Critical issues to resolve
 	Recommendations []string  `json:"recommendations"` // Suggestions
+	// CanBlock is the persona's own power to stop work, from the persona
+	// registry. A NO-GO without it is advice. The backend that ran the
+	// review never sets it.
+	CanBlock bool   `json:"can_block"`
+	Backend  string `json:"backend,omitempty"`
 }
 
 // GateResult represents the result of a gate check
@@ -60,6 +66,7 @@ type GateConfig struct {
 type MultiPersonaGate struct {
 	projectDir string
 	status     *status.StatusV2
+	reviewer   personaReviewer
 }
 
 // NewMultiPersonaGate creates a new Multi-Persona gate validator
@@ -72,13 +79,12 @@ func NewMultiPersonaGate(projectDir string, st *status.StatusV2) *MultiPersonaGa
 
 // ValidateGate checks if a phase transition passes the Multi-Persona Review Gate
 // Returns ValidationError if gate is BLOCKED or CONDITIONAL
+//
+// A review that cannot run because no credentials are configured is skipped
+// and recorded, never blocking: a machine with neither a Claude login nor an
+// API key still completes phases. A review that was set up to run and then
+// broke is not a skip; on a blocking gate it holds the phase.
 func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) error {
-	// Skip multi-persona gate in test environments without API keys or Vertex AI config
-	hasAnthropicKey := os.Getenv("ANTHROPIC_API_KEY") != ""
-	hasVertexConfig := os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID") != "" &&
-		os.Getenv("CLOUD_ML_REGION") != "" &&
-		os.Getenv("CLAUDE_CODE_USE_VERTEX") == "1"
-
 	gate := NewMultiPersonaGate(projectDir, st)
 
 	// Get gate configuration for this phase
@@ -89,11 +95,17 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 		return nil
 	}
 
-	if !hasAnthropicKey && !hasVertexConfig {
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate (no ANTHROPIC_API_KEY or Vertex AI configuration)\n")
+	backends, err := resolveReviewBackends()
+	if err != nil {
+		return gate.reviewBroken(config, ledger, "review backend misconfigured: "+err.Error())
+	}
+	if len(backends) == 0 {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate: no review credentials (sign in to Claude Code, set %s or %s, or configure Vertex AI)\n",
+			reviewpersona.OAuthTokenEnv, reviewpersona.APIKeyEnv)
 		ledger.skip(GateReview, "no review model credentials")
 		return nil
 	}
+	gate.reviewer = newReviewer(backends)
 
 	// Check if Lateral Thinking required
 	if config.LateralThinkingRequired {
@@ -104,6 +116,11 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 
 	// Execute Multi-Persona Review
 	result := gate.executeReview(phaseName, config)
+	if result.Status == statusUnavailable {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate: %s\n", result.Message)
+		ledger.skip(GateReview, result.Message)
+		return nil
+	}
 
 	// Enforce gate decision rules
 	if err := gate.enforceGate(result, config); err != nil {
@@ -116,6 +133,31 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 	} else {
 		ledger.notPassed(GateReview, strings.ToLower(result.Status)+": "+result.Message)
 	}
+	return nil
+}
+
+// resolveReviewBackends and newReviewer are seams for tests, which must
+// never reach a real model.
+var (
+	resolveReviewBackends = func() ([]reviewpersona.Backend, error) {
+		return reviewpersona.Resolve(reviewpersona.Env{Getenv: os.Getenv, LookPath: exec.LookPath})
+	}
+	newReviewer = newPersonaReviewer
+)
+
+// statusUnavailable marks a review that never started because every backend
+// turned down its credentials. It is a skip, not a result.
+const statusUnavailable = "UNAVAILABLE"
+
+// reviewBroken reports a review that was meant to run and could not. A
+// blocking gate holds the phase; an advisory gate warns and records it.
+func (g *MultiPersonaGate) reviewBroken(config *GateConfig, ledger *GateLedger, why string) error {
+	if config.Tier == GateTierBlocking {
+		return NewValidationError("gate enforcement", "Gate CONDITIONAL: "+why,
+			"Fix the review setup and re-run complete-phase")
+	}
+	fmt.Fprintf(os.Stderr, "⚠️  Gate CAUTION: %s\n", why)
+	ledger.notPassed(GateReview, why)
 	return nil
 }
 
@@ -204,22 +246,36 @@ func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *
 		deliverablePath = filepath.Join(g.projectDir, filename)
 	}
 
+	content, err := os.ReadFile(deliverablePath)
+	if err != nil {
+		return &GateResult{
+			Status:   "CONDITIONAL",
+			Message:  fmt.Sprintf("cannot read %s for review: %v", filepath.Base(deliverablePath), err),
+			Blockers: []string{"Deliverable unreadable"},
+		}
+	}
+
 	// Collect votes from personas
 	var votes []Vote
 	var blockers []string
 
 	for _, persona := range config.RequiredPersonas {
-		vote, err := invokePersonaReview(persona, deliverablePath, phaseName)
+		vote, err := g.reviewer(persona, filepath.Base(deliverablePath), string(content), phaseName)
+		if errors.Is(err, reviewpersona.ErrNoCredentials) {
+			return &GateResult{Status: statusUnavailable, Message: err.Error()}
+		}
 		if err != nil {
-			// If persona review fails, treat as abstain
+			// A broken review casts no vote. On a blocking gate the
+			// missing GO keeps the gate closed (see aggregateVotes).
 			fmt.Fprintf(os.Stderr, "⚠️  Persona %s review failed: %v\n", persona, err)
+			blockers = append(blockers, fmt.Sprintf("%s review failed: %v", persona, err))
 			continue
 		}
 
 		votes = append(votes, *vote)
 
-		// Collect blockers from NO-GO votes
-		if vote.Verdict == "NO-GO" && len(vote.Blockers) > 0 {
+		// Collect blockers from NO-GO votes of personas that can block
+		if vote.Verdict == "NO-GO" && vote.CanBlock && len(vote.Blockers) > 0 {
 			blockers = append(blockers, vote.Blockers...)
 		}
 	}
@@ -244,7 +300,7 @@ func (g *MultiPersonaGate) enforceGate(result *GateResult, config *GateConfig) e
 			return NewValidationError(
 				"gate enforcement",
 				"Gate CONDITIONAL: "+result.Message,
-				"Resolve all concerns before proceeding",
+				strings.Join(result.Blockers, "\n")+"\n\nResolve all concerns before proceeding",
 			)
 		}
 
@@ -279,16 +335,12 @@ func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, confi
 	// Count verdicts
 	goCount := 0
 	noGoCount := 0
-	abstainCount := 0
-
 	for _, vote := range votes {
 		switch vote.Verdict {
 		case "GO":
 			goCount++
 		case "NO-GO":
 			noGoCount++
-		case "ABSTAIN":
-			abstainCount++
 		}
 	}
 
@@ -296,57 +348,7 @@ func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, confi
 	//nolint:exhaustive // intentional partial: handles the relevant subset
 	switch config.Tier {
 	case GateTierBlocking:
-		// Tier 1 (blocking / mandatory-approval) gate. This is a
-		// fail-CLOSED control: the phase transition may proceed ONLY when
-		// every required persona has explicitly voted GO. Anything short
-		// of unanimous, explicit approval from the required reviewers must
-		// NOT pass.
-		//
-		// Verdict handling:
-		//   - NO-GO from any persona      -> BLOCKED (resolve blockers)
-		//   - All required personas GO    -> PASSED
-		//   - Otherwise (any ABSTAIN, or
-		//     a required persona's review
-		//     failed so no vote recorded) -> CONDITIONAL (needs resolution)
-		//
-		// ABSTAIN is deliberately NOT treated as approval and deliberately
-		// does NOT lower the approval threshold. Treating "declined to
-		// opine" (or a failed/errored review) as consent is a fail-open
-		// vulnerability: a required reviewer who abstains -- or whose
-		// review crashes -- would otherwise silently let the gate pass on
-		// fewer affirmative votes than required. The required-persona count
-		// is the fixed denominator; abstentions never shrink it.
-		required := len(config.RequiredPersonas)
-
-		if noGoCount > 0 {
-			return &GateResult{
-				Status:   "BLOCKED",
-				Message:  fmt.Sprintf("%d persona(s) voted NO-GO (Tier 1 gate requires all GO)", noGoCount),
-				Votes:    votes,
-				Blockers: blockers,
-			}
-		}
-
-		// PASSED only when every required persona explicitly voted GO:
-		// no objections, no abstentions, and one GO per required persona.
-		// Note goCount is bounded above by len(votes) <= required, so a
-		// missing vote from a failed review keeps goCount < required and
-		// the gate stays closed.
-		if noGoCount == 0 && abstainCount == 0 && goCount == required {
-			return &GateResult{
-				Status:   "PASSED",
-				Message:  fmt.Sprintf("All %d required persona(s) voted GO", required),
-				Votes:    votes,
-				Blockers: []string{},
-			}
-		}
-
-		return &GateResult{
-			Status:   "CONDITIONAL",
-			Message:  fmt.Sprintf("Insufficient approvals: %d/%d required personas voted GO (%d abstained or did not vote)", goCount, required, required-goCount),
-			Votes:    votes,
-			Blockers: []string{"Not all required personas approved"},
-		}
+		return aggregateBlocking(votes, blockers, config)
 
 	case GateTierAdvisory:
 		// Tier 2: Majority GO recommended (tie counts as CAUTION)
@@ -376,100 +378,72 @@ func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, confi
 	}
 }
 
-// invokePersonaReview calls multi-persona-review CLI to get persona vote
+// aggregateBlocking decides a Tier 1 (blocking) gate. It is fail-closed: the
+// phase proceeds only when every required persona that can block has
+// explicitly voted GO.
 //
-//nolint:gocyclo // reason: linear multi-persona gate with one branch per persona
-func invokePersonaReview(persona, deliverablePath, phaseName string) (*Vote, error) {
-	// Build command arguments
-	args := []string{
-		deliverablePath,
-		"-p", persona,
-		"-f", "json",
-		"--no-dedupe",
-		"--no-colors",
-	}
-
-	// Auto-detect AI provider based on environment variables
-	// Priority: VertexAI (VERTEX_PROJECT_ID) > Anthropic (ANTHROPIC_API_KEY)
-	vertexProject := os.Getenv("VERTEX_PROJECT_ID")
-	vertexLocation := os.Getenv("VERTEX_LOCATION")
-	vertexModel := os.Getenv("VERTEX_MODEL")
-	anthropicKey := os.Getenv("ANTHROPIC_API_KEY")
-
-	switch {
-	case vertexProject != "":
-		// Determine if using Claude via VertexAI or Gemini
-		isClaude := vertexModel != "" && strings.Contains(vertexModel, "claude")
-
-		if isClaude {
-			// Use Claude via VertexAI Anthropic publisher
-			args = append(args, "--provider", "vertexai-claude")
-			args = append(args, "--vertex-project", vertexProject)
-			if vertexLocation != "" {
-				args = append(args, "--vertex-location", vertexLocation)
-			} else {
-				// Default to us-east5 for Claude (where it's available)
-				args = append(args, "--vertex-location", "us-east5")
-			}
-			args = append(args, "--model", vertexModel)
-		} else {
-			// Use Gemini via VertexAI
-			args = append(args, "--provider", "vertexai")
-			args = append(args, "--vertex-project", vertexProject)
-			if vertexLocation != "" {
-				args = append(args, "--vertex-location", vertexLocation)
-			} else {
-				// Default to us-central1 for Gemini
-				args = append(args, "--vertex-location", "us-central1")
-			}
-			if vertexModel != "" {
-				args = append(args, "--model", vertexModel)
-			}
+//   - NO-GO from a persona that can block -> BLOCKED (resolve blockers)
+//   - every blocking persona voted GO     -> PASSED
+//   - otherwise (an ABSTAIN, or a review
+//     that failed so no vote was cast)    -> CONDITIONAL
+//
+// A persona whose can_block is false never holds the gate: its NO-GO is
+// advice and its missing vote does not count. ABSTAIN and a failed review
+// are never approval and never shrink the quorum, which is the fixed set of
+// required personas that can block. A gate with no such persona cannot pass.
+func aggregateBlocking(votes []Vote, blockers []string, config *GateConfig) *GateResult {
+	quorum := map[string]bool{}
+	for _, id := range config.RequiredPersonas {
+		if reviewpersona.CanBlock(id) {
+			quorum[id] = true
 		}
-	case anthropicKey != "":
-		// Use Anthropic (default provider, no extra flags needed)
-		args = append(args, "--provider", "anthropic")
-	default:
-		// No provider configured - will likely fail, but let multi-persona-review handle the error
-		return nil, fmt.Errorf("no AI provider configured: set VERTEX_PROJECT_ID (for VertexAI) or ANTHROPIC_API_KEY (for Anthropic)")
 	}
-
-	// Call multi-persona-review CLI under a wall-clock bound: a provider that
-	// stalls must not stall phase completion.
-	res := boundedexec.Command{
-		Label:   "multi-persona review (" + persona + ")",
-		Name:    "multi-persona-review",
-		Args:    args,
-		Timeout: personaReviewTimeout,
-	}.Run()
-	if res.TimedOut {
-		return nil, fmt.Errorf("multi-persona-review timed out after %s", personaReviewTimeout)
+	approved, blocking := 0, 0
+	for _, vote := range votes {
+		if !quorum[vote.Persona] {
+			continue
+		}
+		switch vote.Verdict {
+		case "GO":
+			approved++
+		case "NO-GO":
+			blocking++
+		}
 	}
-	if res.Err != nil {
-		return nil, fmt.Errorf("multi-persona-review failed: %w (output: %s)", res.Err, res.Output)
+	required := len(quorum)
+	switch {
+	case blocking > 0:
+		return &GateResult{
+			Status:   "BLOCKED",
+			Message:  fmt.Sprintf("%d persona(s) that can block voted NO-GO (Tier 1 gate requires all GO)", blocking),
+			Votes:    votes,
+			Blockers: blockers,
+		}
+	case required > 0 && approved == required:
+		return &GateResult{
+			Status:   "PASSED",
+			Message:  fmt.Sprintf("All %d required persona(s) that can block voted GO", required),
+			Votes:    votes,
+			Blockers: []string{},
+		}
+	case required == 0:
+		return &GateResult{
+			Status:   "CONDITIONAL",
+			Message:  "No required persona can block, so this blocking gate cannot pass",
+			Votes:    votes,
+			Blockers: []string{"Gate configuration names no persona that can block"},
+		}
 	}
-	output := []byte(res.Output)
-
-	// Parse JSON output
-	var review struct {
-		Personas []personaReview `json:"personas"`
+	return &GateResult{
+		Status:   "CONDITIONAL",
+		Message:  fmt.Sprintf("Insufficient approvals: %d/%d required personas voted GO (%d abstained or did not vote)", approved, required, required-approved),
+		Votes:    votes,
+		Blockers: append([]string{"Not all required personas approved"}, blockers...),
 	}
-
-	if err := json.Unmarshal(output, &review); err != nil {
-		return nil, fmt.Errorf("failed to parse review JSON: %w", err)
-	}
-
-	if len(review.Personas) == 0 {
-		return nil, fmt.Errorf("no persona results in review output")
-	}
-
-	return deriveVote(review.Personas[0], persona, phaseName), nil
 }
 
-// personaFinding / personaReview are the named decode targets for the
-// multi-persona-review JSON. They were anonymous structs inline in
-// invokePersonaReview; naming them lets deriveVote be unit-tested without
-// shelling out to the external CLI.
+// personaFinding / personaReview are the shape deriveVote reads. They mirror
+// reviewpersona.Review so deriveVote stays unit-testable on its own.
 type personaFinding struct {
 	Severity    string   `json:"severity"`
 	Message     string   `json:"message"`
