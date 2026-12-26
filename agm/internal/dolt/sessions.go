@@ -1325,16 +1325,16 @@ func validateSessionLifecycleAndOutcome(session *manifest.Manifest) error {
 
 // reconcileStoredSession prevents a valid caller snapshot from overwriting an
 // invalid durable value that has not been decoded first, and carries forward a
-// worker result submitted after the caller took its snapshot. It returns which
-// stored result that took into account, as its submission time, or "".
+// worker result submitted after the caller took its snapshot. It returns the
+// stored result that this took into account, as storedResultText has it.
 func (a *Adapter) reconcileStoredSession(session *manifest.Manifest) (string, error) {
-	var status string
+	var status, storedResult string
 	var metadataJSON []byte
 	err := a.conn.QueryRow( //nolint:noctx // TODO(context): plumb ctx through this layer
-		`SELECT status, metadata FROM agm_sessions WHERE id = ? AND workspace = ?`,
+		`SELECT status, metadata, `+a.storedResultText()+` FROM agm_sessions WHERE id = ? AND workspace = ?`,
 		session.SessionID,
 		a.workspace,
-	).Scan(&status, &metadataJSON)
+	).Scan(&status, &metadataJSON, &storedResult)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -1355,9 +1355,7 @@ func (a *Adapter) reconcileStoredSession(session *manifest.Manifest) (string, er
 		return "", fmt.Errorf("validate stored metadata outcome before update: %w", err)
 	}
 	session.WorkerResult = manifest.NewerWorkerResult(session.WorkerResult, decodeWorkerResult(metadata))
-	stored, _ := metadata[workerResultKey].(map[string]any)
-	submittedAt, _ := stored["submitted_at"].(string)
-	return submittedAt, nil
+	return storedResult, nil
 }
 
 // lifecycleStorageStatus converts the manifest's legacy empty lifecycle into

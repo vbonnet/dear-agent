@@ -67,21 +67,28 @@ func decodeWorkerResult(metadata map[string]any) *manifest.WorkerResult {
 	return &result
 }
 
-// metadataKeepingNewerResult is the value a whole-record update gives metadata.
-// Its arguments are what reconcileStoredSession returned and the new metadata
-// twice. A result submitted since that call is still in the row and wins, so
-// the update cannot erase it, however the two overlap.
-func (a *Adapter) metadataKeepingNewerResult() string {
-	const result = "'$." + workerResultKey + "'"
-	const submittedAt = "'$." + workerResultKey + ".submitted_at'"
+// storedResultText is the row's worker result as text, empty without one. It
+// has one form per stored value, so two readings show whether the result has changed.
+func (a *Adapter) storedResultText() string {
 	if a.IsTestStore() {
 		// SQLite keeps metadata as text or bytes and has no JSON column type.
-		stored := "NULLIF(CAST(metadata AS TEXT), '')"
-		return "CASE WHEN COALESCE(json_extract(" + stored + ", " + submittedAt + "), '') = ? THEN json(?)" +
-			" ELSE json_set(json(?), " + result + ", json(json_extract(" + stored + ", " + result + "))) END"
+		return "COALESCE(json_extract(NULLIF(CAST(metadata AS TEXT), ''), '$." + workerResultKey + "'), '')"
 	}
-	return "CASE WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, " + submittedAt + ")), '') = ? THEN CAST(? AS JSON)" +
-		" ELSE JSON_SET(CAST(? AS JSON), " + result + ", JSON_EXTRACT(metadata, " + result + ")) END"
+	return "COALESCE(CAST(JSON_EXTRACT(metadata, '$." + workerResultKey + "') AS CHAR), '')"
+}
+
+// metadataKeepingNewerResult is the value a whole-record update gives metadata.
+// Its arguments are the result text that reconcileStoredSession returned and the
+// new metadata twice. When the row's result has changed since that call, by a
+// submission or by a completion's stamp, the changed one wins, so the update
+// cannot undo it, however the two overlap.
+func (a *Adapter) metadataKeepingNewerResult() string {
+	stored := a.storedResultText()
+	if a.IsTestStore() {
+		return "CASE WHEN " + stored + " = ? THEN json(?) ELSE json_set(json(?), '$." + workerResultKey + "', json(" + stored + ")) END"
+	}
+	return "CASE WHEN " + stored + " = ? THEN CAST(? AS JSON) ELSE JSON_SET(CAST(? AS JSON), '$." + workerResultKey +
+		"', JSON_EXTRACT(metadata, '$." + workerResultKey + "')) END"
 }
 
 // RecordWorkerResult replaces the session's result in one statement.

@@ -126,6 +126,21 @@ func checkWorkerResultStore(t *testing.T, adapter interface {
 		if got := loadWorkerSession(t, adapter, id).WorkerResult; got == nil || !got.SubmittedAt.Equal(latest.SubmittedAt) {
 			t.Fatalf("round %d: an overlapping update erased the submission: %+v", i, got)
 		}
+
+		// Another one overlaps the watcher, which stamps the same result.
+		old, stamped := loadWorkerSession(t, adapter, id), loadWorkerSession(t, adapter, id)
+		stamped.ClaimWorkerResult(latest.SubmittedAt.Add(time.Millisecond), true)
+		for _, m := range []*manifest.Manifest{old, stamped} {
+			wg.Go(func() {
+				if err := retryConflicts(func() error { return adapter.UpdateSession(m) }); err != nil {
+					t.Errorf("overlapping update: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if got := loadWorkerSession(t, adapter, id).WorkerResult; got.CompletionAt.IsZero() {
+			t.Fatalf("round %d: an overlapping update erased the completion's stamp: %+v", i, got)
+		}
 	}
 	if err := adapter.RecordWorkerResult(t.Context(), "no-such-session", first); err == nil {
 		t.Fatal("recorded a result on a session that does not exist")
