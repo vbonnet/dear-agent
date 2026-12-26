@@ -351,6 +351,11 @@ func TestPromptQueuedMatchesSenderAndRecipient(t *testing.T) {
 			t.Errorf("%s: %v, %v; want %v", name, got, err, tc.want)
 		}
 	}
+	other := "⏳ 1-x-001  someone → else  [medium]  1s ago\n"
+	answer("  Pending:   1200\n\n"+strings.Repeat(other, queueListLimit), nil)
+	if _, err := promptQueued(t.Context(), agySup); err == nil {
+		t.Error("a list that was cut off read as proof that the prompt is gone")
+	}
 	answer("something else", nil)
 	if _, err := promptQueued(t.Context(), agySup); err == nil {
 		t.Error("unrecognized output read as an empty queue")

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,23 +289,35 @@ func classifyWakeSend(output string, err error, cutOff bool) wakeDelivery {
 	return wakeNotDelivered
 }
 
+// queueListLimit is how many queued messages one look asks agm for.
+const queueListLimit = 1000
+
 // promptQueued reports whether agm still holds a prompt from this dispatcher for
 // name. The list has no JSON form, so an output without its summary is an error
-// and not an empty queue.
+// and not an empty queue. So is a full list without the prompt: agm shows the
+// newest messages first and cuts off the rest.
 func promptQueued(parent context.Context, name string) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, readyBeadsProbeTimeout)
 	defer cancel()
-	out, err := flowProbeOutput(ctx, "agm", "session", "queue", "list", "--status", "queued", "--limit", "1000")
+	out, err := flowProbeOutput(ctx, "agm", "session", "queue", "list", "--status", "queued", "--limit", strconv.Itoa(queueListLimit))
 	if err != nil {
 		return false, fmt.Errorf("agm session queue list: %w", err)
 	}
 	if !strings.Contains(string(out), "Pending:") {
 		return false, errors.New("agm session queue list: unrecognized output")
 	}
+	listed := 0
 	for line := range strings.Lines(string(out)) {
-		if strings.HasPrefix(line, "⏳") && strings.Contains(line, " vroom-dispatch → "+name+" ") {
+		if !strings.HasPrefix(line, "⏳") {
+			continue
+		}
+		if strings.Contains(line, " vroom-dispatch → "+name+" ") {
 			return true, nil
 		}
+		listed++
+	}
+	if listed >= queueListLimit {
+		return false, fmt.Errorf("agm session queue list: more than the %d messages shown may be queued", queueListLimit)
 	}
 	return false, nil
 }
