@@ -188,7 +188,7 @@ func (r *Runner) grade(ctx context.Context, job Job, run workspace) (string, err
 		return "", ctx.Err()
 	}
 	if buildErr != nil {
-		if _, failed := errors.AsType[*exec.ExitError](buildErr); !failed {
+		if !ran(buildErr) {
 			return "", buildErr
 		}
 		return "does not build: " + tail(append(stdout, stderr...)), nil
@@ -198,12 +198,17 @@ func (r *Runner) grade(ctx context.Context, job Job, run workspace) (string, err
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if testErr != nil {
-		if _, failed := errors.AsType[*exec.ExitError](testErr); !failed {
-			return "", testErr
-		}
+	if testErr != nil && !ran(testErr) {
+		return "", testErr
 	}
 	return testVerdict(stdout, stderr, job.Tests.Names, testErr), nil
+}
+
+// ran reports whether the command behind err started and then failed, also by
+// running out of time. That is the attempt's doing; not starting isn't.
+func ran(err error) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit != nil
 }
 
 // layHiddenTests replaces the test files of the packages under test with the
