@@ -219,12 +219,17 @@ func (r *Runner) checkSignIn(ctx context.Context) error {
 	if err := r.returnSignIn(run); err != nil {
 		return err
 	}
-	output := slices.Concat(stdout, stderr)
-	if r.tool.onPlan(output) || (r.cfg.AllowAPI && (r.tool.onAPI(output) || os.Getenv(r.tool.apiVar) != "")) {
+	// The answer comes on one of the two; the other may hold warnings.
+	either := func(signedIn func([]byte) bool) bool { return signedIn(stdout) || signedIn(stderr) }
+	if either(r.tool.onPlan) || (r.cfg.AllowAPI && (either(r.tool.onAPI) || os.Getenv(r.tool.apiVar) != "")) {
 		return nil
 	}
+	said := tail(slices.Concat(stdout, stderr))
+	if runErr != nil {
+		said = runErr.Error() + ": " + said
+	}
 	help := strings.ReplaceAll(r.tool.signInHelp, "%s", r.toolHome())
-	return fmt.Errorf("%s is not signed in with a subscription for the benchmark; %s (%s, %w)", r.tool.binary, help, tail(output), errors.Join(runErr))
+	return fmt.Errorf("%s is not signed in with a subscription for the benchmark; %s (it said: %s)", r.tool.binary, help, said)
 }
 
 // toolHome is where the tool's sign-in for the benchmark is kept.
