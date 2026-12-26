@@ -29,7 +29,7 @@ type SubmitWorkerResultRequest struct {
 	// CallerSession is the session the calling process runs in, from the
 	// function of that name. Surfaces fill it in; it is not part of the input.
 	CallerSession string `json:"-"`
-	// SessionID names the caller's own session when CallerSession is unknown.
+	// SessionID names the caller's own session when CallerSession is empty.
 	SessionID    string                    `json:"session_id,omitempty"`
 	Status       string                    `json:"status"`
 	Summary      string                    `json:"summary"`
@@ -149,10 +149,11 @@ func resolveSubmittingSession(ctx *OpContext, req *SubmitWorkerResultRequest) (*
 		return nil, err
 	}
 	switch {
-	case own == nil && target == nil && named != "":
-		return nil, ErrSessionNotFound(named)
-	case own == nil && target == nil:
+	case caller != "" && own == nil:
+		// A name in the request doesn't make up for this: it could be anyone's.
 		return nil, ErrSessionNotFound(caller)
+	case own == nil && target == nil:
+		return nil, ErrSessionNotFound(named)
 	case own == nil:
 		return target, nil
 	case named != "" && (target == nil || target.SessionID != own.SessionID):

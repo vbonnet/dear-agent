@@ -32,7 +32,7 @@
 
 **DOLTR-16** When AGM records a worker's submitted result, the storage adapter shall write only that metadata key in one statement, leaving every other stored session value as it was.
 
-**DOLTR-17** When AGM updates a session from a snapshot older than the stored worker result, the storage adapter shall carry the stored result forward instead of overwriting it.
+**DOLTR-17** When AGM updates a session from a snapshot older than the stored worker result, the storage adapter shall carry the stored result forward instead of overwriting it, also when that result is submitted while the update runs.
 
 **DOLTR-18** If a stored worker result cannot be decoded, then the storage adapter shall load the session without a result instead of failing the read.
 

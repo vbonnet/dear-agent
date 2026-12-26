@@ -112,6 +112,17 @@ func TestSubmitWorkerResult_ResolvesTheCallersSession(t *testing.T) {
 		t.Fatalf("worker-a result = %+v", got)
 	}
 
+	// A caller that AGM has no record of is not free to be someone else.
+	stranger := doneRequest("gone", "not worker-b's")
+	stranger.SessionID = "worker-b"
+	var opErr *OpError
+	if _, err := SubmitWorkerResult(ctx, stranger); !errors.As(err, &opErr) || opErr.Code != ErrCodeSessionNotFound {
+		t.Fatalf("unknown caller naming worker-b: %v, want session not found", err)
+	}
+	if got := storedResult(t, store, "worker-b-id"); got != nil {
+		t.Fatalf("an unknown caller wrote worker-b's result: %+v", got)
+	}
+
 	named := doneRequest("", "named explicitly")
 	named.SessionID = "worker-b"
 	if _, err := SubmitWorkerResult(ctx, named); err != nil {
@@ -130,7 +141,6 @@ func TestSubmitWorkerResult_ResolvesTheCallersSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = SubmitWorkerResult(ctx, doneRequest("worker-b", "too late"))
-	var opErr *OpError
 	if !errors.As(err, &opErr) || opErr.Code != ErrCodeSessionNotFound {
 		t.Fatalf("archived session error = %v, want not found", err)
 	}
@@ -336,6 +346,27 @@ func TestCompletionWatcher_TiesResultsToTheirOwnCompletion(t *testing.T) {
 	r.wantResult(r.finish("third task tail"), "third task")
 	r.wantResult(r.exit(), "third task")
 	r.wantState(manifest.WorkerResultCurrent)
+}
+
+// The record doesn't show that a result went out when the completion that
+// carried it was never written down.
+func TestCompletionWatcher_NeverHandsOutAResultTwice(t *testing.T) {
+	r := newResultRun(t)
+	r.submit("first task")
+	r.store.failUpdates = 1
+	r.wantResult(r.finish("first task tail"), "first task")
+	r.wantState(manifest.WorkerResultSubmitted) // nothing on record says otherwise
+
+	for _, tail := range []string{"second task tail", "third task tail"} {
+		r.store.failUpdates = 0
+		r.pane("working towards the " + tail)
+		r.store.failUpdates = 1
+		if event := r.finish(tail); event.Result != nil || event.Output != tail {
+			t.Fatalf("%s: carried the first task's result: %+v", tail, event)
+		}
+	}
+	scanOnce(t, r.watcher) // the write is repeated and lands
+	r.wantState(manifest.WorkerResultSuperseded)
 }
 
 // None of these is later work, so none may cost a completion its result.

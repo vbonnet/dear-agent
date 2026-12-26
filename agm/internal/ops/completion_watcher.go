@@ -92,12 +92,28 @@ type completionWrite struct {
 	output     string
 	detectedAt time.Time
 	result     *manifest.WorkerResult
+	before     reportedCompletion // the session's completion before this one
+	after      reportedCompletion // what this one leaves for the next
+}
+
+// reportedCompletion is what the last completion that went out left behind. The
+// record may not say, because that completion's write can fail, or stand down
+// for a newer state, and never be repeated.
+type reportedCompletion struct {
+	output string
+	result *manifest.WorkerResult // the session's result, stamped as that completion left it
 }
 
 // claim takes the submitted result that belongs to this completion, if any. A
 // pane that still shows the last captured output has finished nothing new.
 func (w *completionWrite) claim(m *manifest.Manifest) {
-	w.result = m.ClaimWorkerResult(w.detectedAt, w.output != m.FinalOutput).Clone()
+	newWork := w.output != m.FinalOutput
+	if w.before.result != nil {
+		m.WorkerResult = manifest.NewerWorkerResult(m.WorkerResult, w.before.result.Clone())
+		newWork = newWork && w.output != w.before.output
+	}
+	w.result = m.ClaimWorkerResult(w.detectedAt, newWork).Clone()
+	w.after = reportedCompletion{output: w.output, result: m.WorkerResult.Clone()}
 }
 
 type sessionObservation struct {
@@ -126,6 +142,9 @@ type sessionObservation struct {
 	idlePersisted bool
 	// idleWrite is the record retried until idlePersisted, same contract.
 	idleWrite completionWrite
+	// reported is held against the next completion, so that it cannot take a
+	// result that already went out with this one.
+	reported  reportedCompletion
 	lastTail  string
 	baselined bool
 }
@@ -226,7 +245,7 @@ func (cw *CompletionWatcher) observe(ctx context.Context, m *manifest.Manifest) 
 		// persistCompletion stands down if a newer state transition landed in
 		// the meantime.
 		if !obs.idlePersisted {
-			obs.idlePersisted = cw.persistCompletion(m.SessionID, &obs.idleWrite)
+			obs.idlePersisted = cw.settle(obs, m.SessionID, &obs.idleWrite)
 		}
 		return nil
 	}
@@ -256,9 +275,9 @@ func (cw *CompletionWatcher) observe(ctx context.Context, m *manifest.Manifest) 
 		Output:         obs.lastTail,
 		DetectedAt:     detectedAt,
 	}
-	obs.idleWrite = completionWrite{state: manifest.StateDone, output: obs.lastTail, detectedAt: detectedAt}
+	obs.idleWrite = completionWrite{state: manifest.StateDone, output: obs.lastTail, detectedAt: detectedAt, before: obs.reported}
 	obs.idleWrite.claim(m)
-	obs.idlePersisted = cw.persistCompletion(m.SessionID, &obs.idleWrite)
+	obs.idlePersisted = cw.settle(obs, m.SessionID, &obs.idleWrite)
 	event.Result = obs.idleWrite.result
 	return event
 }
@@ -317,7 +336,7 @@ func (cw *CompletionWatcher) observeGone(obs *sessionObservation, m *manifest.Ma
 		// transient storage failure leaves the record in WORKING forever with no
 		// final output, even after storage recovers.
 		if !obs.exitPersisted {
-			obs.exitPersisted = cw.persistCompletion(m.SessionID, &obs.exitWrite)
+			obs.exitPersisted = cw.settle(obs, m.SessionID, &obs.exitWrite)
 		}
 		return nil
 	}
@@ -326,9 +345,9 @@ func (cw *CompletionWatcher) observeGone(obs *sessionObservation, m *manifest.Ma
 	}
 	obs.reportedGone = true
 	detectedAt := time.Now()
-	obs.exitWrite = completionWrite{state: manifest.StateOffline, output: obs.lastTail, detectedAt: detectedAt}
+	obs.exitWrite = completionWrite{state: manifest.StateOffline, output: obs.lastTail, detectedAt: detectedAt, before: obs.reported}
 	obs.exitWrite.claim(m)
-	obs.exitPersisted = cw.persistCompletion(m.SessionID, &obs.exitWrite)
+	obs.exitPersisted = cw.settle(obs, m.SessionID, &obs.exitWrite)
 	event := &CompletionEvent{
 		SessionID:      m.SessionID,
 		SessionName:    m.Name,
@@ -401,6 +420,14 @@ func (cw *CompletionWatcher) capturePaneTail(tmuxName string) (string, bool) {
 		}
 	}
 	return tail, true
+}
+
+// settle writes a completion down and keeps what the next one has to know about
+// it, whether or not the write lands.
+func (cw *CompletionWatcher) settle(obs *sessionObservation, sessionID string, write *completionWrite) bool {
+	settled := cw.persistCompletion(sessionID, write)
+	obs.reported = write.after
+	return settled
 }
 
 // persistCompletion durably records the completion on the session record so

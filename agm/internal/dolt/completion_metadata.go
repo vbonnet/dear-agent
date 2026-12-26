@@ -67,6 +67,23 @@ func decodeWorkerResult(metadata map[string]any) *manifest.WorkerResult {
 	return &result
 }
 
+// metadataKeepingNewerResult is the value a whole-record update gives metadata.
+// Its arguments are what reconcileStoredSession returned and the new metadata
+// twice. A result submitted since that call is still in the row and wins, so
+// the update cannot erase it, however the two overlap.
+func (a *Adapter) metadataKeepingNewerResult() string {
+	const result = "'$." + workerResultKey + "'"
+	const submittedAt = "'$." + workerResultKey + ".submitted_at'"
+	if a.IsTestStore() {
+		// SQLite keeps metadata as text or bytes and has no JSON column type.
+		stored := "NULLIF(CAST(metadata AS TEXT), '')"
+		return "CASE WHEN COALESCE(json_extract(" + stored + ", " + submittedAt + "), '') = ? THEN json(?)" +
+			" ELSE json_set(json(?), " + result + ", json(json_extract(" + stored + ", " + result + "))) END"
+	}
+	return "CASE WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, " + submittedAt + ")), '') = ? THEN CAST(? AS JSON)" +
+		" ELSE JSON_SET(CAST(? AS JSON), " + result + ", JSON_EXTRACT(metadata, " + result + ")) END"
+}
+
 // RecordWorkerResult replaces the session's result in one statement.
 func (a *Adapter) RecordWorkerResult(ctx context.Context, sessionID string, result *manifest.WorkerResult) error {
 	if sessionID == "" {

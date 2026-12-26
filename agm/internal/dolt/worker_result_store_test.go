@@ -3,6 +3,8 @@ package dolt_test
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +44,19 @@ func loadWorkerSession(t *testing.T, adapter dolt.Storage, id string) *manifest.
 		t.Fatalf("get session: %v", err)
 	}
 	return m
+}
+
+// retryConflicts writes again when Dolt refuses a write because it overlapped
+// another one. SQLite takes turns instead.
+func retryConflicts(write func() error) error {
+	err := write()
+	for range 20 {
+		if err == nil || !strings.Contains(err.Error(), "Error 1213") {
+			break
+		}
+		err = write()
+	}
+	return err
 }
 
 // checkWorkerResultStore is the storage contract behind a submission, run
@@ -89,6 +104,28 @@ func checkWorkerResultStore(t *testing.T, adapter interface {
 	}
 	if got := loadWorkerSession(t, adapter, id).WorkerResult; got.Summary != "second answer" {
 		t.Fatalf("resubmission not stored: %+v", got)
+	}
+	// Whole-record writers save older copies while the worker submits.
+	for i := range 40 {
+		copies := []*manifest.Manifest{loadWorkerSession(t, adapter, id), loadWorkerSession(t, adapter, id)}
+		latest := workerResultFixture(second.SubmittedAt.Add(time.Duration(i+1) * time.Second))
+		var wg sync.WaitGroup
+		for _, old := range copies {
+			wg.Go(func() {
+				if err := retryConflicts(func() error { return adapter.UpdateSession(old) }); err != nil {
+					t.Errorf("overlapping update: %v", err)
+				}
+			})
+		}
+		wg.Go(func() {
+			if err := retryConflicts(func() error { return adapter.RecordWorkerResult(t.Context(), id, latest) }); err != nil {
+				t.Errorf("overlapping submission: %v", err)
+			}
+		})
+		wg.Wait()
+		if got := loadWorkerSession(t, adapter, id).WorkerResult; got == nil || !got.SubmittedAt.Equal(latest.SubmittedAt) {
+			t.Fatalf("round %d: an overlapping update erased the submission: %+v", i, got)
+		}
 	}
 	if err := adapter.RecordWorkerResult(t.Context(), "no-such-session", first); err == nil {
 		t.Fatal("recorded a result on a session that does not exist")

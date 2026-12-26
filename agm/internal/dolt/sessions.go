@@ -373,7 +373,8 @@ func (a *Adapter) UpdateSession(session *manifest.Manifest) error {
 	if err := a.ApplyMigrations(); err != nil {
 		return fmt.Errorf("failed to apply migrations: %w", err)
 	}
-	if err := a.reconcileStoredSession(session); err != nil {
+	reconciledWith, err := a.reconcileStoredSession(session)
+	if err != nil {
 		return err
 	}
 
@@ -448,7 +449,7 @@ func (a *Adapter) UpdateSession(session *manifest.Manifest) error {
 				WHEN ((tmux_session_revision IS NULL AND ? IS NULL) OR tmux_session_revision = ?)
 				THEN ? ELSE tmux_session_name END,
 			tmux_session_revision = ?,
-			metadata = ?,
+			metadata = ` + a.metadataKeepingNewerResult() + `,
 			permission_mode = ?, permission_mode_updated_at = ?, permission_mode_source = ?,
 			is_test = ?,
 			context_total_tokens = ?, context_used_tokens = ?, context_percentage_used = ?,
@@ -474,7 +475,7 @@ func (a *Adapter) UpdateSession(session *manifest.Manifest) error {
 		observedTmuxRevision,
 		session.Tmux.SessionName,
 		nextTmuxRevision,
-		metadataJSON,
+		reconciledWith, string(metadataJSON), string(metadataJSON),
 		session.PermissionMode,
 		session.PermissionModeUpdatedAt,
 		session.PermissionModeSource,
@@ -1324,8 +1325,9 @@ func validateSessionLifecycleAndOutcome(session *manifest.Manifest) error {
 
 // reconcileStoredSession prevents a valid caller snapshot from overwriting an
 // invalid durable value that has not been decoded first, and carries forward a
-// worker result submitted after the caller took its snapshot.
-func (a *Adapter) reconcileStoredSession(session *manifest.Manifest) error {
+// worker result submitted after the caller took its snapshot. It returns which
+// stored result that took into account, as its submission time, or "".
+func (a *Adapter) reconcileStoredSession(session *manifest.Manifest) (string, error) {
 	var status string
 	var metadataJSON []byte
 	err := a.conn.QueryRow( //nolint:noctx // TODO(context): plumb ctx through this layer
@@ -1334,26 +1336,28 @@ func (a *Adapter) reconcileStoredSession(session *manifest.Manifest) error {
 		a.workspace,
 	).Scan(&status, &metadataJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return fmt.Errorf("inspect stored lifecycle and outcome before update: %w", err)
+		return "", fmt.Errorf("inspect stored lifecycle and outcome before update: %w", err)
 	}
 	if _, err := lifecycleFromStorageStatus(status); err != nil {
-		return fmt.Errorf("validate stored lifecycle before update: %w", err)
+		return "", fmt.Errorf("validate stored lifecycle before update: %w", err)
 	}
 	if len(metadataJSON) == 0 {
-		return nil
+		return "", nil
 	}
 	var metadata map[string]any
 	if err := json.Unmarshal(metadataJSON, &metadata); err != nil {
-		return fmt.Errorf("inspect stored metadata before update: %w", err)
+		return "", fmt.Errorf("inspect stored metadata before update: %w", err)
 	}
 	if _, _, err := parseSessionMetadataOutcome(metadata); err != nil {
-		return fmt.Errorf("validate stored metadata outcome before update: %w", err)
+		return "", fmt.Errorf("validate stored metadata outcome before update: %w", err)
 	}
 	session.WorkerResult = manifest.NewerWorkerResult(session.WorkerResult, decodeWorkerResult(metadata))
-	return nil
+	stored, _ := metadata[workerResultKey].(map[string]any)
+	submittedAt, _ := stored["submitted_at"].(string)
+	return submittedAt, nil
 }
 
 // lifecycleStorageStatus converts the manifest's legacy empty lifecycle into
