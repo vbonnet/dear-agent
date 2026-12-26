@@ -42,7 +42,7 @@ func isHomeRelativePath(path string) bool {
 // Returns nil if:
 // - Hashes match (deliverable is fresh)
 // - Hash mismatch but --reason override provided (logs warning, allows completion)
-func validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason string) error {
+func validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason string, ledger *GateLedger) error {
 	// Find deliverable file
 	pattern := filepath.Join(projectDir, fmt.Sprintf("%s-*.md", phaseName))
 	matches, err := filepath.Glob(pattern)
@@ -58,15 +58,30 @@ func validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason stri
 	deliverablePath := matches[0]
 
 	// Extract frontmatter from deliverable
-	fm, err := extractFrontmatter(deliverablePath)
-	if err != nil {
+	fm, frontmatterErr := extractFrontmatter(deliverablePath)
+	if err := ledger.run(gateFrontmatter, func() error {
+		if frontmatterErr == nil {
+			return nil
+		}
 		return NewValidationError(
 			"complete "+phaseName,
-			fmt.Sprintf("deliverable %s has invalid or missing frontmatter: %v", filepath.Base(deliverablePath), err),
+			fmt.Sprintf("deliverable %s has invalid or missing frontmatter: %v", filepath.Base(deliverablePath), frontmatterErr),
 			"Add YAML frontmatter with required fields (phase, phase_name, wayfinder_session_id, created_at, phase_engram_hash, phase_engram_path)",
 		)
+	}); err != nil {
+		return err
 	}
+	if fm == nil {
+		return nil // the frontmatter gate is switched off, so there is no hash to compare
+	}
+	return ledger.run(gateMethodologyHash, func() error {
+		return validateMethodologyHash(projectDir, phaseName, hashMismatchReason, fm)
+	})
+}
 
+// validateMethodologyHash compares the methodology hash a deliverable declares
+// with the current hash of the engram it names.
+func validateMethodologyHash(projectDir, phaseName, hashMismatchReason string, fm *DeliverableFrontmatter) error {
 	// phase_engram_path is an optional pipeline-internal field (ce-fvkz / ce-11fi).
 	// Skip hash validation when the deliverable was authored without an engram pipeline.
 	if fm.PhaseEngramPath == "" {

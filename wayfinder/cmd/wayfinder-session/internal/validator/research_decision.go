@@ -69,11 +69,21 @@ func readResearchDecision(projectDir string) (decision string, found bool, err e
 // validateResearchCompletion gates RESEARCH completion. It runs the same
 // content checks DESIGN start runs, so sessions whose profile skips DESIGN
 // are checked too, and it requires an explicit routing decision.
-func validateResearchCompletion(projectDir string) error {
+func validateResearchCompletion(projectDir string, ledger *GateLedger) error {
 	const op = "complete RESEARCH"
-	if err := validateResearchContentFor(projectDir, op); err != nil {
+	if err := ledger.run(gateResearchContent, func() error {
+		return validateResearchContentFor(projectDir, op)
+	}); err != nil {
 		return err
 	}
+	return ledger.run(gateResearchDecision, func() error {
+		return validateResearchDecision(projectDir, op)
+	})
+}
+
+// validateResearchDecision requires one known routing decision in the
+// RESEARCH deliverable.
+func validateResearchDecision(projectDir, op string) error {
 	decision, found, err := readResearchDecision(projectDir)
 	if err != nil {
 		return NewValidationError(op, fmt.Sprintf("failed to read %s: %v", researchDeliverable, err), "Check file permissions and try again")

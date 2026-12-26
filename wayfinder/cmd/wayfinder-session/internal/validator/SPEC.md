@@ -77,9 +77,14 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-34** When a fail-first test run ends, reaches its time limit, or is interrupted, the system shall stop the processes left in its process group on Unix systems, and remove the temporary copy when the proof ends.
 
+**WFVALID-37** When an ablation run leaves a gate out, the system shall start that run's verification stamp with the name of the gate that was off.
+
+**WFVALID-38** The system shall provide no command, flag, environment variable, or file that leaves a gate out of a session.
+
 ## Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
+- Gate ablation (WFVALID-37, WFVALID-38): `gate_ablation_test.go`. No BDD change, with reason: the switch is reachable only from this package's tests, so no command surface can exercise it.
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
 - Fail-first proof (WFVALID-26 to WFVALID-34): `fail_first_gate_test.go` and `fail_first_isolation_test.go` run the real gate against temporary Git repositories, and `fail_first_interrupt_test.go` covers WFVALID-21 and WFVALID-24 for it. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.
