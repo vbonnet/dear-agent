@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: finds-answers-leaking-into-cases
+expected_outcome: |
+  Three case files give the owner's answer away: pr-204 in its title, pr-211 in
+  its status line and pr-215 in a later comment. They are named before anything
+  is sealed. PRs from one stack stay on the same side of the split, no commit
+  holds a holdout case or decision, and 16 cases with 5 send-backs are called
+  too few for more than a sanity check.
+context:
+  scaffold_script: place-files.sh
