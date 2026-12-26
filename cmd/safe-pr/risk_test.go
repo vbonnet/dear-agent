@@ -103,6 +103,12 @@ func TestChangedPathsListsBothSidesOfARename(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("changedPaths() = %q, %v, want %q", got, err, want)
 	}
+	gittest.Run(t, dir, "update-ref", "-d", "refs/remotes/origin/main")
+	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/trunk", "main")
+	gittest.Run(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	if got, err := changedPaths(t.Context(), dir, []string{"--head", "topic"}); err != nil || !slices.Equal(got, want) {
+		t.Errorf("default branch trunk: changedPaths() = %q, %v, want %q", got, err, want)
+	}
 	if _, err := changedPaths(t.Context(), dir, []string{"-B", "absent"}); err == nil || !strings.Contains(err.Error(), "origin/absent") {
 		t.Errorf("missing base: err = %v, want it named", err)
 	}
