@@ -1,11 +1,11 @@
 package main
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/pkg/skilllint"
 )
 
@@ -100,9 +100,9 @@ func TestHashVerifiedMarkdownIsABuildInput(t *testing.T) {
 // one for documentation skips the only check it has, so ask the linter itself
 // which Markdown it reads.
 func TestEveryLintedSkillIsABuildInput(t *testing.T) {
-	out, err := exec.Command("git", "-C", "../..", "ls-files", "-z", "*.md").Output()
+	out, err := gittest.Command(t, "../..", "ls-files", "-z", "*.md").Output()
 	if err != nil {
-		t.Skipf("not a git checkout: %v", err)
+		t.Fatalf("list tracked Markdown: %v", err)
 	}
 	linted := 0
 	for f := range strings.SplitSeq(strings.TrimRight(string(out), "\x00"), "\x00") {
