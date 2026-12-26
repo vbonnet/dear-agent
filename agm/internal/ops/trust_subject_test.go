@@ -2,6 +2,7 @@ package ops
 
 import (
 	"testing"
+	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 )
@@ -122,5 +123,29 @@ func TestTrustBySubject_NoData(t *testing.T) {
 	}
 	if res.By != TrustGroupHarnessModel || len(res.Entries) != 0 {
 		t.Errorf("empty store = %+v, want harness-model with no entries", res)
+	}
+}
+
+func TestTrustBySubject_Since(t *testing.T) {
+	setupTrustDir(t)
+
+	old := TrustEvent{Timestamp: time.Now().Add(-60 * 24 * time.Hour), EventType: TrustEventSuccess, SessionName: "s", Harness: "claude-code", Model: "m"}
+	recent := TrustEvent{Timestamp: time.Now().Add(-time.Hour), EventType: TrustEventEscapedFailure, SessionName: "s", Harness: "claude-code", Model: "m"}
+	for _, e := range []TrustEvent{old, recent} {
+		if err := appendTrustEvent("s", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	since := time.Now().Add(-30 * 24 * time.Hour)
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel, Since: since})
+	if err != nil {
+		t.Fatalf("TrustBySubject: %v", err)
+	}
+	if !res.Since.Equal(since) {
+		t.Errorf("Since = %v, want %v", res.Since, since)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].TotalEvents != 1 || res.Entries[0].Counts[TrustEventEscapedFailure] != 1 {
+		t.Fatalf("entries = %+v, want only the recent escape", res.Entries)
 	}
 }

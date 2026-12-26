@@ -74,8 +74,9 @@ The score is shown to operators (`agm trust`, `agm session list --trust`, sessio
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `By` | `string` | no | `harness`, `model` or `harness-model` (default) |
+| `Since` | `time.Time` | no | Keep only events at or after this time |
 
-**Output:** `TrustBySubjectResult` — one entry per subject with the number of sessions, the total events and a count per event type, sorted by total events (descending). It reports counts, not a score. Events without a harness or model are grouped as `unknown`. CLI: `agm trust subjects --by <group>`.
+**Output:** `TrustBySubjectResult` — one entry per subject with the number of sessions, the total events and a count per event type, sorted by total events (descending). It reports counts, not a score. Events without a harness or model are grouped as `unknown`. CLI: `agm trust subjects --by <group> [--since <duration>] [--markdown]`. `--markdown` prints a table of sessions and `success`, `false_completion`, `quality_gate_failure` and `escaped_failure` counts per subject, ready for a DEAR retrospective.
 
 Each `TrustEvent` carries optional `harness` and `model` fields, stamped from the session manifest (`model` prefers the statusline-reported model). Archive and GC stamp them directly; `ops.TrustRecord` looks the session up in storage when an `OpContext` with storage is given, and records the event without them otherwise.
 

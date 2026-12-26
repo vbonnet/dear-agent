@@ -3,15 +3,18 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 )
 
 var (
-	trustEventType   string
-	trustEventDetail string
-	trustSubjectBy   string
+	trustEventType       string
+	trustEventDetail     string
+	trustSubjectBy       string
+	trustSubjectSince    time.Duration
+	trustSubjectMarkdown bool
 )
 
 var trustCmd = &cobra.Command{
@@ -69,6 +72,8 @@ captured are grouped as "unknown".`,
 
 func init() {
 	trustSubjectsCmd.Flags().StringVar(&trustSubjectBy, "by", string(ops.TrustGroupHarnessModel), "Group by: harness, model, harness-model")
+	trustSubjectsCmd.Flags().DurationVar(&trustSubjectSince, "since", 0, "Only events in this look-back window (e.g. 720h for 30 days); 0 means all")
+	trustSubjectsCmd.Flags().BoolVar(&trustSubjectMarkdown, "markdown", false, "Print a Markdown table for pasting into a retrospective")
 	trustRecordCmd.Flags().StringVar(&trustEventType, "event", "", "Event type (required): success, false_completion, stall, error_loop, permission_churn")
 	trustRecordCmd.Flags().StringVar(&trustEventDetail, "detail", "", "Optional detail message")
 	_ = trustRecordCmd.MarkFlagRequired("event")
@@ -197,14 +202,20 @@ func printTrustLeaderboardText(r *ops.TrustLeaderboardResult) {
 func runTrustSubjects(_ *cobra.Command, _ []string) error {
 	opCtx := newOpContext()
 
-	result, err := ops.TrustBySubject(opCtx, &ops.TrustBySubjectRequest{
-		By: ops.TrustSubjectGroup(trustSubjectBy),
-	})
+	req := &ops.TrustBySubjectRequest{By: ops.TrustSubjectGroup(trustSubjectBy)}
+	if trustSubjectSince > 0 {
+		req.Since = time.Now().Add(-trustSubjectSince)
+	}
+	result, err := ops.TrustBySubject(opCtx, req)
 	if err != nil {
 		return handleError(err)
 	}
 
 	return printResult(result, func() {
+		if trustSubjectMarkdown {
+			fmt.Print(renderTrustSubjectsMarkdown(result))
+			return
+		}
 		printTrustSubjectsText(result)
 	})
 }
@@ -226,4 +237,45 @@ func printTrustSubjectsText(r *ops.TrustBySubjectResult) {
 		}
 		fmt.Printf("%-40s  %8d  %6d  %s\n", e.Subject, e.Sessions, e.TotalEvents, strings.Join(parts, " "))
 	}
+}
+
+// renderTrustSubjectsMarkdown renders the pooled evidence as a table for a
+// DEAR retrospective: one row per subject, one column per outcome event.
+// It reports counts and leaves judging them to the retro's author.
+func renderTrustSubjectsMarkdown(r *ops.TrustBySubjectResult) string {
+	var b strings.Builder
+	window := "all recorded events"
+	if !r.Since.IsZero() {
+		window = "events since " + r.Since.UTC().Format("2006-01-02")
+	}
+	fmt.Fprintf(&b, "Trust evidence by %s (%s):\n\n", r.By, window)
+	if len(r.Entries) == 0 {
+		b.WriteString("_No trust events in this window._\n")
+		return b.String()
+	}
+	cols := []ops.TrustEventType{
+		ops.TrustEventSuccess,
+		ops.TrustEventFalseCompletion,
+		ops.TrustEventQualityGateFailure,
+		ops.TrustEventEscapedFailure,
+	}
+	fmt.Fprintf(&b, "| %s | sessions |", r.By)
+	for _, c := range cols {
+		fmt.Fprintf(&b, " %s |", c)
+	}
+	b.WriteString(" other |\n|---|---:|")
+	for range cols {
+		b.WriteString("---:|")
+	}
+	b.WriteString("---:|\n")
+	for _, e := range r.Entries {
+		fmt.Fprintf(&b, "| %s | %d |", e.Subject, e.Sessions)
+		shown := 0
+		for _, c := range cols {
+			fmt.Fprintf(&b, " %d |", e.Counts[c])
+			shown += e.Counts[c]
+		}
+		fmt.Fprintf(&b, " %d |\n", e.TotalEvents-shown)
+	}
+	return b.String()
 }

@@ -38,6 +38,10 @@ Define/Enforce/Audit/Resolve hooks; see the DEAR disambiguation in the ADRs.)
   Turn into a check / Probation / Retire) IN the retro — see
   [harness-hygiene](harness-hygiene.ai.md). Prefer "Turn into a check" so the
   prevention is deterministic, not prose.
+- When the defect came from agent-authored work, paste
+  `agm trust subjects --since 720h --markdown` into the retro so the harness
+  and model behind recent escapes are on the record. Read it as evidence for
+  the prevention, not as a verdict on an agent.
 - Keep it short and specific — the prevention is the point, not the narrative.
 
 ## REMINDER

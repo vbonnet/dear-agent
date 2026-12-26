@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 )
@@ -55,6 +56,9 @@ const UnknownTrustSubject = "unknown"
 // TrustBySubjectRequest is the input for TrustBySubject.
 type TrustBySubjectRequest struct {
 	By TrustSubjectGroup `json:"by"`
+	// Since, when set, keeps only events at or after it, so a Retro can read
+	// the evidence for its own window.
+	Since time.Time `json:"since,omitzero"`
 }
 
 // TrustSubjectEntry is the evidence recorded for one subject. It reports
@@ -69,15 +73,19 @@ type TrustSubjectEntry struct {
 // TrustBySubjectResult is the output of TrustBySubject.
 type TrustBySubjectResult struct {
 	By      TrustSubjectGroup   `json:"by"`
+	Since   time.Time           `json:"since,omitzero"`
 	Entries []TrustSubjectEntry `json:"entries"`
 }
 
 // TrustBySubject pools every session's trust events by harness, model, or
 // both, so evidence about a configuration builds up across sessions.
 func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectResult, error) {
-	by := TrustGroupHarnessModel
+	by, since := TrustGroupHarnessModel, time.Time{}
 	if req != nil && req.By != "" {
 		by = req.By
+	}
+	if req != nil {
+		since = req.Since
 	}
 	switch by {
 	case TrustGroupHarness, TrustGroupModel, TrustGroupHarnessModel:
@@ -88,16 +96,12 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 	files, err := os.ReadDir(trustDir())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return &TrustBySubjectResult{By: by}, nil
+			return &TrustBySubjectResult{By: by, Since: since}, nil
 		}
 		return nil, ErrStorageError("trust-by-subject", err)
 	}
 
-	type acc struct {
-		sessions map[string]bool
-		entry    TrustSubjectEntry
-	}
-	groups := map[string]*acc{}
+	groups := subjectGroups{}
 	for _, f := range files {
 		if f.IsDir() || filepath.Ext(f.Name()) != ".jsonl" {
 			continue
@@ -108,34 +112,51 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 			continue
 		}
 		for _, e := range events {
-			key := trustSubjectKey(by, e)
-			g, ok := groups[key]
-			if !ok {
-				g = &acc{
-					sessions: map[string]bool{},
-					entry:    TrustSubjectEntry{Subject: key, Counts: map[TrustEventType]int{}},
-				}
-				groups[key] = g
+			if since.IsZero() || !e.Timestamp.Before(since) {
+				groups.add(trustSubjectKey(by, e), sessionName, e.EventType)
 			}
-			g.sessions[sessionName] = true
-			g.entry.TotalEvents++
-			g.entry.Counts[e.EventType]++
 		}
 	}
 
-	result := &TrustBySubjectResult{By: by}
-	for _, g := range groups {
-		g.entry.Sessions = len(g.sessions)
-		result.Entries = append(result.Entries, g.entry)
-	}
-	sort.Slice(result.Entries, func(i, j int) bool {
-		a, b := result.Entries[i], result.Entries[j]
-		if a.TotalEvents != b.TotalEvents {
-			return a.TotalEvents > b.TotalEvents
+	return &TrustBySubjectResult{By: by, Since: since, Entries: groups.entries()}, nil
+}
+
+// subjectGroups accumulates pooled evidence per subject key.
+type subjectGroups map[string]*subjectGroup
+
+type subjectGroup struct {
+	sessions map[string]bool
+	entry    TrustSubjectEntry
+}
+
+func (gs subjectGroups) add(key, sessionName string, et TrustEventType) {
+	g, ok := gs[key]
+	if !ok {
+		g = &subjectGroup{
+			sessions: map[string]bool{},
+			entry:    TrustSubjectEntry{Subject: key, Counts: map[TrustEventType]int{}},
 		}
-		return a.Subject < b.Subject
+		gs[key] = g
+	}
+	g.sessions[sessionName] = true
+	g.entry.TotalEvents++
+	g.entry.Counts[et]++
+}
+
+// entries returns the groups sorted by event count, then subject.
+func (gs subjectGroups) entries() []TrustSubjectEntry {
+	var out []TrustSubjectEntry
+	for _, g := range gs {
+		g.entry.Sessions = len(g.sessions)
+		out = append(out, g.entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TotalEvents != out[j].TotalEvents {
+			return out[i].TotalEvents > out[j].TotalEvents
+		}
+		return out[i].Subject < out[j].Subject
 	})
-	return result, nil
+	return out
 }
 
 func trustSubjectKey(by TrustSubjectGroup, e TrustEvent) string {
