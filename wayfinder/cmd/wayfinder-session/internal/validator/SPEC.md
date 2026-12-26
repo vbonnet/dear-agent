@@ -23,6 +23,16 @@
 
 **WFVALID-08** When code verification runs, the system shall contain paths, bound file sizes and execution time, and require successful applicable commands.
 
+**WFVALID-21** When a gate runs an external command, the system shall detach standard input, bound the wall-clock duration such that the bound holds even when a descendant process keeps the output pipes open, and report progress while the command runs.
+
+**WFVALID-22** When a gate's external command ends, the system shall distinguish a command that exceeded its wall-clock bound from one that failed on its own, and shall report an ordinary failure with its own exit status and the end of its captured output.
+
+**WFVALID-23** When a gate's external command exceeds its wall-clock bound on a platform that provides process groups, the system shall terminate the command's descendant processes as well as the process it started; where the platform provides no process groups, the system shall terminate only the direct child and shall not claim descendant termination.
+
+**WFVALID-24** When an interrupt or termination signal reaches the system while a gate's external command runs or is being torn down, the system shall terminate the command and then end with that signal rather than continuing the phase transition.
+
+**WFVALID-25** When a phase produces no code deliverables, the system shall not run the project build and test commands for that phase.
+
 **WFVALID-09** When unresolved clarification markers, required unchecked assumptions, or pending questions exist, the system shall reject completion.
 
 **WFVALID-10** When a skipped phase precedes the requested phase, the system shall gate on the nearest preceding non-skipped phase.
@@ -69,6 +79,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 ## Traceability
 
-- Tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
-- Fail-first proof: `fail_first_gate_test.go` runs the real gate against temporary Git repositories. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.
-- Cross-surface BDD: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
+- Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
+- Fail-first proof (WFVALID-26 to WFVALID-34): `fail_first_gate_test.go` and `fail_first_isolation_test.go` run the real gate against temporary Git repositories, and `fail_first_interrupt_test.go` covers WFVALID-21 and WFVALID-24 for it. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.

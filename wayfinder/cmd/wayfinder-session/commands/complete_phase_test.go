@@ -268,8 +268,9 @@ func TestRunCompletePhaseRecordsVerificationStamp(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("want one completion event, got %d (err %v)", len(events), err)
 	}
-	// CHARTER in an empty project: the only gate that applies finds no code.
-	if got, want := events[0].Data["verification"], "none; code-verification=skipped (no code files)"; got != want {
+	// CHARTER delivers no code, so code verification is recorded as skipped
+	// before it looks for any (WFVALID-25).
+	if got, want := events[0].Data["verification"], "none; code-verification=skipped (no code deliverables in CHARTER)"; got != want {
 		t.Errorf("verification = %v, want %q", got, want)
 	}
 }

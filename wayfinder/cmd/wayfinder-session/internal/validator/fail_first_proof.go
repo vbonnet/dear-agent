@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
 )
 
 const (
@@ -53,7 +56,7 @@ func (p failFirstProver) prove(ctx context.Context, repo, baseRef string, tests 
 			return err
 		}
 		declaredIn[test] = filesDeclaring(scratch.repo(), source.prefix, test)
-		run, err := p.run(ctx, scratch, source.prefix, test)
+		run, err := p.run(ctx, scratch, source.prefix, test, "on HEAD")
 		if err != nil {
 			return err
 		}
@@ -85,14 +88,14 @@ func (p failFirstProver) runOnBase(ctx context.Context, scratch failFirstScratch
 	if err := scratch.prepare(ctx, source, source.base, isGoTestFile); err != nil {
 		return failFirstRun{}, err
 	}
-	run, err := p.run(ctx, scratch, source.prefix, test)
+	run, err := p.run(ctx, scratch, source.prefix, test, "without the fix")
 	if err != nil || run.outcome != testDidNotBuild {
 		return run, err
 	}
 	if err := scratch.prepare(ctx, source, source.base, onlyThisTest); err != nil {
 		return failFirstRun{}, err
 	}
-	run, err = p.run(ctx, scratch, source.prefix, test)
+	run, err = p.run(ctx, scratch, source.prefix, test, "without the fix, with the base's other test files")
 	run.note = " with the base's other test files, because HEAD's do not build there"
 	return run, err
 }
@@ -249,7 +252,7 @@ type failFirstRun struct {
 // run executes one test in the prepared copy and classifies what happened to
 // that test, not what happened to the go command: a build failure is not a test
 // failure. The error is for a proof that was stopped from outside.
-func (p failFirstProver) run(parent context.Context, scratch failFirstScratch, prefix string, test failFirstTest) (failFirstRun, error) {
+func (p failFirstProver) run(parent context.Context, scratch failFirstScratch, prefix string, test failFirstTest, side string) (failFirstRun, error) {
 	ctx, cancel := context.WithTimeout(parent, p.runTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "test", "-json", "-count=1",
@@ -259,7 +262,9 @@ func (p failFirstProver) run(parent context.Context, scratch failFirstScratch, p
 	// A child that left the process group can hold the output pipe open.
 	cmd.WaitDelay = failFirstWaitDelay
 	stop := ownProcessGroup(cmd)
+	finished := reportRunning(os.Stderr, fmt.Sprintf("%s %s", test, side), boundedexec.DefaultHeartbeat)
 	output, err := cmd.CombinedOutput()
+	finished()
 	stop()
 	if parent.Err() != nil {
 		return failFirstRun{}, fmt.Errorf("fail-first proof stopped during %s: %w", test, parent.Err())
@@ -276,6 +281,27 @@ func (p failFirstProver) run(parent context.Context, scratch failFirstScratch, p
 		run.output = strings.ToValidUTF8(run.output[:half]+"\n…\n"+run.output[len(run.output)-half:], "")
 	}
 	return run, nil
+}
+
+// reportRunning says that a test run has started, and that it is still going
+// every interval until the returned function is called.
+func reportRunning(w io.Writer, what string, interval time.Duration) (finished func()) {
+	fmt.Fprintf(w, "▶  Fail-first proof: running %s\n", what)
+	start, done := time.Now(), make(chan struct{})
+	go func() {
+		defer func() { _ = recover() }() //nolint:errcheck // a broken writer must not take the proof down
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				fmt.Fprintf(w, "⏳ Fail-first proof: %s still running (%s elapsed)\n", what, time.Since(start).Round(time.Second))
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 // exactTestPattern matches one test and no test whose name merely contains it.

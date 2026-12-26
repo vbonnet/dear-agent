@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/vbonnet/dear-agent/internal/markdownvisible"
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
@@ -83,15 +84,33 @@ func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2, l
 		return err
 	}
 	prover := failFirstProver{testTimeout: failFirstTestTimeout, runTimeout: failFirstRunTimeout}
-	// The tests run in their own process group, which an interrupt from the
-	// terminal does not reach. Stop them here, and remove the scratch folder.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
-	if err := prover.prove(ctx, repo, declaration.base, declaration.tests); err != nil {
+	if err := untilInterrupted(func(ctx context.Context) error {
+		return prover.prove(ctx, repo, declaration.base, declaration.tests)
+	}); err != nil {
 		return err
 	}
 	ledger.pass(GateFailFirst, "")
 	return nil
+}
+
+// untilInterrupted runs prove with a context that ends when a signal asks
+// Wayfinder to stop, then ends Wayfinder with that signal. The tests run in
+// their own process group, which an interrupt from the terminal does not reach,
+// so prove has to stop them and remove the scratch folder first.
+func untilInterrupted(prove func(context.Context) error) error {
+	stopSignals := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+	arrived := make(chan os.Signal, 1) // the context does not say which signal it was
+	signal.Notify(arrived, stopSignals...)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
+	err := prove(ctx)
+	stop()
+	signal.Stop(arrived)
+	select {
+	case sig := <-arrived:
+		boundedexec.EndWithSignal(sig)
+	default:
+	}
+	return err
 }
 
 // readFailFirstDeclaration finds the first BUILD-*.md with a Fail-first proof

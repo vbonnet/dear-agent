@@ -175,17 +175,18 @@ func TestProbe(t *testing.T) {
 	}
 }
 `)
-	writeFile(t, dir, "RETRO-retrospective.md", "---\nphase: RETRO\nphase_name: Retrospective\nwayfinder_session_id: freeze-probe\ncreated_at: 2026-12-25T00:00:00Z\n---\n\n# Retrospective\n\n"+strings.Repeat("The work finished as planned and the tests passed. ", 5)+"\n")
+	// BUILD, because only BUILD runs the project's build and tests (WFVALID-25).
+	writeFile(t, dir, "BUILD-implementation.md", "---\nphase: BUILD\nphase_name: Build\nwayfinder_session_id: freeze-probe\ncreated_at: 2026-12-25T00:00:00Z\n---\n\n# Implementation\n\n"+strings.Repeat("The probe package was implemented as planned and its tests passed. ", 5)+"\n")
 
 	v := NewValidator(&status.StatusV2{
 		SchemaVersion:   status.SchemaVersion,
-		CurrentWaypoint: status.PhaseV2Retro,
+		CurrentWaypoint: status.PhaseV2Build,
 		WaypointHistory: []status.WaypointHistory{
 			{Name: status.PhaseV2Spec, Status: status.WaypointStatusV2Completed},
-			{Name: status.PhaseV2Retro, Status: status.WaypointStatusV2InProgress},
+			{Name: status.PhaseV2Build, Status: status.WaypointStatusV2InProgress},
 		},
 	})
-	err := v.CanCompletePhase(status.PhaseV2Retro, dir, "")
+	err := v.CanCompletePhase(status.PhaseV2Build, dir, "")
 	if err == nil || !strings.Contains(err.Error(), specFile+" (edited)") {
 		t.Fatalf("want the freeze to catch a SPEC rewritten by the gates' test run, got %v", err)
 	}
