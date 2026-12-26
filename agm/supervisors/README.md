@@ -26,8 +26,20 @@ make install-vroom-dispatch
 vroom-dispatch                  # full launch: install skills, create sessions, start loops
 vroom-dispatch --skills-only    # just install SKILL files to ~/.agm/vroom/skills/
 vroom-dispatch --boot-only      # install + create sessions, don't start loops
-vroom-dispatch --loop-only      # start loops on existing sessions
+vroom-dispatch --wake events    # no loops: wake a supervisor when something it acts on changes
 vroom-dispatch --status         # show mesh health
+```
+
+`--wake events` is off by default. It replaces each session's fixed interval with
+one prompt per change, at most one per interval and at least one per
+`--wake-fallback` (30 minutes). It applies to sessions it creates; a session
+that already runs a `/loop` keeps it until archived, and one missing from
+`sessions.json` is left alone until it stops ticking. `vroom-dispatch` must stay
+running for the mesh to tick. Restart it without the flag to give every session
+its `/loop` back. Compare the cost with:
+
+```bash
+grep -c dispatch.supervisor_woken ~/.agm/vroom/dispatch-trail.jsonl
 ```
 
 ## Shared State
