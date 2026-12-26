@@ -227,7 +227,11 @@ func ExecCLI(ctx context.Context, args, env []string) (string, error) {
 // CallMessagesAPI is the default API backend. It reads ANTHROPIC_API_KEY.
 // A 401 or 403 is reported as ErrCredentials; anything else is a failure.
 func CallMessagesAPI(ctx context.Context, model, system, user string) (string, error) {
-	client := anthropic.NewClient(option.WithMaxRetries(1))
+	return callMessagesAPI(ctx, model, system, user)
+}
+
+func callMessagesAPI(ctx context.Context, model, system, user string, opts ...option.RequestOption) (string, error) {
+	client := anthropic.NewClient(append([]option.RequestOption{option.WithMaxRetries(1)}, opts...)...)
 	resp, err := client.Messages.New(ctx, anthropic.MessageNewParams{
 		Model:     anthropic.Model(model),
 		MaxTokens: apiMaxTokens,
