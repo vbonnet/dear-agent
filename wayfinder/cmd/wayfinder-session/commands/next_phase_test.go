@@ -1,10 +1,13 @@
 package commands
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
 // makeV2StatusFile writes a minimal V2 WAYFINDER-STATUS.md into dir.
@@ -85,5 +88,82 @@ func TestNextPhase_RejectsUnsupportedSchema(t *testing.T) {
 	err := runNextPhaseInDir(dir)
 	if err == nil || !strings.Contains(err.Error(), "unsupported schema_version") {
 		t.Fatalf("runNextPhase schema error = %v, want unsupported schema guidance", err)
+	}
+}
+
+// seedThroughBuild writes a canonical status whose CHARTER..BUILD phases are
+// completed and whose pointer has been advanced the way complete-phase
+// advances it, then applies retroStatus to RETRO when it is non-empty.
+func seedThroughBuild(t *testing.T, dir, retroStatus string) {
+	t.Helper()
+	st := status.NewStatusV2("next-phase-retro", "feature", "M")
+	for _, phase := range status.AllWaypointsV2Schema() {
+		if phase == status.WaypointV2Retro {
+			break
+		}
+		st.SetCurrentWaypoint(phase)
+		st.UpdatePhase(phase, status.PhaseStatusCompleted, status.OutcomeSuccess)
+		if _, err := advanceWaypoint(st, phase); err != nil {
+			t.Fatalf("advance past %s: %v", phase, err)
+		}
+	}
+	if retroStatus != "" {
+		st.UpdatePhase(status.WaypointV2Retro, retroStatus, status.OutcomeSuccess)
+	}
+	if err := status.WriteV2ToDir(st, dir); err != nil {
+		t.Fatalf("seed status file: %v", err)
+	}
+}
+
+// runNextPhaseCapture runs next-phase in dir and returns its trimmed stdout.
+func runNextPhaseCapture(t *testing.T, dir string) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = w
+	cmdErr := runNextPhaseInDir(dir)
+	w.Close()
+	os.Stdout = oldStdout
+
+	buf := make([]byte, 64)
+	n, _ := r.Read(buf)
+	return strings.TrimSpace(string(buf[:n])), cmdErr
+}
+
+// TestNextPhase_NamesPendingRetro verifies that after BUILD completes (which
+// moves the pointer onto RETRO) next-phase names RETRO instead of erroring,
+// and keeps naming it while RETRO is in progress.
+func TestNextPhase_NamesPendingRetro(t *testing.T) {
+	for name, retroStatus := range map[string]string{
+		"BUILD completed":   "",
+		"RETRO in progress": status.PhaseStatusInProgress,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			seedThroughBuild(t, dir, retroStatus)
+
+			got, err := runNextPhaseCapture(t, dir)
+			if err != nil {
+				t.Fatalf("runNextPhase returned error: %v", err)
+			}
+			if got != status.WaypointV2Retro {
+				t.Errorf("next-phase = %q, want %q", got, status.WaypointV2Retro)
+			}
+		})
+	}
+}
+
+// TestNextPhase_CompletedRetroIsFinal verifies next-phase reports the final
+// waypoint only once RETRO is completed.
+func TestNextPhase_CompletedRetroIsFinal(t *testing.T) {
+	dir := t.TempDir()
+	seedThroughBuild(t, dir, status.PhaseStatusCompleted)
+
+	_, err := runNextPhaseCapture(t, dir)
+	if !errors.Is(err, status.ErrFinalWaypoint) {
+		t.Fatalf("runNextPhase error = %v, want ErrFinalWaypoint", err)
 	}
 }
