@@ -25,11 +25,35 @@ At risk level L or XL, BUILD evidence must also include a `## Rollback`
 section: how to undo the change, and the observable signal that should
 trigger it, specific enough to act on without a meeting.
 
+For a `feature`, `bugfix`, `refactor` or `infrastructure` project, BUILD is
+checked against the code, not the session folder. Phase documents usually live
+in a research repository, so say where the code is in a `## Code change`
+section:
+
+- `Repo:` path to the worktree that holds the change (default: the Fail-first
+  proof's `Repo:`, then the session's `repository` when it is a local
+  directory, then the session folder);
+- `Base:` the branch or commit the change starts from (default: origin's
+  default branch; with no `origin`, name it).
+
+Completing BUILD requires that worktree to have no uncommitted code and at
+least one committed change between HEAD and its merge base with `Base:`; this
+session's own Wayfinder documents do not count. The build, test and Gate 9
+checks then run there, and the `code-change` entry of the verification stamp
+names the worktree and the commit range. A feature, bugfix or refactor change
+must also be code those checks recognise (a Go, JavaScript, TypeScript,
+Python, Rust or Java project); infrastructure needs only the change. When a
+project of these types changes no code, a `No code change: <reason>` line of at
+least eight words replaces the others and is recorded as a skip. Research
+projects keep the old checks.
+
 For a `bugfix` project, BUILD evidence must also show that the fix fixes
 something, in a `## Fail-first proof` section:
 
-- `Repo:` path to the worktree that holds the fix (default: the session's repository);
-- `Base:` a branch or commit without the fix (default: origin's default branch);
+- `Repo:` path to the worktree that holds the fix (default: the `## Code change`
+  section's `Repo:`, then the session's repository);
+- `Base:` a branch or commit without the fix (default: the `## Code change`
+  section's `Base:`, then origin's default branch);
 - `Test:` a `./package` and a `TestName`, once per test.
 
 Completing BUILD runs each test itself, on a new copy of the committed code: it

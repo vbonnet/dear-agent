@@ -29,7 +29,23 @@ SPEC uses a deterministic strict-EARS parser. PLAN uses the architecture review
 adapter when configured. Document review removes one canonical leading YAML
 frontmatter block before checking the Markdown body; a malformed leading block
 fails closed. BUILD rejects placeholder-only evidence and runs bounded
-build/test checks for discovered code. For a bugfix session it runs each
+build/test checks for discovered code.
+
+Phase documents usually live in a research repository and the code in
+another, so for feature, bugfix, refactor, and infrastructure sessions BUILD
+first finds the code repository (`build_code.go`, `code_change_gate.go`): the
+`Repo:` under `## Code change` in the BUILD deliverable, else the Fail-first
+proof's `Repo:`, else the status's `repository` when it is a local directory,
+else the session folder. It requires a committed change there between HEAD and
+its merge base with `Base:` or origin's default branch, without counting the
+session's own Wayfinder documents, and then runs the build, test, and Gate 9
+checks in that repository. Feature, bugfix, and refactor BUILDs also need code
+those checks recognise; infrastructure, often OpenTofu, shell, or CI files,
+needs only the change, and the build and test gates record their skips. A
+`No code change:` line with a reason is the one recorded way out. Research
+BUILDs keep running those checks in the session folder.
+
+For a bugfix session BUILD runs each
 declared test in temporary clones of the declared repository, on HEAD and on
 the base with HEAD's test files, and accepts only a pass and a fail. Every run
 gets a new clone and temporary directory, so none can influence the next. The
@@ -44,9 +60,14 @@ remain project-relative.
 ## Trust boundaries
 
 - Files are size-bounded before parsing.
-- Paths are contained inside the project directory. The fail-first proof is the
-  exception: run artifacts usually live outside the repository being fixed, so
-  it may read another local repository, which it clones and never writes.
+- Paths are contained inside the project directory, with two exceptions,
+  because run artifacts usually live outside the repository being changed. The
+  fail-first proof may read another local repository, which it clones and
+  never writes. BUILD's code checks run the project's own build and test
+  commands in that repository, as its author would; Gate 9 keeps its cache in
+  the session folder, and the Git commands they run there only read.
+- A declared `Repo` that starts with a dash and a `Base` that is not a branch or
+  commit name are refused before any command runs.
 - External commands use fixed argument construction and timeouts.
 - Provider-backed reviews supplement deterministic checks; they do not replace
   phase ordering or artifact validation.
