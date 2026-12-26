@@ -254,7 +254,7 @@ func runArchiveCleanup(ctx *OpContext, m *manifest.Manifest, req *ArchiveSession
 		return 0, &CleanupResult{}, nil, archiveLegacySessionDir(req.LegacySessionsDir, legacyManifestPath)
 	}
 
-	recordArchiveTrust(m.Name, m.WorkingDirectory, m.Context.Project, m.SessionID, m.CreatedAt)
+	recordArchiveTrust(m)
 	deregisterMonitor(ctx, m.Name)
 
 	sandboxPath := ownedSandboxPathForArchive(m)
@@ -773,10 +773,11 @@ func logGCEntry(entry gclog.Entry) {
 // recordArchiveTrust counts branch commits and records a success or
 // false_completion trust event. All errors are logged and swallowed — trust
 // recording must never block the archive operation.
-func recordArchiveTrust(sessionName, workDir, projectDir, sessionID string, createdAt time.Time) {
-	dir := workDir
+func recordArchiveTrust(m *manifest.Manifest) {
+	sessionName, sessionID, createdAt := m.Name, m.SessionID, m.CreatedAt
+	dir := m.WorkingDirectory
 	if dir == "" {
-		dir = projectDir
+		dir = m.Context.Project
 	}
 
 	runner := &execGitRunner{workDir: dir}
@@ -809,7 +810,7 @@ func recordArchiveTrust(sessionName, workDir, projectDir, sessionID string, crea
 		)
 	}
 
-	if err := RecordTrustEventForSession(sessionName, eventType, detail); err != nil {
+	if err := RecordTrustEventForManifest(m, eventType, detail); err != nil {
 		slog.Warn("Failed to record archive trust event", "session", sessionName, "error", err)
 	}
 }
