@@ -65,6 +65,8 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-30** When the driver hands a pull request to the merger, it shall supply the head commit and target branch it classified so the merger can refuse any observed mismatch before requesting the merge.
 
+**MLP-26** When a change's paths are given a risk tier, the policy shall return critical and name the path and pattern if any path matches a sensitive glob, and routine otherwise, and the classifier shall block exactly the changed paths that the tier calls critical.
+
 ## Verification
 
 MLP-20 is proved for a Lean model of the classifier in

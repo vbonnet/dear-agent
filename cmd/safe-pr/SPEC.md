@@ -67,6 +67,10 @@ creation.
 
 **SAFE-PR-26** While pull requests are created over REST, when `create` names no base branch, the system shall use the base that git configuration names for the head branch, or else the repository's default branch, as the GitHub CLI does.
 
+**SAFE-PR-27** When `create` is requested, the system shall take the risk tier from every path that differs between the merge base and the pull request head, counting both sides of a rename, and shall treat a change whose paths cannot be listed as critical.
+
+**SAFE-PR-28** If a critical change is requested without `--draft`, then the system shall refuse the creation before the preflight runs and shall name the path that makes it critical.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
