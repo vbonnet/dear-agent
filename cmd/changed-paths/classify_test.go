@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/pkg/skilllint"
 )
 
 func classify(t *testing.T, roots []string, files ...string) Selection {
@@ -89,6 +93,36 @@ func TestEmbeddedMarkdownIsABuildInput(t *testing.T) {
 func TestHashVerifiedMarkdownIsABuildInput(t *testing.T) {
 	if sel := classify(t, nil, "agm/agm-plugin/commands/foo.md"); !sel.Values["go"] {
 		t.Fatal("hash-verified plugin markdown must set go=true")
+	}
+}
+
+// Build & Test lints every tracked skill and command, wherever it lives. Taking
+// one for documentation skips the only check it has, so ask the linter itself
+// which Markdown it reads.
+func TestEveryLintedSkillIsABuildInput(t *testing.T) {
+	out, err := exec.Command("git", "-C", "../..", "ls-files", "-z", "*.md").Output()
+	if err != nil {
+		t.Skipf("not a git checkout: %v", err)
+	}
+	linted := 0
+	for f := range strings.SplitSeq(strings.TrimRight(string(out), "\x00"), "\x00") {
+		violations, err := skilllint.CheckFile(filepath.Join("../..", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(violations) > 0 && strings.HasPrefix(violations[0].Reason, "not a recognized") {
+			continue
+		}
+		linted++
+		if sel := classify(t, nil, f); !sel.Values["go"] {
+			t.Errorf("%s: skill-lint checks this file, so it must set go=true", f)
+		}
+	}
+	if linted == 0 {
+		t.Fatal("found no linted file; the test would pass vacuously")
+	}
+	if sel := classify(t, nil, ".claude/SPEC.md"); sel.Values["go"] {
+		t.Error("other Markdown under .claude must not set go=true")
 	}
 }
 
