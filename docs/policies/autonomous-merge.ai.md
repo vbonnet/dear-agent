@@ -37,6 +37,23 @@ and does nothing at all while its kill switch is on: the file
 `$DEAR_AGENT_STATE_DIR/mergeloop.paused`, or the repo Actions variable
 `MERGELOOP_PAUSED=true` (`gh variable set MERGELOOP_PAUSED --body true`).
 
+## Risk tiers
+
+One scale for how much scrutiny a change gets. The highest tier that applies
+wins, and size never lowers it.
+
+| Tier | What it covers | Wayfinder session | Who merges |
+|---|---|---|---|
+| exploration | spikes, prototypes and research that never merge to `main` | optional | nobody |
+| routine | every change to `main` that is not critical | yes; the level follows the size, so a contained change is XS or S | the agent that owns it |
+| critical | the categories under NEVER | yes, at L or XL however small the diff | a human |
+
+`internal/mergeloop.Policy.TierForPaths` decides the tier from changed paths.
+The merge loop blocks a critical PR. `safe-pr create` refuses one without
+`--draft`, and stamps the tier and the session's level on every PR it opens. For
+decisions that are words rather than files, the `human_required` categories in
+`.safe-merge.yml` are the critical tier.
+
 ## ALWAYS
 
 - Diagnose a non-merging or unclear PR with `pr-blockers <number>` BEFORE any
@@ -48,7 +65,8 @@ and does nothing at all while its kill switch is on: the file
   review it, and merge it once checks are green and threads are resolved —
   `safe-merge --pr <number>`, via the normal gate. The draft→ready transition
   is agent-owned for ordinary PRs; it is not a human-only step by default.
-- Route every PR through Wayfinder V2 + `safe-pr`.
+- Route every PR through Wayfinder V2 + `safe-pr`, planned at the level its risk
+  tier asks for.
 - When unsure whether something is security/product/money/governance/control-
   surface, treat it as yes and leave the PR as a draft for a human.
 

@@ -25,6 +25,21 @@ non-sensitive PRs themselves.
 - **Fail-open guard + config-path collision.** Security-guard changes look like
   routine cleanups but change what the guard actually blocks — hold for a human.
 
+## Why one risk scale
+Three places judged risk and none of them knew about the others. The merge loop
+split PRs into mergeable and human-only by path. `.safe-merge.yml` split
+decisions the same way with its own categories. Wayfinder had XS to XL, which
+the agent picks for itself when it starts. So an agent could plan a one-line
+change to a merge guard at XS, which skips design, spec, plan and the rollback
+section, and the first sign of trouble was the merge loop refusing it at the
+end. The tiers give the three one vocabulary. The merge line itself did not
+move: what was human-only stays human-only, and nothing else joined it.
+
+The level is stamped rather than enforced, because a session's level is fixed
+when it starts and refusing at PR time would throw away finished work. The
+person merging sees the mismatch and decides. If critical PRs keep arriving
+planned too low, enforce the level where the session starts.
+
 ## How to apply
 - Ask: does this touch a security control, user-visible product behavior,
   money/billing, an agent-governance document (e.g. `docs/policies/`), or an

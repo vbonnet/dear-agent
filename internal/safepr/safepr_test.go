@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/mergeloop"
 )
 
 func writeStatus(t *testing.T, dir, content string) {
@@ -53,6 +55,9 @@ func TestLoadSession_InProgress(t *testing.T) {
 	}
 	if s.ID != "safepr-test" {
 		t.Errorf("session id = %q", s.ID)
+	}
+	if s.RiskLevel != "S" {
+		t.Errorf("risk level = %q, want the level the session was planned at", s.RiskLevel)
 	}
 	if s.ProjectPath == "" || !filepath.IsAbs(s.ProjectPath) {
 		t.Errorf("project path not absolute: %q", s.ProjectPath)
@@ -164,6 +169,33 @@ func TestTrailer(t *testing.T) {
 	if !strings.Contains(tr, "Wayfinder-Session: abc-123") ||
 		!strings.Contains(tr, "Wayfinder-Project: proj") {
 		t.Errorf("trailer = %q", tr)
+	}
+}
+
+func TestTrailerStatesRiskTierAndPlannedLevel(t *testing.T) {
+	const belowCritical = "critical work is planned at L or XL"
+	cases := []struct {
+		tier   mergeloop.RiskTier
+		reason string
+		level  string
+		want   string
+	}{
+		{mergeloop.TierRoutine, "", "S", "\nRisk-Tier: routine\nWayfinder-Risk-Level: S"},
+		{mergeloop.TierCritical, "touches x", "L", "\nRisk-Tier: critical (touches x)\nWayfinder-Risk-Level: L"},
+		{mergeloop.TierCritical, "touches x", "M", "\nRisk-Tier: critical (touches x)\nWayfinder-Risk-Level: M (" + belowCritical + ")"},
+		{mergeloop.TierCritical, "touches x", "", "\nRisk-Tier: critical (touches x)"},
+	}
+	for _, tc := range cases {
+		s := sess()
+		s.RiskLevel = tc.level
+		r := Request{Verb: "create", Session: s, RiskTier: tc.tier, RiskReason: tc.reason}
+		if got := r.Trailer(); !strings.HasSuffix(got, tc.want) {
+			t.Errorf("%s at %q: trailer = %q, want it to end %q", tc.tier, tc.level, got, tc.want)
+		}
+		r.Verb = "close"
+		if got := r.Trailer(); strings.Contains(got, "Risk") {
+			t.Errorf("close trailer carries risk: %q", got)
+		}
 	}
 }
 

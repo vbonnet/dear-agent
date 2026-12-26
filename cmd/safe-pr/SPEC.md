@@ -57,6 +57,10 @@ creation.
 
 **SAFE-PR-21** When `--fixes <number>` is provided one or more times, the system shall record each number as a fixed pull request and shall not pass the flag through to GitHub CLI.
 
+**SAFE-PR-22** When `create` is requested, the system shall take the risk tier from every path that differs between the merge base and the pull request head, counting both sides of a rename, and shall treat a change whose paths cannot be listed as critical.
+
+**SAFE-PR-23** If a critical change is requested without `--draft`, then the system shall refuse the creation before the preflight runs and shall name the path that makes it critical.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`

@@ -13,6 +13,7 @@ type Summary struct {
 	ProjectName     string
 	Status          string
 	CurrentWaypoint string
+	RiskLevel       string
 	Beads           []string
 	UpdatedAt       time.Time
 	Progress        int
@@ -41,6 +42,7 @@ func summary(parsed *status.StatusV2) *Summary {
 		ProjectName:     parsed.ProjectName,
 		Status:          parsed.Status,
 		CurrentWaypoint: parsed.CurrentWaypoint,
+		RiskLevel:       parsed.RiskLevel,
 		Beads:           append([]string(nil), parsed.Beads...),
 		UpdatedAt:       parsed.UpdatedAt,
 		Progress:        canonicalProgress(parsed),

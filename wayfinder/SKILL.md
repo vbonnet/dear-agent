@@ -18,7 +18,8 @@ method.
 
 Use Wayfinder for multi-phase or high-risk work where discovery and review
 evidence matter. Skip it for an obvious, contained change that can be verified
-directly.
+directly, unless the repository routes every pull request through Wayfinder;
+there, start that change at XS or S.
 
 ## Start
 
@@ -38,6 +39,9 @@ directly.
      --project-type <feature|research|infrastructure|refactor|bugfix> \
      --risk-level <XS|S|M|L|XL>
    ```
+
+Pick the level by consequence first and size second. A change that only a human
+may merge is L or XL however small the diff.
 
 Use `--skip-roadmap` only when SETUP adds no useful task breakdown. Never
 edit `WAYFINDER-STATUS.md` by hand.
