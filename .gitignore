@@ -138,4 +138,5 @@ infra/*.tfvars
 /safe-push
 /absence-alarm
 /merge-health
+/merge-outcomes
 /gate-health

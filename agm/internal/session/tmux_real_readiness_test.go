@@ -247,18 +247,15 @@ func TestRealTmuxReadinessPinsLivenessAndDeliveryToActivePane(t *testing.T) {
 	sendReadinessTestCommand(t, socketPath, sessionName, "printf '❯\\n────────────────\\n? for shortcuts\\n'; sleep 10")
 
 	fakeClaude := installFakeHarnessProcess(t, "claude")
-	out, err := exec.Command("tmux", "-S", socketPath, "split-window", "-t", tmux.NormalizeTmuxSessionName(sessionName), "-P", "-F", "#{pane_id}", "/bin/sh -i").Output()
+	// The pane runs the fake directly rather than having it typed into a shell.
+	// Keys sent before a shell is up are echoed first, and its prompt then lands
+	// on the same line as the composer ("$ ❯"), which correctly reads as busy.
+	launch := fmt.Sprintf("printf '❯\\n────────────────\\n? for shortcuts\\n'; exec %q 10", fakeClaude)
+	out, err := exec.Command("tmux", "-S", socketPath, "split-window", "-t", tmux.NormalizeTmuxSessionName(sessionName), "-P", "-F", "#{pane_id}", launch).Output()
 	if err != nil {
 		t.Fatalf("split Claude pane: %v", err)
 	}
 	claudePane := strings.TrimSpace(string(out))
-	launch := fmt.Sprintf("printf '❯\\n────────────────\\n? for shortcuts\\n'; exec %q 10", fakeClaude)
-	if output, err := exec.Command("tmux", "-S", socketPath, "send-keys", "-t", claudePane, "-l", launch).CombinedOutput(); err != nil {
-		t.Fatalf("queue fake Claude launch: %v\n%s", err, output)
-	}
-	if output, err := exec.Command("tmux", "-S", socketPath, "send-keys", "-t", claudePane, "Enter").CombinedOutput(); err != nil {
-		t.Fatalf("launch fake Claude: %v\n%s", err, output)
-	}
 	time.Sleep(200 * time.Millisecond)
 
 	if err := exec.Command("tmux", "-S", socketPath, "select-pane", "-t", shellPane).Run(); err != nil {

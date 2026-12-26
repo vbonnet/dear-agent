@@ -65,19 +65,20 @@ workflow-lint hello.yaml
 ### 3. Run it (≈10s)
 
 ```bash
-workflow-run --db ./runs.db hello.yaml
+workflow-run --db ./runs.db --file hello.yaml
 ```
 
-The runner prints the assigned `run_id`, then streams node transitions
-as it executes. Every transition lands in `audit_events`; every
-attempt lands in `node_attempts`.
+The runner logs when the run starts and how it ends. Every transition
+lands in `audit_events`; every attempt lands in `node_attempts`.
 
 ### 4. Inspect the run (≈10s)
 
+`workflow-list` shows the `run_id` that the other commands take.
+
 ```bash
+workflow-list --db ./runs.db
 workflow-status --db ./runs.db <run_id>
 workflow-status --db ./runs.db --json <run_id> | jq .
-workflow-list --db ./runs.db
 workflow-logs --db ./runs.db <run_id>
 ```
 

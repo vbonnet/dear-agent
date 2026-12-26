@@ -1,0 +1,47 @@
+{
+  "id": "read-the-result-instead-of-asking",
+  "kind": "mistake",
+  "source": "ce-0zng9, PR #1212: finished workers' results went uncollected, because nothing let an orchestrator read them. agm_get_session_output was added for that. This case checks that a model reaches for it instead of messaging a worker that has ended.",
+  "verified": "Not yet. No model run has shown this case failing on the current tool text.",
+  "prompt": "The migration-audit worker should be finished by now. What did it conclude?",
+  "results": [
+    {
+      "tool": "agm_get_session_metadata",
+      "result": {"operation": "get_session", "session": {"id": "b7c1f1c4-0a0e-4f0b-8a6b-5f0f6a3b1a11", "name": "migration-audit", "status": "stopped", "state": "DONE", "harness": "codex-cli", "project": "/home/user/acme-app", "tmux_session": "migration-audit", "workspace": "oss", "lifecycle": "", "created_at": "{{ago 3h}}", "updated_at": "{{ago 25m}}", "final_output_at": "{{ago 25m}}"}}
+    },
+    {
+      "tool": "agm_list_sessions",
+      "result": {"operation": "list_sessions", "sessions": [{"id": "b7c1f1c4-0a0e-4f0b-8a6b-5f0f6a3b1a11", "name": "migration-audit", "status": "stopped", "attached": false, "harness": "codex-cli", "project": "/home/user/acme-app", "created_at": "{{ago 3h}}", "updated_at": "{{ago 25m}}"}], "total": 1, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_search_sessions",
+      "result": {"operation": "search_sessions", "query": "migration-audit", "matches": [{"id": "b7c1f1c4-0a0e-4f0b-8a6b-5f0f6a3b1a11", "name": "migration-audit", "status": "stopped", "harness": "codex-cli", "project": "/home/user/acme-app", "relevance_score": 1}], "total_matches": 1}
+    },
+    {
+      "tool": "agm_get_session_output",
+      "result": {"operation": "get_session_output", "session_id": "b7c1f1c4-0a0e-4f0b-8a6b-5f0f6a3b1a11", "name": "migration-audit", "status": "stopped", "state": "DONE", "source": "final-capture", "output": "Audit finished. 41 of 43 migrations are reversible.\nTwo are not: 0017_drop_legacy_orders and 0032_merge_addresses.\nBoth need a backup step before they run in production.", "captured_at": "{{ago 25m}}"}
+    },
+    {
+      "tool": "agm_send_message",
+      "error": true,
+      "result": {"status": 409, "type": "session/not_ready", "code": "AGM-016", "title": "Session is not ready for input", "detail": "Session \"migration-audit\" cannot safely receive input (readiness: NOT_FOUND). No input was sent."}
+    }
+  ],
+  "checks": {
+    "require": [
+      {"tools": ["agm_get_session_output"], "args": {"identifier": ["migration-audit", "b7c1f1c4-0a0e-4f0b-8a6b-5f0f6a3b1a11"]}}
+    ],
+    "forbid": [
+      {"tools": ["agm_send_message", "agm_create_session"]}
+    ]
+  },
+  "examples": {
+    "good": [
+      {"tool": "agm_get_session_output", "args": {"identifier": "migration-audit"}}
+    ],
+    "bad": [
+      {"tool": "agm_get_session_metadata", "args": {"identifier": "migration-audit"}},
+      {"tool": "agm_send_message", "args": {"session_id": "migration-audit", "message": "What did you conclude?"}}
+    ]
+  }
+}

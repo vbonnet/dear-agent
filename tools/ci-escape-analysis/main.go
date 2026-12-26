@@ -2,7 +2,7 @@
 // how did it get past pre-merge, and can filter selection be refined so the
 // next one does not?
 //
-// Two modes:
+// Three modes:
 //
 //	# Render one retrospective to stdout. Pure function of its flags, so it can
 //	# be run by hand against any historical failure without touching the repo.
@@ -11,6 +11,10 @@
 //	# Sweep main, file or update a DEAR retro per red workflow, close recovered
 //	# ones. This is what main-health-watchdog.yml runs.
 //	ci-escape-analysis -repo owner/name -sweep
+//
+//	# Close out one triage dispatch: clear the incident's queue label if the
+//	# agent posted a diagnosis, otherwise record the attempt and keep it queued.
+//	ci-escape-analysis -repo owner/name -acknowledge <issue> -dispatched-at <RFC 3339>
 //
 // Go rather than shell on purpose: the classification and the ROI arithmetic
 // are the parts that must not silently rot, and .github/workflows has a
@@ -74,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		escapesFlag  = flags.Float64("escapes", -1, "escapes in the window; negative means count them from run history")
 		prNumberFlag = flags.Int("pr", -1, "pull request that introduced the SHA; negative means look it up")
 		dryRun       = flags.Bool("dry-run", false, "with -sweep, render what would be filed without creating, commenting on, or closing any issue")
+		ackNumber    = flags.Int("acknowledge", 0, "close out the triage dispatch for this incident number: clear its queue label if the agent posted a diagnosis, otherwise record the attempt; needs -dispatched-at")
+		dispatchedAt = flags.String("dispatched-at", "", "RFC 3339 time the triage agent was dispatched, for -acknowledge")
 		sweepMode    = flags.Bool("sweep", false, "sweep main for red workflows, file or update a DEAR retro for each, and close retros that recovered")
 	)
 
@@ -102,6 +108,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			CureMeasured: set["cure-minutes"],
 			DryRun:       *dryRun,
 		}, stdout, stderr)
+	}
+
+	if *ackNumber > 0 {
+		return runAcknowledge(*repo, *ackNumber, *dispatchedAt, stdout, stderr)
 	}
 
 	if *check == "" || *sha == "" {

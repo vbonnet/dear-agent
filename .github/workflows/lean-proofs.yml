@@ -1,0 +1,80 @@
+name: Lean Proofs
+
+# Checks the Lean model and proofs under verify/ (ADR-040), then replays the Go
+# glob matcher against the Lean reference semantics so the proofs keep
+# describing the code that runs.
+#
+# `lake build` fails on any broken proof, on a changed pinned theorem statement
+# (verify/mergeloop/MergeLoop/Statements.lean, `#guard_msgs`), and on a proof
+# that starts to depend on `sorryAx` or an axiom beyond Lean's standard three.
+#
+# The toolchain is a pinned release tarball checked against its SHA-256, not a
+# third-party action or `curl | sh`, for the same supply-chain reasons as
+# security-audit.yml. elan is not used: lake runs from the tarball directly.
+#
+# Not a required check during the trial, so the workflow-level path filter is
+# allowed; ADR-039 forbids one only for required status contexts.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "verify/**"
+      - "internal/mergeloop/**"
+      - ".github/workflows/lean-proofs.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "verify/**"
+      - "internal/mergeloop/**"
+      - ".github/workflows/lean-proofs.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  LEAN_VERSION: "4.36.0"
+  LEAN_SHA256: "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+
+jobs:
+  mergeloop:
+    name: Lean proofs (mergeloop carve-out)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Lean toolchain
+        run: |
+          set -euo pipefail
+          test "$(cat verify/mergeloop/lean-toolchain)" = "leanprover/lean4:v${LEAN_VERSION}"
+          curl -sSfL -o "$RUNNER_TEMP/lean.tar.zst" \
+            "https://github.com/leanprover/lean4/releases/download/v${LEAN_VERSION}/lean-${LEAN_VERSION}-linux.tar.zst"
+          echo "${LEAN_SHA256}  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP/lean" --strip-components=1
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+
+      - name: Build model, proofs and pinned statements
+        working-directory: verify/mergeloop
+        run: lake build
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Replay the Go glob matcher against the Lean reference
+        env:
+          GOWORK: "off"
+          MERGELOOP_LEAN_GLOBCHECK: ${{ github.workspace }}/verify/mergeloop/.lake/build/bin/globcheck
+        run: go test ./internal/mergeloop/ -run 'TestLeanGlobVectors|TestMatchGlobAgreesWithReference|TestClassifyGreenImpliesCarveOutClear' -count=1 -v

@@ -17,8 +17,33 @@ jobs:
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
 
+      # Bumps that change a workflow file (GitHub Actions versions, or any
+      # other change under .github/workflows/) change what CI and the merge
+      # path themselves run, so they wait for a human like a major bump does.
+      # The check reads the PR's real file list rather than trusting the
+      # ecosystem label, and fails closed: if the list can't be read, the PR
+      # is treated as touching workflows.
+      - name: Check for workflow file changes
+        id: scope
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename'); then
+            if printf '%s\n' "$files" | grep -q '^\.github/workflows/'; then
+              echo "touches_workflows=true" >> "$GITHUB_OUTPUT"
+              echo "PR changes a workflow file; leaving it for human review."
+            else
+              echo "touches_workflows=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "touches_workflows=true" >> "$GITHUB_OUTPUT"
+            echo "Could not list PR files; leaving it for human review."
+          fi
+
       - name: Auto-approve patch and minor
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+        if: steps.metadata.outputs.update-type != 'version-update:semver-major' && steps.scope.outputs.touches_workflows == 'false'
         continue-on-error: true
         run: gh pr review --approve "$PR_URL"
         env:
@@ -26,7 +51,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Enable auto-merge for patch and minor
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+        if: steps.metadata.outputs.update-type != 'version-update:semver-major' && steps.scope.outputs.touches_workflows == 'false'
         continue-on-error: true
         run: gh pr merge --auto --squash "$PR_URL"
         env:

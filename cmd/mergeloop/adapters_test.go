@@ -18,6 +18,7 @@ case "$*" in
   "pr list"*) printf '%s\n' '[{"number":42,"title":"test","headRefName":"feature","headRefOid":"abc","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"","labels":[],"files":[],"author":{"login":"owner"},"isCrossRepository":false}]' ;;
   "pr checks 42 --repo owner/repo --json name,state") printf '%s\n' '[{"name":"Required","state":"SUCCESS"},{"name":"Advisory","state":"FAILURE"}]'; exit 1 ;;
   "pr view 42 --repo owner/repo --json baseRefName") printf '%s\n' '{"baseRefName":"main"}' ;;
+  "api --paginate --slurp repos/owner/repo/pulls/42/files?per_page=100") printf '%s\n' '[[{"filename":"README.md"}]]' ;;
   "api --paginate --slurp repos/owner/repo/rules/branches/main?per_page=100") printf '%s\n' '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Required"}]}}]]' ;;
   "api repos/owner/repo/branches/main/protection/required_status_checks") printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
   "pr checks 42 --repo owner/repo --required --json name,state") printf '%s\n' '[{"name":"Required","state":"SUCCESS"}]' ;;
@@ -45,6 +46,7 @@ func TestMergeLoopPreservesAuthoritativeEmptyFallback(t *testing.T) {
 case "$*" in
   "pr list"*) printf '%s\n' '[{"number":42,"title":"test","headRefName":"feature","headRefOid":"abc","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"","labels":[],"files":[],"author":{"login":"owner"},"isCrossRepository":false}]' ;;
   "pr view 42 --repo owner/repo --json baseRefName") printf '%s\n' '{"baseRefName":"main"}' ;;
+  "api --paginate --slurp repos/owner/repo/pulls/42/files?per_page=100") printf '%s\n' '[[{"filename":"README.md"}]]' ;;
   "api --paginate --slurp repos/owner/repo/rules/branches/main?per_page=100") printf '%s\n' '[[]]' ;;
   "api repos/owner/repo/branches/main/protection/required_status_checks") printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
   "pr checks 42 --repo owner/repo --required --json name,state") printf '%s\n' "no required checks reported on the 'feature' branch" >&2; exit 1 ;;
@@ -96,7 +98,7 @@ case "$*" in
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
-	lister := &ghLister{project: func(_ context.Context, pr int, _ string) ([]safegit.RequiredCheck, error) {
+	lister := &ghLister{files: noChangedFiles, project: func(_ context.Context, pr int, _ string) ([]safegit.RequiredCheck, error) {
 		if pr == 41 {
 			return nil, sentinel
 		}
@@ -131,7 +133,7 @@ case "$*" in
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
-	lister := &ghLister{project: func(_ context.Context, pr int, _ string) ([]safegit.RequiredCheck, error) {
+	lister := &ghLister{files: noChangedFiles, project: func(_ context.Context, pr int, _ string) ([]safegit.RequiredCheck, error) {
 		if pr == 41 {
 			return []safegit.RequiredCheck{{Name: "Build", Status: 255}}, nil
 		}
@@ -154,7 +156,7 @@ case "$*" in
 esac
 `)
 	ctx, cancel := context.WithCancel(context.Background())
-	lister := &ghLister{project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+	lister := &ghLister{files: noChangedFiles, project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
 		cancel()
 		return nil, context.Canceled
 	}}
@@ -172,7 +174,7 @@ case "$*" in
 esac
 `)
 	projectCalls := 0
-	lister := &ghLister{project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+	lister := &ghLister{files: noChangedFiles, project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
 		projectCalls++
 		return nil, errors.New("projector should not be called")
 	}}
@@ -205,7 +207,7 @@ case "$*" in
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
-	lister := &ghLister{project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+	lister := &ghLister{files: noChangedFiles, project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
 		return nil, nil
 	}}
 	prs, err := lister.ListOpen(context.Background(), "owner/repo", 50)
@@ -232,7 +234,7 @@ case "$*" in
 esac
 `)
 	projectCalls := 0
-	lister := &ghLister{project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+	lister := &ghLister{files: noChangedFiles, project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
 		projectCalls++
 		return nil, nil
 	}}
@@ -245,6 +247,84 @@ esac
 	}
 	if projectCalls != 0 {
 		t.Fatalf("required projection calls = %d, want 0 above the cap", projectCalls)
+	}
+}
+
+func noChangedFiles(context.Context, int, string) ([]string, bool, error) {
+	return []string{"README.md"}, false, nil
+}
+
+// A rename is reported by GitHub with the destination path in `filename` and
+// the source in `previous_filename`. Moving a file out of a sensitive
+// directory must still count as touching that directory.
+func TestMergeLoopCountsBothSidesOfARename(t *testing.T) {
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  "pr list"*) printf '%s\n' '[{"number":42,"title":"move","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","author":{"login":"owner"}}]' ;;
+  "api --paginate --slurp repos/owner/repo/pulls/42/files?per_page=100") printf '%s\n' '[[{"filename":"cmd/relocated/main.go","previous_filename":"cmd/safe-merge/main.go","status":"renamed"}]]' ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+	lister := &ghLister{project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+		return []safegit.RequiredCheck{{Name: "Build", Status: safegit.RequiredCheckPassing}}, nil
+	}}
+	prs, err := lister.ListOpen(context.Background(), "owner/repo", 50)
+	if err != nil {
+		t.Fatalf("ListOpen() error = %v", err)
+	}
+	if len(prs) != 1 {
+		t.Fatalf("PR count = %d, want 1", len(prs))
+	}
+	want := map[string]bool{"cmd/relocated/main.go": true, "cmd/safe-merge/main.go": true}
+	if len(prs[0].ChangedFiles) != len(want) {
+		t.Fatalf("changed files = %v, want both sides of the rename", prs[0].ChangedFiles)
+	}
+	for _, f := range prs[0].ChangedFiles {
+		if !want[f] {
+			t.Fatalf("unexpected changed file %q in %v", f, prs[0].ChangedFiles)
+		}
+	}
+	if got := mergeloop.NewPolicy().Classify(prs[0], 0, false).State; got != mergeloop.StateBlockedPolicy {
+		t.Fatalf("rename out of cmd/safe-merge classified %s, want %s", got, mergeloop.StateBlockedPolicy)
+	}
+}
+
+// A changed-file list that cannot be read must never let a PR reach green.
+func TestMergeLoopUnreadableChangedFilesStaysPending(t *testing.T) {
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  "pr list"*) printf '%s\n' '[{"number":42,"title":"x","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","author":{"login":"owner"}}]' ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+	lister := &ghLister{project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+		return []safegit.RequiredCheck{{Name: "Build", Status: safegit.RequiredCheckPassing}}, nil
+	}}
+	prs, err := lister.ListOpen(context.Background(), "owner/repo", 50)
+	if err != nil {
+		t.Fatalf("ListOpen() error = %v", err)
+	}
+	if len(prs) != 1 || prs[0].ChangedFilesError == "" {
+		t.Fatalf("unreadable changed files not recorded: %#v", prs)
+	}
+	if got := mergeloop.NewPolicy().Classify(prs[0], 0, false).State; got != mergeloop.StateCIPending {
+		t.Fatalf("unreadable changed files classified %s, want %s", got, mergeloop.StateCIPending)
+	}
+}
+
+func TestFlattenChangedFilesMarksProviderCap(t *testing.T) {
+	page := make([]restChangedFile, restChangedFileCap)
+	for i := range page {
+		page[i] = restChangedFile{Filename: "docs/f.md"}
+	}
+	if _, truncated, err := flattenChangedFiles([][]restChangedFile{page}); err != nil || !truncated {
+		t.Fatalf("list at the provider cap: truncated=%v err=%v, want truncated", truncated, err)
+	}
+	if _, truncated, err := flattenChangedFiles([][]restChangedFile{page[:1]}); err != nil || truncated {
+		t.Fatalf("short list: truncated=%v err=%v, want complete", truncated, err)
+	}
+	if _, _, err := flattenChangedFiles([][]restChangedFile{{{PreviousFilename: "a"}}}); err == nil {
+		t.Fatal("entry with no filename accepted")
 	}
 }
 

@@ -348,6 +348,10 @@ func TestRenderPrompt(t *testing.T) {
 		"~/worktrees/engram-research/ce-test/",
 		"do not run `git worktree add`",
 		"PR creation is not done",
+		"Do not repeat a check that passed unless something it covers has changed since.",
+		"Aim to have the PR open within 2 hours",
+		"Never skip a gate to save time.",
+		"Before closing ce-test, record evidence",
 		"MERGED",
 		"DEPLOYED",
 		"VERIFIED",
@@ -361,6 +365,9 @@ func TestRenderPrompt(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered prompt missing %q\n---\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "%!") {
+		t.Errorf("rendered prompt has a broken format verb:\n%s", out)
 	}
 	summaryLine := strings.Split(out, "\n")[2]
 	if strings.Contains(summaryLine, "More detail here") {

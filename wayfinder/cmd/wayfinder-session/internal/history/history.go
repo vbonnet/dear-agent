@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,12 +276,22 @@ func (h *History) Read() ([]Event, error) {
 	defer func() { _ = file.Close() }()
 
 	var events []Event
-	scanner := bufio.NewScanner(file)
+	// Read whole lines with no length cap: the writer has none, so an event
+	// such as a validation failure carrying full test output can exceed
+	// bufio.Scanner's 64 KiB token limit and would make the log unreadable.
+	reader := bufio.NewReader(file)
 	lineNum := 0
 
-	for scanner.Scan() {
+	for {
+		raw, readErr := reader.ReadString('\n')
+		if readErr != nil && readErr != io.EOF {
+			return nil, fmt.Errorf("error reading history file: %w", readErr)
+		}
+		if raw == "" && readErr == io.EOF {
+			break
+		}
 		lineNum++
-		line := strings.TrimSpace(scanner.Text())
+		line := strings.TrimSpace(raw)
 
 		// Skip empty lines
 		if line == "" {
@@ -295,10 +306,6 @@ func (h *History) Read() ([]Event, error) {
 		}
 
 		events = append(events, event)
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error reading history file: %w", err)
 	}
 
 	return events, nil

@@ -45,8 +45,8 @@ type Session struct {
 	// BeadID is the bead this session's PR should close, if known. It is the
 	// first entry of the WAYFINDER-STATUS.md `beads:` list (wayfinder
 	// auto-creates one bead per task at SETUP). When set, safe-pr folds a
-	// "Closes <bead>" line into the create body so the PR auto-closes its bead
-	// on merge (bead-pr-sync scans the body for this reference).
+	// "Closes <bead>" line into the create body; vroom-dispatch-direct's
+	// reconcile reads that line to tie the merged PR back to its bead.
 	BeadID string
 }
 
@@ -110,6 +110,10 @@ type Request struct {
 	Verb    string   // "create", "close", or "reopen"
 	Session *Session // always required; set before calling Validate
 	GhArgs  []string // caller's pass-through gh arguments
+	// FixesPRs lists earlier pull requests this one fixes or follows up.
+	// Each becomes a "Fixes-PR: #N" trailer line on create, so escaped
+	// defects can be traced back to the change that introduced them.
+	FixesPRs []int
 }
 
 // deniedCloseFlags are gh pr close flags that defeat the wrapper's purpose.
@@ -167,6 +171,16 @@ func (r *Request) Validate() error {
 			return fmt.Errorf("refusing %q: it %s", a, why)
 		}
 	}
+	if len(r.FixesPRs) > 0 && r.Verb != "create" {
+		return fmt.Errorf("--fixes applies only to safe-pr create; a %s comment is not a "+
+			"durable place to record which change this one repairs", r.Verb)
+	}
+	for _, n := range r.FixesPRs {
+		if n <= 0 {
+			return fmt.Errorf("--fixes %d is not a pull request number; pass the number of the "+
+				"earlier PR this change fixes or follows up", n)
+		}
+	}
 	if r.Verb == "create" {
 		if !hasFlag(r.GhArgs, "--title", "-t") {
 			return fmt.Errorf("safe-pr create requires an explicit --title (and --body) so the run " +
@@ -213,10 +227,18 @@ func (r *Request) checkSessionLeak() error {
 	return nil
 }
 
-// Trailer renders the attribution block stamped onto the PR.
+// Trailer renders the attribution block stamped onto the PR. On create it
+// also lists each earlier PR this one fixes, one "Fixes-PR: #N" line apiece.
 func (r *Request) Trailer() string {
-	return fmt.Sprintf("---\nWayfinder-Session: %s\nWayfinder-Project: %s",
+	var b strings.Builder
+	fmt.Fprintf(&b, "---\nWayfinder-Session: %s\nWayfinder-Project: %s",
 		r.Session.ID, filepath.Base(r.Session.ProjectPath))
+	if r.Verb == "create" {
+		for _, n := range r.FixesPRs {
+			fmt.Fprintf(&b, "\nFixes-PR: #%d", n)
+		}
+	}
+	return b.String()
 }
 
 // StampedArgs returns the final gh argv (after "gh"): the verb mapped to

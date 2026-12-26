@@ -105,6 +105,11 @@ type AgentRequest struct {
 // (soak window, bot review, unresolved threads). The loop retries next tick.
 var ErrNotReady = fmt.Errorf("merge not ready yet")
 
+// ErrMergeNotStarted marks a merge error that is known to have happened before
+// the provider was asked to merge, such as a requested branch update. It keeps
+// its normal handling; it only lets the driver return the reserved allowance.
+var ErrMergeNotStarted = fmt.Errorf("merge not started")
+
 // ErrSpawnUnavailable signals the agent substrate is unavailable (e.g. auth).
 var ErrSpawnUnavailable = fmt.Errorf("agent spawn unavailable")
 
@@ -186,18 +191,37 @@ type Driver struct {
 	// wrote seven escalations an operator never asked for, and the next real
 	// tick would have inherited them.
 	DryRun bool
+
+	// Pause is the operator kill switch, consulted before every tick. When it
+	// is engaged, or cannot be read, the tick performs no action. Nil never
+	// pauses.
+	Pause PauseSource
+
+	// MaxMergesPerTick and MaxMergesPerDay cap how many merges the loop may
+	// start per tick and per rolling 24 hours. Zero means no cap. A daily cap
+	// counts against Budget, which persists across ticks.
+	MaxMergesPerTick int
+	MaxMergesPerDay  int
+	Budget           *MergeBudget
 }
 
 // TickResult summarizes one pass.
 type TickResult struct {
-	OpenPRs     int
-	Merged      int
-	Rebased     int
-	AgentsSpawn int
-	Escalated   int
-	Stalled     int
-	Skipped     int
-	Actions     map[State]int
+	OpenPRs int
+	Merged  int
+	// MergeAttempts counts merges handed to the merger this pass, confirmed
+	// or not. The per-tick cap counts these, because a merge whose
+	// confirmation timed out may still have been accepted by GitHub.
+	MergeAttempts int
+	Rebased       int
+	AgentsSpawn   int
+	Escalated     int
+	Stalled       int
+	Skipped       int
+	Actions       map[State]int
+	// Paused is set when a kill switch stopped the tick before any action.
+	Paused      bool
+	PauseReason string
 }
 
 func (d *Driver) now() time.Time {
@@ -238,6 +262,11 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	}
 
 	res := TickResult{Actions: map[State]int{}}
+	if paused, reason := d.pauseEngaged(ctx); paused {
+		res.Paused, res.PauseReason = true, reason
+		d.audit(AuditEvent{Action: "paused", Detail: reason})
+		return res, nil
+	}
 	maxOpen := d.Cap
 	if maxOpen <= 0 {
 		maxOpen = DefaultCap
@@ -281,6 +310,7 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	if err := d.Tracker.Save(); err != nil {
 		d.audit(AuditEvent{Action: "state_save_error", Detail: err.Error()})
 	}
+	d.saveMergeBudget(d.now())
 	return res, nil
 }
 
@@ -425,6 +455,14 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 		return cls.State, false
 
 	case StateGreen:
+		// A capped PR is held, not escalated: the allowance frees up on a
+		// later tick. Reporting the hold as an active refusal keeps the stall
+		// detector from paging anyone about a deliberate wait.
+		if held, why := d.mergeCapHeld(now, res); held {
+			res.Skipped++
+			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
+			return cls.State, true
+		}
 		d.resolveBotThreads(ctx, pr)
 		return cls.State, d.doMerge(ctx, pr, now, res)
 	}
@@ -663,10 +701,25 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 		}
 		return true
 	}
+	// Spend the allowance BEFORE the merge and persist it, so neither a
+	// cancelled pass nor a merge whose confirmation is lost can hand the
+	// same allowance to a later tick. If it cannot be persisted, hold.
+	reserved, ok, why := d.reserveMerge(now)
+	if !ok {
+		res.Skipped++
+		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
+		return true
+	}
+	res.MergeAttempts++
 	err := d.Deps.Merger.Merge(ctx, d.Repo, pr.Number)
 	if err != nil {
 		// "Not ready" (soak/bot/threads) is a wait, not a failure.
 		if isNotReady(err) {
+			// safe-merge refused before asking GitHub to merge, so nothing
+			// was started: give the allowance back. Any other error may
+			// follow an accepted merge, so it keeps the allowance spent.
+			res.MergeAttempts--
+			d.releaseMerge(reserved, now)
 			// Deliberately NOT RecordAction. A deferral is the ABSENCE of
 			// progress: safe-merge's own gates still hold the merge, and the
 			// loop changed nothing. Recording it as an action refreshed
@@ -682,6 +735,10 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 			// escalation and no telemetry — the exact silence this bead ends.
 			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_deferred", Detail: err.Error()})
 			return false
+		}
+		if errors.Is(err, ErrMergeNotStarted) {
+			res.MergeAttempts--
+			d.releaseMerge(reserved, now)
 		}
 		d.Tracker.RecordAction(pr.Number, StateGreen, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_error", Detail: err.Error()})

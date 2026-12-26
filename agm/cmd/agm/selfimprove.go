@@ -11,14 +11,14 @@ import (
 )
 
 var (
-	selfImproveSuiteFlag      string
-	selfImproveModeFlag       string
-	selfImproveModelFlag      string
-	selfImproveBudgetFlag     float64
-	selfImproveMaxCyclesFlag  int
-	selfImproveLimitFlag      int
-	selfImproveProposersFlag  []string
-	selfImproveNoGateFlag     bool
+	selfImproveSuiteFlag     string
+	selfImproveModeFlag      string
+	selfImproveModelFlag     string
+	selfImproveBudgetFlag    float64
+	selfImproveMaxCyclesFlag int
+	selfImproveLimitFlag     int
+	selfImproveProposersFlag []string
+	selfImproveNoGateFlag    bool
 )
 
 var selfImproveCmd = &cobra.Command{
@@ -100,8 +100,13 @@ func printSelfImproveCycles(cycles []selfimprove.CycleResult) {
 	fmt.Printf("Self-improvement cycles: %d\n\n", len(cycles))
 	for _, c := range cycles {
 		verdict := "REJECTED"
-		if c.Accepted {
-			verdict = "ACCEPTED"
+		switch {
+		case c.Simulated:
+			verdict = "SIMULATED"
+		case c.Accepted && c.Improved:
+			verdict = "IMPROVED"
+		case c.Accepted:
+			verdict = "ACCEPTED (no improvement)"
 		}
 		fmt.Printf("Cycle %d  %s  %s\n", c.Cycle, verdict, c.Reason)
 		if c.Delta != nil {

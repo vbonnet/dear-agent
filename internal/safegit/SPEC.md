@@ -98,6 +98,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-41** When a name-only consumer requests effective required-check contexts for a branch, the system shall return a non-nil complete set after every policy layer resolves and shall fail closed for incomplete discovery, required workflows, or integration-scoped identities.
 
+**SAFEGIT-42** When an expected reviewer has no passing review, the system shall accept that reviewer's own status comment showing a finished review of the pull request's head commit, and shall not accept one that a different account posted, that covers another commit while freshness is required, that is unfinished, that is not exactly one well-formed state marker in its own place, or that is not the only such status, since some review bots post a review only when they have findings and would otherwise never satisfy the gate on a clean pull request.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
