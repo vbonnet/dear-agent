@@ -76,6 +76,12 @@ func TestClaudeSignedOutBehindItsComposer(t *testing.T) {
 		{"not logged in", claudeNotLoggedIn, true},
 		{"token refused, wrapped in a narrow pane",
 			"❯ tick\n∷ Please run /login · API Error: 401 Invalid\nauthentication credentials" + composerView, true},
+		{"token refused, wrapped inside the message",
+			"❯ tick\n∷ Please run /login · API\nError: 401 Invalid\nauthentication credentials" + composerView, true},
+		{"token refused, wrapped before the separator",
+			"❯ tick\n∷ Please run /login\n· API Error: 401 Invalid authentication\ncredentials" + composerView, true},
+		{"not logged in, wrapped before the separator",
+			"❯ tick\n  ⎿  Not logged in\n     · Please run /login" + composerView, true},
 		{"token refused, custom status lines below the composer",
 			"∷ Please run /login · API Error: 401 Invalid authentication credentials\n────\n❯\n────\n" +
 				"  user@host:/private/tmp/wd\n  ⏸ plan mode on (shift+tab to cycle)\n  ● high · /effort", true},
@@ -92,6 +98,10 @@ func TestClaudeSignedOutBehindItsComposer(t *testing.T) {
 			"⏺ Nothing to do.\n                 Not logged in · run /login" + composerView, false},
 		{"supervisor quotes the error",
 			"⏺ The worker stopped at \"Please run /login · API Error: 401\", so I escalated it." + composerView, false},
+		{"supervisor opens its reply with the quoted error",
+			"⏺ \"Please run /login · API Error: 401\" is what the worker stopped at, so I escalated it." + composerView, false},
+		{"supervisor opens its reply with the error as code",
+			"⏺ `Please run /login · API Error: 401 Invalid`\nis what the worker shows." + composerView, false},
 		{"login menu open",
 			"  ⎿  Not logged in · Please run /login\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Login\n\n  Select login method:\n\n" +
 				"  ❯ 1. Claude account with subscription\n    2. Anthropic Console account\n\n  esc to cancel", false},

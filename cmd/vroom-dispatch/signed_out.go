@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -49,16 +48,25 @@ func isPaneBorder(line string) bool { return strings.Trim(line, "─━┄┈╌
 // a turn that ended for want of a sign-in. Anything newer, such as a login or a
 // running turn, means that the error is history.
 func claudeLastTurnSignedOut(transcript []string) bool {
+	var wrapped string // what a narrow pane moved below the entry's first line
 	for _, line := range slices.Backward(transcript) {
-		first, _ := utf8.DecodeRuneInString(line)
+		first, size := utf8.DecodeRuneInString(line)
 		switch {
 		case isPaneBorder(line), line == "not logged in · run /login":
 			continue // the composer's border, and a status that stays up between turns
-		case first < utf8.RuneSelf:
-			continue // the rest of a wrapped entry: each one starts with a symbol
+		case first < utf8.RuneSelf, strings.HasPrefix(line, "· api error"), strings.HasPrefix(line, "· please run"):
+			wrapped = line + wrapped // each entry starts with a symbol, so this is the rest of one
+			continue
 		}
-		entry := strings.TrimLeftFunc(line, func(r rune) bool { return !unicode.IsLetter(r) })
-		return slices.ContainsFunc(claudeSignedOutTurns, func(turn string) bool { return strings.HasPrefix(entry, turn) })
+		// Only the symbol goes: a reply that opens with the error in quotes is a
+		// supervisor talking about someone else's sign-in.
+		entry := withoutSpaces(line[size:] + wrapped)
+		return slices.ContainsFunc(claudeSignedOutTurns, func(turn string) bool {
+			return strings.HasPrefix(entry, withoutSpaces(turn))
+		})
 	}
 	return false
 }
+
+// withoutSpaces makes text comparable wherever a pane happened to wrap it.
+func withoutSpaces(text string) string { return strings.Join(strings.Fields(text), "") }
