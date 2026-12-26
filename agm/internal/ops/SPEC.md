@@ -269,6 +269,20 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-49** When `Sweep` runs in dry-run mode without a caller-confirmed active-session set, the system shall still classify every worktree and shall remove nothing.
 
+### Worker results
+
+**OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the caller's own session, which `CallerSession` reads from the AGM tmux pane the process runs in and, outside such a pane, from `AGM_SESSION_NAME`, shall refuse without writing when the process runs in such a pane and tmux does not name its session, shall use an explicit session identifier only when neither names one, shall refuse without writing when the name it read has no active session, and shall refuse without writing when the identifier names a different session.
+
+**OPS-123** When a submitted result has an unknown status or evidence outcome, lacks a summary, claims `done` beside a failed check, concerns, or a blocker, omits the concerns or blocker its status requires, exceeds a size limit, or contains terminal control characters, the system shall refuse it with an invalid-input error that names the field and how to correct it.
+
+**OPS-124** When `SubmitWorkerResult` reports success, the system shall have read the result back from storage, and if a concurrent writer erased it the system shall write it again a bounded number of times before returning a storage error.
+
+**OPS-125** When the completion watcher records the first completion after a submission, the system shall attach the submitted result to it, and shall send the notification with that result even when the durable write fails.
+
+**OPS-126** When the completion watcher records a later completion whose terminal tail differs from the last captured one and no newer result was submitted, the system shall mark the earlier result superseded and shall not attach it, also when the earlier completion could not be recorded; a state change or pane activity alone shall not change a result.
+
+**OPS-127** When `GetSessionOutput` reads a session that has a submitted result, the system shall return the result and its state beside the terminal output, and shall return them with source `none` when no terminal output exists and the terminal backend could be read.
+
 ---
 
 ## Key Invariants
@@ -308,7 +322,9 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 - Feature: `agm/test/bdd/features/scan_loop.feature`
 - Feature: `agm/test/bdd/features/stall_detection.feature`
 - Test consequence: the OPS-98 sandbox-ownership boundary is verified by deterministic unit tests rather than new scenarios — `agm/internal/ops/sandbox_ownership_test.go` covers the centralized-storage and symlinked-HOME spellings, the exact spelling, and the foreign, absent, wrong-session and out-of-base paths that stay disowned.
+- No BDD change for OPS-122 to OPS-127, with reason: `agm/internal/ops/worker_result_test.go` runs submission, two consecutive tasks, and exit against a real SQL store, and the BDD harness has no completion watcher to drive.
 
 ## Package Test Traceability
 
 - `agm/internal/ops/sandbox_ownership_test.go`
+- `agm/internal/ops/worker_result_test.go`
