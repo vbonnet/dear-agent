@@ -75,10 +75,12 @@ entry of the closed list, a **prediction** is what an agent answered, and a
    ```
 
    Move the holdout's case files and decisions to a place the owner picks,
-   outside the worktree, and commit what remains. This session has seen every
-   holdout decision, so it ends here. A new session, started in this repository
-   so that it loads this skill, picks up at step 5 from `frame.md`, `costs.json`
-   and the committed tuning set.
+   outside the worktree. Move with them everything made from the full set, such
+   as the list the owner confirmed and step 3's draft rule and predictions,
+   because the holdout shows through them. Commit what remains. This session
+   has seen every holdout decision, so it ends here. A new session, started in
+   this repository so that it loads this skill, picks up at step 5 from
+   `frame.md`, `costs.json` and the committed tuning set.
 
 5. **Measure the floor, then draft.** Run step 6's pass on the tuning set with
    no skill, and score the constant answer that costs least. If no skill
@@ -113,10 +115,11 @@ entry of the closed list, a **prediction** is what an agent answered, and a
 
 8. **Report, and leave authority alone.** Give the owner every holdout score,
    how many cases the final skill fixed and broke against no skill, the worst
-   misses, the drops from step 3, and the rounds and passes spent. Ship the
-   final skill only if its worst pass beats the best pass of no skill and the
-   constant answer. If it doesn't beat version 1 the same way, ship version 1
-   and say the climb added nothing. Shipping nothing is a valid outcome.
+   misses, the drops from step 3, and the rounds and passes spent. A version
+   can ship only if its worst pass beats both the best pass of no skill and the
+   constant answer. If both versions can, ship the final skill when its worst
+   pass beats version 1's best; otherwise ship version 1 and say the climb
+   added nothing. If neither can, ship nothing, which is a valid outcome.
    A shipped skill *recommends*. The human-only categories in
    [autonomous merge](../../../docs/policies/autonomous-merge.ai.md) stay
    human-only whatever the score. It goes where
@@ -152,7 +155,7 @@ the prediction recorded before it.
 - `decisions.jsonl` holds only decisions the owner confirmed, and
   `dropped.jsonl` lists the rest with reasons.
 - In the worktree's `git log`, the tuning-set commit comes before version 1,
-  and no commit holds a holdout case or decision.
+  and no commit holds a holdout case or decision, or a draft made from one.
 - The report shows three holdout scores each for the final skill, version 1
   and no skill, plus the constant answer, all from the scoring command, and
   says "sanity check" when step 2's sizes weren't met.
