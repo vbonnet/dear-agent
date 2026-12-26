@@ -17,6 +17,10 @@ agm benchmark run \
 Use `--mode raw` to run the same model behind the comparison harness. The
 available suite and task-file flags are described by `agm benchmark run --help`.
 
+To compare models, effort levels and coding tools on this repository's own past
+work, use the `own-jobs` suite. Its [guide](../../evals/own-jobs/README.md) covers
+sign-in, cost and what a run can reach.
+
 ## Compare results
 
 ```sh

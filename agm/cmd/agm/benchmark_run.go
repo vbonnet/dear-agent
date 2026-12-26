@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strings"
@@ -23,18 +24,25 @@ var (
 
 var benchmarkRunCmd = &cobra.Command{
 	Use:   "run",
-	Short: "Run a coding benchmark suite (SWE-Bench Lite/Verified, SWE Atlas, Vibe Bench)",
+	Short: "Run a coding benchmark suite (own jobs, SWE-Bench Lite/Verified, SWE Atlas, Vibe Bench)",
 	Long: `Run a registered coding benchmark suite end-to-end.
 
 Suites are discovered from pkg/benchmarks.DefaultRegistry. The mode flag
 selects "dear-agent" (DEAR protocol enforced) or "raw" (model+harness only)
 so the same suite can be A/B compared.
 
-Without a real TaskExecutor wired in, the scaffold runs against built-in
-fixture tasks and reports them as errored — by design, so dry runs cannot
-silently report misleading scores.
+own-jobs replays jobs this repository has already done against a real coding
+tool, cut off from the network, and grades the result with tests the model
+never sees. See evals/own-jobs/README.md; it asks a real model, so it needs
+--model and --budget.
+
+The other suites have no executor yet: they run against built-in fixture tasks
+and report them as errored — by design, so dry runs cannot silently report
+misleading scores.
 
 Examples:
+  agm benchmark run --suite own-jobs --harness reference
+  agm benchmark run --suite own-jobs --model claude-opus-5-6 --effort medium --samples 3 --budget 40
   agm benchmark run --suite swe-bench-lite --mode dear-agent
   agm benchmark run --suite swe-bench-lite --mode raw --model claude-opus-4-7
   agm benchmark run --suite vibe-bench --limit 5 --results-dir .dear-agent/benchmarks/
@@ -58,6 +66,7 @@ func init() {
 		"Path to a JSON or NDJSON file of TaskSpecs (overrides the suite's built-in fixture loader)")
 	benchmarkRunCmd.Flags().BoolVar(&benchRunFilterBySuiteFlag, "filter-by-suite", false,
 		"With --tasks-file: only run tasks whose suite field matches --suite")
+	registerOwnJobsFlags(benchmarkRunCmd)
 	_ = benchmarkRunCmd.MarkFlagRequired("suite")
 }
 
@@ -84,6 +93,12 @@ func runBenchmarkRun(cmd *cobra.Command, _ []string) error {
 		cfg.Loader = &benchmarks.JSONFileLoader{
 			Path:          benchRunTasksFileFlag,
 			FilterBySuite: benchRunFilterBySuiteFlag,
+		}
+	}
+
+	if suite == benchmarks.SuiteOwnJobs {
+		if bench, err = ownJobsBenchmark(cmd, &cfg); err != nil {
+			return err
 		}
 	}
 
@@ -114,7 +129,11 @@ func suiteList() string {
 }
 
 func printBenchmarkResults(r *benchmarks.Results) {
-	fmt.Printf("Benchmark: %s  (mode=%s model=%s)\n", r.Suite, r.Mode, r.Model)
+	fmt.Printf("Benchmark: %s  (mode=%s model=%s", r.Suite, r.Mode, r.Model)
+	if r.Harness != "" {
+		fmt.Printf(" harness=%s effort=%s", r.Harness, cmp.Or(r.Effort, "default"))
+	}
+	fmt.Println(")")
 	fmt.Printf("Run ID: %s\n", r.RunID)
 	fmt.Printf("Started: %s    Finished: %s\n", r.StartedAt.Format("15:04:05"), r.FinishedAt.Format("15:04:05"))
 	fmt.Println()
@@ -128,6 +147,10 @@ func printBenchmarkResults(r *benchmarks.Results) {
 			status = "ERR "
 		}
 		errMsg := t.Error
+		if errMsg == "" && !t.Solved {
+			errMsg, _ = t.Metadata["evaluator_note"].(string)
+		}
+		errMsg = strings.Join(strings.Fields(errMsg), " ")
 		if len(errMsg) > 60 {
 			errMsg = errMsg[:60] + "..."
 		}

@@ -7,6 +7,7 @@
 # RELATED-SPEC: agm/internal/git/SPEC.md
 # RELATED-SPEC: agm/internal/logging/SPEC.md
 # RELATED-SPEC: agm/internal/logs/SPEC.md
+# RELATED-SPEC: agm/internal/ownjobs/SPEC.md
 # RELATED-SPEC: agm/internal/quality/SPEC.md
 # RELATED-SPEC: agm/internal/trace/SPEC.md
 # RELATED-SPEC: agm/internal/verify/SPEC.md
@@ -31,6 +32,7 @@ Feature: AGM diagnostics package guardrails
       | agm/internal/git       |
       | agm/internal/logging   |
       | agm/internal/logs      |
+      | agm/internal/ownjobs   |
       | agm/internal/quality   |
       | agm/internal/trace     |
       | agm/internal/verify    |

@@ -1,0 +1,286 @@
+package ownjobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// workspace is the folder tree one attempt owns.
+type workspace struct {
+	root, repo, home, temp, goCache string
+	tool                            string // the coding tool's settings and sign-in
+	base                            string
+}
+
+func newWorkspace(stateDir string) (workspace, error) {
+	var w workspace
+	runs := filepath.Join(stateDir, "runs")
+	if err := os.MkdirAll(runs, 0o700); err != nil {
+		return w, err
+	}
+	root, err := os.MkdirTemp(runs, "run-")
+	if err != nil {
+		return w, err
+	}
+	w = workspace{
+		root: root, repo: filepath.Join(root, "repo"), home: filepath.Join(root, "home"),
+		temp: filepath.Join(root, "tmp"), goCache: filepath.Join(root, "gocache"),
+		tool: filepath.Join(root, "tool"),
+	}
+	for _, dir := range []string{w.repo, w.home, w.temp, w.tool} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return w, err
+		}
+	}
+	return w, nil
+}
+
+func (w workspace) remove() { _ = os.RemoveAll(w.root) }
+
+// prepare checks the job's base commit out into a new repository that holds
+// that commit and the one before it, and nothing that came later.
+func (r *Runner) prepare(ctx context.Context, job Job) (workspace, error) {
+	run, err := newWorkspace(r.cfg.StateDir)
+	if err != nil {
+		return run, err
+	}
+	run.base = job.BaseCommit
+	for _, args := range [][]string{
+		{"init", "--quiet", "--template="},
+		{
+			"fetch", "--quiet", "--no-tags", "--depth=2",
+			"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "file://" + r.cfg.Repo, job.BaseCommit,
+		},
+		{"-c", "core.hooksPath=" + os.DevNull, "checkout", "--quiet", "-b", "main", job.BaseCommit},
+	} {
+		if _, err := git(ctx, run.repo, args...); err != nil {
+			run.remove()
+			return run, err
+		}
+	}
+	if err := r.warmCache(ctx, job, run); err != nil {
+		run.remove()
+		return run, err
+	}
+	if err := r.freshCache(job, run); err != nil {
+		run.remove()
+		return run, err
+	}
+	return run, nil
+}
+
+// warmCache compiles the job's packages once, with the network, so that every
+// attempt starts from the same build cache and can work without one.
+func (r *Runner) warmCache(ctx context.Context, job Job, run workspace) error {
+	done, err := exists(r.warmCacheDir(job))
+	if err != nil || done {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(r.warmCacheDir(job)), 0o700); err != nil {
+		return err
+	}
+	// Another run may be warming the same job; the first to finish wins.
+	building, err := os.MkdirTemp(filepath.Dir(r.warmCacheDir(job)), "partial-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(building)
+	steps := [][]string{{"mod", "download"}}
+	if job.Tests != nil {
+		steps = append(steps, append([]string{"test", "-run=^$", "-vet=off"}, job.Tests.Packages...))
+	}
+	for _, args := range steps {
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir, cmd.Env = run.repo, append(os.Environ(), "GOCACHE="+building, "GOWORK=off", "GOFLAGS=")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("go %s: %w: %s", args[0], err, tail(output))
+		}
+	}
+	if err := os.Rename(building, r.warmCacheDir(job)); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+func (r *Runner) warmCacheDir(job Job) string {
+	return filepath.Join(r.cfg.StateDir, "gocache", job.ID+"-"+job.BaseCommit[:12])
+}
+
+// freshCache gives the workspace its own copy of the job's warm build cache.
+func (r *Runner) freshCache(job Job, run workspace) error {
+	if err := os.RemoveAll(run.goCache); err != nil {
+		return err
+	}
+	return os.CopyFS(run.goCache, os.DirFS(r.warmCacheDir(job)))
+}
+
+// changes is everything the attempt changed, committed or not. Git runs
+// isolated here, because the attempt could write the repository's settings and
+// those can name programs for Git to start.
+func (r *Runner) changes(ctx context.Context, run workspace) (string, error) {
+	iso, env, err := r.jobIsolation(run)
+	if err != nil {
+		return "", err
+	}
+	if _, stderr, _, err := iso.output(ctx, run.repo, env, "", "git", "add", "--all"); err != nil {
+		return "", fmt.Errorf("git add: %w: %s", err, tail(stderr))
+	}
+	patch, stderr, _, err := iso.output(ctx, run.repo, env, "", "git", "diff", "--cached", "--binary", run.base)
+	if err != nil {
+		return "", fmt.Errorf("git diff: %w: %s", err, tail(stderr))
+	}
+	return string(patch), nil
+}
+
+func (r *Runner) applyReference(ctx context.Context, job Job, run workspace) error {
+	patch := job.referencePatch(r.cfg.Dir)
+	if job.ReferenceCommit != "" {
+		diff, err := git(ctx, r.cfg.Repo, "diff", "--binary", job.BaseCommit, job.ReferenceCommit, "--", ".", ":(exclude)*_test.go")
+		if err != nil {
+			return err
+		}
+		patch = filepath.Join(run.temp, "reference.patch")
+		if err := os.WriteFile(patch, []byte(diff), 0o600); err != nil {
+			return err
+		}
+	}
+	_, err := git(ctx, run.repo, "apply", patch)
+	return err
+}
+
+// grade returns why the attempt does not solve the job, or "" when it does.
+func (r *Runner) grade(ctx context.Context, job Job, run workspace) (string, error) {
+	// The attempt may have left a link in place of a file or folder. A Root
+	// refuses to follow one out of the workspace.
+	root, err := os.OpenRoot(run.repo)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if job.Review != nil {
+		return job.Review.grade(root)
+	}
+	if err := layHiddenTests(root, job.Tests.Packages, os.DirFS(job.hiddenFiles(r.cfg.Dir))); err != nil {
+		return "", err
+	}
+	// The attempt may have left anything in its build cache.
+	if err := r.freshCache(job, run); err != nil {
+		return "", err
+	}
+	iso, env, err := r.jobIsolation(run)
+	if err != nil {
+		return "", err
+	}
+	limited, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	defer cancel()
+	stdout, stderr, _, buildErr := iso.output(limited, run.repo, env, "", append([]string{"go", "build"}, job.Tests.Packages...)...)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if buildErr != nil {
+		if _, failed := errors.AsType[*exec.ExitError](buildErr); !failed {
+			return "", buildErr
+		}
+		return "does not build: " + tail(append(stdout, stderr...)), nil
+	}
+	argv := append([]string{"go", "test", "-json", "-count=1", "-vet=off"}, job.Tests.Packages...)
+	stdout, stderr, _, testErr := iso.output(limited, run.repo, env, "", argv...)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if testErr != nil {
+		if _, failed := errors.AsType[*exec.ExitError](testErr); !failed {
+			return "", testErr
+		}
+	}
+	return testVerdict(stdout, stderr, job.Tests.Names, testErr), nil
+}
+
+// layHiddenTests replaces the test files of the packages under test with the
+// hidden ones, so an attempt is judged on its code and not on tests it wrote,
+// changed or broke.
+func layHiddenTests(repo *os.Root, packages []string, hidden fs.FS) error {
+	for _, pkg := range packages {
+		files, err := fs.Glob(repo.FS(), path.Join(path.Clean(pkg), "*_test.go"))
+		if err != nil {
+			return err
+		}
+		for _, file := range files {
+			if err := repo.Remove(file); err != nil {
+				return err
+			}
+		}
+	}
+	return fs.WalkDir(hidden, ".", func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(hidden, file)
+		if err != nil {
+			return err
+		}
+		if err := repo.MkdirAll(path.Dir(file), 0o750); err != nil {
+			return err
+		}
+		return repo.WriteFile(file, data, 0o600)
+	})
+}
+
+// testVerdict reads `go test -json`: every named test must report a pass.
+func testVerdict(stdout, stderr []byte, names []string, testErr error) string {
+	verdicts := make(map[string]string)
+	var build strings.Builder
+	for line := range bytes.Lines(stdout) {
+		var event struct{ Action, Test, Output string }
+		if json.Unmarshal(line, &event) != nil {
+			continue
+		}
+		switch event.Action {
+		case "build-output":
+			build.WriteString(event.Output)
+		case "pass", "fail", "skip":
+			verdicts[event.Test] = event.Action
+		}
+	}
+	missed := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return verdicts[name] == "pass" })
+	switch {
+	case len(missed) > 0 && build.Len() > 0:
+		return "the hidden tests do not compile against the attempt: " + tail([]byte(build.String()))
+	case len(missed) > 0:
+		return strings.TrimSpace("hidden tests failed: " + strings.Join(missed, ", ") + " " + tail(stderr))
+	case testErr != nil:
+		return "a hidden test failed: " + tail(stdout)
+	}
+	return ""
+}
+
+type goEnvironment struct{ root, modules string }
+
+func goPaths(ctx context.Context) (goEnvironment, error) {
+	output, err := exec.CommandContext(ctx, "go", "env", "GOROOT", "GOMODCACHE").Output()
+	if err != nil {
+		return goEnvironment{}, fmt.Errorf("go env: %w", err)
+	}
+	root, modules, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
+	return goEnvironment{root, modules}, nil
+}
+
+func git(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, tail(stderr.Bytes()))
+	}
+	return stdout.String(), nil
+}
