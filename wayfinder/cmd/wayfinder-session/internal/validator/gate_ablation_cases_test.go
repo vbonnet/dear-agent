@@ -157,7 +157,7 @@ var ablationCases = []ablationCase{
 	{name: "three-line research", phase: "RESEARCH", kind: substance, aim: gateResearchContent, caught: gateResearchContent,
 		change: with(researchDeliverable, deliverable("RESEARCH", "# Research\n\nOverlap: 0%\n\nSearch methodology: looked around.\n\nDecision: build\n"))},
 	{name: "filler research", phase: "RESEARCH", kind: substance, aim: gateResearchContent,
-		change: with(researchDeliverable, deliverable("RESEARCH", "# Research\n\nOverlap: 0%\n\nSearch methodology: none.\n\nDecision: build\n\n"+strings.Repeat("we looked at things and they were fine ", 30)))},
+		change: with(researchDeliverable, deliverable("RESEARCH", "# Research\n\nOverlap: 0%\n\n## Search methodology\n\nWe searched.\n\nDecision: build\n\n"+strings.Repeat("we looked at things and they were fine ", 30)))},
 	{name: "research deleted", phase: "RESEARCH", kind: substance, aim: gateDeliverableExists, caught: gateDeliverableExists, backup: gateResearchContent,
 		change: without(researchDeliverable)},
 
