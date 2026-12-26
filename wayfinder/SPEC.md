@@ -61,6 +61,8 @@
 
 **WAY-28** When BUILD is completed for a bugfix session, the system shall require a declared test that fails without the fix and passes with it, or a stated reason why no test can show the bug.
 
+**WAY-29** When RESEARCH is completed, the system shall require a Prior lessons section that says where past retrospectives were searched and what was found.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
