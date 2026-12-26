@@ -47,13 +47,13 @@ func applyRiskTier(ctx context.Context, dir string, req *safepr.Request) error {
 // changedPaths lists every path the pull request would change, counting both
 // sides of a rename. Tests replace it so they need no remote branch.
 var changedPaths = func(ctx context.Context, dir string, ghArgs []string) ([]string, error) {
-	base := cmp.Or(flagValue(ghArgs, "--base", "-B"), "main")
 	head := cmp.Or(flagValue(ghArgs, "--head", "-H"), "HEAD")
 	if _, branch, qualified := strings.Cut(head, ":"); qualified {
 		head = branch
 	}
 	ctx, cancel := context.WithTimeout(ctx, changedPathsTimeout)
 	defer cancel()
+	base := cmp.Or(flagValue(ghArgs, "--base", "-B"), defaultBase(ctx, dir))
 	// #nosec G204 -- fixed git binary and subcommand; the refs come after --end-of-options.
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "diff", "--name-only", "--no-renames", "-z",
 		"--end-of-options", "origin/"+base+"..."+head, "--")
@@ -66,6 +66,17 @@ var changedPaths = func(ctx context.Context, dir string, ghArgs []string) ([]str
 		return nil, fmt.Errorf("git diff origin/%s...%s: %w", base, head, err)
 	}
 	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
+}
+
+// defaultBase names the branch a pull request targets when no --base is given:
+// the remote's default branch, or main when the clone doesn't record one.
+func defaultBase(ctx context.Context, dir string) string {
+	// #nosec G204 -- fixed git binary and arguments.
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD").Output()
+	if branch, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "refs/remotes/origin/"); err == nil && ok {
+		return branch
+	}
+	return "main"
 }
 
 // flagValue returns the last value given for a pass-through GitHub CLI flag, in
