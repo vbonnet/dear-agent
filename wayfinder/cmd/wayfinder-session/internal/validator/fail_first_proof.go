@@ -26,6 +26,7 @@ const (
 	failFirstGitTimeout  = 2 * time.Minute
 	failFirstWaitDelay   = 5 * time.Second
 	maxFailFirstOutput   = 4000 // bytes of test output shown to the user
+	maxFailFirstLine     = 1 << 20
 )
 
 // failFirstProver runs tests against committed code in a throwaway copy, so the
@@ -263,22 +264,20 @@ func (p failFirstProver) run(parent context.Context, scratch failFirstScratch, p
 	cmd.WaitDelay = failFirstWaitDelay
 	stop := ownProcessGroup(cmd)
 	finished := reportRunning(os.Stderr, fmt.Sprintf("%s %s", test, side), boundedexec.DefaultHeartbeat)
-	output, err := cmd.CombinedOutput()
+	log := &goTestLog{name: test.name, events: goTestEvents{own: map[string]bool{}}}
+	cmd.Stdout, cmd.Stderr = log, log
+	err := cmd.Run()
 	finished()
 	stop()
 	if parent.Err() != nil {
 		return failFirstRun{}, fmt.Errorf("fail-first proof stopped during %s: %w", test, parent.Err())
 	}
-	run := classifyGoTest(output, test.name)
+	run := log.result()
 	if ctx.Err() != nil {
 		run.outcome = testGaveUp
 	}
 	if run.output == "" && err != nil {
 		run.output = err.Error()
-	}
-	// The start names a hung test and the end holds the last failure.
-	if half := maxFailFirstOutput / 2; len(run.output) > maxFailFirstOutput {
-		run.output = strings.ToValidUTF8(run.output[:half]+"\n…\n"+run.output[len(run.output)-half:], "")
 	}
 	return run, nil
 }
@@ -313,30 +312,89 @@ func exactTestPattern(name string) string {
 	return strings.Join(parts, "/")
 }
 
-func classifyGoTest(output []byte, name string) failFirstRun {
-	var text strings.Builder
-	events := goTestEvents{own: map[string]bool{}}
-	for line := range bytes.Lines(output) {
-		var event struct {
-			Action, Test, Output, FailedBuild string
+// goTestLog reads the output of go test -json as it arrives and keeps only what
+// a verdict needs, because a test caught in a loop can print without end.
+type goTestLog struct {
+	name   string // the test in question
+	events goTestEvents
+	text   clippedText
+	line   []byte // the last line, until it is complete
+}
+
+func (l *goTestLog) Write(output []byte) (int, error) {
+	for part := range bytes.Lines(output) {
+		// go test splits long lines itself, so an endless one is not from it.
+		if len(l.line)+len(part) > maxFailFirstLine {
+			l.text.add(l.line)
+			l.line = l.line[:0]
 		}
-		if json.Unmarshal(line, &event) != nil {
-			text.Write(line)
-			continue
-		}
-		text.WriteString(event.Output)
-		switch {
-		case event.Action == "build-fail" || event.FailedBuild != "":
-			events.buildFailed = true
-		case event.Test == name:
-			events.own[event.Action] = true
-		case event.Action == "fail" && event.Test == "":
-			events.packageFailed = true
-		case event.Action == "fail":
-			events.otherFailed = true
+		if l.line = append(l.line, part...); l.line[len(l.line)-1] == '\n' {
+			l.endLine()
 		}
 	}
-	return failFirstRun{outcome: events.outcome(), output: strings.TrimSpace(text.String())}
+	return len(output), nil
+}
+
+func (l *goTestLog) endLine() {
+	var event struct {
+		Action, Test, Output, FailedBuild string
+	}
+	err := json.Unmarshal(l.line, &event)
+	if err != nil {
+		l.text.add(l.line)
+	}
+	l.line = l.line[:0]
+	if err != nil {
+		return
+	}
+	l.text.add([]byte(event.Output))
+	switch {
+	case event.Action == "build-fail" || event.FailedBuild != "":
+		l.events.buildFailed = true
+	case event.Test == l.name:
+		l.events.own[event.Action] = true
+	case event.Action == "fail" && event.Test == "":
+		l.events.packageFailed = true
+	case event.Action == "fail":
+		l.events.otherFailed = true
+	}
+}
+
+// result is what the log came to, once the command has ended.
+func (l *goTestLog) result() failFirstRun {
+	if len(l.line) > 0 {
+		l.endLine()
+	}
+	return failFirstRun{outcome: l.events.outcome(), output: l.text.String()}
+}
+
+// clippedText keeps the start and the end of a text. The start names a hung test
+// and the end holds the last failure.
+type clippedText struct {
+	start, end []byte
+	clipped    bool
+}
+
+func (c *clippedText) add(text []byte) {
+	const half = maxFailFirstOutput / 2
+	if len(c.start) == 0 {
+		text = bytes.TrimLeft(text, " \t\r\n")
+	}
+	n := min(len(text), half-len(c.start))
+	c.start = append(c.start, text[:n]...)
+	c.end = append(c.end, text[n:]...)
+	if extra := len(c.end) - half; extra > 0 {
+		c.clipped = true
+		c.end = append(c.end[:0], c.end[extra:]...)
+	}
+}
+
+func (c *clippedText) String() string {
+	middle := ""
+	if c.clipped {
+		middle = "\n…\n"
+	}
+	return strings.TrimSpace(strings.ToValidUTF8(string(c.start)+middle+string(c.end), ""))
 }
 
 // goTestEvents is what go test -json said about one test. Its own actions add

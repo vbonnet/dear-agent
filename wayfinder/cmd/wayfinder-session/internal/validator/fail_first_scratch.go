@@ -114,13 +114,17 @@ func (s failFirstScratch) git(ctx context.Context, args ...string) (string, erro
 
 // testEnv is the environment of a test run. Its temporary files, go's own
 // included, go into the scratch folder, and the git commands it runs stop
-// searching for a repository there.
+// searching for a repository there. A go.work file is looked up in the copy: one
+// that the environment names is of the user's checkout, which isn't tested here.
 func (s failFirstScratch) testEnv() []string {
 	ceiling := s.root
 	if inherited := os.Getenv("GIT_CEILING_DIRECTORIES"); inherited != "" {
 		ceiling += string(os.PathListSeparator) + inherited
 	}
 	env := append(failFirstEnv(), "GIT_CEILING_DIRECTORIES="+ceiling)
+	if os.Getenv("GOWORK") != "off" {
+		env = append(env, "GOWORK=")
+	}
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} { // Windows reads TMP and TEMP
 		env = append(env, name+"="+s.temp())
 	}

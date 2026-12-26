@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -277,5 +278,50 @@ func TestFailFirstProof_ShowsWhyTheBaseFailed(t *testing.T) {
 	}
 	if printed, err := os.ReadFile(path); err != nil || !strings.Contains(string(printed), "Abs(-2) != 2") {
 		t.Errorf("printed %q (%v), want the failure on the base", printed, err)
+	}
+}
+
+// A go.work file that the environment names belongs to the user's checkout, and
+// the copy is not one of its modules.
+func TestFailFirstProof_IgnoresAnInheritedWorkspace(t *testing.T) {
+	repo := newFixRepo(t)
+	workspace := filepath.Join(t.TempDir(), "go.work")
+	if err := os.WriteFile(workspace, []byte("go 1.26\n\nuse "+repo.dir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOWORK", workspace)
+	if err := repo.prove(t, "main", calcTest("TestAbsNegative")); err != nil {
+		t.Errorf("rejected: %v", err)
+	}
+}
+
+// A test caught in a loop can print until its time is up.
+func TestGoTestLog_KeepsLittleOfALongOutput(t *testing.T) {
+	log := &goTestLog{name: "TestLoops", events: goTestEvents{own: map[string]bool{}}}
+	write := func(text string) {
+		// Pipes hand over pieces that don't end where lines do.
+		for piece := range slices.Chunk([]byte(text), 1000) {
+			if n, err := log.Write(piece); n != len(piece) || err != nil {
+				t.Fatalf("Write = %d, %v", n, err)
+			}
+		}
+	}
+	write("not from go test\n" + `{"Action":"run","Test":"TestLoops"}` + "\n" + `{"Action":"output","Test":"TestLoops","Output":"first\n"}` + "\n")
+	noise := strings.Repeat(`{"Action":"output","Test":"TestLoops","Output":"retrying\n"}`+"\n", 1000)
+	for range 200 {
+		write(noise)
+	}
+	write(strings.Repeat("x", 3*maxFailFirstLine) + "\n")
+	write(`{"Action":"output","Test":"TestLoops","Output":"last\n"}` + "\n" + `{"Action":"fail","Test":"TestLoops"}`)
+
+	run := log.result()
+	if run.outcome != testFailed {
+		t.Errorf("outcome = %v, want failed", run.outcome)
+	}
+	if !strings.HasPrefix(run.output, "not from go test\nfirst\nretrying") || !strings.HasSuffix(run.output, "last") || !strings.Contains(run.output, "\n…\n") {
+		t.Errorf("output = %.60q … %q", run.output, run.output[max(0, len(run.output)-60):])
+	}
+	if kept := cap(log.line) + cap(log.text.start) + cap(log.text.end); len(run.output) > maxFailFirstOutput+10 || kept > 4*maxFailFirstLine {
+		t.Errorf("shows %d bytes and keeps %d", len(run.output), kept)
 	}
 }
