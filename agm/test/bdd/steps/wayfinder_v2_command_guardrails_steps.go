@@ -117,7 +117,6 @@ func activeCommandGuidanceUsesCanonicalEntrypoint(ctx context.Context) (resultEr
 		"AGENTS.md",
 		"GOAL.md",
 		"wayfinder/README.md",
-		"wayfinder/internal/project/detect.go",
 		"wayfinder/cmd/wayfinder-session/commands",
 		"wayfinder/cmd/wayfinder-session/internal/retrospective/appender.go",
 		"wayfinder/cmd/wayfinder-session/internal/validator",

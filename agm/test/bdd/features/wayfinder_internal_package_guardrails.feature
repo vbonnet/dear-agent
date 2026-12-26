@@ -1,13 +1,9 @@
 # SPEC: wayfinder/cmd/wayfinder/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/beads/SPEC.md
-# RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/config/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/git/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/history/SPEC.md
-# RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/lintcontext/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/telemetry/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/tracker/SPEC.md
-# RELATED-SPEC: wayfinder/internal/project/SPEC.md
-# RELATED-SPEC: wayfinder/internal/tracker/SPEC.md
 # RELATED-SPEC: wayfinder/lib/presets/SPEC.md
 Feature: Wayfinder internal package guardrails
   The canonical Wayfinder V2 implementation must retain executable contracts
@@ -22,14 +18,10 @@ Feature: Wayfinder internal package guardrails
       | package                                                  |
       | wayfinder/cmd/wayfinder                                  |
       | wayfinder/cmd/wayfinder-session/internal/beads           |
-      | wayfinder/cmd/wayfinder-session/internal/config          |
       | wayfinder/cmd/wayfinder-session/internal/git             |
       | wayfinder/cmd/wayfinder-session/internal/history         |
-      | wayfinder/cmd/wayfinder-session/internal/lintcontext     |
       | wayfinder/cmd/wayfinder-session/internal/telemetry       |
       | wayfinder/cmd/wayfinder-session/internal/tracker         |
-      | wayfinder/internal/project                               |
-      | wayfinder/internal/tracker                               |
       | wayfinder/lib/presets                                    |
 
   Scenario Outline: Canonical Wayfinder contracts are provider neutral

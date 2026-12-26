@@ -26,9 +26,6 @@ var declarativeFixtureDirs = []string{
 	"pkg/config-loader/testdata",
 	"pkg/workspace/testdata",
 	"tools/dod-enforcer/examples",
-	"wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/eslint",
-	"wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/golangci",
-	"wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/python",
 	"wayfinder/cmd/wayfinder-session/internal/status/testdata",
 }
 
