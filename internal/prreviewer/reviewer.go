@@ -319,7 +319,8 @@ func (cfg *Config) applyProviderDefaults() {
 	if len(cfg.GeminiCmd) == 0 {
 		// The canonical one-shot AGY invocation in agm/cmd/agm/gemini_research.go
 		// is print mode with the prompt in argv; agy has no stdin prompt form.
-		cfg.GeminiCmd = []string{"agy", "--print", "--mode", "plan", "--disable-slash-commands", "-p", PromptPlaceholder}
+		// -p takes the prompt as its value, so a bare --print must not come first.
+		cfg.GeminiCmd = []string{"agy", "--mode", "plan", "--disable-slash-commands", "-p", PromptPlaceholder}
 	}
 	if cfg.GeminiTries <= 0 {
 		cfg.GeminiTries = 2

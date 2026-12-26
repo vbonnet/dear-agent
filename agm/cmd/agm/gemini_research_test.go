@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,12 +16,16 @@ func TestBuildGeminiResearchArgs(t *testing.T) {
 	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"--print", "--mode", "plan", "--disable-slash-commands",
+		"--mode plan", "--disable-slash-commands",
 		"--print-timeout 1m30s", "--effort high", "--model gemini-x", "--add-dir /frames", "-p",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("args %q missing %q", joined, want)
 		}
+	}
+	// AGY takes the argument after a bare --print as the prompt.
+	if slices.Contains(args, "--print") {
+		t.Errorf("args %v would lose the flag after --print", args)
 	}
 	// The prompt must be the final argument (after -p), never interpreted as a flag.
 	if args[len(args)-1] != "what is RAG?" || args[len(args)-2] != "-p" {

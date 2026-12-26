@@ -96,14 +96,18 @@ type geminiResearchOptions struct {
 	agyPath string        // override the resolved `agy` binary (tests)
 }
 
-// buildGeminiResearchArgs assembles the `agy --print` argument vector for a
+// buildGeminiResearchArgs assembles the `agy -p` argument vector for a
 // one-shot research prompt. Slash/skill expansion is disabled so the prompt is
 // treated as literal research input, not a command. The model is expected to be
 // already resolved to an agy-native name. The run uses AGY's read-only plan
 // mode, not --dangerously-skip-permissions: research reads untrusted web and
 // video content, and a one-shot has no AGM session for the permission gate.
+//
+// -p is AGY's short form of --print and takes the prompt as its value, so it
+// comes last and there is no bare --print: AGY reads whatever follows one as
+// the prompt, which silently drops a flag or fails the run.
 func buildGeminiResearchArgs(prompt string, o geminiResearchOptions) []string {
-	args := []string{"--print", "--mode", "plan", "--disable-slash-commands"}
+	args := []string{"--mode", "plan", "--disable-slash-commands"}
 	if o.timeout > 0 {
 		args = append(args, "--print-timeout", o.timeout.String())
 	}

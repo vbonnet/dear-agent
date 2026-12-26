@@ -203,8 +203,11 @@ func (p *liveProbe) run(t *testing.T, dir, session, prompt string, flags ...stri
 	if err := os.WriteFile(p.calls, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := append([]string{"--print"}, flags...)
-	args = append(args, "--disable-slash-commands", "--print-timeout", liveAgyCallTimeout.String(), "-p", prompt)
+	// -p takes the prompt as its value. A bare --print before the flags would
+	// swallow the first one, so a run could pass without the bypass it checks.
+	args := append(slices.Clone(flags), "--disable-slash-commands",
+		"--print-timeout", liveAgyCallTimeout.String(), "-p", prompt)
+	t.Logf("agy %s -p <prompt>", strings.Join(args[:len(args)-2], " "))
 	ctx, cancel := context.WithTimeout(t.Context(), liveAgyCallTimeout+30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.agy, args...)
