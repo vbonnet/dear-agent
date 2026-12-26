@@ -26,10 +26,15 @@ type GetSessionOutputResult struct {
 	State     string `json:"state,omitempty"`
 	// Source records where Output came from: "live-pane" when captured from the
 	// running tmux pane, "final-capture" when returned from the durable
-	// completion capture persisted on the session record.
+	// completion capture persisted on the session record, "none" when only a
+	// submitted result exists.
 	Source     string `json:"source"`
 	Output     string `json:"output"`
 	CapturedAt string `json:"captured_at,omitempty"`
+	// Result is the typed result the worker submitted, if any. ResultState
+	// relates it to the completions AGM recorded, not to work in progress.
+	Result      *manifest.WorkerResult     `json:"result,omitempty"`
+	ResultState manifest.WorkerResultState `json:"result_state,omitempty"`
 }
 
 const (
@@ -40,8 +45,9 @@ const (
 // GetSessionOutput returns the tail of a session's terminal output. It reads
 // the live tmux pane when the session is running; when the pane is gone it
 // falls back to the durable final-output capture, so results remain readable
-// after the session ends. This is the read path orchestrators use to collect
-// worker results without attaching to panes.
+// after the session ends. A result the worker submitted is returned beside it.
+// This is the read path orchestrators use to collect worker results without
+// attaching to panes.
 func GetSessionOutput(ctx *OpContext, req *GetSessionOutputRequest) (*GetSessionOutputResult, error) {
 	if req == nil || req.Identifier == "" {
 		return nil, ErrInvalidInput("identifier", "Session identifier is required. Provide a session ID, name, or UUID prefix.")
@@ -66,6 +72,10 @@ func GetSessionOutput(ctx *OpContext, req *GetSessionOutputRequest) (*GetSession
 		Name:      m.Name,
 		Status:    status,
 		State:     m.State,
+	}
+	if m.WorkerResult != nil {
+		result.Result = m.WorkerResult
+		result.ResultState = m.WorkerResult.State()
 	}
 
 	// Canonical helper: the raw display name can normalize to a different
@@ -108,7 +118,12 @@ func GetSessionOutput(ctx *OpContext, req *GetSessionOutputRequest) (*GetSession
 		return result, nil
 	}
 
-	return nil, ErrInvalidInput("identifier", "No output is available for this session: the tmux pane is not readable and no final output was captured.")
+	if result.Result != nil {
+		result.Source = "none"
+		return result, nil
+	}
+
+	return nil, ErrInvalidInput("identifier", "No output is available for this session: the tmux pane is not readable, no final output was captured, and no result was submitted.")
 }
 
 // requireProvenPaneAbsence returns nil only when the tmux target is confirmed

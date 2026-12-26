@@ -786,6 +786,43 @@ agm session reject research --reason "Create separate Read tool calls instead of
 
 ---
 
+### agm session submit-result
+
+Hand in the typed result of the task this session was given.
+
+**Usage**: `agm session submit-result [flags]`
+
+Run it from inside the session when the task is finished. It reads one JSON
+object from standard input; unknown fields are refused. MCP clients have the
+same operation as `agm_submit_result`.
+
+**Flags**:
+- `--file <path>` - Read the result from this file instead of standard input
+
+**Examples**:
+
+```bash
+agm session submit-result <<'JSON'
+{
+  "status": "done_with_concerns",
+  "summary": "Bounded the retry loop and added a regression test.",
+  "concerns": "The limit of 5 is a guess.",
+  "pull_requests": ["https://github.com/owner/repo/pull/12"],
+  "evidence": [{"check": "unit tests", "command": "go test ./...", "outcome": "passed"}]
+}
+JSON
+```
+
+**Fields**: `status` (`done`, `done_with_concerns`, or `failed`) and `summary`
+are required. `done_with_concerns` also needs `concerns`, and `failed` needs
+`blocker`.
+
+**Session**: the one whose tmux pane the command runs in, or else the one named
+by `AGM_SESSION_NAME`. Set `session_id` only when AGM cannot tell; naming a
+different session is refused.
+
+---
+
 ## UUID Management
 
 ### agm fix
