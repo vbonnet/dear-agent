@@ -508,15 +508,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func usage(out io.Writer) {
-	fmt.Fprintln(out, "Usage:")
-	fmt.Fprintln(out, "  specaudit guard (-staged | -base <revision>) [-repo <path>]")
-	fmt.Fprintln(out, "  specaudit inventory -repo <path> -repository <owner/name> -revision <commit>")
-	fmt.Fprintln(out, "  specaudit validate -input <report.json> -inventory <inventory.json> -repo <path>")
-	fmt.Fprintln(out, "  specaudit render -input <report.json> -inventory <inventory.json> -repo <path>")
-	fmt.Fprintln(out, "Inventory JSON and rendered HTML are emitted only to stdout; use an authorized shell redirection to store them.")
-}
-
 func runInventory(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("inventory", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -682,6 +673,10 @@ func inventoryWithLimits(repoPath, repository, revision string, limits inventory
 	if limits.wallTime <= 0 {
 		return report{}, errors.New("SPEC audit inventory wall-time limit must be positive")
 	}
+	quotedRepository, err := reproductionRepositoryArgument(repository)
+	if err != nil {
+		return report{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), limits.wallTime)
 	defer cancel()
 	executable, err := trustedGitExecutable()
@@ -812,7 +807,7 @@ func inventoryWithLimits(repoPath, repository, revision string, limits inventory
 	}
 	return report{
 		SchemaVersion: schemaVersion,
-		Snapshot:      snapshot{Repository: strings.TrimSpace(repository), Revision: commit, RevisionCommittedAt: revisionCommittedAt},
+		Snapshot:      snapshot{Repository: repository, Revision: commit, RevisionCommittedAt: revisionCommittedAt},
 		Scope:         scope{Roots: []string{"."}, Excluded: []exclusion{}, ActiveMembers: active, AdapterScopes: adapterScopes},
 		Summary:       summary{SpecFiles: len(files), Requirements: requirementCount, Diagnostics: diagnosticCount, CandidateCount: 0, ByVerdict: map[string]int{}},
 		Methodology: methodology{
@@ -822,7 +817,7 @@ func inventoryWithLimits(repoPath, repository, revision string, limits inventory
 			RuntimeStatus:    runtimeStatusUnverified,
 			GitEvidenceTrust: gitEvidenceTrustDisclosure,
 			GitTrustInputs:   gitTrustInputs,
-			Reproduce:        []string{fmt.Sprintf("specaudit inventory -repo . -repository %s -revision %s", strings.TrimSpace(repository), commit)},
+			Reproduce:        []string{fmt.Sprintf("%s inventory -repo %s -repository %s -revision %s", authenticatedSpecauditCommand, reproducibleRepositoryPath, quotedRepository, commit)},
 		},
 		Inventory:     files,
 		Features:      features,
