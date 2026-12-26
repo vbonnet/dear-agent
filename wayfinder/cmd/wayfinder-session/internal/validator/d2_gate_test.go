@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,7 +233,42 @@ func TestHasSearchMethodology(t *testing.T) {
 		{
 			name:     "inline mention",
 			content:  "The Search methodology section shows...",
+			expected: false,
+		},
+		{
+			name:     "mid-line mention after heading marker text",
+			content:  "## Analysis\n\nSee Search methodology below.\n",
+			expected: false,
+		},
+		{
+			name:     "lowercase level-three heading",
+			content:  "### search methodology\n\nDetails...",
 			expected: true,
+		},
+		{
+			name:     "level-one heading with suffix",
+			content:  "# Search Methodology and Tools\n\nDetails...",
+			expected: true,
+		},
+		{
+			name:     "bold ATX heading",
+			content:  "## **Search Methodology**\n\nDetails...",
+			expected: true,
+		},
+		{
+			name:     "setext heading",
+			content:  "Intro.\n\nSearch methodology\n------------------\n\nDetails...",
+			expected: true,
+		},
+		{
+			name:     "bold label is not a heading",
+			content:  "**Search methodology:** grep and glob",
+			expected: false,
+		},
+		{
+			name:     "seven hashes is not a heading",
+			content:  "####### Search methodology\n",
+			expected: false,
 		},
 		{
 			name:     "missing",
@@ -246,6 +282,114 @@ func TestHasSearchMethodology(t *testing.T) {
 			result := hasSearchMethodology(tt.content)
 			if result != tt.expected {
 				t.Errorf("expected %v, got %v", tt.expected, result)
+			}
+		})
+	}
+}
+
+func TestExtractOverlapPercentage_Bounds(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    int
+		wantErr bool
+	}{
+		{name: "zero", content: "**Overlap:** 0%", want: 0},
+		{name: "hundred", content: "**Overlap:** 100%", want: 100},
+		{name: "just over", content: "**Overlap:** 101%", wantErr: true},
+		{name: "impossible", content: "Overlap: 999%", wantErr: true},
+		{name: "overflows int", content: "Overlap: 99999999999999999999999%", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := extractOverlapPercentage(tt.content)
+			if tt.wantErr {
+				if !errors.Is(err, errOverlapOutOfRange) {
+					t.Fatalf("extractOverlapPercentage(%q) error = %v, want errOverlapOutOfRange", tt.content, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("extractOverlapPercentage(%q) unexpected error: %v", tt.content, err)
+			}
+			if got != tt.want {
+				t.Errorf("extractOverlapPercentage(%q) = %d, want %d", tt.content, got, tt.want)
+			}
+		})
+	}
+}
+
+// writeResearchFixture copies a testdata fixture into a temp project dir as
+// RESEARCH-existing-solutions.md, applying replace to its content first.
+func writeResearchFixture(t *testing.T, fixture string, replace func(string) string) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join("testdata", fixture))
+	if err != nil {
+		t.Fatalf("failed to read fixture: %v", err)
+	}
+	text := string(content)
+	if replace != nil {
+		text = replace(text)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "RESEARCH-existing-solutions.md"), []byte(text), 0o600); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+	return dir
+}
+
+func TestValidateResearchContent_OverlapAndMethodologyRules(t *testing.T) {
+	tests := []struct {
+		name    string
+		fixture string
+		replace func(string) string
+		wantErr string // empty means the gate must pass
+	}{
+		{name: "shipped 87% fixture passes", fixture: "research-valid-87.md"},
+		{name: "shipped 100% fixture passes", fixture: "research-valid-100.md"},
+		{
+			name:    "0% overlap with heading passes",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string { return strings.Replace(s, "**Overlap:** 87%", "**Overlap:** 0%", 1) },
+		},
+		{
+			name:    "101% overlap rejected",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string { return strings.Replace(s, "**Overlap:** 87%", "**Overlap:** 101%", 1) },
+			wantErr: "outside 0-100%",
+		},
+		{
+			name:    "999% overlap rejected",
+			fixture: "research-valid-100.md",
+			replace: func(s string) string { return strings.Replace(s, "**Overlap:** 100%", "**Overlap:** 999%", 1) },
+			wantErr: "outside 0-100%",
+		},
+		{
+			name:    "mid-sentence methodology mention rejected",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				return strings.Replace(s, "## Search Methodology", "We describe our Search Methodology here.", 1)
+			},
+			wantErr: "search methodology",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeResearchFixture(t, tt.fixture, tt.replace)
+			err := validateResearchContent(dir)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected gate to pass, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("expected error containing %q, got: %v", tt.wantErr, err)
 			}
 		})
 	}
