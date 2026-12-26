@@ -19,6 +19,11 @@ Searched the codebase for similar implementations using Glob and Grep tools.
 **Keywords Used:**
 - "validation", "phase transition", "gate"
 
+## Prior lessons
+
+- **Searched:** 1427 retrospectives in the research archive for "gate", "bypass"; 12 matched
+- **Found:** a gate that only the author runs gets skipped (retrospectives/gate-bypass.md), so this one runs inside complete-phase
+
 ## Existing Solutions Found
 
 ### Solution 1: Phase Validator

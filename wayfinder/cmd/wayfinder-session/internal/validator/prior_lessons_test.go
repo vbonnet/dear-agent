@@ -1,0 +1,74 @@
+package validator
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// writeLessonsSection replaces the fixture's Prior lessons section.
+func writeLessonsSection(t *testing.T, section string) string {
+	t.Helper()
+	dir := writeResearch(t, "Decision: build")
+	path := filepath.Join(dir, researchDeliverable)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, rest, found := strings.Cut(string(data), "## Prior lessons")
+	_, after, next := strings.Cut(rest, "\n## ")
+	if !found || !next {
+		t.Fatal("fixture has no Prior lessons section followed by another")
+	}
+	if err := os.WriteFile(path, []byte(before+section+"\n\n## "+after), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
+	cases := map[string]string{
+		"nothing found": "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
+		"bold":          "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
+		"nested list":   "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
+		"subsections":   "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
+	}
+	for name, section := range cases {
+		if err := validateResearchCompletion(writeLessonsSection(t, section)); err != nil {
+			t.Errorf("%s: rejected: %v", name, err)
+		}
+	}
+}
+
+func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
+	const noSection, noSearch, noFinding = "no Prior lessons section", "after 'Searched:'", "after 'Found:'"
+	cases := map[string]struct{ section, want string }{
+		"no section":         {"", noSection},
+		"heading in a fence": {"```\n## Prior lessons\nSearched: x\nFound: none\n```", noSection},
+		"empty section":      {"## Prior lessons", noSearch},
+		"no search":          {"## Prior lessons\n\nFound: none", noSearch},
+		"empty search":       {"## Prior lessons\n\nSearched:\nFound: none", noSearch},
+		"no finding":         {"## Prior lessons\n\nSearched: the archive for lock", noFinding},
+		"placeholder":        {"## Prior lessons\n\nSearched: the archive for lock\nFound: <lessons or none>", noFinding},
+		"answer elsewhere":   {"## Prior lessons\n\nSearched: the archive for lock\n\n## Other\n\nFound: none", noFinding},
+	}
+	for name, tc := range cases {
+		err := validateResearchCompletion(writeLessonsSection(t, tc.section))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want %q, got %v", name, tc.want, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "Search the past retrospectives") {
+			t.Errorf("%s: error should say how to fix it, got %v", name, err)
+		}
+	}
+}
+
+// TestDesignStart_IgnoresMissingPriorLessons pins that a session which
+// completed RESEARCH before this requirement existed can still start DESIGN.
+func TestDesignStart_IgnoresMissingPriorLessons(t *testing.T) {
+	if err := validateResearchContent(writeLessonsSection(t, "")); err != nil {
+		t.Errorf("DESIGN start re-checked Prior lessons: %v", err)
+	}
+}

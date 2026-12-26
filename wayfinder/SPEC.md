@@ -59,6 +59,8 @@
 
 **WAY-27** When BUILD is completed for a session at risk level L or XL, the system shall require a BUILD deliverable with a Rollback section that names how to undo the change and what triggers it.
 
+**WAY-29** When RESEARCH is completed, the system shall require a Prior lessons section that says where past retrospectives were searched and what was found.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`

@@ -59,6 +59,10 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-20** When BUILD is completed at risk level L or XL, the system shall require a `Rollback` heading in a `BUILD-*.md` deliverable with at least 15 words under it, including its subsections and fenced code blocks, and shall not treat lines inside fenced code blocks as headings.
 
+**WFVALID-35** When RESEARCH is completed, the system shall require a `Prior lessons` heading in `RESEARCH-existing-solutions.md` with an answer after both a `Searched:` and a `Found:` field, shall accept `none` as what was found, and shall not count an unfilled `<placeholder>` as an answer.
+
+**WFVALID-36** When a phase after RESEARCH is started, the system shall not re-check the Prior lessons section, so a session that completed RESEARCH before the requirement existed continues.
+
 ## Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`

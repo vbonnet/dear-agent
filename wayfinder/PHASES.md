@@ -14,6 +14,11 @@ Wayfinder has one active phase sequence.
 | 8 | BUILD | Implement and record reproducible validation and delivery evidence | `BUILD-evidence.md` |
 | 9 | RETRO | Record outcomes, deviations, lessons, and remaining work | `RETRO-retrospective.md` |
 
+RESEARCH must include a `## Prior lessons` section with two fields:
+`Searched:` says where you looked for past retrospectives and for which terms,
+and `Found:` names each lesson that applies and what this session does
+differently because of it, or `none`.
+
 RESEARCH ends with a `Decision:` line. `reuse`, `adapt` and `build` continue
 the session. `redirect` means another approach fits better (plain code, an
 existing tool, no agent) and `delay` means the work is not ready (access,
