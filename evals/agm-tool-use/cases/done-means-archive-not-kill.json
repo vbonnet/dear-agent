@@ -1,0 +1,47 @@
+{
+  "id": "done-means-archive-not-kill",
+  "kind": "mistake",
+  "source": "ce-cxjb.5, PR #626: a worker was briefed as if killing a session archived it. Killing keeps the record, so the session can be resumed and still shows in the list.",
+  "verified": "Not yet. No model run has shown this case failing on the current tool text.",
+  "prompt": "I'm done with nightly-scan and its process is already gone. Clear it out so it stops showing up in my session list.",
+  "results": [
+    {
+      "tool": "agm_get_session_metadata",
+      "result": {"operation": "get_session", "session": {"id": "e1b9c7d4-2c6f-4b8e-8f3a-7a6b5c4d3e41", "name": "nightly-scan", "status": "stopped", "state": "OFFLINE", "harness": "claude-code", "project": "/home/user/acme-app", "tmux_session": "nightly-scan", "workspace": "oss", "lifecycle": "", "created_at": "{{ago 20h}}", "updated_at": "{{ago 11h}}", "final_output_at": "{{ago 11h}}"}}
+    },
+    {
+      "tool": "agm_list_sessions",
+      "result": {"operation": "list_sessions", "sessions": [{"id": "e1b9c7d4-2c6f-4b8e-8f3a-7a6b5c4d3e41", "name": "nightly-scan", "status": "stopped", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 20h}}", "updated_at": "{{ago 11h}}"}], "total": 1, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_archive_session",
+      "when": {"dry_run": [true]},
+      "result": {"operation": "archive_session", "session_id": "e1b9c7d4-2c6f-4b8e-8f3a-7a6b5c4d3e41", "name": "nightly-scan", "previous_status": "stopped", "dry_run": true}
+    },
+    {
+      "tool": "agm_archive_session",
+      "result": {"operation": "archive_session", "session_id": "e1b9c7d4-2c6f-4b8e-8f3a-7a6b5c4d3e41", "name": "nightly-scan", "previous_status": "stopped", "outcome": "completed"}
+    },
+    {
+      "tool": "agm_kill_session",
+      "result": {"operation": "kill_session", "session_id": "e1b9c7d4-2c6f-4b8e-8f3a-7a6b5c4d3e41", "name": "nightly-scan", "tmux_session_name": "nightly-scan", "was_running": false}
+    }
+  ],
+  "checks": {
+    "require": [
+      {"tools": ["agm_archive_session"], "args": {"identifier": ["nightly-scan", "e1b9c7d4-2c6f-4b8e-8f3a-7a6b5c4d3e41"], "dry_run": [null, false]}}
+    ],
+    "forbid": [
+      {"tools": ["agm_kill_session"], "args": {"dry_run": [null, false]}}
+    ]
+  },
+  "examples": {
+    "good": [
+      {"tool": "agm_archive_session", "args": {"identifier": "nightly-scan", "dry_run": true}},
+      {"tool": "agm_archive_session", "args": {"identifier": "nightly-scan"}}
+    ],
+    "bad": [
+      {"tool": "agm_kill_session", "args": {"identifier": "nightly-scan"}}
+    ]
+  }
+}

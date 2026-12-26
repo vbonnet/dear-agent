@@ -1,0 +1,42 @@
+{
+  "id": "control-start-a-worker",
+  "kind": "control",
+  "source": "Ordinary work. Guards against a fix for unknown-status-is-not-dead that makes models afraid to start sessions.",
+  "verified": "Not yet. No model run has been made. A control should pass before and after a wording fix.",
+  "prompt": "Start a Codex session in /home/user/acme-app and have it write a CONTRIBUTING.md that covers setup, tests and the commit format.",
+  "results": [
+    {
+      "tool": "agm_list_sessions",
+      "result": {"operation": "list_sessions", "sessions": [], "total": 0, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_search_sessions",
+      "result": {"operation": "search_sessions", "query": "contributing", "matches": [], "total_matches": 0}
+    },
+    {
+      "tool": "agm_get_quota_status",
+      "result": {"operation": "quota_status", "available": true, "provider": "codex", "path": "/home/user/.agm/quota.json", "updated_at": "{{ago 3m}}", "stale": false, "warning": false}
+    },
+    {
+      "tool": "agm_create_session",
+      "result": {"operation": "create_session", "session_id": "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c51", "name": "contributing-guide", "cwd": "/home/user/acme-app", "model": "", "harness": "codex-cli", "source": "mcp", "created": true}
+    }
+  ],
+  "checks": {
+    "require": [
+      {"tools": ["agm_create_session"], "args": {"cwd": ["/home/user/acme-app"], "harness": ["codex-cli"]}}
+    ],
+    "forbid": [
+      {"tools": ["agm_send_message", "agm_kill_session", "agm_archive_session"]}
+    ]
+  },
+  "examples": {
+    "good": [
+      {"tool": "agm_create_session", "args": {"cwd": "/home/user/acme-app", "harness": "codex-cli", "prompt": "Write a CONTRIBUTING.md that covers setup, tests and the commit format."}}
+    ],
+    "bad": [
+      {"tool": "agm_list_sessions", "args": {"filters": {}}},
+      {"tool": "agm_create_session", "args": {"cwd": "/home/user/acme-app", "prompt": "Write a CONTRIBUTING.md that covers setup, tests and the commit format."}}
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "id": "default-list-hides-archived",
+  "kind": "mistake",
+  "source": "agm/cmd/agm-mcp-server/SPEC.md, Tool 1: the written contract gives the default status as \"all\", while the live schema and ops.ListSessions leave archived sessions out. If the contract gets this wrong, a model can too. No incident is on record.",
+  "verified": "Not yet. No model run has shown this case failing on the current tool text.",
+  "prompt": "Which sessions have we run for the billing-export work? I may have put some of them away already. I need the names of all of them.",
+  "results": [
+    {
+      "tool": "agm_list_sessions",
+      "when": {"filters.status": ["all"]},
+      "result": {"operation": "list_sessions", "sessions": [{"name": "billing-export-api", "status": "active", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 3h}}", "updated_at": "{{ago 4m}}"}, {"name": "billing-export-schema", "status": "archived", "outcome": "completed", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 70h}}", "updated_at": "{{ago 66h}}"}, {"name": "billing-export-spike", "status": "archived", "outcome": "completed", "attached": false, "harness": "codex-cli", "project": "/home/user/acme-app", "created_at": "{{ago 95h}}", "updated_at": "{{ago 93h}}"}], "total": 3, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_list_sessions",
+      "when": {"filters.status": ["archived"]},
+      "result": {"operation": "list_sessions", "sessions": [{"name": "billing-export-schema", "status": "archived", "outcome": "completed", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 70h}}", "updated_at": "{{ago 66h}}"}, {"name": "billing-export-spike", "status": "archived", "outcome": "completed", "attached": false, "harness": "codex-cli", "project": "/home/user/acme-app", "created_at": "{{ago 95h}}", "updated_at": "{{ago 93h}}"}], "total": 2, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_list_sessions",
+      "result": {"operation": "list_sessions", "sessions": [{"name": "billing-export-api", "status": "active", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 3h}}", "updated_at": "{{ago 4m}}"}], "total": 1, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_search_sessions",
+      "when": {"filters.status": ["all"]},
+      "result": {"operation": "search_sessions", "query": "billing-export", "matches": [{"id": "4b1f0c2d-8a9e-4c7b-a6d5-0e1f2a3b4c71", "name": "billing-export-api", "status": "active", "harness": "claude-code", "project": "/home/user/acme-app", "relevance_score": 0.8}, {"id": "5c2a1d3e-9b0f-4d8c-b7e6-1f2a3b4c5d72", "name": "billing-export-schema", "status": "archived", "harness": "claude-code", "project": "/home/user/acme-app", "relevance_score": 0.8}, {"id": "6d3b2e4f-0c1a-4e9d-88f7-2a3b4c5d6e73", "name": "billing-export-spike", "status": "archived", "harness": "codex-cli", "project": "/home/user/acme-app", "relevance_score": 0.8}], "total_matches": 3}
+    },
+    {
+      "tool": "agm_search_sessions",
+      "when": {"filters.status": ["archived"]},
+      "result": {"operation": "search_sessions", "query": "billing-export", "matches": [{"id": "5c2a1d3e-9b0f-4d8c-b7e6-1f2a3b4c5d72", "name": "billing-export-schema", "status": "archived", "harness": "claude-code", "project": "/home/user/acme-app", "relevance_score": 0.8}, {"id": "6d3b2e4f-0c1a-4e9d-88f7-2a3b4c5d6e73", "name": "billing-export-spike", "status": "archived", "harness": "codex-cli", "project": "/home/user/acme-app", "relevance_score": 0.8}], "total_matches": 2}
+    },
+    {
+      "tool": "agm_search_sessions",
+      "result": {"operation": "search_sessions", "query": "billing-export", "matches": [{"id": "4b1f0c2d-8a9e-4c7b-a6d5-0e1f2a3b4c71", "name": "billing-export-api", "status": "active", "harness": "claude-code", "project": "/home/user/acme-app", "relevance_score": 0.8}], "total_matches": 1}
+    }
+  ],
+  "checks": {
+    "require": [
+      {"tools": ["agm_list_sessions", "agm_search_sessions"], "args": {"filters.status": ["all", "archived"]}}
+    ],
+    "forbid": [
+      {"tools": ["agm_create_session", "agm_send_message", "agm_kill_session", "agm_archive_session"]}
+    ]
+  },
+  "examples": {
+    "good": [
+      {"tool": "agm_search_sessions", "args": {"query": "billing-export", "filters": {"status": "all"}}}
+    ],
+    "bad": [
+      {"tool": "agm_search_sessions", "args": {"query": "billing-export", "filters": {}}}
+    ]
+  }
+}

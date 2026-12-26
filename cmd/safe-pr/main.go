@@ -115,6 +115,17 @@ func parseArgs(argv []string) (*parsedArgs, error) {
 			}
 			p.timeout = d
 			i++
+		case "--fixes":
+			rest := argv[i+1:]
+			if len(rest) == 0 {
+				return nil, fmt.Errorf("--fixes requires the number of the earlier PR this one fixes (e.g. 1612)")
+			}
+			n, err := strconv.Atoi(strings.TrimPrefix(rest[0], "#"))
+			if err != nil {
+				return nil, fmt.Errorf("invalid --fixes %q: want a pull request number", rest[0])
+			}
+			p.req.FixesPRs = append(p.req.FixesPRs, n)
+			i++
 		case "--verify-ci":
 			// Opt-in: after successful non-draft creation, confirm CI actually
 			// started on the new PR's head SHA and warn (never fail) if it did
@@ -697,6 +708,8 @@ Flags:
                       (default: $WAYFINDER_PROJECT_DIR); session must be in-progress
   --bead <id>         bead this PR closes; folds "Closes <id>" into the create
                       body (default: $BEAD, then the session's first bead)
+  --fixes <number>    earlier PR this one fixes or follows up; stamps a
+                      "Fixes-PR: #<number>" trailer line on create (repeatable)
   --timeout <dur>     kill gh after this long (default 60s)
   --verify-ci         after create, poll the new PR's head SHA and warn (never
                       fail) if no CI check-run starts within 60s — catches the

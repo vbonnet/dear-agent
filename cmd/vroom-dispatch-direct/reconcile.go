@@ -246,8 +246,8 @@ const (
 	// reconcileCloseDone closes the bead: a merged PR proves the work shipped.
 	reconcileCloseDone
 	// reconcileCloseNoOp closes the bead: the worker's terminal note reports
-	// DONE/DONE_WITH_CONCERNS with no merged PR to point to (e.g. "already
-	// satisfied, nothing to ship").
+	// DONE with no merged PR to point to (e.g. "already satisfied, nothing to
+	// ship").
 	reconcileCloseNoOp
 	// reconcileBlockFailed moves the bead to blocked: the worker explicitly
 	// reported FAILED.
@@ -257,6 +257,10 @@ const (
 	reconcileBlockNoProgress
 	// reconcileStrike leaves the bead open but records a no-progress strike.
 	reconcileStrike
+	// reconcileBlockConcerns moves the bead to blocked: the worker reported
+	// DONE_WITH_CONCERNS, which promises a merged change plus a concern for a
+	// supervisor, but no merged PR exists. Closing would bury the concern.
+	reconcileBlockConcerns
 )
 
 // reconcileAction is the decision reconcileBead returns for one bead.
@@ -280,10 +284,15 @@ func reconcileBead(hasOpenPR, hasMergedPR bool, mergedEvidence, notes string, pr
 
 	token := lastTerminalToken(notes)
 	switch token {
-	case "DONE", "DONE_WITH_CONCERNS":
+	case "DONE":
 		return reconcileAction{
 			Outcome: reconcileCloseNoOp,
-			Reason:  fmt.Sprintf("no-op: worker reported %s with no merged PR (already satisfied)", token),
+			Reason:  "no-op: worker reported DONE with no merged PR (already satisfied)",
+		}
+	case "DONE_WITH_CONCERNS":
+		return reconcileAction{
+			Outcome: reconcileBlockConcerns,
+			Reason:  "worker reported DONE_WITH_CONCERNS but no merged PR was found — needs review of the concern before closing",
 		}
 	case "FAILED":
 		return reconcileAction{
@@ -303,11 +312,11 @@ func reconcileBead(hasOpenPR, hasMergedPR bool, mergedEvidence, notes string, pr
 	}
 }
 
-// findMergedEvidence reports whether a merged PR mentions id (by branch name
-// or title) and, if so, a human-readable citation for the close reason.
+// findMergedEvidence reports whether a merged PR covers id (see prCoversBead)
+// and, if so, a human-readable citation for the close reason.
 func findMergedEvidence(id string, mergedPRs []pullRequest) (evidence string, ok bool) {
 	for _, pr := range mergedPRs {
-		if mentionsID(pr.HeadRefName, id) || mentionsID(pr.Title, id) {
+		if prCoversBead(pr, id) {
 			evidence = fmt.Sprintf("merged: PR #%d %q", pr.Number, pr.Title)
 			if pr.MergedAt != "" {
 				evidence += " (merged " + pr.MergedAt + ")"
@@ -379,7 +388,7 @@ func applyReconcileAction(ctx context.Context, db, id string, action reconcileAc
 	switch action.Outcome {
 	case reconcileCloseDone, reconcileCloseNoOp:
 		return applyCloseOrBlock(ctx, db, id, action.Reason, "close", closeBead, ledger, dryRun, out, errOut)
-	case reconcileBlockFailed, reconcileBlockNoProgress:
+	case reconcileBlockFailed, reconcileBlockNoProgress, reconcileBlockConcerns:
 		return applyCloseOrBlock(ctx, db, id, action.Reason, "block", blockBead, ledger, dryRun, out, errOut)
 	case reconcileStrike:
 		if dryRun {
