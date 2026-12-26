@@ -174,7 +174,7 @@ func (p *AnthropicProvider) Generate(ctx context.Context, req *GenerateRequest) 
 // Capabilities returns provider capabilities.
 func (p *AnthropicProvider) Capabilities() Capabilities {
 	maxTokensPerRequest := anthropicDefaultContextWindowTokens
-	if p.model == "claude-opus-5" {
+	if p.model == "claude-opus-5" || p.model == "claude-opus-5-5" {
 		maxTokensPerRequest = anthropicOpus5ContextWindowTokens
 	}
 
@@ -184,6 +184,7 @@ func (p *AnthropicProvider) Capabilities() Capabilities {
 		MaxTokensPerRequest:   maxTokensPerRequest,
 		MaxConcurrentRequests: 5, // Conservative rate limit
 		SupportedModels: []string{
+			"claude-opus-5-5",
 			"claude-opus-5",
 			"claude-opus-4-8",
 			"claude-opus-4-6",
