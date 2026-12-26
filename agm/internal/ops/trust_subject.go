@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 )
@@ -55,6 +56,9 @@ const UnknownTrustSubject = "unknown"
 // TrustBySubjectRequest is the input for TrustBySubject.
 type TrustBySubjectRequest struct {
 	By TrustSubjectGroup `json:"by"`
+	// Since, when set, keeps only events at or after it, so a Retro can read
+	// the evidence for its own window.
+	Since time.Time `json:"since,omitzero"`
 }
 
 // TrustSubjectEntry is the evidence recorded for one subject. It reports
@@ -69,6 +73,7 @@ type TrustSubjectEntry struct {
 // TrustBySubjectResult is the output of TrustBySubject.
 type TrustBySubjectResult struct {
 	By      TrustSubjectGroup   `json:"by"`
+	Since   time.Time           `json:"since,omitzero"`
 	Entries []TrustSubjectEntry `json:"entries"`
 }
 
@@ -76,8 +81,12 @@ type TrustBySubjectResult struct {
 // both, so evidence about a configuration builds up across sessions.
 func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectResult, error) {
 	by := TrustGroupHarnessModel
-	if req != nil && req.By != "" {
-		by = req.By
+	var since time.Time
+	if req != nil {
+		if req.By != "" {
+			by = req.By
+		}
+		since = req.Since
 	}
 	switch by {
 	case TrustGroupHarness, TrustGroupModel, TrustGroupHarnessModel:
@@ -88,7 +97,7 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 	files, err := os.ReadDir(trustDir())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return &TrustBySubjectResult{By: by}, nil
+			return &TrustBySubjectResult{By: by, Since: since}, nil
 		}
 		return nil, ErrStorageError("trust-by-subject", err)
 	}
@@ -108,6 +117,9 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 			continue
 		}
 		for _, e := range events {
+			if !since.IsZero() && e.Timestamp.Before(since) {
+				continue
+			}
 			key := trustSubjectKey(by, e)
 			g, ok := groups[key]
 			if !ok {
@@ -123,7 +135,7 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 		}
 	}
 
-	result := &TrustBySubjectResult{By: by}
+	result := &TrustBySubjectResult{By: by, Since: since}
 	for _, g := range groups {
 		g.entry.Sessions = len(g.sessions)
 		result.Entries = append(result.Entries, g.entry)
