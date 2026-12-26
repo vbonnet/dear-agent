@@ -263,13 +263,8 @@ func (p Policy) policyBlock(pr PR) (Classification, bool) {
 		return Classification{StateBlockedPolicy,
 			"changed-file list was truncated by the provider, so sensitive paths cannot be ruled out (human review required)"}, true
 	}
-	for _, f := range pr.ChangedFiles {
-		for _, g := range p.SensitiveGlobs {
-			if matchGlob(g, f) {
-				return Classification{StateBlockedPolicy,
-					"touches sensitive path " + f + " (matches " + g + ")"}, true
-			}
-		}
+	if tier, reason := p.TierForPaths(pr.ChangedFiles); tier == TierCritical {
+		return Classification{StateBlockedPolicy, reason}, true
 	}
 	if pr.ReviewDecision == "CHANGES_REQUESTED" {
 		return Classification{StateBlockedPolicy, "human reviewer requested changes"}, true

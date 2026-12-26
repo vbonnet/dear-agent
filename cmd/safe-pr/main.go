@@ -181,6 +181,11 @@ func runContext(ctx context.Context, argv []string) error {
 	if err := p.req.Validate(); err != nil {
 		return err
 	}
+	if p.req.Verb == "create" {
+		if err := applyRiskTier(ctx, cwd, &p.req); err != nil {
+			return err
+		}
+	}
 
 	var githubOutcome githubExecution
 	execute := func(transaction *safepr.WorktreeTransaction) error {
@@ -729,7 +734,9 @@ review are ready, use safe-merge for routine agent-authored merge admission.
 A PR created with --draft is left for its owner to advance. For an ordinary
 PR that is the authoring agent; for the autonomous-merge carve-out categories
 (security, product behavior, money, agent governance, agent control surfaces)
-it is a human.
+it is a human. When the changed paths put a PR in that critical risk tier,
+create refuses it without --draft. Every created PR states its risk tier and
+the level its Wayfinder session was planned at.
 Refused for create: --web, --fill*, --body-file/-F, --editor (interactive or
 unstampable); --title is required. Every run appends a JSONL audit record to
 ~/.local/state/dear-agent/safe-pr.log.

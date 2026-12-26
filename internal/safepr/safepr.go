@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/mergeloop"
 	"github.com/vbonnet/dear-agent/internal/sessionid"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/statusread"
 )
@@ -48,6 +49,15 @@ type Session struct {
 	// "Closes <bead>" line into the create body; vroom-dispatch-direct's
 	// reconcile reads that line to tie the merged PR back to its bead.
 	BeadID string
+	// RiskLevel is the level the session was planned at, XS to XL.
+	RiskLevel string
+}
+
+// PlannedBelowCritical reports whether the session was planned at a level that
+// asks for less than a critical change needs: below L, no rollback plan is
+// required, and XS and S also skip DESIGN, SPEC and PLAN.
+func (s *Session) PlannedBelowCritical() bool {
+	return s.RiskLevel != "L" && s.RiskLevel != "XL"
 }
 
 // ResolveSessionDir picks the wayfinder project directory: the --wayfinder
@@ -93,7 +103,7 @@ func LoadSession(dir string) (Session, error) {
 	if len(st.Beads) > 0 {
 		beadID = strings.TrimSpace(st.Beads[0])
 	}
-	return Session{ID: st.ProjectName, ProjectPath: abs, BeadID: beadID}, nil
+	return Session{ID: st.ProjectName, ProjectPath: abs, BeadID: beadID, RiskLevel: st.RiskLevel}, nil
 }
 
 func isActiveStatus(status string) bool {
@@ -114,6 +124,10 @@ type Request struct {
 	// Each becomes a "Fixes-PR: #N" trailer line on create, so escaped
 	// defects can be traced back to the change that introduced them.
 	FixesPRs []int
+	// RiskTier is the change's tier, and RiskReason says what makes it
+	// critical. Both are stamped on create when set.
+	RiskTier   mergeloop.RiskTier
+	RiskReason string
 }
 
 // deniedCloseFlags are gh pr close flags that defeat the wrapper's purpose.
@@ -228,7 +242,8 @@ func (r *Request) checkSessionLeak() error {
 }
 
 // Trailer renders the attribution block stamped onto the PR. On create it
-// also lists each earlier PR this one fixes, one "Fixes-PR: #N" line apiece.
+// also lists each earlier PR this one fixes, one "Fixes-PR: #N" line apiece,
+// and the change's risk tier.
 func (r *Request) Trailer() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\nWayfinder-Session: %s\nWayfinder-Project: %s",
@@ -237,8 +252,28 @@ func (r *Request) Trailer() string {
 		for _, n := range r.FixesPRs {
 			fmt.Fprintf(&b, "\nFixes-PR: #%d", n)
 		}
+		r.writeRisk(&b)
 	}
 	return b.String()
+}
+
+// writeRisk adds the change's tier next to the level its session was planned
+// at, so whoever merges it sees when the two disagree.
+func (r *Request) writeRisk(b *strings.Builder) {
+	if r.RiskTier == "" {
+		return
+	}
+	fmt.Fprintf(b, "\nRisk-Tier: %s", r.RiskTier)
+	if r.RiskReason != "" {
+		fmt.Fprintf(b, " (%s)", r.RiskReason)
+	}
+	if r.Session.RiskLevel == "" {
+		return
+	}
+	fmt.Fprintf(b, "\nWayfinder-Risk-Level: %s", r.Session.RiskLevel)
+	if r.RiskTier == mergeloop.TierCritical && r.Session.PlannedBelowCritical() {
+		b.WriteString(" (critical work is planned at L or XL)")
+	}
 }
 
 // StampedArgs returns the final gh argv (after "gh"): the verb mapped to

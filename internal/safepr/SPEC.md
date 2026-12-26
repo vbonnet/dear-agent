@@ -67,6 +67,8 @@ cost and intent remain traceable.
 
 **SAFEPR-26** If a fixed pull request number is not positive or is given for a verb other than `create`, then the system shall reject the request before any GitHub mutation.
 
+**SAFEPR-27** When a created pull request has a risk tier, the system shall stamp the tier, what makes it critical, and the level its Wayfinder session was planned at, and shall say so when a critical change was planned below L.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
