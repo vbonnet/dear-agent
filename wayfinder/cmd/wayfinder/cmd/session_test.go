@@ -33,7 +33,7 @@ func TestSessionCommandRegistersCanonicalOperations(t *testing.T) {
 	for _, command := range sessionCmd.Commands() {
 		names = append(names, command.Name())
 	}
-	for _, want := range []string{"start", "status", "next-phase", "start-phase", "complete-phase", "end", "task", "rewind-to", "set-lifecycle-state", "coord", "archive-stats"} {
+	for _, want := range []string{"start", "status", "next-phase", "start-phase", "complete-phase", "end", "task", "rewind-to", "set-lifecycle-state", "coord", "archive-stats", "lessons"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("session commands = %v, missing %q", names, want)
 		}

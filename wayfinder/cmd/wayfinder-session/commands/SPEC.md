@@ -7,7 +7,7 @@
 
 ## EARS requirements
 
-**WFCMD-01** When the session command tree is built, the system shall register start, status, next-phase, start-phase, complete-phase, rewind-to, end, lifecycle, task, coordination, sandbox, and archive-stats commands.
+**WFCMD-01** When the session command tree is built, the system shall register start, status, next-phase, start-phase, complete-phase, rewind-to, end, lifecycle, task, coordination, sandbox, archive-stats, and lessons commands.
 
 **WFCMD-02** When a command receives a phase, the system shall accept only a named canonical phase.
 
@@ -49,6 +49,8 @@
 **WFCMD-21** When a phase start or completion is refused by validation, the system shall record the refused operation as `start` or `complete` in the `validation.failed` history event.
 
 **WFCMD-22** When `coord status` or `coord stop` is requested, the system shall return an error stating that the command is not implemented, so callers do not read it as success.
+
+**WFCMD-23** When `session lessons` runs, the system shall search the retrospectives under the given root for the given terms without writing to it, and shall print how many it searched, the matches that mention the most terms first, and how many matches it left out.
 
 ## Traceability
 
