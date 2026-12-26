@@ -32,10 +32,15 @@ var claudeSignedOutTurns = []string{
 }
 
 // claudeComposer returns the index of Claude Code's composer, the input line
-// with a border below it, or -1. Prompts further up are history.
+// between two borders, or -1. A draft can take up more lines before the lower
+// border. Prompts further up are history.
 func claudeComposer(lines []string) int {
 	for i, line := range slices.Backward(lines) {
-		if (line == "❯" || strings.HasPrefix(line, "❯ ")) && i+1 < len(lines) && isPaneBorder(lines[i+1]) {
+		if line != "❯" && !strings.HasPrefix(line, "❯ ") {
+			continue
+		}
+		below := slices.IndexFunc(lines[i+1:], isPaneBorder)
+		if below == 0 || below > 0 && i > 0 && isPaneBorder(lines[i-1]) {
 			return i
 		}
 	}

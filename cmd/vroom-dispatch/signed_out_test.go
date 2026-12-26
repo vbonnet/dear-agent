@@ -88,6 +88,10 @@ func TestClaudeSignedOutBehindItsComposer(t *testing.T) {
 		{"healthy with custom status lines, after work on a sign-in bug",
 			"⏺ Claude returned 401 Unauthorized until /login was run. Fixed.\n────\n❯\n────\n" +
 				"  user@host:/private/tmp/wd\n  ⏸ plan mode on (shift+tab to cycle)\n  ● high · /effort", false},
+		{"token refused, with a draft of several lines in the composer",
+			"❯ tick\n∷ Please run /login · API Error: 401 Invalid authentication credentials\n────\n❯\u00a0Once fixed,\n  send a message\n\n  to the worker\n────\n  ⏵⏵ auto mode on", true},
+		{"next turn worked, with a draft of several lines in the composer",
+			"∷ Please run /login · API Error: 401 Invalid authentication credentials\n❯ tick\n⏺ Nothing to do.\n────\n❯\u00a0Once fixed,\n  send a message\n────\n  ⏵⏵ auto mode on", false},
 		{"signed in again",
 			"∷ Please run /login · API Error: 401 Invalid authentication credentials\n❯ /login\n  ⎿  Login successful" + composerView, false},
 		{"next turn worked",
