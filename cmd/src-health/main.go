@@ -34,7 +34,7 @@ var defaultRepos = []string{
 	"dear-agent",
 	"ai-tools",
 	"commons",
-	"engram-kb",
+	"dear-agent-kb",
 	"engram-research",
 	"brain-v2",
 	"cat-pipeline",

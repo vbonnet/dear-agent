@@ -2,7 +2,7 @@
 model: haiku
 effort: low
 content-hash: 95503bfebd837ca691a66b057eac9e1b02f65bd38fb45740971efdf173478cd3
-description: Audit backlinks and update the engram-kb index after a page is added. Use when the user has already created a wiki page and wants it integrated.
+description: Audit backlinks and update the dear-agent-kb index after a page is added. Use when the user has already created a wiki page and wants it integrated.
 argument-hint: "--page PATH [--kb PATH] [--no-index]"
 allowed-tools: Bash(agm wiki ingest *), Read, Write
 ---
