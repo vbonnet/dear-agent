@@ -30,6 +30,26 @@ type Retro struct {
 	RequiredKnown bool
 	// WindowDays is the lookback the escape count was measured over.
 	WindowDays int
+	// PRNumber is the pull request that introduced MainSHA, or zero when none
+	// was found. It is rendered as a marker AGM reads to attribute the escape
+	// to the session that opened the pull request (see EscapeMarker).
+	PRNumber int
+}
+
+// escapeMarkerPrefix opens the machine-readable line a brief carries when the
+// introducing pull request is known. `agm trust escapes` parses it.
+const escapeMarkerPrefix = "<!-- ci-escape:"
+
+// EscapeMarker is the hidden line that ties a red main commit to the pull
+// request that introduced it, e.g.
+// `<!-- ci-escape: pr=1234 sha=abc123 class=gating-gap -->`. It is empty when
+// no pull request is known, and for post-merge-only detections, which say
+// nothing about the change at the head of main.
+func (r Retro) EscapeMarker() string {
+	if r.PRNumber <= 0 || r.Finding.Class == ClassPostMergeOnly {
+		return ""
+	}
+	return fmt.Sprintf("%s pr=%d sha=%s class=%s -->", escapeMarkerPrefix, r.PRNumber, r.MainSHA, r.Finding.Class)
 }
 
 // Title is stable per failing check so repeat escapes update one issue instead
@@ -61,6 +81,9 @@ func (r Retro) Body() string {
 	fmt.Fprintf(&b, "`%s` is failing on `main` at [`%s`](%s).\n\n", r.FailingCheck, shortSHA(r.MainSHA), r.RunURL)
 	if r.WorkflowName != "" {
 		fmt.Fprintf(&b, "Workflow: **%s**\n\n", r.WorkflowName)
+	}
+	if marker := r.EscapeMarker(); marker != "" {
+		fmt.Fprintf(&b, "Introduced by #%d.\n\n%s\n\n", r.PRNumber, marker)
 	}
 
 	fmt.Fprintf(&b, "### How it got past pre-merge\n\n")

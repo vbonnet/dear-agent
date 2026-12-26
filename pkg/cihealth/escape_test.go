@@ -790,3 +790,38 @@ func TestFindCheckPrefersThePinnedProducer(t *testing.T) {
 		t.Errorf("classification depends on slice order: %q vs %q", got.Class, other.Class)
 	}
 }
+
+func TestEscapeMarker(t *testing.T) {
+	base := Retro{FailingCheck: "Build & Test (ubuntu-latest)", MainSHA: "abc1234def", RunURL: "https://example.invalid/run"}
+
+	tests := []struct {
+		name  string
+		pr    int
+		class Class
+		want  string
+	}{
+		{"no pull request", 0, ClassBypassed, ""},
+		{"post-merge-only says nothing about the change", 12, ClassPostMergeOnly, ""},
+		{"known pull request", 1234, ClassGatingGap, "<!-- ci-escape: pr=1234 sha=abc1234def class=gating-gap -->"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := base
+			r.PRNumber = tt.pr
+			r.Finding = Finding{Class: tt.class}
+			if got := r.EscapeMarker(); got != tt.want {
+				t.Fatalf("EscapeMarker() = %q, want %q", got, tt.want)
+			}
+			body := r.Body()
+			if tt.want == "" {
+				if strings.Contains(body, escapeMarkerPrefix) {
+					t.Fatalf("body carries a marker it should not:\n%s", body)
+				}
+				return
+			}
+			if !strings.Contains(body, tt.want) || !strings.Contains(body, "Introduced by #1234.") {
+				t.Fatalf("body is missing the marker or the PR line:\n%s", body)
+			}
+		})
+	}
+}

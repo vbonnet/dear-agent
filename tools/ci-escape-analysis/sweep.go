@@ -513,6 +513,7 @@ func buildRetro(opts sweepOptions, run mainRun, required []cihealth.RequiredCont
 		Required:      required,
 		RequiredKnown: requiredKnown,
 		WindowDays:    opts.WindowDays,
+		PRNumber:      escape.PRNumber,
 	}, true
 }
 
