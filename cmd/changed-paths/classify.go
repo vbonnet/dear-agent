@@ -132,7 +132,16 @@ func (c *Classifier) isBuildInput(f string) bool {
 			return true
 		}
 	}
-	return c.isEmbedded(f)
+	return isSkillSurface(f) || c.isEmbedded(f)
+}
+
+// isSkillSurface reports whether `go run ./tools/skill-lint -repo .`, a Build &
+// Test step, may check f. That linter finds its files by name in the whole
+// tree, so a list of directories would miss skills, as it once missed the ones
+// under .claude/skills. The rule is repeated here, and not imported, because
+// this command stays stdlib-only; a test holds it to the linter's own answer.
+func isSkillSurface(f string) bool {
+	return path.Base(f) == "SKILL.md" || path.Base(path.Dir(f)) == "commands"
 }
 
 func (c *Classifier) isEmbedded(f string) bool {

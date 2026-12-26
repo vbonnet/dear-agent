@@ -60,6 +60,27 @@ func exactExternalToolContracts() map[string]contractTool {
 				"/session_id": exactExternalField("/session_id", "string", "Session ID, name, or UUID prefix of the target session (required)", true),
 			},
 		},
+		"agm_submit_result": {
+			Operation:   "submit_result",
+			Name:        "agm_submit_result",
+			Description: "Hand in the result of the task your own AGM session was given: a status, a short summary, the pull requests, and the checks you ran. Call it once, when the task is finished, just before your final message, so whoever started this session reads fields instead of terminal text. Calling it again replaces the earlier result.",
+			Nodes: map[string]contractSchemaNode{
+				"/":              exactExternalRoot(),
+				"/status":        exactExternalField("/status", "string", "done, done_with_concerns or failed", true),
+				"/summary":       exactExternalField("/summary", "string", "What changed, in a few sentences (max 2000 bytes)", true),
+				"/pull_requests": exactExternalList("/pull_requests", `{"type":"string"}`, "Full https URLs of the pull requests this task opened or changed"),
+				"/evidence": exactExternalList("/evidence",
+					`{"additionalProperties":false,"properties":{`+
+						`"check":{"description":"Name of the check, like unit tests","type":"string"},`+
+						`"command":{"description":"The command you ran","type":"string"},`+
+						`"outcome":{"description":"passed, failed or skipped","type":"string"}},`+
+						`"required":["check","outcome"],"type":"object"}`,
+					"The checks you ran, one item each"),
+				"/concerns":   exactExternalField("/concerns", "string", "Required for done_with_concerns: what a reviewer should look at", false),
+				"/blocker":    exactExternalField("/blocker", "string", "Required for failed: what stopped the work and what would unblock it", false),
+				"/session_id": exactExternalField("/session_id", "string", "Your own AGM session. Only needed when AGM cannot tell which session is calling.", false),
+			},
+		},
 		"engram_get_wayfinder_session": {
 			Operation:   "get_wayfinder_session",
 			Name:        "engram_get_wayfinder_session",
@@ -94,6 +115,12 @@ func exactExternalField(path, typeName, description string, required bool) contr
 		Path: path, Type: typeName, ItemSchema: contractAbsent, Constraints: contractAbsent, Description: description,
 		AdditionalProperties: contractAbsent, Required: required,
 	}
+}
+
+func exactExternalList(path, itemSchema, description string) contractSchemaNode {
+	field := exactExternalField(path, "array|null", description, false)
+	field.ItemSchema = itemSchema
+	return field
 }
 
 func TestExactExternalMCPToolContractsRejectDrift(t *testing.T) {

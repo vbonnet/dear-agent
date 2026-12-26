@@ -59,6 +59,8 @@
 
 **WAY-27** When BUILD is completed for a session at risk level L or XL, the system shall require a BUILD deliverable with a Rollback section that names how to undo the change and what triggers it.
 
+**WAY-28** When BUILD is completed for a bugfix session, the system shall require a declared test that fails without the fix and passes with it, or a stated reason why no test can show the bug.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
