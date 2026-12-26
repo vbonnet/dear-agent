@@ -93,6 +93,10 @@ additional deterministic checks.
 Use `wayfinder session complete-phase --help` and the returned errors as the
 authoritative gate contract.
 
+Before deciding in RESEARCH, look up what earlier sessions learned:
+`wayfinder session lessons <root> <term>...` ranks the retrospectives under an
+archive by how many of the terms they mention.
+
 ## Rewind and close
 
 Once SPEC completes, its `SPEC-*.md` files are the bar BUILD is judged
