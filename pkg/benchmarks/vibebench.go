@@ -34,16 +34,7 @@ func (s *VibeBench) Suite() Suite { return SuiteVibeBench }
 
 // Run executes the suite end-to-end.
 func (s *VibeBench) Run(ctx context.Context, cfg RunConfig) (*Results, error) {
-	return runTasks(ctx, runOptions{
-		suite:    SuiteVibeBench,
-		model:    cfg.Model,
-		mode:     cfg.Mode,
-		loader:   pickLoader(cfg.Loader, s.Loader),
-		executor: s.Executor,
-		limit:    cfg.Limit,
-		budget:   cfg.BudgetUSD,
-		tags:     cfg.Tags,
-	})
+	return runTasks(ctx, SuiteVibeBench, pickLoader(cfg.Loader, s.Loader), s.Executor, cfg)
 }
 
 // Analyze surfaces failure patterns specific to end-to-end app generation.

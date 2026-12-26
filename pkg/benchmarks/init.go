@@ -8,6 +8,7 @@ func init() {
 	mustRegister(DefaultRegistry, NewSWEBenchVerified(nil, nil))
 	mustRegister(DefaultRegistry, NewSWEAtlas(nil, nil))
 	mustRegister(DefaultRegistry, NewVibeBench(nil, nil))
+	mustRegister(DefaultRegistry, NewOwnJobs(nil, nil))
 }
 
 func mustRegister(r *Registry, b Benchmark) {

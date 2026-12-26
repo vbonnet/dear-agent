@@ -1,12 +1,12 @@
 # Coding Benchmark Suite Specification
 
-<!-- Last audited at: 2026-07-09 -->
+<!-- Last audited at: 2026-12-26 -->
 
 ## EARS Requirements
 
 **BENCHMARKS-01** When a suite is registered, the system shall reject duplicate suite identity and provide deterministic lookup and listing.
 
-**BENCHMARKS-02** When the default registry initializes, the system shall expose SWE-bench Lite, SWE-bench Verified, SWE-Atlas, and VibeBench suites.
+**BENCHMARKS-02** When the default registry initializes, the system shall expose SWE-bench Lite, SWE-bench Verified, SWE-Atlas, VibeBench, and own-jobs suites.
 
 **BENCHMARKS-03** When benchmark tasks are loaded from JSON arrays or NDJSON, the system shall validate shape, suite filtering, limits, and line-addressable malformed input.
 
@@ -21,6 +21,14 @@
 **BENCHMARKS-08** When results are persisted, the system shall round-trip their schema and encode non-finite cost-per-solved safely.
 
 **BENCHMARKS-09** While any supported harness runs Anthropic, OpenAI, Gemini, GLM, DeepSeek, Nemotron, or Qwen models, the system shall preserve identical suite and result semantics.
+
+**BENCHMARKS-10** When a run asks for several samples, the system shall attempt every task once before it attempts any task again.
+
+**BENCHMARKS-11** When a results directory is configured, the system shall write the results after each attempt, so that an interrupted run keeps what it finished.
+
+**BENCHMARKS-12** When runs of several samples are compared, the system shall treat a task as solved only when more than half of its attempts solved it.
+
+**BENCHMARKS-13** When results are ranked, the system shall group attempts by role, coding tool, model, effort level, and mode, order each role by solve rate and then by cost per solved attempt, and leave attempts that ended in an error out of the solve rate.
 
 ## BDD Traceability
 

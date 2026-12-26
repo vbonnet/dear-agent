@@ -32,6 +32,7 @@ const (
 	SuiteSWEBenchVerified Suite = "swe-bench-verified"
 	SuiteSWEAtlas         Suite = "swe-atlas"
 	SuiteVibeBench        Suite = "vibe-bench"
+	SuiteOwnJobs          Suite = "own-jobs"
 )
 
 // TaskSpec is the input handed to a TaskExecutor for a single benchmark task.
@@ -43,32 +44,38 @@ type TaskSpec struct {
 	BaseCommit string         `json:"base_commit,omitempty"`
 	TestPatch  string         `json:"test_patch,omitempty"`
 	Pillar     string         `json:"pillar,omitempty"` // SWE-Atlas: qna|test-writing|refactoring
+	Role       string         `json:"role,omitempty"`   // own-jobs: the config/roles.yaml role the task speaks for
 	Metadata   map[string]any `json:"metadata,omitempty"`
 }
 
 // TaskResult is the outcome of running a single benchmark task.
 type TaskResult struct {
-	TaskID     string         `json:"task_id"`
-	Suite      Suite          `json:"suite"`
-	Mode       Mode           `json:"mode"`
-	Solved     bool           `json:"solved"`
-	Duration   time.Duration  `json:"duration_ns"`
-	TokensIn   int            `json:"tokens_in"`
-	TokensOut  int            `json:"tokens_out"`
-	CostUSD    float64        `json:"cost_usd"`
-	Error      string         `json:"error,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
+	TaskID    string         `json:"task_id"`
+	Suite     Suite          `json:"suite"`
+	Mode      Mode           `json:"mode"`
+	Role      string         `json:"role,omitempty"`
+	Sample    int            `json:"sample,omitempty"` // 1-based attempt number when a run repeats its tasks
+	Solved    bool           `json:"solved"`
+	Duration  time.Duration  `json:"duration_ns"`
+	TokensIn  int            `json:"tokens_in"`
+	TokensOut int            `json:"tokens_out"`
+	CostUSD   float64        `json:"cost_usd"`
+	Error     string         `json:"error,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
 // RunConfig configures a single benchmark run.
 type RunConfig struct {
-	Mode        Mode    `json:"mode"`
-	Model       string  `json:"model"`
-	Limit       int     `json:"limit,omitempty"`        // 0 = run all
-	BudgetUSD   float64 `json:"budget_usd,omitempty"`   // 0 = unbounded
-	ResultsDir  string  `json:"results_dir,omitempty"`
-	Concurrency int     `json:"concurrency,omitempty"`  // 0 = serial
-	Seed        int64   `json:"seed,omitempty"`
+	Mode        Mode              `json:"mode"`
+	Model       string            `json:"model"`
+	Harness     string            `json:"harness,omitempty"`     // coding tool the executor drives, if it drives one
+	Effort      string            `json:"effort,omitempty"`      // reasoning effort the executor asks for
+	Samples     int               `json:"samples,omitempty"`     // attempts per task; 0 = one
+	Limit       int               `json:"limit,omitempty"`       // 0 = run all
+	BudgetUSD   float64           `json:"budget_usd,omitempty"`  // 0 = unbounded
+	ResultsDir  string            `json:"results_dir,omitempty"` // when set, results are written here after every task
+	Concurrency int               `json:"concurrency,omitempty"` // 0 = serial
+	Seed        int64             `json:"seed,omitempty"`
 	Tags        map[string]string `json:"tags,omitempty"`
 
 	// Loader, when non-nil, overrides the suite's default TaskLoader for this
@@ -87,7 +94,7 @@ type Summary struct {
 	Solved         int           `json:"solved"`
 	Failed         int           `json:"failed"`
 	Errored        int           `json:"errored"`
-	SolveRate      float64       `json:"solve_rate"`     // Solved / Total
+	SolveRate      float64       `json:"solve_rate"` // Solved / Total
 	TotalCostUSD   float64       `json:"total_cost_usd"`
 	CostPerSolved  float64       `json:"-"` // first-class cost-per-intelligence metric; serialized via MarshalJSON
 	TotalTokensIn  int           `json:"total_tokens_in"`
@@ -100,6 +107,8 @@ type Results struct {
 	Suite      Suite        `json:"suite"`
 	Mode       Mode         `json:"mode"`
 	Model      string       `json:"model"`
+	Harness    string       `json:"harness,omitempty"`
+	Effort     string       `json:"effort,omitempty"`
 	RunID      string       `json:"run_id"`
 	StartedAt  time.Time    `json:"started_at"`
 	FinishedAt time.Time    `json:"finished_at"`

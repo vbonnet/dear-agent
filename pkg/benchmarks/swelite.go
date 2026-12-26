@@ -34,16 +34,7 @@ func (s *SWEBenchLite) Suite() Suite { return SuiteSWEBenchLite }
 
 // Run executes the suite end-to-end.
 func (s *SWEBenchLite) Run(ctx context.Context, cfg RunConfig) (*Results, error) {
-	return runTasks(ctx, runOptions{
-		suite:    SuiteSWEBenchLite,
-		model:    cfg.Model,
-		mode:     cfg.Mode,
-		loader:   pickLoader(cfg.Loader, s.Loader),
-		executor: s.Executor,
-		limit:    cfg.Limit,
-		budget:   cfg.BudgetUSD,
-		tags:     cfg.Tags,
-	})
+	return runTasks(ctx, SuiteSWEBenchLite, pickLoader(cfg.Loader, s.Loader), s.Executor, cfg)
 }
 
 // Analyze surfaces failure patterns specific to issue → patch tasks. It
