@@ -104,71 +104,27 @@ func TrustRecordEscapes(_ *OpContext, req *TrustRecordEscapesRequest) (*TrustRec
 		return nil, ErrInvalidInput("repo", "repository (owner/name) is required")
 	}
 
-	files, err := os.ReadDir(trustDir())
-	if err != nil && !os.IsNotExist(err) {
+	idx, err := indexEscapeOwners(req.Repo)
+	if err != nil {
 		return nil, ErrStorageError("trust-escapes", err)
-	}
-
-	type owner struct {
-		session string
-		subject TrustSubject
-		at      time.Time
-	}
-	// owners maps a pull request to the earliest session that named it. Later
-	// sessions on the same pull request (a merge-loop fix-up, say) worked on
-	// someone else's change, so the escape is not theirs.
-	owners := map[int]owner{}
-	recorded := map[string]bool{} // session|pr|sha already recorded
-	for _, f := range files {
-		if f.IsDir() || filepath.Ext(f.Name()) != ".jsonl" {
-			continue
-		}
-		sessionName := strings.TrimSuffix(f.Name(), ".jsonl")
-		events, err := readTrustEvents(sessionName)
-		if err != nil {
-			continue
-		}
-		for _, e := range events {
-			if e.Repo != req.Repo || e.PRNumber <= 0 {
-				continue
-			}
-			if e.EventType == TrustEventEscapedFailure {
-				recorded[escapeKey(sessionName, e.PRNumber, escapeSHAFromDetail(e.Detail))] = true
-				continue
-			}
-			if prev, ok := owners[e.PRNumber]; ok && !e.Timestamp.Before(prev.at) {
-				continue
-			}
-			owners[e.PRNumber] = owner{session: sessionName, subject: TrustSubject{Harness: e.Harness, Model: e.Model}, at: e.Timestamp}
-		}
 	}
 
 	result := &TrustRecordEscapesResult{}
 	unmatched := map[int]bool{}
 	for _, esc := range req.Escapes {
-		o, ok := owners[esc.PRNumber]
+		o, ok := idx.owners[esc.PRNumber]
 		if !ok {
 			unmatched[esc.PRNumber] = true
 			continue
 		}
 		key := escapeKey(o.session, esc.PRNumber, esc.MainSHA)
-		if recorded[key] {
+		if idx.recorded[key] {
 			result.AlreadyRecorded++
 			continue
 		}
-		recorded[key] = true
+		idx.recorded[key] = true
 		if !req.DryRun {
-			event := TrustEvent{
-				Timestamp:   time.Now(),
-				EventType:   TrustEventEscapedFailure,
-				Detail:      escapeDetail(esc),
-				SessionName: o.session,
-				Harness:     o.subject.Harness,
-				Model:       o.subject.Model,
-				Repo:        req.Repo,
-				PRNumber:    esc.PRNumber,
-			}
-			if err := appendTrustEvent(o.session, event); err != nil {
+			if err := appendEscapeEvent(req.Repo, o, esc); err != nil {
 				return nil, ErrStorageError("trust-escapes", err)
 			}
 		}
@@ -179,6 +135,75 @@ func TrustRecordEscapes(_ *OpContext, req *TrustRecordEscapesRequest) (*TrustRec
 	}
 	sort.Ints(result.Unmatched)
 	return result, nil
+}
+
+// escapeOwner is the session a pull request is attributed to.
+type escapeOwner struct {
+	session string
+	subject TrustSubject
+	at      time.Time
+}
+
+// escapeIndex is what the trust store already says about one repository.
+type escapeIndex struct {
+	// owners maps a pull request to the earliest session that named it. Later
+	// sessions on the same pull request (a merge-loop fix-up, say) worked on
+	// someone else's change, so the escape is not theirs.
+	owners map[int]escapeOwner
+	// recorded holds the session|pr|sha keys already recorded as escapes.
+	recorded map[string]bool
+}
+
+func indexEscapeOwners(repo string) (*escapeIndex, error) {
+	idx := &escapeIndex{owners: map[int]escapeOwner{}, recorded: map[string]bool{}}
+	files, err := os.ReadDir(trustDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return idx, nil
+		}
+		return nil, err
+	}
+	for _, f := range files {
+		if f.IsDir() || filepath.Ext(f.Name()) != ".jsonl" {
+			continue
+		}
+		sessionName := strings.TrimSuffix(f.Name(), ".jsonl")
+		events, err := readTrustEvents(sessionName)
+		if err != nil {
+			continue
+		}
+		for _, e := range events {
+			idx.add(repo, sessionName, e)
+		}
+	}
+	return idx, nil
+}
+
+func (idx *escapeIndex) add(repo, sessionName string, e TrustEvent) {
+	if e.Repo != repo || e.PRNumber <= 0 {
+		return
+	}
+	if e.EventType == TrustEventEscapedFailure {
+		idx.recorded[escapeKey(sessionName, e.PRNumber, escapeSHAFromDetail(e.Detail))] = true
+		return
+	}
+	if prev, ok := idx.owners[e.PRNumber]; ok && !e.Timestamp.Before(prev.at) {
+		return
+	}
+	idx.owners[e.PRNumber] = escapeOwner{session: sessionName, subject: TrustSubject{Harness: e.Harness, Model: e.Model}, at: e.Timestamp}
+}
+
+func appendEscapeEvent(repo string, o escapeOwner, esc EscapeRef) error {
+	return appendTrustEvent(o.session, TrustEvent{
+		Timestamp:   time.Now(),
+		EventType:   TrustEventEscapedFailure,
+		Detail:      escapeDetail(esc),
+		SessionName: o.session,
+		Harness:     o.subject.Harness,
+		Model:       o.subject.Model,
+		Repo:        repo,
+		PRNumber:    esc.PRNumber,
+	})
 }
 
 func escapeKey(session string, pr int, sha string) string {
