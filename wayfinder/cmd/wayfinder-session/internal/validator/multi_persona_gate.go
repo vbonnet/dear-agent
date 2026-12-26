@@ -4,13 +4,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
+
+// personaReviewTimeout bounds one provider-backed persona review. The gate is
+// advisory or blocking, never open-ended.
+const personaReviewTimeout = 5 * time.Minute
 
 // GateTier represents the enforcement level of a gate
 type GateTier int
@@ -68,17 +72,12 @@ func NewMultiPersonaGate(projectDir string, st *status.StatusV2) *MultiPersonaGa
 
 // ValidateGate checks if a phase transition passes the Multi-Persona Review Gate
 // Returns ValidationError if gate is BLOCKED or CONDITIONAL
-func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
+func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) error {
 	// Skip multi-persona gate in test environments without API keys or Vertex AI config
 	hasAnthropicKey := os.Getenv("ANTHROPIC_API_KEY") != ""
 	hasVertexConfig := os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID") != "" &&
 		os.Getenv("CLOUD_ML_REGION") != "" &&
 		os.Getenv("CLAUDE_CODE_USE_VERTEX") == "1"
-
-	if !hasAnthropicKey && !hasVertexConfig {
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate (no ANTHROPIC_API_KEY or Vertex AI configuration)\n")
-		return nil
-	}
 
 	gate := NewMultiPersonaGate(projectDir, st)
 
@@ -87,6 +86,12 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
 
 	// If no gate (Tier 0), skip validation
 	if config.Tier == GateTierNone {
+		return nil
+	}
+
+	if !hasAnthropicKey && !hasVertexConfig {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate (no ANTHROPIC_API_KEY or Vertex AI configuration)\n")
+		ledger.skip(GateReview, "no review model credentials")
 		return nil
 	}
 
@@ -101,7 +106,17 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2) error {
 	result := gate.executeReview(phaseName, config)
 
 	// Enforce gate decision rules
-	return gate.enforceGate(result, config)
+	if err := gate.enforceGate(result, config); err != nil {
+		return err
+	}
+	// An advisory gate lets CAUTION and CONDITIONAL results through, but a
+	// review that rejected the deliverable or never ran is not a pass.
+	if result.Status == "PASSED" {
+		ledger.pass(GateReview, "")
+	} else {
+		ledger.notPassed(GateReview, strings.ToLower(result.Status)+": "+result.Message)
+	}
+	return nil
 }
 
 // getGateConfig returns the gate configuration for a given phase
@@ -419,13 +434,21 @@ func invokePersonaReview(persona, deliverablePath, phaseName string) (*Vote, err
 		return nil, fmt.Errorf("no AI provider configured: set VERTEX_PROJECT_ID (for VertexAI) or ANTHROPIC_API_KEY (for Anthropic)")
 	}
 
-	// Call multi-persona-review CLI
-	cmd := exec.Command("multi-persona-review", args...) //nolint:gosec // G702: command name is hardcoded; args built from validated config
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("multi-persona-review failed: %w (output: %s)", err, string(output))
+	// Call multi-persona-review CLI under a wall-clock bound: a provider that
+	// stalls must not stall phase completion.
+	res := boundedexec.Command{
+		Label:   "multi-persona review (" + persona + ")",
+		Name:    "multi-persona-review",
+		Args:    args,
+		Timeout: personaReviewTimeout,
+	}.Run()
+	if res.TimedOut {
+		return nil, fmt.Errorf("multi-persona-review timed out after %s", personaReviewTimeout)
 	}
+	if res.Err != nil {
+		return nil, fmt.Errorf("multi-persona-review failed: %w (output: %s)", res.Err, res.Output)
+	}
+	output := []byte(res.Output)
 
 	// Parse JSON output
 	var review struct {
