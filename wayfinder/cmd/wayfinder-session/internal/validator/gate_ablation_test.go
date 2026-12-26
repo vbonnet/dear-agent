@@ -1,7 +1,6 @@
 package validator
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/history"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
@@ -61,6 +61,7 @@ type ablationRun struct {
 // can be written as a plain list of steps and run outside the test goroutine.
 type ablationProject struct {
 	dir string
+	git *gittest.Sandbox
 	err error
 }
 
@@ -92,17 +93,15 @@ func (p *ablationProject) replace(name, from, to string) {
 	p.write(name, strings.Replace(string(data), from, to, 1))
 }
 
-func (p *ablationProject) git(args ...string) {
-	cmd := exec.CommandContext(context.Background(), "git", args...)
-	cmd.Dir = p.dir
-	if out, err := cmd.CombinedOutput(); err != nil {
+func (p *ablationProject) runGit(args ...string) {
+	if out, err := p.git.Output(p.dir, args...); err != nil {
 		p.try(fmt.Errorf("git %s: %w: %s", args[0], err, out))
 	}
 }
 
 func (p *ablationProject) commit(message string) {
-	p.git("add", "-A", ":/")
-	p.git("commit", "-q", "-m", message)
+	p.runGit("add", "-A", ":/")
+	p.runGit("commit", "-q", "-m", message)
 }
 
 // child adds a child project in the given state that holds no deliverables. A
@@ -125,8 +124,8 @@ func (p *ablationProject) child(state string) {
 
 // newAblationProject builds a sound project that has reached the case's phase,
 // then applies the case's change.
-func newAblationProject(root string, c ablationCase) (*ablationProject, *status.StatusV2) {
-	p := &ablationProject{dir: filepath.Join(root, "wf", "retry-budget")}
+func newAblationProject(git *gittest.Sandbox, root string, c ablationCase) (*ablationProject, *status.StatusV2) {
+	p := &ablationProject{git: git, dir: filepath.Join(root, "wf", "retry-budget")}
 	at := slices.Index(status.AllPhases(), c.phase)
 	reached := func(phase string) bool {
 		i := slices.Index(status.AllPhases(), phase)
@@ -179,7 +178,7 @@ func newAblationProject(root string, c ablationCase) (*ablationProject, *status.
 		p.try(history.New(p.dir).AppendEvent(history.EventTypePhaseCompleted, status.PhaseV2Spec,
 			map[string]any{SpecSnapshotKey: snapshot}))
 	}
-	p.git("init", "-q", root)
+	p.runGit("init", "-q", root)
 	p.commit("sound project")
 	if c.change != nil {
 		c.change(p)
@@ -189,9 +188,9 @@ func newAblationProject(root string, c ablationCase) (*ablationProject, *status.
 
 // runAblation puts a fresh copy of the case through its transition with the
 // named gate off, or with every gate on when off is "".
-func runAblation(root string, c ablationCase, off string) ablationRun {
+func runAblation(git *gittest.Sandbox, root string, c ablationCase, off string) ablationRun {
 	run := ablationRun{Case: c.name, Label: c.kind, GateOff: off, Took: map[string]time.Duration{}}
-	p, st := newAblationProject(root, c)
+	p, st := newAblationProject(git, root, c)
 	if p.err != nil {
 		run.err = p.err
 		return run
@@ -220,10 +219,10 @@ func runAblation(root string, c ablationCase, off string) ablationRun {
 
 // runCase returns the full run and, when a gate rejected the project, the run
 // with that gate off.
-func runCase(root string, c ablationCase) []ablationRun {
-	runs := []ablationRun{runAblation(filepath.Join(root, "full"), c, "")}
+func runCase(git *gittest.Sandbox, root string, c ablationCase) []ablationRun {
+	runs := []ablationRun{runAblation(git, filepath.Join(root, "full"), c, "")}
 	if gate := runs[0].RejectedBy; gate != "" {
-		runs = append(runs, runAblation(filepath.Join(root, "off"), c, gate))
+		runs = append(runs, runAblation(git, filepath.Join(root, "off"), c, gate))
 	}
 	return runs
 }
@@ -237,8 +236,9 @@ var ablationPackageDir = func() string {
 }()
 
 // isolateAblation keeps runs away from the developer's Git config, telemetry
-// file and review credentials, while Go keeps its real caches.
-func isolateAblation(t *testing.T) {
+// file and review credentials, while Go keeps its real caches. It returns the
+// sandbox that builds the fixture repositories.
+func isolateAblation(t *testing.T) *gittest.Sandbox {
 	t.Helper()
 	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
 		out, err := exec.CommandContext(t.Context(), "go", "env", name).Output()
@@ -250,13 +250,12 @@ func isolateAblation(t *testing.T) {
 	home := t.TempDir()
 	for name, value := range map[string]string{
 		"HOME": home, "XDG_CONFIG_HOME": home, "GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_AUTHOR_NAME": "Ablation", "GIT_AUTHOR_EMAIL": "ablation@example.test",
-		"GIT_COMMITTER_NAME": "Ablation", "GIT_COMMITTER_EMAIL": "ablation@example.test",
 		"GOWORK": "off", "GOFLAGS": "",
 		"ANTHROPIC_API_KEY": "", "ANTHROPIC_VERTEX_PROJECT_ID": "", "VERTEX_PROJECT_ID": "",
 	} {
 		t.Setenv(name, value)
 	}
+	return gittest.New(t)
 }
 
 // approvingReviewers sets reviewer credentials and puts a reviewer that always
@@ -277,7 +276,7 @@ func approvingReviewers(t *testing.T) {
 }
 
 func TestGateAblation(t *testing.T) {
-	isolateAblation(t)
+	git := isolateAblation(t)
 	cases := allAblationCases(func(s sensitivityCase) bool { return gateRejects(t, s) })
 	results := make([][]ablationRun, len(cases))
 
@@ -291,7 +290,7 @@ func TestGateAblation(t *testing.T) {
 			wg.Go(func() {
 				slots <- struct{}{}
 				defer func() { <-slots }()
-				results[i] = runCase(root, c)
+				results[i] = runCase(git, root, c)
 			})
 		}
 	}
@@ -303,7 +302,7 @@ func TestGateAblation(t *testing.T) {
 				if c.reviewers {
 					approvingReviewers(t)
 				}
-				results[i] = runCaseFromItsDirectory(t, c)
+				results[i] = runCaseFromItsDirectory(t, git, c)
 			}
 			checkAblation(t, c, results[i])
 		})
@@ -313,7 +312,7 @@ func TestGateAblation(t *testing.T) {
 
 // runCaseFromItsDirectory runs a case with the working directory an operator
 // would use, because the phase-boundary gate resolves paths against it.
-func runCaseFromItsDirectory(t *testing.T, c ablationCase) []ablationRun {
+func runCaseFromItsDirectory(t *testing.T, git *gittest.Sandbox, c ablationCase) []ablationRun {
 	t.Helper()
 	runs := make([]ablationRun, 0, 2)
 	off := ""
@@ -327,7 +326,7 @@ func runCaseFromItsDirectory(t *testing.T, c ablationCase) []ablationRun {
 			t.Fatal(err)
 		}
 		t.Chdir(dir)
-		run := runAblation(root, c, off)
+		run := runAblation(git, root, c, off)
 		runs = append(runs, run)
 		if off != "" || run.RejectedBy == "" {
 			return runs
