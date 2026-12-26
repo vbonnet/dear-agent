@@ -20,6 +20,8 @@
 
 **WAYFINDER-COORD-06** When events are emitted, the system shall deliver them to registered listeners without deadlocking shutdown.
 
+**WAYFINDER-COORD-07** When `wayfinder session start` exits successfully for a project, the system shall report the project as completed and emit `project.completed` only if its canonical status is completed; otherwise the system shall report it as initialized and shall not emit `project.completed`.
+
 ## Test Traceability
 
 - Package tests: `wayfinder/coordinator/*_test.go`

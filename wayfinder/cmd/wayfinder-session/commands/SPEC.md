@@ -48,6 +48,8 @@
 **WFCMD-20** When `session archive-stats` runs, the system shall read the history logs under the given root without writing to it and shall print the archive summary as text or, with `--json`, as JSON.
 **WFCMD-21** When a phase start or completion is refused by validation, the system shall record the refused operation as `start` or `complete` in the `validation.failed` history event.
 
+**WFCMD-22** When `coord status` or `coord stop` is requested, the system shall return an error stating that the command is not implemented, so callers do not read it as success.
+
 ## Traceability
 
 - Command tests: `wayfinder/cmd/wayfinder-session/commands/*_test.go`
