@@ -1,6 +1,6 @@
 # AGY Permission Gate Specification
 
-<!-- Last audited at: 2026-12-24 -->
+<!-- Last audited at: 2026-12-26 -->
 
 ## Purpose
 
@@ -49,6 +49,7 @@ file and decides each call with the same matching rules as `piadapter`.
 ## Traceability
 
 - Package tests: `agm/internal/permissionparity/agygate/*_test.go`
+- Installed-AGY check (opt-in, `AGM_LIVE_AGY=1`): `live_agy_integration_test.go` in the same package
 - Launch wiring: `agm/internal/harnessexec/agy_gate.go`
 - Surface record: `agm/internal/permissionparity/SPEC.md` (APP-08, APP-17 to APP-19)
 - BDD: `agm/test/bdd/features/permission_parity.feature`
