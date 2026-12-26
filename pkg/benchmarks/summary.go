@@ -81,11 +81,19 @@ func ComputeDelta(baseline, test *Results) (*Delta, error) {
 	return d, nil
 }
 
+// indexSolved holds the tasks solved in more than half of their attempts.
 func indexSolved(tasks []TaskResult) map[string]bool {
-	out := make(map[string]bool, len(tasks))
+	solved, tried := make(map[string]int, len(tasks)), make(map[string]int, len(tasks))
 	for _, t := range tasks {
+		tried[t.TaskID]++
 		if t.Solved {
-			out[t.TaskID] = true
+			solved[t.TaskID]++
+		}
+	}
+	out := make(map[string]bool, len(solved))
+	for id, n := range solved {
+		if 2*n > tried[id] {
+			out[id] = true
 		}
 	}
 	return out

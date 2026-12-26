@@ -1,0 +1,34 @@
+id: bead-pull-requests
+role: implementer
+outcome: finished
+source: PR 1657
+base_commit: f80b5eef92ff6c56a5538be9db23395964e0169c
+reference_commit: 1f4421bef2c1ded61c9f1c6de81536523ee5b996
+prompt: |
+  cmd/vroom-dispatch-direct gives beads (tasks, such as `ce-6as`) to workers,
+  and looks at pull requests to tell which beads are being worked on and which
+  are done. It takes a pull request for a bead's when the bead's id is in the
+  branch name or the title. For child beads, such as `ce-6as.10`, that goes
+  wrong both ways:
+
+  - A worker's branch carries the id as sessions spell it, so the branch for
+    `ce-6as.10` is `workers/ce-6as-10/change`. The child's pull request is not
+    recognised, and the bead is given out again.
+  - That same branch does match the parent `ce-6as`. When the child's pull
+    request merges, the parent is closed as done.
+
+  Make a pull request count for exactly the beads it belongs to. The
+  repository's own tool for opening pull requests, safe-pr, also writes a line
+  `Closes <id>` in the body for the bead it closes; use that as well. An id that
+  the body mentions in any other way means nothing. Branches such as
+  `fix/ce-bi19-retro` and ids in titles must go on counting.
+
+  Keep the names and signatures of `queryOpenPRs`, `queryMergedPRs`,
+  `inFlightInPR` and `findMergedEvidence`.
+tests:
+  packages: [./cmd/vroom-dispatch-direct]
+  names:
+    - TestJobChildBranch
+    - TestJobClosesLine
+    - TestJobTitleAndPlainBranch
+    - TestJobMergedChildDoesNotCloseItsParent

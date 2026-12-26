@@ -118,6 +118,7 @@ func TestDefaultRegistryHasAllSuites(t *testing.T) {
 		SuiteSWEBenchVerified: true,
 		SuiteSWEAtlas:         true,
 		SuiteVibeBench:        true,
+		SuiteOwnJobs:          true,
 	}
 	for _, s := range DefaultRegistry.List() {
 		delete(want, s)

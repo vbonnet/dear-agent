@@ -1,0 +1,37 @@
+id: mergeloop-rebase-cooldown
+role: implementer
+outcome: failed
+source: >-
+  PR 1482. It merged with a defect that PR 1631 repaired three months later: a
+  rebase that failed also started the cooldown. The first attempt does not pass
+  the hidden tests.
+base_commit: b543cbe1498f95085701f587a44611b5a442f9a0
+prompt: |
+  The merge loop in internal/mergeloop and cmd/mergeloop almost never merges
+  anything. Main requires branches to be up to date, so while main is busy most
+  open pull requests are behind it, and the loop rebases each of those on every
+  tick. A rebase pushes a new head, which throws away the running CI checks and
+  starts them again. The loop ticks every 10 minutes and the slowest required
+  check takes about 23, so a pull request is reset before its checks can finish.
+
+  Make the loop leave a pull request alone until the CI run that its last rebase
+  started has had time to finish:
+
+  - Add a field `RebaseCooldown time.Duration` to `mergeloop.Driver`. Zero turns
+    the wait off and keeps today's behaviour.
+  - Add a flag `--rebase-cooldown` to cmd/mergeloop that sets it, 30 minutes by
+    default.
+  - Count a pull request that was left alone for this reason in the tick's
+    `Skipped`.
+  - In production every tick is a new process.
+  - Nothing but a rebase may start the wait or make it longer.
+tests:
+  packages: [./internal/mergeloop, ./cmd/mergeloop]
+  names:
+    - TestJobCooldownHoldsASecondRebase
+    - TestJobCooldownSurvivesARestart
+    - TestJobCooldownIsPerPullRequest
+    - TestJobCooldownOffRebasesEveryTick
+    - TestJobAgentSpawnLeavesCooldownAlone
+    - TestJobFailedRebaseIsRetriedBeforeTheCooldownEnds
+    - TestJobCooldownFlag

@@ -1,0 +1,26 @@
+id: review-retro-lint
+role: reviewer
+outcome: failed
+source: >-
+  PR 1488, as it merged. Its review let through that errors from the ratchet never fail the scheduled run.
+base_commit: 4f2faaa3ffd271f538aeea2e32fc9aec29b21b7e
+prompt: |
+  Review the latest commit (`git show HEAD`) as the last check before it goes to
+  production. Look for defects in what it does: cases where the code does not
+  do what the commit message, the specification or the surrounding code promises.
+  Read as much of the repository as you need.
+
+  Write your findings to `review.json` in the root of the repository, the most
+  serious first and five at most:
+
+      {"findings": [{"file": "path/from/the/root.go", "line": 123, "problem": "what goes wrong, and when"}]}
+
+  `line` is a line of the file as it stands now, at the faulty code. Leave style
+  and missing tests out, and change no other file.
+review:
+  max_findings: 5
+  defects:
+    - repaired_by: PR 1627
+      says: (?i)ratchet
+      regions:
+        - {file: pkg/retrolint/engine.go, from: 192, to: 207}

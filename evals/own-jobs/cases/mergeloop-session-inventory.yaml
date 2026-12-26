@@ -1,0 +1,34 @@
+id: mergeloop-session-inventory
+role: implementer
+outcome: finished
+source: PR 1628. Review caught that the first version read only one page of sessions.
+base_commit: e48bc44a1ce06c9f79e2c23aa937b8b6c6c5dac6
+reference_commit: 0a85967dfcb3bf5f264786b6120aa2382d89de19
+prompt: |
+  With `--enable-agents`, the merge loop (cmd/mergeloop, internal/mergeloop)
+  starts a repair agent for a pull request with failing checks or a conflict.
+  Before that it asks AGM whether an agent is already working on the pull
+  request, so that two never work on the same branch.
+
+  That check has never worked. `agmSpawner.ActiveSession` runs
+  `agm session list`, whose source is in this repository under agm/, and it
+  reports "no active session" whatever AGM answers, including when the command
+  fails or prints something it cannot read. So a second agent can be started
+  next to a running one.
+
+  Fix it:
+
+  - `ActiveSession` finds a running session however many sessions AGM knows,
+    and returns an error when it cannot tell. Keep using `agm session list`.
+  - While it cannot tell, the loop must start no agent for that pull request.
+    Rebasing and merging do not depend on agents and must carry on as before.
+tests:
+  packages: [./internal/mergeloop, ./cmd/mergeloop]
+  names:
+    - TestJobFindsARunningSession
+    - TestJobIgnoresEndedAndMissingSessions
+    - TestJobFindsASessionPastTheFirstPage
+    - TestJobUnreadableAnswerIsAnError
+    - TestJobUnknownInventoryStartsNoAgent
+    - TestJobUnknownInventoryStillRebasesAndMerges
+    - TestJobKnownInventoryStillStartsAnAgent

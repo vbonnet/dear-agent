@@ -3,6 +3,8 @@ package benchmarks
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -16,84 +18,94 @@ func pickLoader(override, defaultLoader TaskLoader) TaskLoader {
 	return defaultLoader
 }
 
-// runOptions is the internal config used by runTasks. Suite implementations
-// build it from their public RunConfig + their TaskLoader / TaskExecutor.
-type runOptions struct {
-	suite    Suite
-	model    string
-	mode     Mode
-	loader   TaskLoader
-	executor TaskExecutor
-	limit    int
-	budget   float64
-	tags     map[string]string
-}
-
 // runTasks loads tasks, runs them serially through the executor, and stops
-// early when the budget is exhausted or the context is cancelled. Concurrency
+// early when the budget is exhausted or the context is cancelled. With
+// cfg.Samples it goes through the whole list that many times, so a run cut
+// short still has every task tried about equally often. Concurrency
 // is intentionally serial in this scaffold — adding concurrency means adding
 // per-task locking around the cost accumulator and a worker pool, which we
 // defer until a suite needs it.
-func runTasks(ctx context.Context, opts runOptions) (*Results, error) {
-	if opts.executor == nil {
+func runTasks(ctx context.Context, suite Suite, loader TaskLoader, executor TaskExecutor, cfg RunConfig) (*Results, error) {
+	if executor == nil {
 		return nil, fmt.Errorf("benchmarks: TaskExecutor is required")
 	}
-	if opts.loader == nil {
+	if loader == nil {
 		return nil, fmt.Errorf("benchmarks: TaskLoader is required")
 	}
-	if opts.mode == "" {
+	if cfg.Mode == "" {
 		return nil, fmt.Errorf("benchmarks: Mode is required")
 	}
 
-	tasks, err := opts.loader.Load(ctx, opts.suite, opts.limit)
+	tasks, err := loader.Load(ctx, suite, cfg.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("load tasks: %w", err)
 	}
 
 	now := time.Now().UTC()
 	results := &Results{
-		Suite:     opts.suite,
-		Mode:      opts.mode,
-		Model:     opts.model,
-		RunID:     fmt.Sprintf("%s-%s-%d", opts.suite, opts.mode, now.Unix()),
+		Suite:     suite,
+		Mode:      cfg.Mode,
+		Model:     cfg.Model,
+		Harness:   cfg.Harness,
+		Effort:    cfg.Effort,
+		RunID:     runID(suite, cfg, now),
 		StartedAt: now,
-		Tasks:     make([]TaskResult, 0, len(tasks)),
+		Tasks:     make([]TaskResult, 0, len(tasks)*max(1, cfg.Samples)),
 	}
 
 	var spent float64
-	for _, task := range tasks {
-		if err := ctx.Err(); err != nil {
-			results.Tasks = append(results.Tasks, TaskResult{
-				TaskID: task.ID,
-				Suite:  opts.suite,
-				Mode:   opts.mode,
-				Error:  err.Error(),
-			})
-			break
+	for sample := range max(1, cfg.Samples) {
+		for _, task := range tasks {
+			tr := runTask(ctx, executor, task, cfg, spent)
+			tr.TaskID, tr.Suite, tr.Mode, tr.Role = task.ID, suite, cfg.Mode, task.Role
+			if cfg.Samples > 1 {
+				tr.Sample = sample + 1
+			}
+			spent += tr.CostUSD
+			results.Tasks = append(results.Tasks, tr)
+			results.FinishedAt = time.Now().UTC()
+			results.Summary = ComputeSummary(results.Tasks)
+			if cfg.ResultsDir != "" {
+				if _, err := WriteResults(results, cfg.ResultsDir); err != nil {
+					return results, err
+				}
+			}
+			if ctx.Err() != nil {
+				return results, nil //nolint:nilerr // a cancelled run still reports what it finished
+			}
 		}
-
-		if opts.budget > 0 && spent >= opts.budget {
-			results.Tasks = append(results.Tasks, TaskResult{
-				TaskID: task.ID,
-				Suite:  opts.suite,
-				Mode:   opts.mode,
-				Error:  fmt.Sprintf("budget exhausted: spent $%.4f >= cap $%.4f", spent, opts.budget),
-			})
-			continue
-		}
-
-		tr, execErr := opts.executor.Execute(ctx, task, opts.mode, opts.model)
-		tr.TaskID = task.ID
-		tr.Suite = opts.suite
-		tr.Mode = opts.mode
-		if execErr != nil && tr.Error == "" {
-			tr.Error = execErr.Error()
-		}
-		spent += tr.CostUSD
-		results.Tasks = append(results.Tasks, tr)
 	}
-
 	results.FinishedAt = time.Now().UTC()
 	results.Summary = ComputeSummary(results.Tasks)
 	return results, nil
 }
+
+func runTask(ctx context.Context, executor TaskExecutor, task TaskSpec, cfg RunConfig, spent float64) TaskResult {
+	if err := ctx.Err(); err != nil {
+		return TaskResult{Error: err.Error()}
+	}
+	if cfg.BudgetUSD > 0 && spent >= cfg.BudgetUSD {
+		return TaskResult{Error: fmt.Sprintf("budget exhausted: spent $%.4f >= cap $%.4f", spent, cfg.BudgetUSD)}
+	}
+	tr, err := executor.Execute(ctx, task, cfg.Mode, cfg.Model)
+	if err != nil && tr.Error == "" {
+		tr.Error = err.Error()
+	}
+	return tr
+}
+
+// runID names a run. Runs that drive a coding tool are often started side by
+// side, so their names carry what tells them apart.
+func runID(suite Suite, cfg RunConfig, now time.Time) string {
+	parts := []string{fmt.Sprintf("%s-%s-%d", suite, cfg.Mode, now.Unix())}
+	if cfg.Harness != "" {
+		for _, part := range []string{cfg.Harness, cfg.Model, cfg.Effort} {
+			if part != "" {
+				parts = append(parts, notInFileName.ReplaceAllString(part, "_"))
+			}
+		}
+	}
+	return strings.Join(parts, "-")
+}
+
+var notInFileName = regexp.MustCompile(`[^A-Za-z0-9.-]+`)

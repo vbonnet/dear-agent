@@ -1,0 +1,14 @@
+diff --git a/review.json b/review.json
+new file mode 100644
+--- /dev/null
++++ b/review.json
+@@ -0,0 +1,9 @@
++{
++  "findings": [
++    {
++      "file": "internal/mergeloop/driver.go",
++      "line": 317,
++      "problem": "The action is recorded before the error is checked, so a rebase that failed starts the cooldown and the pull request waits 30 minutes for a CI run that never started."
++    }
++  ]
++}

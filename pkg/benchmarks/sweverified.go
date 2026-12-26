@@ -31,16 +31,7 @@ func (s *SWEBenchVerified) Suite() Suite { return SuiteSWEBenchVerified }
 
 // Run executes the suite end-to-end.
 func (s *SWEBenchVerified) Run(ctx context.Context, cfg RunConfig) (*Results, error) {
-	return runTasks(ctx, runOptions{
-		suite:    SuiteSWEBenchVerified,
-		model:    cfg.Model,
-		mode:     cfg.Mode,
-		loader:   pickLoader(cfg.Loader, s.Loader),
-		executor: s.Executor,
-		limit:    cfg.Limit,
-		budget:   cfg.BudgetUSD,
-		tags:     cfg.Tags,
-	})
+	return runTasks(ctx, SuiteSWEBenchVerified, pickLoader(cfg.Loader, s.Loader), s.Executor, cfg)
 }
 
 // Analyze surfaces issue → patch failure patterns. SWE-Bench Verified shares

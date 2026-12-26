@@ -1,0 +1,28 @@
+id: force-push-spellings
+role: implementer
+outcome: finished
+source: PR 1275. Review found that the first version still let abbreviated long options through.
+base_commit: 94c5fc26f0df5fff9068b3096a294415a821e7d2
+reference_commit: 05cd380a10d0a14a5ad1174ec1a241a4589c9af7
+prompt: |
+  safe-push exists so that an agent cannot overwrite history on a remote, and
+  `safegit.ForceFlag` in internal/safegit is the check behind it. But
+  `safe-push -uf origin main` gets through and forces the push: git reads `-uf`
+  as `-u -f`, while the check compares whole arguments.
+
+  Close the gap for every way git's command line can spell a push that
+  overwrites history, not only this one. The bash guard in internal/fsguard has
+  its own copy of the check with the same gap, so it needs to be fixed too.
+
+  Do not start refusing pushes that git would not treat as forced, for example
+  `-u`, `--no-force`, `-o force` or a branch whose name merely looks like an
+  option. `ForceFlag` keeps its signature and still returns the argument that
+  forces the push.
+tests:
+  packages: [./internal/safegit, ./internal/fsguard, ./cmd/safe-push]
+  names:
+    - TestJobForcedPushes
+    - TestJobShortOptionClusters
+    - TestJobAbbreviatedLongOptions
+    - TestJobPushesThatAreNotForced
+    - TestJobBashGuard

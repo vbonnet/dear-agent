@@ -1,0 +1,133 @@
+diff --git a/cmd/mergeloop/main.go b/cmd/mergeloop/main.go
+index dcd72c77..68aa4e8c 100644
+--- a/cmd/mergeloop/main.go
++++ b/cmd/mergeloop/main.go
+@@ -12,6 +12,7 @@
+ // Usage:
+ //
+ //	mergeloop tick [--repo owner/name] [--cap N] [--max-attempts N] [--dry-run] [--enable-agents]
++//	               [--rebase-cooldown D]
+ //	mergeloop run  [--interval 10m] [...same flags]
+ package main
+ 
+@@ -41,6 +42,7 @@ type options struct {
+ 	repo           string
+ 	interval       time.Duration
+ 	cap            int
++	rebaseCooldown time.Duration
+ 	maxAttempts    int
+ 	stallThreshold time.Duration
+ 	dryRun         bool
+@@ -125,6 +127,7 @@ func run(argv []string) error {
+ 		Deps:           deps,
+ 		Cap:            opts.cap,
+ 		StallThreshold: opts.stallThreshold,
++		RebaseCooldown: opts.rebaseCooldown,
+ 	}
+ 
+ 	switch opts.mode {
+@@ -143,6 +146,7 @@ func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
+ 	fs.IntVar(&opts.cap, "cap", 50, "backpressure: skip the tick above this many open PRs")
+ 	fs.IntVar(&opts.maxAttempts, "max-attempts", mergeloop.DefaultMaxAgentAttempts, "max agent fix attempts per PR before escalation")
+ 	fs.DurationVar(&opts.stallThreshold, "stall-threshold", time.Hour, "a PR actionable but untouched longer than this is counted as stalled")
++	fs.DurationVar(&opts.rebaseCooldown, "rebase-cooldown", mergeloop.DefaultRebaseCooldown, "minimum delay between two rebases of the same PR; must exceed the slowest required check so CI can finish (0 disables)")
+ 	fs.BoolVar(&opts.dryRun, "dry-run", false, "classify and report; perform no rebases/merges/spawns")
+ 	fs.BoolVar(&opts.enableAgents, "enable-agents", false, "spawn AGM agents to fix CI/conflicts; off → defer those PRs")
+ 	fs.StringVar(&opts.agentHarness, "agent-harness", "claude-code", "AGM harness for repair agents")
+diff --git a/internal/mergeloop/driver.go b/internal/mergeloop/driver.go
+index bfe43cd6..97b85fbc 100644
+--- a/internal/mergeloop/driver.go
++++ b/internal/mergeloop/driver.go
+@@ -103,6 +103,13 @@ type Deps struct {
+ 	Metrics *Metrics
+ }
+ 
++// DefaultRebaseCooldown is the default minimum delay between two rebases of the
++// same PR. It is sized above the slowest required check in this repository
++// (Build & Test (ubuntu-latest), measured at ~23 minutes) so that a rebase the
++// loop performs has time to produce a verdict before the loop considers
++// rebasing again.
++const DefaultRebaseCooldown = 30 * time.Minute
++
+ // Driver drives one repo's open PRs toward MERGED.
+ type Driver struct {
+ 	Repo           string
+@@ -111,6 +118,19 @@ type Driver struct {
+ 	Deps           Deps
+ 	Cap            int           // backpressure: skip the tick above this many open PRs
+ 	StallThreshold time.Duration // a PR actionable with no action for longer is "stalled"
++
++	// RebaseCooldown is the minimum time between two rebases of the same PR.
++	//
++	// Under a strict required-status-checks policy every PR must be up to date
++	// with its base to merge, so a busy main leaves most PRs BEHIND. Advancing a
++	// branch pushes a new head, which invalidates the whole check matrix and
++	// restarts a full CI run. When the loop re-rebases a PR sooner than CI takes
++	// to finish, the PR is reset before it can ever present a green, up-to-date
++	// check set, and it can never merge no matter how many ticks run.
++	//
++	// The cooldown must therefore exceed the slowest required check. Zero
++	// disables it and restores the previous rebase-every-tick behaviour.
++	RebaseCooldown time.Duration
+ }
+ 
+ // TickResult summarizes one pass.
+@@ -270,16 +290,35 @@ func (d *Driver) isStalled(st State, rec *PRRecord, now time.Time) bool {
+ 	return false
+ }
+ 
++// rebaseCoolingDown reports whether this PR was rebased recently enough that
++// the CI run that rebase started has probably not finished yet. Rebasing again
++// now would discard that in-flight run and start the wait over.
++func (d *Driver) rebaseCoolingDown(rec *PRRecord, now time.Time) bool {
++	if d.RebaseCooldown <= 0 || rec == nil {
++		return false
++	}
++	if rec.LastRebaseAt.IsZero() {
++		return false
++	}
++	return now.Sub(rec.LastRebaseAt) < d.RebaseCooldown
++}
++
+ func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickResult) {
+ 	if d.Deps.Rebaser == nil {
+ 		return
+ 	}
++	if d.rebaseCoolingDown(d.Tracker.Get(pr.Number, now), now) {
++		res.Skipped++
++		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_cooldown",
++			Detail: fmt.Sprintf("rebased less than %s ago; letting CI settle", d.RebaseCooldown)})
++		return
++	}
+ 	err := d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
+-	d.Tracker.RecordAction(pr.Number, StateBehind, now)
+ 	if err != nil {
+ 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_error", Detail: err.Error()})
+ 		return
+ 	}
++	d.Tracker.RecordAction(pr.Number, StateBehind, now)
+ 	res.Rebased++
+ 	d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebased"})
+ }
+diff --git a/internal/mergeloop/tracker.go b/internal/mergeloop/tracker.go
+index 2ce7f934..873b4663 100644
+--- a/internal/mergeloop/tracker.go
++++ b/internal/mergeloop/tracker.go
+@@ -20,6 +20,7 @@ type PRRecord struct {
+ 	FirstSeenAt      time.Time `json:"first_seen_at"`
+ 	EscalatedAt      time.Time `json:"escalated_at,omitzero"`
+ 	EscalationReason string    `json:"escalation_reason,omitempty"`
++	LastRebaseAt     time.Time `json:"last_rebase_at,omitzero"`
+ }
+ 
+ // Tracker persists per-PR attempt and timing state to a JSON file so the loop
+@@ -145,6 +146,9 @@ func (t *Tracker) RecordAction(num int, state State, now time.Time) {
+ 	}
+ 	r.LastActionAt = now
+ 	r.LastState = state
++	if state == StateBehind {
++		r.LastRebaseAt = now
++	}
+ }
+ 
+ // RecordEscalation marks a PR as escalated to a human with a reason.
