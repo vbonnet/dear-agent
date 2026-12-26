@@ -4,7 +4,9 @@
 
 ## Purpose
 
-Tracks agent session reliability through a numerical trust score (0-100). Trust events are recorded for each session to build a history of successes and failures. The trust score informs orchestrator decisions about session priority, delegation, and automated recovery. Trust data is stored in per-session JSONL files under `~/.agm/trust/`.
+Tracks agent session reliability through a numerical trust score (0-100). Trust events are recorded for each session to build a history of successes and failures. Trust data is stored in per-session JSONL files under `~/.agm/trust/`.
+
+The score is shown to operators (`agm trust`, `agm session list --trust`, session summaries) and raises a session-health warning when it falls below `session_health.trust_score_warning`. No scheduler, delegation or recovery path reads it.
 
 ## Interface Contract
 
@@ -72,6 +74,12 @@ Low-level helper used by archive and GC to record events without requiring an `O
 - On archive: `success` (if commits exist) or `false_completion` (if no commits)
 - On GC collection: `gc_archived` (informational, score impact = 0)
 
+Other automatic recorders go through `ops.TrustRecord`:
+- Quality gates with `RecordTrust` set: `success` when all gates pass, `quality_gate_failure` otherwise
+- `agm verify` (`--record-trust`, on by default): `success` when the branch has commits
+
+`stall`, `error_loop` and `permission_churn` are recorded only through `agm trust record`; no detector writes them today.
+
 ## SLOs
 
 | Metric | Target | Source |
@@ -90,9 +98,9 @@ Low-level helper used by archive and GC to record events without requiring an `O
 ### Depended on by
 - Session archive (`ops.ArchiveSession`) — records `success`/`false_completion` on archive
 - Session GC (`ops.GC`) — records `gc_archived` on collection
-- Stall recovery — records `stall` and `error_loop` events
+- Quality gates (`ops.RunQualityGates`) and `agm verify` — record `success`/`quality_gate_failure`
 - `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard)
-- Orchestrator decisions — trust scores inform delegation and priority
+- `agm session list --trust`, session summaries and session health — read the score for display and warnings
 
 ## Failure Modes
 
@@ -114,3 +122,8 @@ Low-level helper used by archive and GC to record events without requiring an `O
 5. **`false_completion` is the heaviest penalty (-15)** — claiming completion without commits is the most penalized behavior.
 6. **Trust recording never blocks operations** — all callers (archive, GC) treat trust failures as best-effort.
 7. **Leaderboard includes all sessions with trust data** — no filtering by lifecycle state; archived sessions remain in rankings.
+
+## Known Limitations
+
+- **Per-session subject.** Scores are keyed by session name, and most sessions live for one task, so a score rarely builds up evidence. The leaderboard ranks one-off sessions.
+- **Commits stand in for outcomes.** `success` and `false_completion` from archive and `agm verify` record whether the branch has commits, not whether the work held up after merge.
