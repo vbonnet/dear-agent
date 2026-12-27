@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -971,7 +972,13 @@ func assertDecisionAndCode(t *testing.T, result Result, decision Decision, code 
 func writeFakeGit(t *testing.T, body string) string {
 	t.Helper()
 	filePath := filepath.Join(t.TempDir(), "git")
-	if err := os.WriteFile(filePath, []byte(body), 0o700); err != nil {
+	// A child that a parallel test forks while this file is open for writing
+	// inherits the descriptor until it execs, and running the file then fails
+	// with "text file busy". The lock keeps every fork out until it is closed.
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(filePath, []byte(body), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return filePath

@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/pkg/notify"
 )
@@ -229,7 +231,17 @@ func (cs *completionSurfacer) Surface(ctx context.Context, event ops.CompletionE
 		}
 	}
 
-	if _, err := cs.router.Route(ctx, ops.AlertRequest{
+	if _, err := cs.router.Route(ctx, completionAlertRequest(event, plan)); err != nil {
+		errs = append(errs, fmt.Errorf("alert route: %w", err))
+	}
+
+	return errs
+}
+
+// completionAlertRequest builds the alert that relays one completion event
+// to an agent.
+func completionAlertRequest(event ops.CompletionEvent, plan relayPlan) ops.AlertRequest {
+	return ops.AlertRequest{
 		Kind:          "completion",
 		Source:        "agm-completion-watcher",
 		Title:         fmt.Sprintf("AGM session %s: %s", event.TransitionType, event.SessionName),
@@ -240,8 +252,16 @@ func (cs *completionSurfacer) Surface(ctx context.Context, event ops.CompletionE
 		// plan.target, not a fresh resolve: this event was filtered
 		// against that snapshot, and letting Route rediscover its own
 		// would reopen the self-relay window planFor exists to close.
-		Target:     plan.target,
-		OccurredAt: event.DetectedAt,
+		Target: plan.target,
+		// planFor only filters the event against plan.target. If delivery
+		// to that target fails, Route falls back to every other live
+		// supervisor, and a supervisor that just finished work is DONE,
+		// which routing treats as reachable. Without this exclusion the
+		// fallback could relay the completion back into its own source
+		// session, waking it to complete again, indefinitely. It is
+		// recorded on the alert, so a later DrainQueued retry honors it too.
+		ExcludeSessions: []string{event.SessionName, event.SessionID},
+		OccurredAt:      event.DetectedAt,
 		// Two completions from one long-lived session share every other
 		// dedupe field, so without an occurrence identity the second
 		// result would be discarded as a duplicate and never relayed.
@@ -252,11 +272,7 @@ func (cs *completionSurfacer) Surface(ctx context.Context, event ops.CompletionE
 			"harness":      event.Harness,
 			"transition":   event.TransitionType,
 		},
-	}); err != nil {
-		errs = append(errs, fmt.Errorf("alert route: %w", err))
 	}
-
-	return errs
 }
 
 // relayTarget reads the live relay target that Dispatch can rewrite at any
@@ -285,9 +301,46 @@ func fullOutputHint(event ops.CompletionEvent) string {
 }
 
 func completionBody(event ops.CompletionEvent) string {
+	detail := tailExcerpt(event.Output, 500)
+	if event.Result != nil {
+		detail = resultText(event.Result)
+	}
 	return fmt.Sprintf("Session %q (%s) %s.\n%s",
-		event.SessionName, event.Harness, describeTransition(event.TransitionType),
-		tailExcerpt(event.Output, 500))
+		event.SessionName, event.Harness, describeTransition(event.TransitionType), detail)
+}
+
+// maxRelayedResult leaves room for the longest status, summary, concerns and
+// blocker AGM accepts, so only long pull request or check lists are ever cut.
+const maxRelayedResult = 5000
+
+// resultText renders a submitted result for a reader in another session.
+func resultText(r *manifest.WorkerResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Result: %s (submitted %s)\nSummary: %s", r.Status, r.SubmittedAt.UTC().Format(time.RFC3339), r.Summary)
+	if r.Concerns != "" {
+		fmt.Fprintf(&b, "\nConcerns: %s", r.Concerns)
+	}
+	if r.Blocker != "" {
+		fmt.Fprintf(&b, "\nBlocker: %s", r.Blocker)
+	}
+	if len(r.PullRequests) > 0 {
+		fmt.Fprintf(&b, "\nPull requests: %s", strings.Join(r.PullRequests, " "))
+	}
+	for _, outcome := range []string{manifest.EvidenceFailed, manifest.EvidenceSkipped, manifest.EvidencePassed} {
+		var checks []string
+		for _, e := range r.Evidence {
+			if e.Outcome == outcome {
+				checks = append(checks, e.Check)
+			}
+		}
+		if len(checks) > 0 {
+			fmt.Fprintf(&b, "\nChecks %s: %s", outcome, strings.Join(checks, ", "))
+		}
+	}
+	if text := b.String(); len(text) > maxRelayedResult {
+		return strings.ToValidUTF8(text[:maxRelayedResult], "") + "... (cut)"
+	}
+	return b.String()
 }
 
 func describeTransition(transition string) string {

@@ -1218,3 +1218,15 @@ func TestGetModifiedSourceFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatCommitMessageVerificationTrailer(t *testing.T) {
+	g := New(t.TempDir())
+	if msg := g.formatCommitMessage("BUILD", "success", ""); strings.Contains(msg, "Wayfinder-Verified") {
+		t.Errorf("trailer written without a stamp:\n%s", msg)
+	}
+	g.SetVerificationStamp("build=passed; tests=passed")
+	msg := g.formatCommitMessage("BUILD", "success", "")
+	if !strings.HasSuffix(msg, "Wayfinder-Outcome: success\nWayfinder-Verified: build=passed; tests=passed") {
+		t.Errorf("trailer missing or misplaced:\n%s", msg)
+	}
+}

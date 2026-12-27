@@ -55,6 +55,8 @@ creation.
 
 **SAFE-PR-20** When `make preflight-full` fails, the system shall report the gate that failed, and the names of the failing tests when the gate collected them, rather than only the process exit status.
 
+**SAFE-PR-21** When `--fixes <number>` is provided one or more times, the system shall record each number as a fixed pull request and shall not pass the flag through to GitHub CLI.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`

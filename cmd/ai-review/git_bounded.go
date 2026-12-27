@@ -92,6 +92,11 @@ func cleanReviewGitEnv() []string {
 // regular non-executable blobs, and returns their exact bounded object bytes.
 // Missing and non-regular paths are omitted so the caller can attach the
 // appropriate authenticated ownership context to its human-review reason.
+// errGitBlobNonTextual marks a blob that was read in full but failed text
+// validation, so callers can treat its content as evidence rather than as a
+// Git failure.
+var errGitBlobNonTextual = errors.New("git blob is non-textual")
+
 func gitRegularTextBlobsBounded(parent context.Context, revision string, paths []string, perBlobLimit, totalLimit int) (map[string][]byte, error) {
 	if !validObjectID(revision) {
 		return nil, errors.New("invalid bounded tree revision")
@@ -215,7 +220,7 @@ func gitTextBlobsBounded(parent context.Context, requests []gitBlobRequest, perB
 			return nil, fail(fmt.Errorf("git blob framing is invalid (%s)", request.Path))
 		}
 		if !validTextBlob(blob) {
-			return nil, fail(fmt.Errorf("git blob is non-textual (%s)", request.Path))
+			return nil, fail(fmt.Errorf("%w (%s)", errGitBlobNonTextual, request.Path))
 		}
 		blobs[request.Path] = blob
 		total += len(blob)

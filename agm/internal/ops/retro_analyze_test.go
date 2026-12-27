@@ -3,6 +3,7 @@ package ops
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -81,8 +82,10 @@ func TestAnalyzeRetro_AllLenses(t *testing.T) {
 	if rec.Label != "recurring" {
 		t.Errorf("recurrence label = %q", rec.Label)
 	}
-	if len(rec.PriorInstances) < 2 {
-		t.Errorf("prior instances = %v", rec.PriorInstances)
+	// Only ce-xyz9 is cited as an earlier incident; ce-abc1 and ce-def2 are
+	// this retro's follow-up actions, not prior occurrences.
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-xyz9" {
+		t.Errorf("prior instances = %v, want [ce-xyz9]", rec.PriorInstances)
 	}
 
 	// Remediation: should capture bead-tagged actions, the table rows, and checklist items.
@@ -152,6 +155,80 @@ func TestAnalyzeRetro_NovelRecurrence(t *testing.T) {
 	}
 	if res.Lenses.Systemic.Classification != "one-off" {
 		t.Errorf("expected one-off classification, got %q", res.Lenses.Systemic.Classification)
+	}
+}
+
+// One incident with its own bead and two follow-up beads is not recurring:
+// bead references alone are not evidence of earlier occurrences.
+func TestAnalyzeRetro_FollowUpBeadsAreNotRecurrence(t *testing.T) {
+	retro := "# Retro: config typo broke startup (ce-own1)\n\n## Define\n\nA config typo broke startup.\n\n" +
+		"## Refine\n\n- [ ] Validate config at load (ce-fix1)\n- [ ] Add a startup smoke test (ce-fix2)\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if len(rec.PriorInstances) != 0 || rec.Score != 0 {
+		t.Fatalf("recurrence = %+v, want score 0 and no prior instances", rec)
+	}
+}
+
+// Beads under a heading about earlier incidents count as prior instances.
+func TestAnalyzeRetro_PriorSectionBeadsCount(t *testing.T) {
+	retro := "# Retro: flaky merge gate\n\n## Previous incidents\n\n- ce-old1\n- ce-old2\n\n## Refine\n\n- [ ] Pin the gate (ce-new1)\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-old1,ce-old2" || rec.Score != 2 {
+		t.Fatalf("recurrence = %+v, want [ce-old1 ce-old2] and score 2", rec)
+	}
+}
+
+// A prior-incident section keeps its subsections, and a heading that names an
+// earlier bead counts that bead.
+func TestAnalyzeRetro_PriorSectionSubsectionsAndHeadings(t *testing.T) {
+	retro := "# Retro: flaky merge gate\n\n## Previous incidents\n\n### Startup failure\n\nSee ce-old1.\n\n" +
+		"### Cache poisoning\n\nSee ce-old2.\n\n## Previous incident: ce-old3\n\nSame gate.\n\n" +
+		"## Refine\n\n- [ ] Pin the gate (ce-new1)\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-old1,ce-old2,ce-old3" || rec.Score != 2 {
+		t.Fatalf("recurrence = %+v, want [ce-old1 ce-old2 ce-old3] and score 2", rec)
+	}
+}
+
+// A citation soft-wrapped across lines counts, but a prior-reference word in
+// one list item does not pull in the beads of the next item.
+func TestAnalyzeRetro_SoftWrappedCitationAndListItems(t *testing.T) {
+	retro := "# Retro: flaky merge gate (ce-own1)\n\n## Define\n\nThis failure was previously documented in\nce-old1 and ce-old2.\n\n" +
+		"## Refine\n\n- [ ] Same fix as earlier, kept for reference\n- [ ] Pin the gate (ce-new1)\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-old1,ce-old2" {
+		t.Fatalf("PriorInstances = %v, want [ce-old1 ce-old2]", rec.PriorInstances)
+	}
+}
+
+// A prose lead-in such as "Prior incidents:" covers the list under it, and
+// stops at the next paragraph.
+func TestAnalyzeRetro_PriorLeadInList(t *testing.T) {
+	retro := "# Retro: flaky merge gate (ce-own1)\n\n## Define\n\nPrior incidents:\n- ce-old1\n\n- ce-old2\n\n" +
+		"Follow-ups we filed:\n- ce-new1\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rec := res.Lenses.Recurrence
+	if got := strings.Join(rec.PriorInstances, ","); got != "ce-old1,ce-old2" {
+		t.Fatalf("PriorInstances = %v, want [ce-old1 ce-old2]", rec.PriorInstances)
 	}
 }
 

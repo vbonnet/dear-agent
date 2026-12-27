@@ -73,6 +73,7 @@ tests/test_helper/
 .worktrees/
 
 # Build artifacts (binaries from `go build ./...` at repo root)
+/agm-bus
 /agm-daemon
 /agm-mcp-server
 /agm-statusline
@@ -82,6 +83,7 @@ tests/test_helper/
 /disk-watchdog
 /vroom-governor
 /vroom-dispatch
+/crap-lint
 
 # Local runtime state
 .local/
@@ -111,8 +113,6 @@ infra/*.tfvars
 !infra/*.tfvars.example
 !infra/*.auto.tfvars.example
 
-# Compiled token-refresher binary (built into the repo root by `go build ./cmd/token-refresher`)
-/token-refresher
 
 # Compiled ai-review binary (built into the repo root by `go build ./cmd/ai-review`)
 /ai-review
@@ -139,4 +139,5 @@ infra/*.tfvars
 /safe-push
 /absence-alarm
 /merge-health
+/merge-outcomes
 /gate-health

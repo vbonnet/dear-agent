@@ -2,17 +2,14 @@
 package validator
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
 )
 
 const (
@@ -20,13 +17,16 @@ const (
 	buildTimeoutMinutes  = 5        // SPEC-defined build timeout
 	testTimeoutMinutes   = 10       // SPEC-defined test timeout
 	cacheExpiryHours     = 24       // SPEC-defined cache expiry
+
+	// codeVerificationCacheID names Gate 9's one cache entry.
+	codeVerificationCacheID = "gate9-verification"
 )
 
-// CodeVerificationCache represents cache entry for bead code verification
+// CodeVerificationCache represents cache entry for bead code verification.
+// SourceHash covers every Gate 9 input; see calculateFilesHash.
 type CodeVerificationCache struct {
 	BeadID          string    `json:"bead_id"`
 	SourceHash      string    `json:"source_hash"`
-	TestHash        string    `json:"test_hash"`
 	BuildPassed     bool      `json:"build_passed"`
 	TestPassed      bool      `json:"test_passed"`
 	ArtifactsPassed bool      `json:"artifacts_passed"`
@@ -36,7 +36,18 @@ type CodeVerificationCache struct {
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
 // Returns ValidationError if any verification check fails.
 // This is Gate 9: Working Code Verification.
-func validateCodeDeliverables(phaseName, projectDir string) error {
+func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) error {
+	// ADR-001 scopes the build and test commands to BUILD completion: they are
+	// evidence that an implementation works. Every other phase delivers prose,
+	// so running the project's whole toolchain there verifies nothing about the
+	// deliverable while costing the full build and test suite of whatever
+	// repository the session happens to live in.
+	if !phaseRunsCodeVerification(phaseName) {
+		fmt.Fprintf(os.Stderr, "ℹ️  Gate 9: %s has no code deliverables - skipping build and test verification\n", phaseName)
+		ledger.skip(GateCodeVerification, "no code deliverables in "+phaseName)
+		return nil
+	}
+
 	// Find all code files in project directory
 	codeFiles, err := findCodeFiles(projectDir)
 	if err != nil {
@@ -50,6 +61,7 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 	// Graceful degradation: if no code files found, warn but don't block
 	if len(codeFiles) == 0 {
 		fmt.Fprintf(os.Stderr, "⚠️  No code files found in project - skipping Gate 9 verification\n")
+		ledger.skip(GateCodeVerification, "no code files")
 		return nil
 	}
 
@@ -58,14 +70,15 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 	if err != nil {
 		// Unsupported language - graceful degradation
 		fmt.Fprintf(os.Stderr, "⚠️  %v - skipping Gate 9 verification\n", err)
+		ledger.skip(GateCodeVerification, "unsupported language")
 		return nil
 	}
 
 	// Check cache (skip validation if files unchanged)
-	beadID := "gate9-verification"
-	cache, cacheHit := checkCodeVerificationCache(projectDir, beadID, codeFiles, codeFiles)
+	cache, inputHash, cacheHit := checkCodeVerificationCache(projectDir, projectDir, codeFiles)
 	if cacheHit && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
+		ledger.pass(GateCodeVerification, "cached")
 		return nil
 	}
 
@@ -84,34 +97,25 @@ func validateCodeDeliverables(phaseName, projectDir string) error {
 		return err
 	}
 
-	// Update cache with successful verification
-	newCache := &CodeVerificationCache{
-		BeadID:          beadID,
-		SourceHash:      "", // Will be calculated in updateCache
-		TestHash:        "", // Will be calculated in updateCache
-		BuildPassed:     true,
-		TestPassed:      true,
-		ArtifactsPassed: true,
-		LastVerified:    time.Now(),
-	}
-
-	// Calculate hashes for cache
-	sourceHash, err := calculateFilesHash(codeFiles)
-	if err == nil {
-		newCache.SourceHash = sourceHash
-		newCache.TestHash = sourceHash
-	}
-
-	// Update cache (non-critical, don't fail on error)
-	if err := updateCodeVerificationCache(projectDir, newCache); err != nil {
+	// Cache the pass (non-critical, don't fail on error)
+	if err := cacheVerifiedPass(projectDir, projectDir, inputHash); err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Failed to update verification cache: %v\n", err)
 	}
 
 	fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed\n")
+	ledger.pass(GateCodeVerification, "")
 	return nil
 }
 
-// findCodeFiles recursively finds all code files in project directory.
+// phaseRunsCodeVerification reports whether a phase produces code deliverables,
+// and therefore whether Gate 9 should shell out to the project's toolchain.
+// See ADR-001: the gate verifies BUILD completion.
+func phaseRunsCodeVerification(phaseName string) bool {
+	return phaseName == "BUILD"
+}
+
+// findCodeFiles recursively finds all code files in project directory, whatever
+// the directory itself is called: a session can live in a hidden worktree.
 // Returns list of absolute file paths.
 func findCodeFiles(projectDir string) ([]string, error) {
 	var codeFiles []string
@@ -136,9 +140,7 @@ func findCodeFiles(projectDir string) ([]string, error) {
 
 		// Skip directories
 		if info.IsDir() {
-			// Skip hidden directories and common build/dependency directories
-			name := info.Name()
-			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" {
+			if path != projectDir && skipsCodeDir(info.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -158,6 +160,12 @@ func findCodeFiles(projectDir string) ([]string, error) {
 	}
 
 	return codeFiles, nil
+}
+
+// skipsCodeDir reports whether a directory holds no code of the project's own:
+// hidden directories and the common build and dependency directories.
+func skipsCodeDir(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target"
 }
 
 // validateFilesExist verifies all extracted file paths exist on filesystem.
@@ -281,116 +289,131 @@ func detectLanguage(filePaths []string) (string, error) {
 	return maxLang, nil
 }
 
-// runBuildCommand executes build command with timeout and security checks.
-// Returns ValidationError if build fails or times out.
-func runBuildCommand(projectDir, language string) error {
-	var cmd *exec.Cmd
+// gateCommand names the fixed build and test command for a language, or
+// reports that the language needs no such step.
+type gateCommand struct {
+	name string
+	args []string
+	skip bool
+}
 
-	// Determine build command from language
+// buildCommandFor returns the fixed build command for a language.
+func buildCommandFor(language string) (gateCommand, bool) {
 	switch language {
 	case "go":
-		cmd = exec.Command("go", "build", "./...")
+		return gateCommand{name: "go", args: []string{"build", "./..."}}, true
 	case "python":
-		// Python is interpreted, no build step needed
-		return nil
+		// Python is interpreted, no build step needed.
+		return gateCommand{skip: true}, true
 	case "javascript":
-		// Check if package.json has build script
-		cmd = exec.Command("npm", "run", "build")
+		return gateCommand{name: "npm", args: []string{"run", "build"}}, true
 	case "rust":
-		cmd = exec.Command("cargo", "build")
+		return gateCommand{name: "cargo", args: []string{"build"}}, true
 	case "c++":
-		// Check if Makefile exists
-		cmd = exec.Command("make", "build")
+		return gateCommand{name: "make", args: []string{"build"}}, true
 	default:
-		// Unsupported language - graceful degradation
+		return gateCommand{}, false
+	}
+}
+
+// testCommandFor returns the fixed test command for a language.
+func testCommandFor(language string) (gateCommand, bool) {
+	switch language {
+	case "go":
+		return gateCommand{name: "go", args: []string{"test", "./..."}}, true
+	case "python":
+		return gateCommand{name: "pytest"}, true
+	case "javascript":
+		return gateCommand{name: "npm", args: []string{"test"}}, true
+	case "rust":
+		return gateCommand{name: "cargo", args: []string{"test"}}, true
+	case "c++":
+		return gateCommand{name: "make", args: []string{"test"}}, true
+	default:
+		return gateCommand{}, false
+	}
+}
+
+// runBuildCommand executes the build command under a real wall-clock bound.
+// Returns ValidationError if the build fails or times out.
+func runBuildCommand(projectDir, language string) error {
+	spec, supported := buildCommandFor(language)
+	if !supported {
 		fmt.Fprintf(os.Stderr, "⚠️  Unsupported language: %s - skipping build verification\n", language)
 		return nil
 	}
+	if spec.skip {
+		return nil
+	}
 
-	// Set working directory
-	cmd.Dir = projectDir
+	res := boundedexec.Command{
+		Dir:     projectDir,
+		Label:   "Gate 9 build",
+		Name:    spec.name,
+		Args:    spec.args,
+		Timeout: buildTimeoutMinutes * time.Minute,
+	}.Run()
 
-	// Apply the SPEC-defined five-minute timeout.
-	ctx, cancel := context.WithTimeout(context.Background(), buildTimeoutMinutes*time.Minute)
-	defer cancel()
-
-	// Execute with timeout
-	cmdWithTimeout := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
-	cmdWithTimeout.Dir = projectDir
-
-	output, err := cmdWithTimeout.CombinedOutput()
-	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return NewValidationError(
-				"complete phase",
-				fmt.Sprintf("❌ Gate 9 Failed: Build Verification\n\nBuild timeout (%d minutes)", buildTimeoutMinutes),
-				"Optimize build performance or increase timeout in V2",
-			)
-		}
-
+	if res.TimedOut {
 		return NewValidationError(
 			"complete phase",
-			fmt.Sprintf("❌ Gate 9 Failed: Build Verification\n\nBuild command failed: %s\n\nExit code: %v\nOutput:\n%s", strings.Join(cmd.Args, " "), err, string(output)),
-			fmt.Sprintf("Resolution:\nFix build errors before completing phase\n\nRun: %s", strings.Join(cmd.Args, " ")),
+			fmt.Sprintf("❌ Gate 9 Failed: Build Verification\n\nBuild timeout (%d minutes)", buildTimeoutMinutes),
+			"Optimize build performance or increase timeout in V2",
+		)
+	}
+	if res.Err != nil {
+		line := spec.commandLine()
+		return NewValidationError(
+			"complete phase",
+			fmt.Sprintf("❌ Gate 9 Failed: Build Verification\n\nBuild command failed: %s\n\nExit code: %v\nOutput:\n%s", line, res.Err, res.Output),
+			fmt.Sprintf("Resolution:\nFix build errors before completing phase\n\nRun: %s", line),
 		)
 	}
 
 	return nil
 }
 
-// runTestCommand executes test command with test hygiene enforcement.
-// Returns ValidationError if tests fail, skip, or timeout.
+// runTestCommand executes the test command under a real wall-clock bound, with
+// test hygiene enforcement.
+// Returns ValidationError if tests fail, skip, or time out.
 func runTestCommand(projectDir, language string) error {
-	var cmd *exec.Cmd
-
-	// Determine test command from language
-	switch language {
-	case "go":
-		cmd = exec.Command("go", "test", "./...")
-	case "python":
-		cmd = exec.Command("pytest")
-	case "javascript":
-		cmd = exec.Command("npm", "test")
-	case "rust":
-		cmd = exec.Command("cargo", "test")
-	case "c++":
-		cmd = exec.Command("make", "test")
-	default:
-		// Unsupported language - graceful degradation
+	spec, supported := testCommandFor(language)
+	if !supported {
 		fmt.Fprintf(os.Stderr, "⚠️  Unsupported language: %s - skipping test verification\n", language)
 		return nil
 	}
 
-	// Set working directory
-	cmd.Dir = projectDir
+	res := boundedexec.Command{
+		Dir:     projectDir,
+		Label:   "Gate 9 test hygiene",
+		Name:    spec.name,
+		Args:    spec.args,
+		Timeout: testTimeoutMinutes * time.Minute,
+	}.Run()
 
-	// Apply the SPEC-defined ten-minute timeout.
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeoutMinutes*time.Minute)
-	defer cancel()
-
-	// Execute with timeout
-	cmdWithTimeout := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
-	cmdWithTimeout.Dir = projectDir
-
-	output, err := cmdWithTimeout.CombinedOutput()
-	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return NewValidationError(
-				"complete phase",
-				fmt.Sprintf("❌ Gate 9 Failed: Test Hygiene Verification\n\nTest timeout (%d minutes)", testTimeoutMinutes),
-				"Optimize test performance or increase timeout in V2",
-			)
-		}
-
-		// Test hygiene gate: exit code non-zero = failures OR skips
+	if res.TimedOut {
 		return NewValidationError(
 			"complete phase",
-			fmt.Sprintf("❌ Gate 9 Failed: Test Hygiene Verification\n\nTest command failed: %s\n\nExit code: %v\nOutput:\n%s", strings.Join(cmd.Args, " "), err, string(output)),
-			testHygieneRemediation(strings.Join(cmd.Args, " ")),
+			fmt.Sprintf("❌ Gate 9 Failed: Test Hygiene Verification\n\nTest timeout (%d minutes)", testTimeoutMinutes),
+			"Optimize test performance or increase timeout in V2",
+		)
+	}
+	if res.Err != nil {
+		// Test hygiene gate: exit code non-zero = failures OR skips
+		line := spec.commandLine()
+		return NewValidationError(
+			"complete phase",
+			fmt.Sprintf("❌ Gate 9 Failed: Test Hygiene Verification\n\nTest command failed: %s\n\nExit code: %v\nOutput:\n%s", line, res.Err, res.Output),
+			testHygieneRemediation(line),
 		)
 	}
 
 	return nil
+}
+
+// commandLine renders the command the way an operator would retype it.
+func (g gateCommand) commandLine() string {
+	return strings.TrimSpace(g.name + " " + strings.Join(g.args, " "))
 }
 
 // testHygieneRemediation returns remediation message for test hygiene gate failures.
@@ -460,54 +483,75 @@ func validateArtifactsExist(projectDir, language string) error {
 	return nil
 }
 
-// checkCodeVerificationCache checks if bead has valid cached verification result.
-// Returns (cache, true) if cache hit, (nil, false) if cache miss.
-func checkCodeVerificationCache(projectDir, beadID string, sourceFiles, testFiles []string) (*CodeVerificationCache, bool) {
-	cachePath := filepath.Join(projectDir, ".wayfinder-cache", "code-verification", beadID+".json")
+// checkCodeVerificationCache checks for a valid cached Gate 9 result for
+// codeFiles under codeRoot, reading the cache from projectDir. It returns
+// the current input hash, or "" when the inputs could not be hashed, so a miss
+// can store it without hashing the tree again. The cache is a hit only when
+// the stored hash equals that hash.
+func checkCodeVerificationCache(projectDir, codeRoot string, codeFiles []string) (*CodeVerificationCache, string, bool) {
+	inputHash, err := calculateFilesHash(codeRoot, codeFiles)
+	if err != nil {
+		// Hash calculation failed - treat as miss, and store nothing
+		return nil, "", false
+	}
+
+	cachePath := filepath.Join(projectDir, ".wayfinder-cache", "code-verification", codeVerificationCacheID+".json")
 
 	// Read cache file
 	data, err := os.ReadFile(cachePath)
 	if err != nil {
 		// Cache doesn't exist - cache miss
-		return nil, false
+		return nil, inputHash, false
 	}
 
 	// Parse cache
 	var cache CodeVerificationCache
 	if err := json.Unmarshal(data, &cache); err != nil {
 		// Corrupted cache - treat as miss
-		fmt.Fprintf(os.Stderr, "⚠️  Corrupted code verification cache for bead %s: %v\n", beadID, err)
-		return nil, false
+		fmt.Fprintf(os.Stderr, "⚠️  Corrupted code verification cache %s: %v\n", cachePath, err)
+		return nil, inputHash, false
 	}
 
 	// Check the SPEC-defined 24-hour cache expiry.
 	if time.Since(cache.LastVerified) > cacheExpiryHours*time.Hour {
 		// Cache expired - treat as miss
-		return nil, false
+		return nil, inputHash, false
 	}
 
-	// Calculate current source hash
-	sourceHash, err := calculateFilesHash(sourceFiles)
-	if err != nil {
-		// Hash calculation failed - treat as miss
-		return nil, false
-	}
-
-	// Calculate current test hash
-	testHash, err := calculateFilesHash(testFiles)
-	if err != nil {
-		// Hash calculation failed - treat as miss
-		return nil, false
-	}
-
-	// Check if hashes match
-	if cache.SourceHash != sourceHash || cache.TestHash != testHash {
-		// Files changed - cache miss
-		return nil, false
+	// Inputs changed, or the entry predates the current hash format - miss
+	if cache.SourceHash != inputHash {
+		return nil, inputHash, false
 	}
 
 	// Cache hit
-	return &cache, true
+	return &cache, inputHash, true
+}
+
+// cacheVerifiedPass stores a pass for the inputs whose hash was inputHash before
+// the build ran, if codeRoot still holds exactly those inputs. When the run or
+// anyone else changed them meanwhile, no single state of the tree was built and
+// tested, so nothing is stored and the next run verifies again. The same holds
+// for an empty inputHash, which means the inputs could not be hashed.
+func cacheVerifiedPass(projectDir, codeRoot, inputHash string) error {
+	if inputHash == "" {
+		return nil
+	}
+	after, err := currentInputHash(codeRoot)
+	if err != nil {
+		return err
+	}
+	if after != inputHash {
+		fmt.Fprintf(os.Stderr, "ℹ️  Gate 9: the code changed during verification - not caching this pass\n")
+		return nil
+	}
+	return updateCodeVerificationCache(projectDir, &CodeVerificationCache{
+		BeadID:          codeVerificationCacheID,
+		SourceHash:      inputHash,
+		BuildPassed:     true,
+		TestPassed:      true,
+		ArtifactsPassed: true,
+		LastVerified:    time.Now(),
+	})
 }
 
 // updateCodeVerificationCache updates cache with new verification result.
@@ -532,23 +576,4 @@ func updateCodeVerificationCache(projectDir string, cache *CodeVerificationCache
 	}
 
 	return nil
-}
-
-// calculateFilesHash calculates SHA-256 hash of all files concatenated.
-func calculateFilesHash(filePaths []string) (string, error) {
-	hasher := sha256.New()
-
-	for _, path := range filePaths {
-		file, err := os.Open(path)
-		if err != nil {
-			return "", err
-		}
-		defer func() { _ = file.Close() }()
-
-		if _, err := io.Copy(hasher, file); err != nil {
-			return "", err
-		}
-	}
-
-	return hex.EncodeToString(hasher.Sum(nil)), nil
 }

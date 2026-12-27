@@ -115,7 +115,7 @@ schedules, and deployment outside the same parity contract as Go code.
 
 **Drives:** manifest and provenance testdata, golden configuration and agent
 interactions, archived and corrupt session states, installer images, benchmark
-baselines, configuration loaders, lint contexts, and canonical status fixtures.
+baselines, configuration loaders, and canonical status fixtures.
 
 **Key scenarios:**
 - Every declarative fixture directory has a co-located strict EARS
@@ -171,7 +171,7 @@ reflecting agent reliability within well-defined bounds.
 
 **Key scenarios:**
 - Auto-approve matches only the RBAC allowlist (`Read`/`Glob`/`Grep`, never
-  `rm`/`sudo`).
+  `Write`/`Edit` or `rm`/`sudo`).
 - Well-known tmux sessions (`main`, `default`) are excluded from unmanaged checks.
 - Health status escalates `healthy → warning → critical` by severity.
 - Scan loop reads its thresholds from the SLO contracts (intervals, timeouts,
@@ -499,6 +499,25 @@ provider instead of stopping at documentation or harness-only aliases.
 configuration, delegation, and role-routing contracts remaining explicit across
 providers instead of becoming incidental behavior in individual tests.
 
+### Claude Sandbox Trust
+
+**File:** [`claude_sandbox_trust.feature`](../test/bdd/features/claude_sandbox_trust.feature)
+
+**Drives:** `agm/internal/claudetrust` against a throwaway Claude Code config.
+
+**Key scenarios:**
+- AGM trusts exactly the sandbox it created and declines that sandbox's own
+  `.mcp.json` servers.
+- AGM trusts the symlink-resolved working directory, which is the path Claude
+  Code looks up for macOS sandboxes.
+- AGM refuses to trust a directory outside its sandboxes and leaves the config
+  untouched.
+- Reaping a sandbox removes its trust entry.
+
+**Why this matters:** Unattended Claude Code sessions stall at the folder
+trust dialog in every new sandbox, and the fix must not widen trust to a
+parent directory or let a cloned repository start MCP servers.
+
 ### Sandbox Provider Guardrails
 
 **File:** [`sandbox_provider_guardrails.feature`](../test/bdd/features/sandbox_provider_guardrails.feature)
@@ -674,7 +693,7 @@ non-Claude harnesses need an executable path to the same workflow.
 
 **File:** [`wayfinder_status_guardrails.feature`](../test/bdd/features/wayfinder_status_guardrails.feature)
 
-**Drives:** Wayfinder V2 status and phase dependency package SPEC coverage.
+**Drives:** Wayfinder V2 status package SPEC coverage.
 
 **Key scenarios:**
 - Wayfinder core status packages keep co-located SPEC coverage.
@@ -1124,9 +1143,9 @@ session lifecycle and circuit breaker support both platforms.
 **File:** [`observability_package_guardrails.feature`](../test/bdd/features/observability_package_guardrails.feature)
 
 **Drives:** observability SPEC coverage for `cmd/jaeger-health`,
-`cmd/merge-health`, `cmd/otel-local`, `internal/metrics`, telemetry agent,
-telemetry analysis, telemetry enrichment, telemetry error rendering, and
-`pkg/otelsetup`.
+`cmd/merge-health`, `cmd/merge-outcomes`, `cmd/otel-local`,
+`internal/metrics`, telemetry agent, telemetry analysis, telemetry enrichment,
+telemetry error rendering, and `pkg/otelsetup`.
 
 **Key scenarios:**
 - Observability packages keep co-located SPEC coverage.
@@ -1590,9 +1609,8 @@ canonical V2 and broken-windows policies.
 
 **File:** [`wayfinder_internal_package_guardrails.feature`](../test/bdd/features/wayfinder_internal_package_guardrails.feature)
 
-**Drives:** canonical command entrypoint, Beads, configuration, Git, history,
-lint context, telemetry, tracker, project-discovery, and preset package
-specifications.
+**Drives:** canonical command entrypoint, Beads, Git, history, telemetry,
+tracker, and preset package specifications.
 
 **Key scenarios:**
 - Every surviving Wayfinder support package keeps a co-located strict EARS SPEC.
@@ -1681,7 +1699,7 @@ maintained contract discoverable and test-enforced.
 **File:** [`cross_language_implementation_guardrails.feature`](../test/bdd/features/cross_language_implementation_guardrails.feature)
 
 **Drives:** repository wrappers, harness hooks, AGM and Engram shell/TypeScript
-surfaces, migrations, infrastructure, test suites, and Wayfinder shell support.
+surfaces, migrations, infrastructure, and test suites.
 
 **Key scenarios:**
 - Every executable implementation directory has a co-located strict EARS

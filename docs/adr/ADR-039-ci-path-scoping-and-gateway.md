@@ -64,8 +64,9 @@ these failures merges green with the gate switched off.
    `//go:embed`-ed `.sql` schemas, `.yaml` contracts, and Markdown skills all
    change the compiled program without touching a `.go` file. Embed ownership
    is discovered from the tree at detection time rather than hand-listed, and
-   `agm/agm-plugin/commands` (content-hashed) plus `skills` (skill-lint) are
-   treated as product because Build & Test verifies them. Change detection also
+   `agm/agm-plugin/commands` (content-hashed) plus every `SKILL.md` and
+   `commands/*.md` in the tree (skill-lint) are treated as product because
+   Build & Test verifies them. Change detection also
    uses `git diff --name-status`, counting **both** sides of a rename: under
    `--name-only`, renaming a `.go` file to a `.md` one reports only the
    Markdown path and would skip build and analysis.

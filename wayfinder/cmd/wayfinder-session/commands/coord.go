@@ -174,19 +174,17 @@ func runCoordStart(cmd *cobra.Command, args []string) error {
 }
 
 func runCoordStatus(cmd *cobra.Command, args []string) error {
-	// For MVP, this would connect to a running coordinator instance
-	// For now, just print a message
-	fmt.Println("Status command not yet implemented (requires persistent coordinator)")
-	fmt.Println("Use `coord start` to run projects and monitor in real-time")
-	return nil
+	return errCoordNotImplemented("status", "watch the live table printed by `coord start`")
 }
 
 func runCoordStop(cmd *cobra.Command, args []string) error {
-	// For MVP, this would connect to a running coordinator instance
-	// For now, just print a message
-	fmt.Println("Stop command not yet implemented (requires persistent coordinator)")
-	fmt.Println("Use Ctrl+C to stop projects started with `coord start`")
-	return nil
+	return errCoordNotImplemented("stop", "press Ctrl+C in the terminal running `coord start`")
+}
+
+// errCoordNotImplemented fails a coord subcommand that needs a persistent
+// coordinator, which does not exist yet, so scripts do not read it as success.
+func errCoordNotImplemented(subcommand, instead string) error {
+	return fmt.Errorf("coord %s is not implemented (it needs a persistent coordinator); %s instead", subcommand, instead)
 }
 
 func displayStatus(coord *coordinator.Coordinator) {
@@ -232,12 +230,15 @@ func displayStatus(coord *coordinator.Coordinator) {
 func displayFinalStatus(coord *coordinator.Coordinator) {
 	status := coord.Status()
 
+	initialized := 0
 	completed := 0
 	failed := 0
 	cancelled := 0
 
 	for _, proj := range status {
 		switch proj.Status {
+		case coordinator.StatusInitialized:
+			initialized++
 		case coordinator.StatusCompleted:
 			completed++
 		case coordinator.StatusFailed:
@@ -250,10 +251,11 @@ func displayFinalStatus(coord *coordinator.Coordinator) {
 	}
 
 	fmt.Println("Final Status:")
-	fmt.Printf("  Completed: %d\n", completed)
-	fmt.Printf("  Failed:    %d\n", failed)
-	fmt.Printf("  Cancelled: %d\n", cancelled)
-	fmt.Printf("  Total:     %d\n", len(status))
+	fmt.Printf("  Initialized: %d (session started; run phases with `wayfinder session next-phase`)\n", initialized)
+	fmt.Printf("  Completed:   %d\n", completed)
+	fmt.Printf("  Failed:      %d\n", failed)
+	fmt.Printf("  Cancelled:   %d\n", cancelled)
+	fmt.Printf("  Total:       %d\n", len(status))
 }
 
 // SimpleSandboxManager is a minimal implementation for MVP
