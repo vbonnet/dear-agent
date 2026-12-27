@@ -1,6 +1,7 @@
 package githooks_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,7 +38,7 @@ func runRebuildWith(t *testing.T, repo string, pathDirs []string, extraEnv ...st
 	}
 	home := t.TempDir()
 	record = filepath.Join(t.TempDir(), "installed")
-	pathDirs = append(pathDirs, stubGo(t, record), os.Getenv("PATH"))
+	pathDirs = slices.Concat(pathDirs, []string{stubGo(t, record), os.Getenv("PATH")})
 	cmd := exec.Command("bash", hookPath(t))
 	cmd.Dir = repo
 	cmd.Env = append(gittest.Env(t),
@@ -63,7 +64,7 @@ func startRebuild(t *testing.T, repo, tmpDir string, pathDirs ...string) (*exec.
 		t.Skip("bash not available")
 	}
 	ready := filepath.Join(t.TempDir(), "ready")
-	pathDirs = append(pathDirs, stubGo(t, filepath.Join(t.TempDir(), "installed")), os.Getenv("PATH"))
+	pathDirs = slices.Concat(pathDirs, []string{stubGo(t, filepath.Join(t.TempDir(), "installed")), os.Getenv("PATH")})
 	cmd := exec.Command("bash", hookPath(t))
 	cmd.Dir = repo
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -102,11 +103,17 @@ func interruptedRebuild(t *testing.T, repo, tmpDir string, sig syscall.Signal) s
 	t.Helper()
 	cmd, output, ready := startRebuild(t, repo, tmpDir)
 	waitForFile(t, ready, 30*time.Second, "the build never started", output)
+	checkout := onlyBuildCheckout(t, repo)
+	interrupt(t, cmd, sig)
+	return checkout
+}
+
+func onlyBuildCheckout(t *testing.T, repo string) string {
+	t.Helper()
 	checkouts := linkedWorktrees(t, repo)
 	if len(checkouts) != 1 {
 		t.Fatalf("setup: want one build checkout while the build runs, got %v", checkouts)
 	}
-	interrupt(t, cmd, sig)
 	return checkouts[0]
 }
 
@@ -205,7 +212,7 @@ func TestRebuild_ReclaimsCheckoutOfKilledHook(t *testing.T) {
 			t.Errorf("the killed hook's checkout was not reclaimed: %s", p)
 		}
 	}
-	if _, err := os.Stat(filepath.Dir(leaked[0])); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Dir(leaked[0])); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the killed hook's temporary directory still exists (err=%v)", err)
 	}
 	for _, want := range []string{running, mine} {
@@ -253,7 +260,7 @@ func TestRebuild_KeepsWhatGitRefusesToRemove(t *testing.T) {
 	tmpDir := realTempDir(t)
 	cmd, output, ready := startRebuild(t, local, tmpDir)
 	waitForFile(t, ready, 30*time.Second, "the build never started", output)
-	checkout := linkedWorktrees(t, local)[0]
+	checkout := onlyBuildCheckout(t, local)
 	git(t, local, "worktree", "lock", checkout)
 
 	interrupt(t, cmd, syscall.SIGTERM)
@@ -332,7 +339,7 @@ func TestRebuild_ReclaimLeavesEverythingElse(t *testing.T) {
 			t.Errorf("%s must be kept: %v", p, err)
 		}
 	}
-	if _, err := os.Stat(leaked); !os.IsNotExist(err) {
+	if _, err := os.Stat(leaked); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the killed hook's checkout was not reclaimed (err=%v)", err)
 	}
 }
@@ -357,12 +364,19 @@ func stubMkdir(t *testing.T, script string) string {
 func TestRebuild_LeavesADirectoryThatHasItsName(t *testing.T) {
 	local := rebuildClone(t)
 	tmpDir := realTempDir(t)
-	stub := stubMkdir(t, `for last; do :; done; "$real" "$last"`)
+	marker := filepath.Join(t.TempDir(), "claims")
+	stub := stubMkdir(t, `for last; do :; done; "$real" "$last" && printf '%s\n' "${last##*/}" >> "$CLAIMS"`)
 
-	runRebuildWith(t, local, []string{stub}, "TMPDIR="+tmpDir)
+	runRebuildWith(t, local, []string{stub}, "TMPDIR="+tmpDir, "CLAIMS="+marker)
 
-	if got := dirEntries(t, tmpDir); len(got) != 1 {
-		t.Errorf("TMPDIR holds %v, want the directory that was there first", got)
+	names, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Fields(string(names))
+	slices.Sort(want)
+	if got := dirEntries(t, tmpDir); len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("TMPDIR holds %v, want every claimed directory %v", got, want)
 	}
 }
 

@@ -594,19 +594,33 @@ remove_build_checkout() {
 # hook makes, Git lists it as detached, and the PID in the name is gone; a reused
 # PID keeps the checkout until a later run.
 reclaim_abandoned_build_dirs() {
-  local _line _parent="" _ours="^worktree (.*/${build_parent_prefix//./\\.}([0-9]+)\\.[A-Za-z0-9]+)/build\$"
+  local _line _parent="" _ours="^worktree (.*/${build_parent_prefix//./\\.}([1-9][0-9]{0,9})\\.[A-Za-z0-9]+)/build\$"
+  local _pid="" _detached="" _locked="" _reason
 
   git -C "${repo_root}" worktree list --porcelain 2>/dev/null | while IFS= read -r _line; do
-    # Each record starts with its path and says further down if it is detached.
-    if [[ "${_line}" == "worktree "* ]]; then
-      _parent=""
-      if [[ "${_line}" =~ ${_ours} ]] && ! kill -0 "${BASH_REMATCH[2]}" 2>/dev/null; then
-        _parent="${BASH_REMATCH[1]}"
-      fi
-    fi
-    [ "${_line}" = "detached" ] && [ -n "${_parent}" ] || continue
-    remove_build_checkout "${_parent}" || continue
-    echo "[post-merge:rebuild] Removed a build checkout left by an interrupted run" >&2 || true
+    case "${_line}" in
+      "worktree "*)
+        _parent="" _detached="" _locked=""
+        if [[ "${_line}" =~ ${_ours} ]]; then
+          _parent="${BASH_REMATCH[1]}" _pid="${BASH_REMATCH[2]}"
+        fi
+        ;;
+      detached) _detached=yes ;;
+      locked|"locked "*) _locked=yes ;;
+      "")
+        [ -n "${_parent}" ] && [ -n "${_detached}" ] || continue
+        # Require positive evidence of an exited process. EPERM is inconclusive.
+        [ "${_pid}" -le 2147483647 ] || continue
+        _reason="$(LC_ALL=C kill -0 "${_pid}" 2>&1)" && continue
+        [[ "${_reason}" == *"No such process"* ]] || continue
+        if [ -n "${_locked}" ]; then
+          echo "[post-merge:rebuild] Kept ${_parent}/build: locked" >&2 || true
+          continue
+        fi
+        remove_build_checkout "${_parent}" || continue
+        echo "[post-merge:rebuild] Removed a build checkout left by an interrupted run" >&2 || true
+        ;;
+    esac
   done
   return 0
 }
@@ -624,13 +638,19 @@ create_detached_build_dir() {
   # still going from one whose hook was killed (see reclaim_abandoned_build_dirs).
   # Defer a signal until mkdir tells us whether we own this directory.
   # The EXIT trap must never act on a name that another process claimed.
-  local _candidate="${_tmp%/}/${build_parent_prefix}$$.${RANDOM}${RANDOM}" _signal=0
+  local _candidate _attempt _signal=0
   trap '_signal=129' HUP
   trap '_signal=130' INT
   trap '_signal=143' TERM
-  if mkdir -m 700 "${_candidate}" 2>/dev/null; then
-    build_parent="${_candidate}"
-  fi
+  for _attempt in 1 2 3; do
+    [ "${_signal}" -eq 0 ] || break
+    _candidate="${_tmp%/}/${build_parent_prefix}$$.${RANDOM}${RANDOM}"
+    if mkdir -m 700 "${_candidate}" 2>/dev/null; then
+      build_parent="${_candidate}"
+      break
+    fi
+    [ -e "${_candidate}" ] || [ -L "${_candidate}" ] || break
+  done
   trap_build_signals
   [ "${_signal}" -eq 0 ] || exit "${_signal}"
   [ -n "${build_parent}" ] || return 1

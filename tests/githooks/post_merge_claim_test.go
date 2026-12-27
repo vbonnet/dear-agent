@@ -53,7 +53,7 @@ func TestRebuild_MissingLockedCheckoutUnderSymlink(t *testing.T) {
 	}
 	cmd, output, ready := startRebuild(t, local, alias)
 	waitForFile(t, ready, 30*time.Second, "the build never started", output)
-	checkout := linkedWorktrees(t, local)[0]
+	checkout := onlyBuildCheckout(t, local)
 	git(t, local, "worktree", "lock", checkout)
 	if err := os.Rename(checkout, filepath.Join(root, "offline")); err != nil {
 		t.Fatal(err)
@@ -64,5 +64,58 @@ func TestRebuild_MissingLockedCheckoutUnderSymlink(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "Kept "+checkout) {
 		t.Errorf("locked checkout not reported: %s", output.String())
+	}
+}
+
+// A post-checkout hook can fail after Git has registered the new worktree.
+func TestRebuild_CleansUpFailedWorktreeAdd(t *testing.T) {
+	local := rebuildClone(t)
+	root := realTempDir(t)
+	hooks := t.TempDir()
+	witness := filepath.Join(hooks, "checkout")
+	git(t, local, "config", "core.hooksPath", hooks)
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\npwd > \"$CHECKOUT_MARKER\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, output := runRebuildOutput(t, local, "TMPDIR="+root, "CHECKOUT_MARKER="+witness)
+	path, err := os.ReadFile(witness)
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(path)), root+string(os.PathSeparator)) {
+		t.Fatalf("expected a failed checkout under %s, got %q, %v: %s", root, path, err, output)
+	}
+	if left := linkedWorktrees(t, local); len(left) != 0 {
+		t.Errorf("failed add left registrations: %v", left)
+	}
+	if left := dirEntries(t, root); len(left) != 0 {
+		t.Errorf("failed add left files: %v", left)
+	}
+}
+
+func TestRebuild_RetriesOneContendedName(t *testing.T) {
+	local := rebuildClone(t)
+	root := realTempDir(t)
+	marker := filepath.Join(t.TempDir(), "claimed")
+	stub := stubMkdir(t, `if [ ! -e "$CLAIMED" ]; then for last; do :; done; "$real" "$last" || exit 2; printf %s "$last" >"$CLAIMED"; fi`)
+	_, output := runRebuildWith(t, local, []string{stub}, "TMPDIR="+root, "CLAIMED="+marker)
+	claimed, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirEntries(t, root); !slices.Equal(got, []string{filepath.Base(string(claimed))}) {
+		t.Errorf("want only the other directory to remain, got %v", got)
+	}
+	if !strings.Contains(output, "Building from origin/main") || strings.Contains(output, "building working tree in place") {
+		t.Fatalf("one collision lost the pinned build: %s", output)
+	}
+}
+
+func TestRebuild_UnverifiableOwnerStays(t *testing.T) {
+	local := rebuildClone(t)
+	root := realTempDir(t)
+	// An out-of-range PID cannot give positive evidence that an owner exited.
+	wt := filepath.Join(root, "dear-agent-post-merge.99999999999999999999999.abc123", "build")
+	git(t, local, "worktree", "add", "--quiet", "--detach", wt)
+	runRebuildRecord(t, local, "TMPDIR="+root)
+	if got := linkedWorktrees(t, local); !slices.Equal(got, []string{wt}) {
+		t.Fatalf("unverifiable checkout disappeared: %v", got)
 	}
 }
