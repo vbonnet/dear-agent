@@ -177,6 +177,15 @@ func (r *claudeCLIReviewer) review(ctx context.Context, persona, deliverablePath
 		return nil, err
 	}
 
+	// The subscription CLI reports a list-price estimate for the last
+	// response. It does not report the cost of prior retry attempts.
+	estimate := "unavailable"
+	if res.CostUSD > 0 {
+		estimate = fmt.Sprintf("$%.6f", res.CostUSD)
+	}
+	fmt.Fprintf(os.Stderr, "Claude review %s attempts=%d, last response turns=%d, list-price estimate %s\n",
+		persona, res.Attempts, res.NumTurns, estimate)
+
 	var cr claudeReview
 	if err := json.Unmarshal(res.Structured, &cr); err != nil {
 		return nil, fmt.Errorf("decode structured review: %w", err)

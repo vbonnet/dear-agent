@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/llm/claudecli"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
@@ -145,6 +146,34 @@ func newClaudeReviewer(t *testing.T) personaReviewer {
 		t.Fatal(err)
 	}
 	return r
+}
+
+func TestReviewReportsAttemptsAndLastResponseEstimate(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "retried")
+	installFakeClaude(t, `if [ ! -e "`+marker+`" ]; then
+  touch "`+marker+`"
+  echo '{"type":"result","is_error":true,"result":"rate limit exceeded","api_error_status":429}'
+  exit 1
+fi
+echo '{"type":"result","is_error":false,"total_cost_usd":0.125,"num_turns":3,"structured_output":{"summary":"checked","embedded_instructions":false,"findings":[]}}'`)
+	reviewer := &claudeCLIReviewer{client: claudecli.New(claudecli.Config{RetryBackoff: time.Millisecond})}
+	path := writeDeliverable(t, dir, "SPEC.md", "# Private example text")
+	persona := NewMultiPersonaGate(dir, &status.StatusV2{}).getGateConfig("SPEC").RequiredPersonas[0]
+	output := captureStderr(t, func() {
+		vote, err := reviewer.review(t.Context(), persona, path, "SPEC")
+		if err != nil || vote == nil || vote.Verdict != "GO" {
+			t.Errorf("successful retry: %v, %v", vote, err)
+		}
+	})
+	for _, want := range []string{persona, "attempts=2", "turns=3", "last response", "list-price estimate", "$0.125"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in review accounting: %q", want, output)
+		}
+	}
+	if strings.Contains(output, "Private example text") {
+		t.Error("usage diagnostic included deliverable text")
+	}
 }
 
 func TestEveryGatePersonaCanReview(t *testing.T) {
