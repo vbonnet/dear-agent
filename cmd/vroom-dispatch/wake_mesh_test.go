@@ -283,23 +283,16 @@ func TestUnreadableQueueHoldsADueWakeBackOnlyBriefly(t *testing.T) {
 
 // agm can fail, or be cut off, after the prompt reached the session.
 func TestWakeThatMayHaveArrivedIsNotRepeatedAtOnce(t *testing.T) {
-	for name, tc := range map[string]struct {
-		onSend  string
-		timeout time.Duration
-	}{
-		"bookkeeping failed after delivery":  {sendOK + "; exit 1", time.Minute},
-		"cut off while waiting for metadata": {"exec sleep 20", 2 * time.Second},
-		"tmux did not confirm the submit":    {"echo 'prompt submission acknowledgement is uncertain: timeout' >&2; exit 1", time.Minute},
+	for name, onSend := range map[string]string{
+		"bookkeeping failed after delivery": sendOK + "; exit 1",
+		"tmux did not confirm the submit":   "echo 'prompt submission acknowledgement is uncertain: timeout' >&2; exit 1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newFakeMesh(t)
 			m.state.Sessions[agySup] = sessionInfo{Name: agySup}
-			m.write("on-send", tc.onSend)
-			for range 2 {
-				ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
-				m.cycle(ctx)
-				cancel()
-			}
+			m.write("on-send", onSend)
+			m.cycle(t.Context())
+			m.cycle(t.Context())
 			m.expectSent("two cycles", agySup)
 		})
 	}
@@ -309,6 +302,58 @@ func TestWakeThatMayHaveArrivedIsNotRepeatedAtOnce(t *testing.T) {
 	m.cycle(t.Context())
 	m.cycle(t.Context())
 	m.expectSent("refused sends stay due", agySup, agySup)
+}
+
+func TestWakeInterruptedAfterSendIsNotRepeated(t *testing.T) {
+	m := newFakeMesh(t)
+	m.state.Sessions[agySup] = sessionInfo{Name: agySup}
+	m.write("on-send", "exec sleep 60")
+
+	// The provider appends the recipient before waiting for metadata.
+	// Cancel only once the send happened, regardless of probe startup time.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.cycle(ctx)
+	}()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	var startupErr error
+awaitSend:
+	for {
+		select {
+		case <-ctx.Done():
+			startupErr = ctx.Err()
+			break awaitSend
+		case <-done:
+			t.Fatal("cycle ended before the interrupted send")
+		case <-tick.C:
+			sent, err := os.ReadFile(filepath.Join(m.home, "sent"))
+			if err != nil {
+				startupErr = err
+				break awaitSend
+			}
+			if strings.HasSuffix(string(sent), "\n") {
+				break awaitSend
+			}
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cycle did not return after caller cancellation")
+	}
+	if startupErr != nil {
+		t.Fatalf("waiting for the first send: %v", startupErr)
+	}
+
+	// Let an incorrect retry finish immediately so it is visible in the log.
+	m.write("on-send", sendOK)
+	m.cycle(t.Context())
+	m.expectSent("after an interrupted send and a fresh cycle", agySup)
 }
 
 func TestUnreadableTmuxDoesNotEndWorkers(t *testing.T) {
