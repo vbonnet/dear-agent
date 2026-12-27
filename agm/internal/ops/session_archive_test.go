@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
@@ -320,7 +321,7 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 		wantRemoved    bool
 		wantProcScans  int
 		wantMountScans int
-		wantSleeps     int
+		wantElapsed    time.Duration
 		wantUnmounts   int
 	}
 	tests := []testCase{
@@ -336,7 +337,7 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 			wantRemoved:    true,
 			wantProcScans:  3,
 			wantMountScans: 1,
-			wantSleeps:     2,
+			wantElapsed:    20 * time.Millisecond,
 			wantUnmounts:   2,
 		},
 		{
@@ -346,7 +347,7 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 				return []sandboxgc.ProcPath{{PID: 30001, Path: filepath.Join(sandboxDir, "merged", "repo0")}}, nil
 			},
 			wantProcScans: 3,
-			wantSleeps:    2,
+			wantElapsed:   20 * time.Millisecond,
 		},
 		{
 			name:     "unreadable process state fails closed without retry",
@@ -370,6 +371,20 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 			wantUnmounts:   2,
 		},
 		{
+			name:       "retry shares the original cancellation deadline",
+			attempts:   5,
+			retryDelay: 2 * time.Millisecond,
+			listProcPaths: func(ctx context.Context, sandboxDir string, call int) ([]sandboxgc.ProcPath, error) {
+				if call == 1 {
+					return []sandboxgc.ProcPath{{PID: 25153, Path: filepath.Join(sandboxDir, "upper")}}, nil
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+			wantProcScans: 2,
+			wantElapsed:   10 * time.Millisecond,
+		},
+		{
 			name:       "in-flight process scan is canceled at shared deadline",
 			attempts:   5,
 			retryDelay: 2 * time.Millisecond,
@@ -378,6 +393,7 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 				return nil, ctx.Err()
 			},
 			wantProcScans: 1,
+			wantElapsed:   10 * time.Millisecond,
 		},
 	}
 
@@ -396,9 +412,9 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 			if retryDelay == 0 {
 				retryDelay = 10 * time.Millisecond
 			}
-			var procScans, mountScans, sleeps, unmounts, removes int
+			var procScans, mountScans, unmounts, removes int
 			firstUnmountProcScans := -1
-			currentTime := time.Unix(1_000, 0)
+
 			checker := &sandboxgc.Checker{
 				Base: base,
 				ListProcPaths: func(ctx context.Context) ([]sandboxgc.ProcPath, error) {
@@ -424,19 +440,23 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 					return os.RemoveAll(path)
 				},
 			}
-			got, _, _ := cleanupSandboxDirWithCheckerAndRetry(
-				sessionID,
-				mergedPath,
-				base,
-				checker,
-				tt.attempts,
-				retryDelay,
-				func(delay time.Duration) {
-					sleeps++
-					currentTime = currentTime.Add(delay)
-				},
-				func() time.Time { return currentTime },
-			)
+			// Timeouts and retry sleeps must advance on the same clock.
+			var got bool
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				got, _, _ = cleanupSandboxDirWithCheckerAndRetry(
+					sessionID,
+					mergedPath,
+					base,
+					checker,
+					tt.attempts,
+					retryDelay,
+					time.Sleep, time.Now,
+				)
+				if elapsed := time.Since(start); elapsed != tt.wantElapsed {
+					t.Fatalf("cleanup took %v of its grace period, want %v", elapsed, tt.wantElapsed)
+				}
+			})
 			if got != tt.wantRemoved {
 				t.Fatalf("cleanup result = %v, want %v", got, tt.wantRemoved)
 			}
@@ -445,9 +465,6 @@ func TestCleanupSandboxDirWithChecker_RetriesOnlyTransientLiveProcess(t *testing
 			}
 			if mountScans != tt.wantMountScans {
 				t.Fatalf("mount scans = %d, want %d", mountScans, tt.wantMountScans)
-			}
-			if sleeps != tt.wantSleeps {
-				t.Fatalf("sleeps = %d, want %d", sleeps, tt.wantSleeps)
 			}
 			if unmounts != tt.wantUnmounts {
 				t.Fatalf("unmount calls = %d, want %d", unmounts, tt.wantUnmounts)
@@ -509,21 +526,24 @@ func TestCleanupSandboxDirWithChecker_RefreshesSettingsDuringRetryGrace(t *testi
 		Unmount:    func(string) error { return nil },
 		Remove:     os.RemoveAll,
 	}
-	currentTime := time.Unix(1_000, 0)
+
 	var shutdownWriteErr error
-	removed, _, _ := cleanupSandboxDirWithCheckerAndRetry(
-		sessionID,
-		mergedPath,
-		base,
-		checker,
-		3,
-		10*time.Millisecond,
-		func(delay time.Duration) {
-			shutdownWriteErr = os.WriteFile(upperSettings, []byte("final shutdown rules"), 0o600)
-			currentTime = currentTime.Add(delay)
-		},
-		func() time.Time { return currentTime },
-	)
+	var removed bool
+	synctest.Test(t, func(t *testing.T) {
+		removed, _, _ = cleanupSandboxDirWithCheckerAndRetry(
+			sessionID,
+			mergedPath,
+			base,
+			checker,
+			3,
+			10*time.Millisecond,
+			func(delay time.Duration) {
+				shutdownWriteErr = os.WriteFile(upperSettings, []byte("final shutdown rules"), 0o600)
+				time.Sleep(delay)
+			},
+			time.Now,
+		)
+	})
 	if shutdownWriteErr != nil {
 		t.Fatalf("WriteFile(shutdown settings) error: %v", shutdownWriteErr)
 	}

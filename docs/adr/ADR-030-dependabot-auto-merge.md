@@ -14,6 +14,12 @@ bumps only: `dependabot/fetch-metadata@v3` classifies the update and the approve
 human-review path, where breaking-change risk lives; feature PRs are untouched
 and still go through the merge loop / `safe-merge`.
 
+Amended 2026-12-20: bumps that change any file under `.github/workflows/`
+(GitHub Actions version bumps included) also keep the human-review path. A
+workflow change alters what CI and the merge path run, so it gets the same
+treatment as a major bump. The workflow reads the PR's actual file list and
+fails closed: if the list can't be read, the PR is left for a human.
+
 It stays safe because auto-merge inherits branch protection verbatim: `--auto`
 holds the merge until required checks pass, `--squash` preserves the required
 linear history, the job is gated on `github.actor == 'dependabot[bot]'`, and

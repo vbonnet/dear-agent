@@ -108,7 +108,11 @@ func PaneCurrentPath(sessionName string) (string, error) {
 	ctx := context.Background()
 	socketPath := GetSocketPath()
 	normalizedName := NormalizeTmuxSessionName(sessionName)
-	out, err := RunWithTimeout(ctx, globalTimeout, "tmux", "-S", socketPath,
+	// -u forces UTF-8 format output for this invocation. Without it tmux
+	// transliterates every non-ASCII and control byte of the path to "_"
+	// whenever the client has no UTF-8 locale, and the comparison below then
+	// reports a workdir mismatch that never happened. See locale.go.
+	out, err := RunWithTimeout(ctx, globalTimeout, "tmux", "-u", "-S", socketPath,
 		"display-message", "-p", "-t", normalizedName, "#{pane_current_path}")
 	if err != nil {
 		return "", fmt.Errorf("failed to read pane_current_path for %q: %w", sessionName, err)
@@ -119,6 +123,9 @@ func PaneCurrentPath(sessionName string) (string, error) {
 // paneCurrentPathFromOutput removes only display-message's record delimiter.
 // Leading or trailing whitespace belongs to the Unix path and must survive so
 // the liveness comparison does not spuriously trigger a corrective paste.
+// GetCurrentWorkingDirectory relies on it too: TrimSpace would let `agm sync`
+// persist a shortened path that does not exist, and status collection inspect
+// the wrong Git directory, breaking TMUX-52's arbitrary-path contract.
 func paneCurrentPathFromOutput(out []byte) string {
 	return strings.TrimSuffix(string(out), "\n")
 }

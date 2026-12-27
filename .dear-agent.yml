@@ -109,6 +109,8 @@ instruction-policy:
       owner: vroom
     - match: cmd/vroom-dispatch-direct/main.go
       owner: vroom-worker-prompts
+    - match: cmd/vroom-dispatch-direct/prompt.go
+      owner: vroom-worker-prompts
     - match: cmd/vroom-prompt-gen/main.go
       owner: vroom-worker-prompts
     - match: internal/mergeloop/prompt.go

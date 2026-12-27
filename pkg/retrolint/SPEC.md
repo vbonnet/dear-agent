@@ -5,7 +5,7 @@
      present at this revision. cmd/retro-lint/SPEC.owner delegates here.
 
      Domain (pkg/retrolint/*_test.go):
-       RLINT-01 through RLINT-07, RLINT-12.
+       RLINT-01 through RLINT-07, RLINT-12, RLINT-13.
 
      CLI (cmd/retro-lint/main_test.go):
        RLINT-08 through RLINT-11. -->
@@ -62,8 +62,10 @@ and as an absence-alarm probe.
 
 **RLINT-12** When a retrospective is evaluated, the system shall bound execution with a timeout so file reads cannot hang indefinitely.
 
+**RLINT-13** While ratchet mode and absence-alarm mode are both enabled, the system shall report FAIL when the ratchet finds baseline errors, regardless of absence status.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/audit_package_guardrails.feature`
-- Package tests: `pkg/retrolint/retrolint_test.go` (RLINT-01..RLINT-07, RLINT-12)
+- Package tests: `pkg/retrolint/retrolint_test.go` (RLINT-01..RLINT-07, RLINT-12, RLINT-13)
 - CLI tests: `cmd/retro-lint/main_test.go` (RLINT-08..RLINT-11)

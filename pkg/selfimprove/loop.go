@@ -134,6 +134,15 @@ func (l *Loop) runCycle(
 		return out
 	}
 
+	if !anyChange(patches) {
+		// Nothing was applied, so there is nothing to accept and nothing a
+		// benchmark run could credit. Report it as what it is.
+		out.Simulated = true
+		out.Reason = "simulated: no patch changed anything (no-op applier); nothing to accept"
+		l.Notifier.Phase("cycle.simulated", map[string]any{"cycle": cycle})
+		return out
+	}
+
 	runConfig := benchmarks.RunConfig{
 		Mode:      cfg.Mode,
 		Model:     cfg.Model,
@@ -166,13 +175,37 @@ func (l *Loop) runCycle(
 	}
 
 	out.Accepted = true
-	out.Reason = fmt.Sprintf("accepted: solve_rate %+.4f, cost_per_solved %+.4f",
-		delta.SolveRateDelta, delta.CostPerSolvedDelta)
+	out.Improved = measuredImprovement(delta)
+	verdict := "accepted, no measured improvement"
+	if out.Improved {
+		verdict = "accepted, improved"
+	}
+	out.Reason = fmt.Sprintf("%s: solve_rate %+.4f, cost_per_solved %+.4f",
+		verdict, delta.SolveRateDelta, delta.CostPerSolvedDelta)
 	l.Notifier.Phase("cycle.accepted", map[string]any{
 		"cycle":            cycle,
 		"solve_rate_delta": delta.SolveRateDelta,
 	})
 	return out
+}
+
+// anyChange reports whether at least one patch carries a change.
+func anyChange(patches []Patch) bool {
+	for _, p := range patches {
+		if p.Diff != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// measuredImprovement is a higher solve rate, or the same solve rate at a
+// lower cost per solved task.
+func measuredImprovement(d *benchmarks.Delta) bool {
+	if d == nil {
+		return false
+	}
+	return d.SolveRateDelta > 0 || (d.SolveRateDelta == 0 && d.CostPerSolvedDelta < 0)
 }
 
 func (l *Loop) gatherHypotheses(ctx context.Context, cycle int, insights *benchmarks.Insights, cfg LoopConfig) []Hypothesis {

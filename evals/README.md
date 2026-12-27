@@ -12,7 +12,11 @@ be caught automatically and CI can block merges that drop quality.
 evals/
   README.md          ← this file
   cases/             ← one <trace-id>.json per eval case (generated)
+  agm-tool-use/      ← hand-written cases that ask a model to use the AGM MCP tools
 ```
+
+The rest of this page is about `cases/`. [`agm-tool-use/`](agm-tool-use/README.md)
+has its own format and is run by hand.
 
 Each file in `cases/` is a single [`EvalCase`](../pkg/evalcase/evalcase.go)
 (schema version 1). It is self-contained: the task, the expected vs. actual

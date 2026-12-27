@@ -1,14 +1,11 @@
 package ops
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +14,6 @@ import (
 
 	"github.com/vbonnet/dear-agent/agm/internal/config"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
-	"github.com/vbonnet/dear-agent/agm/internal/lock"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 )
 
@@ -89,7 +85,14 @@ type AlertRequest struct {
 	// source, subject, and title both times, and without an occurrence
 	// identity the second result would be discarded as a duplicate.
 	DedupeKey string
-	Meta      map[string]any
+	// ExcludeSessions names sessions (by exact name or session ID) that
+	// must never receive this alert, whichever candidate routing reaches.
+	// A completion alert sets it to the session it reports on: filtering
+	// only the first resolved target would still let a fallback candidate
+	// relay the completion back into its own source, waking it to complete
+	// again.
+	ExcludeSessions []string
+	Meta            map[string]any
 }
 
 // AlertRecord is the durable record of one routed alert, appended to the
@@ -108,13 +111,16 @@ type AlertRecord struct {
 	Status        AlertStatus        `json:"status"`
 	// PriorStatus is the status of the record a suppressed alert duplicates,
 	// so a caller can tell "already delivered" from "already failed".
-	PriorStatus AlertStatus    `json:"prior_status,omitempty"`
-	Target      string         `json:"target,omitempty"`
-	OccurredAt  time.Time      `json:"occurred_at"`
-	RecordedAt  time.Time      `json:"recorded_at"`
-	RepeatCount int            `json:"repeat_count,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Meta        map[string]any `json:"meta,omitempty"`
+	PriorStatus AlertStatus `json:"prior_status,omitempty"`
+	Target      string      `json:"target,omitempty"`
+	OccurredAt  time.Time   `json:"occurred_at"`
+	RecordedAt  time.Time   `json:"recorded_at"`
+	RepeatCount int         `json:"repeat_count,omitempty"`
+	Error       string      `json:"error,omitempty"`
+	// ExcludeSessions is carried from the request so a later DrainQueued
+	// retry honors the same exclusions as the original delivery attempt.
+	ExcludeSessions []string       `json:"exclude_sessions,omitempty"`
+	Meta            map[string]any `json:"meta,omitempty"`
 }
 
 // Delivered reports whether this routing outcome actually reached someone.
@@ -306,24 +312,32 @@ func (r *AlertRouter) deliver(ctx context.Context, req AlertRequest, fp string) 
 // permission prompt, say) even though another live supervisor was ready to
 // take it.
 func (r *AlertRouter) dispatchToAgent(ctx context.Context, rec *AlertRecord, explicit string) {
-	candidates := r.deliveryCandidates(explicit)
+	candidates, lookupErr := r.deliveryCandidates(explicit, rec.ExcludeSessions)
 	if len(candidates) == 0 {
 		rec.Status = AlertStatusQueued
-		rec.Error = "no live supervisor session discovered"
+		if lookupErr != nil {
+			// Surface the lookup failure rather than reporting the
+			// misleading "no live supervisor session discovered": nothing
+			// was actually ruled out here, the session list or the target
+			// could not be resolved at all.
+			rec.Error = "no candidates: " + lookupErr.Error()
+		} else {
+			rec.Error = "no live supervisor session discovered"
+		}
 		return
 	}
 	var failures []string
-	for _, target := range candidates {
-		err := r.send(ctx, target, agentAlertMessage(*rec))
+	for _, c := range candidates {
+		err := r.send(ctx, c.recipient, agentAlertMessage(*rec))
 		if err == nil {
 			rec.Status = AlertStatusDispatched
-			rec.Target = target
+			rec.Target = c.label
 			return
 		}
-		failures = append(failures, fmt.Sprintf("%s: %v", target, err))
+		failures = append(failures, fmt.Sprintf("%s: %v", c.label, err))
 	}
 	rec.Status = AlertStatusQueued
-	rec.Target = candidates[0]
+	rec.Target = candidates[0].label
 	rec.Error = "all candidates failed: " + strings.Join(failures, "; ")
 }
 
@@ -336,11 +350,11 @@ func (r *AlertRouter) dispatchToAgent(ctx context.Context, rec *AlertRecord, exp
 // then letting Route rediscover its own would reopen the window where an
 // event is relayed into the very session it reports.
 func (r *AlertRouter) ResolveTarget(explicit string) string {
-	candidates := r.deliveryCandidates(explicit)
+	candidates, _ := r.deliveryCandidates(explicit, nil)
 	if len(candidates) == 0 {
 		return ""
 	}
-	return candidates[0]
+	return candidates[0].label
 }
 
 // deliveryCandidates lists recipients to try, in order.
@@ -350,17 +364,103 @@ func (r *AlertRouter) ResolveTarget(explicit string) string {
 // explicit target would discard a perfectly good pinned recipient whose
 // name happens not to contain a supervisor keyword, which is exactly what
 // pinning is for.
-func (r *AlertRouter) deliveryCandidates(explicit string) []string {
-	var candidates []string
-	if target := strings.TrimSpace(explicit); target != "" && r.sessionIsReachable(target) {
-		candidates = append(candidates, target)
+//
+// The active session list is fetched once and shared by both the explicit
+// lookup and supervisor discovery, which otherwise each ran the identical
+// ListSessions query back to back on every routed alert.
+//
+// Sessions named in exclude are never candidates, whether reached as the
+// explicit target or through discovery (see AlertRequest.ExcludeSessions).
+//
+// The returned error reports a ListSessions failure or an ambiguous
+// explicit target, if any, so a caller that ends up with no candidates can
+// tell "genuinely nothing is live" from "the lookup could not be completed"
+// instead of reporting the former for both.
+func (r *AlertRouter) deliveryCandidates(explicit string, exclude []string) ([]deliveryCandidate, error) {
+	sessions, listErr := r.activeSessions()
+	if listErr != nil {
+		listErr = fmt.Errorf("session list unavailable: %w", listErr)
 	}
-	for _, name := range r.discoverSupervisors() {
-		if !slices.Contains(candidates, name) {
-			candidates = append(candidates, name)
+	deliverable := r.deliverableSessions(sessions)
+
+	var candidates []deliveryCandidate
+	var targetErr error
+	if target := strings.TrimSpace(explicit); target != "" {
+		var c *deliveryCandidate
+		c, targetErr = r.explicitCandidate(target, sessions, deliverable, listErr, exclude)
+		if c != nil {
+			candidates = append(candidates, *c)
 		}
 	}
-	return candidates
+	var live []*manifest.Manifest
+	for _, m := range sessions {
+		if m != nil && deliverable[m] && !sessionExcluded(m, exclude) {
+			live = append(live, m)
+		}
+	}
+	for _, m := range rankSupervisors(live) {
+		c := candidateFor(m)
+		if !slices.ContainsFunc(candidates, func(have deliveryCandidate) bool { return have.recipient == c.recipient }) {
+			candidates = append(candidates, c)
+		}
+	}
+	return candidates, errors.Join(listErr, targetErr)
+}
+
+// explicitCandidate turns an explicitly configured target into a delivery
+// candidate, or nil when it names no deliverable, non-excluded session. The
+// error reports an ambiguous target.
+func (r *AlertRouter) explicitCandidate(target string, sessions []*manifest.Manifest, deliverable map[*manifest.Manifest]bool, listErr error, exclude []string) (*deliveryCandidate, error) {
+	m, err := r.resolveTargetManifest(target, sessions)
+	switch {
+	case err != nil:
+		// Ambiguous: delivering to whichever match came first would let
+		// one configured target silently switch recipients.
+		return nil, err
+	case m != nil:
+		ok, known := deliverable[m]
+		if !known {
+			// Resolved through the GetSession fast path, which can return
+			// a manifest outside the listed set.
+			ok = r.deliverableSessions([]*manifest.Manifest{m})[m]
+		}
+		if !ok || sessionExcluded(m, exclude) {
+			return nil, nil
+		}
+		// Deliver through the identity resolveTargetManifest actually
+		// matched, not the raw target string: see candidateFor.
+		c := candidateFor(m)
+		return &c, nil
+	case listErr != nil:
+		// The name/ID-prefix search never got to run against real data
+		// because listing failed; that is an inconclusive lookup, not
+		// proof the target is gone. Treating it as absent here would turn
+		// a transient storage error into a confident routing decision that
+		// silently drops a real recipient. Keep the operator's pinned
+		// target as a candidate and let the send itself succeed or fail.
+		if slices.ContainsFunc(exclude, func(e string) bool { return strings.EqualFold(strings.TrimSpace(e), target) }) {
+			return nil, nil
+		}
+		return &deliveryCandidate{recipient: target, label: target}, nil
+	}
+	return nil, nil
+}
+
+// activeSessions lists the workspace's non-archived sessions once, for
+// callers that need to search or rank the live set.
+//
+// The query is unbounded on purpose: a page limit here would let a
+// workspace with more live sessions than that limit silently exclude an
+// older-but-live session from ever being found by name — only the
+// GetSession ID fast path in resolveTargetManifest would still reach it. A
+// nil, nil result (no error, no rows) means the router has no storage
+// configured, which is a valid, if inert, configuration rather than a
+// failure.
+func (r *AlertRouter) activeSessions() ([]*manifest.Manifest, error) {
+	if r.ctx == nil || r.ctx.Storage == nil {
+		return nil, nil
+	}
+	return r.ctx.Storage.ListSessions(&dolt.SessionFilter{ExcludeArchived: true})
 }
 
 func classifyAlert(req AlertRequest) AlertRequest {
@@ -424,6 +524,8 @@ func (r *AlertRouter) record(req AlertRequest, fp string) AlertRecord {
 		OccurredAt:    req.OccurredAt,
 		RecordedAt:    recorded,
 		Meta:          req.Meta,
+
+		ExcludeSessions: req.ExcludeSessions,
 	}
 }
 
@@ -542,56 +644,64 @@ func (r *AlertRouter) DrainQueued(ctx context.Context) (int, error) {
 	return delivered, nil
 }
 
-// sessionIsReachable reports whether name is a session that exists and is
-// not terminal. It deliberately applies no name heuristic: see
-// deliveryCandidates.
-func (r *AlertRouter) sessionIsReachable(name string) bool {
-	if r.ctx == nil || r.ctx.Storage == nil || name == "" {
-		return false
+// discoverSupervisors lists live supervisor sessions in preference order,
+// fetching the active session list itself. deliveryCandidates instead ranks
+// the list it already fetched, so a routed alert triggers one ListSessions
+// query rather than two; this form remains for callers (including tests)
+// exercising discovery on its own.
+func (r *AlertRouter) discoverSupervisors() []string {
+	sessions, err := r.activeSessions()
+	if err != nil {
+		return nil
 	}
-	m, err := r.ctx.Storage.GetSession(name)
-	if err != nil || m == nil {
-		return false
+	deliverable := r.deliverableSessions(sessions)
+	var live []*manifest.Manifest
+	for _, m := range sessions {
+		if m != nil && deliverable[m] {
+			live = append(live, m)
+		}
 	}
-	return !sessionIsTerminal(m)
+	var names []string
+	for _, m := range rankSupervisors(live) {
+		names = append(names, m.Name)
+	}
+	return names
 }
 
-// discoverSupervisors lists live supervisor sessions in preference order.
+// rankSupervisors orders the supervisor sessions among live, a list the
+// caller has already filtered to deliverable sessions, most preferred
+// first.
+//
+// Reachability is decided once per session before this runs (see
+// deliverableSessions), not inside these loops: each check of a DONE
+// session can cost tmux and process-table scans, and the ranking visits
+// every session once per preferred name plus once more for role tags.
 //
 // A session qualifies by conventional name or by an explicit supervisor
 // role tag. Requiring the name alone would queue alerts on a mesh whose
 // supervisor is called something like control-plane but is tagged
 // role:supervisor, even though it is live and ready.
-func (r *AlertRouter) discoverSupervisors() []string {
-	if r.ctx == nil || r.ctx.Storage == nil {
-		return nil
-	}
-	sessions, err := r.ctx.Storage.ListSessions(&dolt.SessionFilter{ExcludeArchived: true, Limit: 1000})
-	if err != nil {
-		return nil
-	}
-	var names []string
+func rankSupervisors(live []*manifest.Manifest) []*manifest.Manifest {
+	var ranked []*manifest.Manifest
 	for _, preferred := range supervisorNamePreference {
-		for _, m := range sessions {
-			if m == nil || sessionIsTerminal(m) {
+		for _, m := range live {
+			if m == nil || slices.Contains(ranked, m) {
 				continue
 			}
-			if strings.Contains(strings.ToLower(m.Name), preferred) && !slices.Contains(names, m.Name) {
-				names = append(names, m.Name)
+			if strings.Contains(strings.ToLower(m.Name), preferred) {
+				ranked = append(ranked, m)
 			}
 		}
 	}
 	// Role-tagged supervisors rank after conventionally named ones, but
 	// they are candidates rather than being invisible.
-	for _, m := range sessions {
-		if m == nil || sessionIsTerminal(m) || !sessionHasSupervisorRoleTag(m) {
+	for _, m := range live {
+		if m == nil || slices.Contains(ranked, m) || !sessionHasSupervisorRoleTag(m) {
 			continue
 		}
-		if !slices.Contains(names, m.Name) {
-			names = append(names, m.Name)
-		}
+		ranked = append(ranked, m)
 	}
-	return names
+	return ranked
 }
 
 // supervisorNamePreference orders the conventional supervisor names most to
@@ -603,12 +713,26 @@ var supervisorNamePreference = []string{"dispatch", "orchestrator", "overseer", 
 var supervisorRoleTags = []string{"role:orchestrator", "role:overseer", "role:supervisor", "role:meta-orchestrator"}
 
 // sessionIsTerminal reports whether a session can no longer receive input.
+//
+// DONE is deliberately not terminal. The completion watcher stamps DONE on
+// every session that finishes a unit of work, so treating it as terminal
+// made a session disqualify itself as a notification recipient the moment
+// it did any work. In steady state that left zero eligible targets: every
+// live session had completed something, ResolveTarget rejected the
+// operator's explicitly configured relay target, discovery returned
+// nothing, and every completion alert queued behind "no live supervisor
+// session discovered" while the intended recipient sat idle at its
+// composer, plainly able to receive.
+//
+// DONE means "finished a unit of work", which is the state in which a
+// harness is most able to accept input, not least. Only OFFLINE and
+// ARCHIVED describe a session that has actually gone away.
 func sessionIsTerminal(m *manifest.Manifest) bool {
 	if m == nil {
 		return true
 	}
 	state := strings.ToUpper(strings.TrimSpace(m.State))
-	if state == manifest.StateOffline || state == manifest.StateDone || state == "ARCHIVED" {
+	if state == manifest.StateOffline || state == "ARCHIVED" {
 		return true
 	}
 	return m.Lifecycle == manifest.LifecycleArchived
@@ -646,6 +770,11 @@ func SessionIsLiveSupervisorCandidate(m *manifest.Manifest) bool {
 // SessionIsLive reports whether a session can still receive input. It is
 // the one liveness rule every routing surface shares, so escalation and
 // alerting cannot drift on what counts as an archived or finished session.
+//
+// It trusts the manifest State as recorded. Callers that can verify actual
+// harness liveness (any surface holding a session.TmuxInterface) should
+// prefer ConfirmSessionLive instead: DONE is ambiguous on its own (see
+// that function), and this predicate has no way to disambiguate it.
 func SessionIsLive(m *manifest.Manifest) bool {
 	return !sessionIsTerminal(m)
 }
@@ -682,175 +811,4 @@ func agentAlertMessage(rec AlertRecord) string {
 
 func humanAlertMessage(rec AlertRecord) string {
 	return fmt.Sprintf("[agm-human-alert] %s: %s\nSubject: %s\n%s", rec.Severity, rec.Title, rec.Subject, rec.Body)
-}
-
-// lockQueue takes the inter-process queue lock and returns its release.
-//
-// Acquisition is bounded: if a peer holds the lock past the timeout the
-// caller proceeds anyway, accepting that dedupe may double-send, because
-// blocking indefinitely on a wedged peer would stall the alert entirely.
-func (r *AlertRouter) lockQueue() func() {
-	if r.queuePath == "" {
-		return func() {}
-	}
-	fl, err := lock.New(r.queuePath + ".lock")
-	if err != nil {
-		return func() {}
-	}
-	timeout := r.lockTimeout
-	if timeout <= 0 {
-		timeout = alertLockTimeout
-	}
-	deadline := time.Now().Add(timeout)
-	for {
-		if err := fl.TryLock(); err == nil {
-			return func() { _ = fl.Unlock() }
-		}
-		if time.Now().After(deadline) {
-			_ = fl.Unlock()
-			return func() {}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// appendLocked writes rec to the queue. Callers must already hold the queue
-// lock; the name says so because the rotation below is only safe when no
-// peer is mid-append.
-func (r *AlertRouter) appendLocked(rec AlertRecord) error {
-	return appendAlertRecord(r.queuePath, rec)
-}
-
-func appendAlertRecord(path string, rec AlertRecord) error {
-	if path == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create alert queue dir: %w", err)
-	}
-	if err := rotateAlertQueue(path); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("open alert queue: %w", err)
-	}
-	if err := json.NewEncoder(f).Encode(rec); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write alert queue: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close alert queue: %w", err)
-	}
-	return nil
-}
-
-// rotateAlertQueue moves the queue aside once it exceeds the size cap, so a
-// watcher that has run for months does not accumulate an unbounded history.
-// One generation is kept; older history is not load-bearing because dedupe
-// only looks back over its window.
-func rotateAlertQueue(path string) error {
-	info, err := os.Stat(path)
-	if err != nil || info.Size() <= alertQueueMaxBytes {
-		return nil //nolint:nilerr // a missing queue is normal; it is about to be created
-	}
-	if err := os.Rename(path, path+".1"); err != nil {
-		return fmt.Errorf("rotate alert queue: %w", err)
-	}
-	return nil
-}
-
-// ReadAlertRecords reads up to limit most-recent alert records from path.
-//
-// It reads a bounded tail rather than the whole file: this runs on every
-// routed alert, and the queue accumulates every dispatched, quiet, and
-// queued record, so a full scan would make alert handling slower the longer
-// the host has been up.
-func ReadAlertRecords(path string, limit int) ([]AlertRecord, error) {
-	return readAlertRecords(path, limit, nil)
-}
-
-// ReadAlertRecordsWithStatus reads up to limit most-recent records whose
-// status is one of statuses.
-//
-// Filtering happens before the limit is applied. Reading the newest limit
-// records and then filtering would answer "no queued alerts" whenever the
-// tail happened to be full of dispatched completions, even though an
-// undelivered critical alert was still sitting in the file.
-func ReadAlertRecordsWithStatus(path string, limit int, statuses ...AlertStatus) ([]AlertRecord, error) {
-	if len(statuses) == 0 {
-		return readAlertRecords(path, limit, nil)
-	}
-	return readAlertRecords(path, limit, func(rec AlertRecord) bool {
-		return slices.Contains(statuses, rec.Status)
-	})
-}
-
-func readAlertRecords(path string, limit int, keep func(AlertRecord) bool) ([]AlertRecord, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("open alert queue: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	reader, err := boundedTail(f)
-	if err != nil {
-		return nil, err
-	}
-
-	var records []AlertRecord
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		var rec AlertRecord
-		if err := json.Unmarshal(scanner.Bytes(), &rec); err != nil {
-			continue
-		}
-		if keep != nil && !keep(rec) {
-			continue
-		}
-		if limit > 0 && len(records) >= limit {
-			// Shift in place so the backing array stays bounded rather than
-			// growing to hold every line in the file.
-			copy(records, records[1:])
-			records[limit-1] = rec
-		} else {
-			records = append(records, rec)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read alert queue: %w", err)
-	}
-	return records, nil
-}
-
-// boundedTail returns a reader over at most alertQueueTailBytes of f,
-// starting at a record boundary.
-func boundedTail(f *os.File) (io.Reader, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat alert queue: %w", err)
-	}
-	if info.Size() <= alertQueueTailBytes {
-		return f, nil
-	}
-	if _, err := f.Seek(info.Size()-alertQueueTailBytes, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("seek alert queue: %w", err)
-	}
-	// The seek almost certainly landed mid-line; drop that partial record so
-	// the scanner starts on a whole one.
-	buffered := bufio.NewReader(f)
-	if _, err := buffered.ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("align alert queue tail: %w", err)
-	}
-	return buffered, nil
-}
-
-// jsonMarshalAlert marshals one record; used by tests that build queue
-// fixtures directly.
-func jsonMarshalAlert(rec AlertRecord) ([]byte, error) {
-	return json.Marshal(rec)
 }

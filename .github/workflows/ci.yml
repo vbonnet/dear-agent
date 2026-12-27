@@ -65,7 +65,9 @@ jobs:
       # not succeed publishes no outputs, and that means "run everything", not
       # "run nothing".
       RUN_BUILD: ${{ needs.changes.result != 'success' || needs.changes.outputs.go == 'true' }}
-    runs-on: ${{ matrix.os }}
+    # matrix.os stays the label in the job name, because the required context
+    # is "Build & Test (ubuntu-latest)". matrix.runner is the machine.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -79,10 +81,19 @@ jobs:
         # macOS. (A matrix var, not an inline `&& '' || '-race'` ternary,
         # because GitHub treats '' as falsy and the ternary would wrongly
         # re-add -race on macOS.)
+        #
+        # The Linux leg is pinned to ubuntu-24.04. On 2026-10-28 ubuntu-latest
+        # became ubuntu-26.04 and main went red on the same commit with three
+        # environment-only failures: TestBubblewrap_NetworkIsolation,
+        # TestCallerGOFLAGSAreOpaqueToMake (GNU make 4.4) and
+        # TestRealTmuxReadinessPinsLivenessAndDeliveryToActivePane (tmux 3.6a).
+        # Unpin once those pass on 26.04.
         include:
           - os: ubuntu-latest
+            runner: ubuntu-24.04
             race: "-race"
           - os: macos-latest
+            runner: macos-latest
             race: ""
 
     steps:
@@ -110,7 +121,7 @@ jobs:
 
       - name: Install bubblewrap (Linux)
         if: env.RUN_BUILD == 'true' && matrix.os == 'ubuntu-latest'
-        run: sudo apt-get install -y bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
 
       - name: Download dependencies
         if: env.RUN_BUILD == 'true'
@@ -202,7 +213,8 @@ jobs:
   # exclusion the unit-test job already encodes via CI_SKIP_TMUX.
   integration-tests:
     name: Integration Tests (affected)
-    runs-on: ubuntu-latest
+    # Pinned with Build & Test; see the note on its matrix.
+    runs-on: ubuntu-24.04
     # The sequential runner bounds are 20m for go list plus 55m for go test.
     # This 100m ultimate backstop leaves 25m around those phases; the BDD gate
     # requires at least one 20m native interval for setup, cleanup, and reports.
@@ -276,7 +288,8 @@ jobs:
       ${{ !cancelled()
       && (needs.changes.result != 'success'
       || (needs.changes.outputs.go == 'true' && needs.changes.outputs.agm == 'true')) }}
-    runs-on: ubuntu-latest
+    # Pinned with Build & Test; see the note on its matrix.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
 
     steps:
