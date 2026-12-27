@@ -98,3 +98,23 @@ func TestSaveConfigPreservesPriorStateOnFailure(t *testing.T) {
 		t.Fatalf("lost prior data: %q (%v)", data, err)
 	}
 }
+
+// A failed save through a broken link must not create an unintended registry.
+func TestSaveConfigLeavesDanglingLinkAlone(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.Symlink("absent.yaml", path); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{Version: 1, Workspaces: []Workspace{{Name: "example", Root: dir, Enabled: true}}}
+	if err := SaveConfig(path, cfg); err == nil {
+		t.Fatal("save through unresolved link succeeded")
+	}
+	if link, err := os.Readlink(path); err != nil || link != "absent.yaml" {
+		t.Fatalf("registry link changed: %q (%v)", link, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "config.yaml" {
+		t.Fatalf("unexpected files after failed link resolution: %v (%v)", entries, err)
+	}
+}
