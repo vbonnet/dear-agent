@@ -30,16 +30,20 @@ const maxDroppedPaths = 200
 // worktree must stay" from a failure to look at it.
 var ErrCannotPark = errors.New("worktree cannot be parked")
 
-// UncommittedActivity returns the newest modification time among the changed
-// and untracked files of a worktree, and the zero time when it is clean. Work
-// that is never committed leaves no other trace of when it happened.
+// UncommittedActivity returns the newest modification time among the files of a
+// worktree that ParkWorktree would save, and the zero time when there are none.
+// Work that is never committed leaves no other trace of when it happened.
 func UncommittedActivity(worktreePath string) (time.Time, error) {
 	files, err := uncommittedFiles(worktreePath)
 	if err != nil {
 		return time.Time{}, err
 	}
+	ignored, err := sortIgnored(worktreePath)
+	if err != nil {
+		return time.Time{}, err
+	}
 	var latest time.Time
-	for _, f := range files {
+	for _, f := range slices.Concat(files, ignored.save) {
 		info, err := lstatOrParent(worktreePath, f)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("stat %s: %w", f, err)
@@ -407,10 +411,15 @@ func hasNestedRepository(root string) (string, error) {
 	return found, nil
 }
 
-// uncommittedFiles lists changed and untracked files, one by one even where a
-// whole folder is new.
+// uncommittedFiles lists changed, staged and untracked files, one by one even
+// where a whole folder is new. A file can be staged and yet read the same on
+// disk as in HEAD, so the index is compared separately.
 func uncommittedFiles(worktreePath string) ([]string, error) {
 	changed, err := gitOutput(worktreePath, nil, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	staged, err := gitOutput(worktreePath, nil, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +427,9 @@ func uncommittedFiles(worktreePath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(splitNUL(changed), splitNUL(untracked)...), nil
+	files := slices.Concat(splitNUL(changed), splitNUL(staged), splitNUL(untracked))
+	slices.Sort(files)
+	return slices.Compact(files), nil
 }
 
 func splitNUL(out []byte) []string {
