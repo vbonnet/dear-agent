@@ -8,6 +8,29 @@ import (
 	"testing"
 )
 
+func TestLedgerRequiresAFileName(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const history = `{"run_id":"existing"}` + "\n"
+	if err := os.WriteFile("runs", []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"runs/", "runs/.", "missing/runs/", "missing/runs/.", "missing/.."} {
+		if _, err := New(path); err == nil {
+			t.Errorf("writer accepted %q", path)
+		}
+		if _, err := ReadRecords(path); err == nil {
+			t.Errorf("reader accepted %q", path)
+		}
+	}
+	if data, err := os.ReadFile("runs"); err != nil || string(data) != history {
+		t.Errorf("existing ledger changed: %v", err)
+	}
+	if _, err := os.Stat("missing"); !os.IsNotExist(err) {
+		t.Errorf("created a parent for an invalid ledger: %v", err)
+	}
+}
+
 func TestRunAndLedgerThroughParent(t *testing.T) {
 	home := t.TempDir()
 	t.Chdir(home)

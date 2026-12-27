@@ -353,10 +353,7 @@ func reclaimEvidence(budgets []diskledger.RootBudget, name string, n int64) (map
 }
 
 func writeHeartbeat(path string, rep report) error {
-	if _, name := filepath.Split(path); name == "" || name == "." || name == ".." {
-		return fmt.Errorf("heartbeat requires a file name: %q", path)
-	}
-	path, err := diskledger.ResolvePath(path)
+	path, err := diskledger.ResolveFilePath(path)
 	if err != nil {
 		return err
 	}

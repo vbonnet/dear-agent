@@ -117,12 +117,18 @@ func DefaultPath() (string, error) {
 	return filepath.Join(home, ".agm", "logs", "diskledger.jsonl"), nil
 }
 
+// ResolveFilePath validates the file name before path cleaning can turn a
+// directory spelling into an existing ledger or report.
+func ResolveFilePath(path string) (string, error) {
+	if _, name := filepath.Split(path); name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("diskledger: expected a file name in %q", path)
+	}
+	return ResolvePath(path)
+}
+
 // New creates a Ledger writing to path, creating the parent directory.
 func New(path string) (*Ledger, error) {
-	if path == "" {
-		return nil, fmt.Errorf("diskledger: ledger path is required")
-	}
-	path, err := ResolvePath(path)
+	path, err := ResolveFilePath(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve ledger path: %w", err)
 	}
@@ -316,6 +322,10 @@ func openSnapshot(path string) (*os.File, error) {
 // ReadRecords parses a ledger file. A malformed line is skipped rather than
 // failing the whole read, so one bad append cannot blind the reconciler.
 func ReadRecords(path string) ([]Record, error) {
+	path, err := ResolveFilePath(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve ledger path: %w", err)
+	}
 	f, err := openSnapshot(path)
 	if err != nil {
 		if os.IsNotExist(err) {
