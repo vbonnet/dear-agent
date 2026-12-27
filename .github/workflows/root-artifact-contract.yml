@@ -1,0 +1,36 @@
+name: Root artifact installer contract
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/install-root-artifact.sh'
+      - 'internal/deploy/root_artifact_install_test.go'
+      - '.github/workflows/root-artifact-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/install-root-artifact.sh'
+      - 'internal/deploy/root_artifact_install_test.go'
+      - '.github/workflows/root-artifact-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Verify the installer with independent concurrent processes
+        env:
+          DEAR_AGENT_INSTALLER_TEST: '1'
+        shell: bash
+        run: |
+          go test -json -count=1 -run '^TestRootArtifactInstallerContract$' ./internal/deploy | tee "$RUNNER_TEMP/installer.jsonl"
+          jq -es 'any(.[]; .Test == "TestRootArtifactInstallerContract" and .Action == "pass")' "$RUNNER_TEMP/installer.jsonl"

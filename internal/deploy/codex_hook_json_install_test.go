@@ -23,7 +23,6 @@ func TestCodexHookJSONHelperUsesDigestBoundOperatorInstall(t *testing.T) {
 	for _, required := range []string{
 		"test -t 0",
 		`expected_hash="$$(/usr/bin/openssl dgst -sha256 -r "$$artifact")"`,
-		`root_installer="$$(/bin/cat "$$root_installer_path")"`,
 		`expected_installer_hash="$$(printf '%s' "$$root_installer" | /usr/bin/openssl dgst -sha256 -r)"`,
 		"IFS= read -r confirmed_hash",
 		"IFS= read -r confirmed_installer_hash",
@@ -52,23 +51,8 @@ func TestCodexHookJSONHelperUsesDigestBoundOperatorInstall(t *testing.T) {
 		}
 	}
 
-	rootInstallerBytes, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "install-root-artifact.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rootInstaller := string(rootInstallerBytes)
-	for _, required := range []string{
-		`test "$mode" != PROBE || exit 42`,
-		`trusted_parent=/private/var/root`,
-		`trusted "$dir"`,
-		`test "$staged_hash" = "$expected_hash"`,
-		`/bin/mv -f "$staging" "$destination"`,
-	} {
-		if !strings.Contains(rootInstaller, required) {
-			t.Errorf("fixed root artifact installer lacks %q", required)
-		}
-	}
-
+	// TestRootArtifactInstallerContract runs the exact bootstrap and
+	// checks publication, reuse and cleanup on a disposable filesystem.
 	for _, name := range []string{
 		"pretool-bead-close-guard",
 		"pretool-beads-dir-block",

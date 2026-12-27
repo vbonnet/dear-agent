@@ -26,7 +26,6 @@
 # RELATED-SPEC: engram/mcp/src/SPEC.md
 # RELATED-SPEC: infra/SPEC.md
 # RELATED-SPEC: infra/modules/managed-repo/SPEC.md
-# RELATED-SPEC: pkg/workspace/dolt/testdata/migrations/SPEC.md
 # RELATED-SPEC: scripts/SPEC.md
 # RELATED-SPEC: tests/bats/SPEC.md
 # RELATED-SPEC: tools/devlog/diagrams/SPEC.md
