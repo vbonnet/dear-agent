@@ -204,26 +204,11 @@ func keepEarlierPlans(prev, next *quota.State, now time.Time) {
 		switch {
 		case !old.Readable:
 		case i >= 0:
-			if earlierStands(old, next.Providers[i]) {
+			if old.StandsAgainst(next.Providers[i], now) {
 				next.Providers[i] = old
 			}
 		case old.BreakerState == string(quota.BreakerOpen):
 			next.Providers = append(next.Providers, old)
 		}
 	}
-}
-
-// earlierStands reports whether a readable published entry outranks a new one
-// for the same plan.
-func earlierStands(old, p quota.ProviderState) bool {
-	exhausted := old.BreakerState == string(quota.BreakerOpen)
-	if !p.Readable {
-		// A failed read must not lift a fresh exhaustion. A plan that had room
-		// only turns unknown, which admits work either way.
-		return exhausted
-	}
-	if p.UpdatedAt.Before(old.UpdatedAt) {
-		return true
-	}
-	return p.UpdatedAt.Equal(old.UpdatedAt) && exhausted && p.BreakerState != old.BreakerState
 }

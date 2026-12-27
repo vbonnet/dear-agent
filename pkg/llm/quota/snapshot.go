@@ -146,6 +146,10 @@ type Pace struct {
 	// reading can end when that window does. Empty when the source's name for
 	// it is unknown.
 	Window string
+
+	// Others are the provider's burn rates on its other overspent windows, the
+	// largest first. They take over when this one's window ends.
+	Others []*Pace
 }
 
 // Overspending reports whether the pace reading indicates consumption
@@ -269,28 +273,49 @@ func (w Window) recent(now time.Time, maxAge time.Duration) bool {
 	return maxAge <= 0 || w.UpdatedAt.IsZero() || now.Sub(w.UpdatedAt) <= maxAge && !w.UpdatedAt.After(now)
 }
 
-// paceWindow returns the window the burn rate was measured on, when the burn
-// rate names one that the reading has.
-func (p ProviderQuota) paceWindow() (Window, bool) {
-	if p.Pace == nil || p.Pace.Window == "" {
-		return Window{}, false
-	}
-	i := slices.IndexFunc(p.Windows, func(w Window) bool { return w.ID == p.Pace.Window })
+// livePace drops each burn rate once the window it was measured on has reset or
+// that window's sample has run out. That needn't be the window with the least
+// left. A burn rate that names no window in the reading can't be checked, and
+// stays.
+func (p ProviderQuota) livePace(now time.Time, maxAge time.Duration) *Pace {
+	return p.Pace.only(func(rung *Pace) bool {
+		w, ok := p.window(rung.Window)
+		return !ok || w.recent(now, maxAge) && (w.ResetAt.IsZero() || now.Before(w.ResetAt))
+	})
+}
+
+// paceEnded reports whether the burn rate a verdict rests on no longer counts.
+func (p ProviderQuota) paceEnded(now time.Time, maxAge time.Duration) bool {
+	live := p.livePace(now, maxAge)
+	return p.Pace != nil && (live == nil || live.Window != p.Pace.Window)
+}
+
+func (p ProviderQuota) window(id string) (Window, bool) {
+	i := slices.IndexFunc(p.Windows, func(w Window) bool { return id != "" && w.ID == id })
 	if i < 0 {
 		return Window{}, false
 	}
 	return p.Windows[i], true
 }
 
-// livePace returns the burn rate until the window it was measured on resets or
-// that window's sample runs out. That needn't be the window with the least left.
-// A burn rate that names no window in the reading can't be checked, and stays.
-func (p ProviderQuota) livePace(now time.Time, maxAge time.Duration) *Pace {
-	w, ok := p.paceWindow()
-	if ok && (!w.recent(now, maxAge) || !w.ResetAt.IsZero() && !now.Before(w.ResetAt)) {
+// only returns the burn rates that keep accepts, still the largest first.
+func (p *Pace) only(keep func(*Pace) bool) *Pace {
+	if p == nil {
 		return nil
 	}
-	return p.Pace
+	var kept *Pace
+	for _, rung := range append([]*Pace{p}, p.Others...) {
+		switch {
+		case !keep(rung):
+		case kept == nil:
+			first := *rung
+			first.Others = nil
+			kept = &first
+		default:
+			kept.Others = append(kept.Others, rung)
+		}
+	}
+	return kept
 }
 
 // sampledBy returns the family's newest sample time that isn't after now. After

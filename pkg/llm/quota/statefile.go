@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,12 +102,21 @@ type ProviderState struct {
 	// PaceWindow is the ID of the window that burn rate was measured on.
 	PaceWindow string `json:"paceWindow,omitempty"`
 
+	// OtherPaces are the burn rates that count once PaceWindow has ended.
+	OtherPaces []PaceState `json:"otherPaces,omitempty"`
+
 	// Reason is the one-line explanation behind BreakerState.
 	Reason string `json:"reason"`
 
 	// Windows is every sub-budget, so a consumer can render detail
 	// without a second read.
 	Windows []WindowState `json:"windows"`
+}
+
+// PaceState is one published burn rate that will not reach its reset.
+type PaceState struct {
+	Window  string `json:"window,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 // WindowState is one published sub-budget.
@@ -119,6 +129,10 @@ type WindowState struct {
 
 	// UpdatedAt is set when a window's sample differs from the plan's.
 	UpdatedAt time.Time `json:"updatedAt,omitzero"`
+
+	// Source is the meter's name for where a window came from, when that isn't
+	// the plan's own SourceID.
+	Source string `json:"source,omitempty"`
 }
 
 // Age reports how stale the reading is. Consumers decide their own
@@ -173,8 +187,7 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) Prov
 	tooOld, future := dated && age > maxAge, dated && age < 0
 	reset := p.ResetsAt != nil && !now.Before(*p.ResetsAt)
 	q := p.quota(firstTime(p.UpdatedAt, generatedAt))
-	burnOver := q.Pace != nil && q.livePace(now, maxAge) == nil
-	if !tooOld && !future && !reset && !burnOver {
+	if !tooOld && !future && !reset && !q.paceEnded(now, maxAge) {
 		return p
 	}
 	if current, ok := p.rejudge(q, now, maxAge); ok {
@@ -204,6 +217,9 @@ func (p ProviderState) quota(sampled time.Time) ProviderQuota {
 	}
 	if p.Overspending {
 		q.Pace = &Pace{Summary: p.PaceSummary, Window: p.PaceWindow}
+		for _, other := range p.OtherPaces {
+			q.Pace.Others = append(q.Pace.Others, &Pace{Summary: other.Summary, Window: other.Window})
+		}
 	}
 	return q
 }
@@ -212,18 +228,17 @@ func (p ProviderState) quota(sampled time.Time) ProviderQuota {
 // windows that are still running and recent enough. It reports false when none
 // are.
 func (p ProviderState) rejudge(q ProviderQuota, now time.Time, maxAge time.Duration) (ProviderState, bool) {
-	pace := q.livePace(now, maxAge)
-	if _, named := q.paceWindow(); !named {
-		// It belonged to the verdict that just ended, as far as anyone knows.
-		pace = nil
-	}
+	// A burn rate that names no window belonged to the verdict that just ended,
+	// as far as anyone knows.
+	pace := q.livePace(now, maxAge).only(func(rung *Pace) bool {
+		_, named := q.window(rung.Window)
+		return named
+	})
 	decision := Evaluate(&Snapshot{Providers: []ProviderQuota{q.recent(now, maxAge)}}, p.Family, now, Policy{MaxSnapshotAge: -1})
 	if !decision.Known() {
 		return p, false
 	}
-	if pace == nil {
-		p.Overspending, p.PaceSummary, p.PaceWindow = false, "", ""
-	}
+	p.setPace(pace)
 	verdict := (&Breaker{}).verdictFor(decision, pace)
 	p.RoutingClass, p.BreakerState, p.Reason = string(decision.Class), string(verdict.State), verdict.Reason
 	p.RemainingPercent, p.ConstrainedWindow, p.SampledAt = decision.RemainingPercent, decision.ConstrainedWindow, decision.SampledAt
@@ -234,10 +249,63 @@ func (p ProviderState) rejudge(q ProviderQuota, now time.Time, maxAge time.Durat
 	return p, true
 }
 
+func (p *ProviderState) setPace(pace *Pace) {
+	p.Overspending, p.PaceSummary, p.PaceWindow, p.OtherPaces = pace.Overspending(), "", "", nil
+	if pace == nil {
+		return
+	}
+	p.PaceSummary, p.PaceWindow = pace.Summary, pace.Window
+	for _, other := range pace.Others {
+		p.OtherPaces = append(p.OtherPaces, PaceState{Window: other.Window, Summary: other.Summary})
+	}
+}
+
+// StandsAgainst reports whether p, already published, outranks a new entry for
+// the same plan.
+func (p ProviderState) StandsAgainst(next ProviderState, now time.Time) bool {
+	exhausted := p.BreakerState == string(BreakerOpen)
+	switch {
+	case !next.Readable:
+		// A failed read must not lift a fresh exhaustion. A plan that had room
+		// only turns unknown, which admits work either way.
+		return exhausted
+	case !exhausted:
+		return next.UpdatedAt.Before(p.UpdatedAt)
+	}
+	// Of the sources that can feed a plan, only the one that ran out can say
+	// that it has room again.
+	sampled, source := firstTime(p.SampledAt, p.UpdatedAt), p.SourceID
+	for _, w := range p.Windows {
+		if w.RemainingPercent == p.RemainingPercent && firstTime(w.UpdatedAt, p.UpdatedAt).Equal(sampled) {
+			source = cmp.Or(w.Source, source)
+			break
+		}
+	}
+	latest := next.sampleFrom(source, now)
+	return latest.Before(sampled) || latest.Equal(sampled) && next.BreakerState != p.BreakerState
+}
+
+// sampleFrom returns the newest sample that source gave this plan, or the zero
+// time. An unnamed source stands for whichever there is.
+func (p ProviderState) sampleFrom(source string, now time.Time) time.Time {
+	if source == "" {
+		return p.UpdatedAt
+	}
+	var newest time.Time
+	for _, w := range p.Windows {
+		at := firstTime(w.UpdatedAt, p.UpdatedAt)
+		if cmp.Or(w.Source, p.SourceID) == source && at.After(newest) && !at.After(now) {
+			newest = at
+		}
+	}
+	return newest
+}
+
 func (p ProviderState) unreadable(reason string) ProviderState {
 	p.Readable, p.Availability = false, string(AvailabilityUnavailable)
 	p.RoutingClass, p.BreakerState, p.Reason = string(ClassUnknown), string(BreakerClosed), reason
-	p.Overspending, p.PaceSummary, p.PaceWindow, p.ResetsAt = false, "", "", nil
+	p.ResetsAt = nil
+	p.setPace(nil)
 	return p
 }
 
@@ -296,9 +364,8 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 		}
 		// A plan nobody could read keeps its windows for diagnosis, but a
 		// burn-rate warning or a reset time beside them would look current.
-		if pace := meter.livePace(p); entry.Readable && pace != nil {
-			entry.Overspending = pace.Overspending()
-			entry.PaceSummary, entry.PaceWindow = pace.Summary, pace.Window
+		if entry.Readable {
+			entry.setPace(meter.livePace(p))
 		}
 		if entry.Readable && !verdict.ResetsAt.IsZero() {
 			resets := verdict.ResetsAt
@@ -317,6 +384,9 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			}
 			if !w.UpdatedAt.Equal(entry.UpdatedAt) {
 				ws.UpdatedAt = w.UpdatedAt
+			}
+			if w.source != p.SourceID {
+				ws.Source = w.source
 			}
 			entry.Windows = append(entry.Windows, ws)
 		}

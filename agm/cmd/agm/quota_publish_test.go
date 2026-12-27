@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -458,3 +459,56 @@ func TestPublicationKeepsAGoodReadingOverAnExpiredOne(t *testing.T) {
 		t.Errorf("a usable reading was refused: %v", err)
 	}
 }
+
+// When two sources feed one plan, a fresh sample from one says nothing about
+// the other. Only the source that ran out can say that it has room again.
+func TestExhaustionIsLiftedOnlyByItsOwnSource(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	dashboard := func(at time.Time, providers ...string) *quota.State {
+		t.Helper()
+		snapshot, err := quota.ParseCodexBarDashboard(fmt.Appendf(nil, `{"schemaVersion":1,"generatedAt":%q,"providers":[%s]}`, at.Format(time.RFC3339), strings.Join(providers, ",")), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meter := quota.New(quota.Options{Reader: snapshotReader{snapshot}, RefreshInterval: -1})
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+	}
+	source := func(id string, age time.Duration, remaining int) string {
+		return fmt.Sprintf(`{"id":%q,"enabled":true,"updatedAt":%q,"windows":[{"kind":"weekly","label":"Weekly","remainingPercent":%d}]}`, id, now.Add(-age).Format(time.RFC3339), remaining)
+	}
+	const minute = time.Minute
+	for name, tc := range map[string]struct {
+		first, second []string
+		open          bool
+	}{
+		"an older sample beside a fresh source": {[]string{source("gemini", 2*minute, 0)}, []string{source("gemini", 4*minute, 80), source("antigravity", 0, 90)}, true},
+		"no sample beside a fresh source":       {[]string{source("gemini", 2*minute, 0)}, []string{source("antigravity", 0, 90)}, true},
+		"a newer sample":                        {[]string{source("gemini", 2*minute, 0)}, []string{source("gemini", minute, 80), source("antigravity", 5*minute, 90)}, false},
+		"a sample from the future":              {[]string{source("gemini", 2*minute, 0)}, []string{source("gemini", -time.Hour, 80), source("antigravity", 0, 90)}, true},
+		"the looser source ran out later":       {[]string{source("antigravity", 3*minute, 0), source("gemini", 2*minute, 50)}, []string{source("antigravity", minute, 70), source("gemini", 2*minute, 50)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "latest.json")
+			if err := publishQuotaReading(path, dashboard(now.Add(-2*minute), tc.first...)); err != nil {
+				t.Fatal(err)
+			}
+			if err := publishQuotaReading(path, dashboard(now, tc.second...)); err != nil {
+				t.Fatal(err)
+			}
+			s, err := quota.ReadStateFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p, _ := s.Provider("gemini"); (p.BreakerState == string(quota.BreakerOpen)) != tc.open {
+				t.Errorf("breaker %s with %.0f%% left", p.BreakerState, p.RemainingPercent)
+			}
+		})
+	}
+}
+
+type snapshotReader struct{ snapshot *quota.Snapshot }
+
+func (r snapshotReader) Read(context.Context) (*quota.Snapshot, error) { return r.snapshot, nil }

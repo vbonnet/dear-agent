@@ -724,3 +724,19 @@ func TestMeetsMinCodexBarVersion(t *testing.T) {
 		})
 	}
 }
+
+// A provider can overspend on two windows at once. The breaker names the worse
+// one, and the other has to be there when that one resets.
+func TestParseCodexBarPaceKeepsEveryOverspentWindow(t *testing.T) {
+	byID, err := quota.ParseCodexBarPace([]byte(`[{"provider":"codex","pace":{
+	  "primary":{"deltaPercent":50,"willLastToReset":false,"summary":"session"},
+	  "secondary":{"deltaPercent":30,"willLastToReset":false,"summary":"week"},
+	  "tertiary":{"deltaPercent":60,"willLastToReset":true,"summary":"fine"}}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pace := byID["codex"]
+	if pace == nil || pace.Window != "session" || len(pace.Others) != 1 || pace.Others[0].Window != "weekly" {
+		t.Errorf("%+v, want the session's burn rate and the week's behind it", pace)
+	}
+}

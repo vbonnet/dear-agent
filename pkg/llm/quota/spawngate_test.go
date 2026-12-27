@@ -483,6 +483,25 @@ func TestSpawnGateForgetsABurnRateWithItsWindow(t *testing.T) {
 	}
 }
 
+// When both windows are overspent, the week's burn rate still counts after the
+// session's has ended.
+func TestSpawnGateFallsBackToTheOtherBurnRate(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	both := burning("session")
+	both.Others = []*quota.Pace{{Window: "weekly", DeltaPercent: 30, Summary: "week runs out in 9h"}}
+	path := publish(t, now, quota.ProviderQuota{
+		Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, UpdatedAt: now, Pace: both,
+		Windows: []quota.Window{
+			{ID: "session", Label: "Session", RemainingPercent: 60, UsedPercent: 40, ResetAt: now.Add(time.Minute)},
+			{ID: "weekly", Label: "Weekly", RemainingPercent: 18, UsedPercent: 82, ResetAt: now.Add(72 * time.Hour)},
+		},
+	})
+	gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return now.Add(2 * time.Minute) }, Warn: func(string) {}}
+	if got := gate.AllowSpawn("gpt-6"); got.Allowed || !strings.Contains(got.Reason, "week runs out in 9h") {
+		t.Errorf("allowed %t: %s", got.Allowed, got.Reason)
+	}
+}
+
 func burning(window string) *quota.Pace {
 	pace := overspending()
 	pace.Window = window

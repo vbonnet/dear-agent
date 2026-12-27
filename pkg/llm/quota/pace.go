@@ -1,9 +1,11 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -64,9 +66,9 @@ type codexBarUsageEntry struct {
 var paceWindows = map[string]string{"primary": "session", "secondary": "weekly"}
 
 // ParseCodexBarPace extracts burn-rate readings keyed by CodexBar provider
-// id. A provider reporting pace for more than one window is reduced to its
-// most alarming rung, because the guardrail cares about the budget that
-// runs out first.
+// id. A provider reporting pace for more than one window gets its most alarming
+// rung, because the guardrail cares about the budget that runs out first, with
+// any other overspent windows behind it.
 func ParseCodexBarPace(data []byte) (map[string]*Pace, error) {
 	return parseCodexBarPace(data)
 }
@@ -82,6 +84,7 @@ func parseCodexBarPace(data []byte) (map[string]*Pace, error) {
 			continue
 		}
 		var worst *Pace
+		var overspent []*Pace
 		for name, rung := range entry.Pace {
 			candidate := &Pace{
 				Stage:               rung.Stage,
@@ -93,8 +96,13 @@ func parseCodexBarPace(data []byte) (map[string]*Pace, error) {
 				Window:              paceWindows[name],
 			}
 			worst = morePressing(worst, candidate)
+			if candidate.Overspending() {
+				overspent = append(overspent, candidate)
+			}
 		}
 		if worst != nil {
+			worst.Others = slices.DeleteFunc(overspent, func(p *Pace) bool { return p == worst })
+			slices.SortFunc(worst.Others, func(a, b *Pace) int { return cmp.Compare(b.DeltaPercent, a.DeltaPercent) })
 			out[strings.ToLower(entry.Provider)] = worst
 		}
 	}
