@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -177,7 +178,9 @@ func lessonFieldAnswered(value string, following []string) bool {
 		answer.WriteByte(' ')
 		answer.WriteString(strings.TrimLeft(line, " \t-*+"))
 	}
-	text := strings.Trim(strings.TrimSpace(answer.String()), " \t*_`")
+	text := strings.TrimFunc(answer.String(), func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || strings.ContainsRune("*_`", r)
+	})
 	return text != "" && !lessonPlaceholderRe.MatchString(text)
 }
 

@@ -168,3 +168,13 @@ func TestDesignStart_IgnoresMissingPriorLessons(t *testing.T) {
 		t.Errorf("DESIGN start re-checked Prior lessons: %v", err)
 	}
 }
+
+// An answer that shows nothing on the page is no answer.
+func TestPriorLessonsRejectInvisibleAnswers(t *testing.T) {
+	for _, s := range []string{"&#8203;", "&ZeroWidthSpace;", "\u200b"} {
+		d := writeLessonsSection(t, "## Prior lessons\nSearched: archive for locks\nFound: "+s)
+		if validateResearchCompletion(d) == nil {
+			t.Errorf("accepted invisible answer %q", s)
+		}
+	}
+}
