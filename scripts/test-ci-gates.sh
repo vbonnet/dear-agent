@@ -1,87 +1,50 @@
 #!/usr/bin/env bash
-# Test script for CI gate system
-#
-# This script tests the CI gate policy system without requiring a full merge.
+# Validate the checked-in policy using a real pending merge, without running act.
+set -euo pipefail
 
-set -e
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd -- "$root"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/ci-gates.XXXXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+scratch="$(cd -- "$scratch" && pwd)"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+go test -short -count=1 ./internal/ci/... ./agm/cmd/agm-hooks/pre-merge-commit
+go build -o "$scratch/pre-merge-commit" ./agm/cmd/agm-hooks/pre-merge-commit
+"$scratch/pre-merge-commit" --help >/dev/null
+cp -f .ci-policy.yaml "$scratch/checked-in.yaml"
 
-echo "🧪 Testing CI Gate System"
-echo "=========================="
+# Keep caller Git settings, hooks, repository pointers and policy overrides
+# out of the fixture. No changes are made to the caller's index or hook path.
+env -i HOME="$scratch" PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    bash -eu -o pipefail <<'CHECK'
+repo="$HOME/repo"
+mkdir -p "$repo" "$HOME/empty"
+fixture_git() {
+    git -C "$repo" -c core.hooksPath="$HOME/empty" -c user.name=fixture \
+        -c user.email=fixture@example.invalid -c maintenance.auto=false "$@"
+}
+fixture_git init -q --template="$HOME/empty" --initial-branch=main
+fixture_git commit -q --allow-empty -m base
+fixture_git switch -q -c topic
+fixture_git commit -q --allow-empty -m topic
+fixture_git switch -q main
+fixture_git merge --no-ff --no-commit topic
 
-# Test 1: Validate policy file
-echo ""
-echo "Test 1: Validating policy configuration..."
-if [ -f "$REPO_ROOT/.ci-policy.yaml" ]; then
-    echo "✅ Policy file exists: .ci-policy.yaml"
-
-    # Try to load and validate (requires hook binary)
-    if [ -f "$REPO_ROOT/pre-merge-commit" ]; then
-        if "$REPO_ROOT/pre-merge-commit" --dry-run --verbose; then
-            echo "✅ Policy validation passed"
-        else
-            echo "❌ Policy validation failed"
-            exit 1
-        fi
-    else
-        echo "ℹ️  Hook binary not found, skipping validation"
-    fi
-else
-    echo "⚠️  No policy file found (using defaults)"
-fi
-
-# Test 2: Run unit tests
-echo ""
-echo "Test 2: Running policy unit tests..."
-cd "$REPO_ROOT"
-if go test ./internal/ci/... -v -short; then
-    echo "✅ Unit tests passed"
-else
-    echo "❌ Unit tests failed"
+cd -- "$repo"
+cp -f "$HOME/checked-in.yaml" .ci-policy.yaml
+plan="$("$HOME/pre-merge-commit" --dry-run --verbose)"
+printf '%s\n' "$plan"
+if ! grep -Eq '^  - [^[:space:]]+' <<<"$plan"; then
+    echo "No workflow was selected for main" >&2
     exit 1
 fi
 
-# Test 3: Build hook binary
-echo ""
-echo "Test 3: Building pre-merge-commit hook..."
-if go build -o "$REPO_ROOT/pre-merge-commit" ./cmd/agm-hooks/pre-merge-commit; then
-    echo "✅ Hook binary built successfully"
-else
-    echo "❌ Failed to build hook binary"
+# A successful no-op outside a merge cannot satisfy this negative control.
+printf 'version: [\n' >.ci-policy.yaml
+if "$HOME/pre-merge-commit" --dry-run --verbose >"$HOME/invalid.log" 2>&1; then
+    echo "Malformed policy was accepted" >&2
     exit 1
 fi
-
-# Test 4: Test help output
-echo ""
-echo "Test 4: Testing help output..."
-if "$REPO_ROOT/pre-merge-commit" --help > /dev/null; then
-    echo "✅ Help command works"
-else
-    echo "❌ Help command failed"
-    exit 1
-fi
-
-# Test 5: Test dry-run mode
-echo ""
-echo "Test 5: Testing dry-run mode..."
-if "$REPO_ROOT/pre-merge-commit" --dry-run --verbose; then
-    echo "✅ Dry-run mode works"
-else
-    echo "❌ Dry-run mode failed"
-    exit 1
-fi
-
-echo ""
-echo "=========================="
-echo "✅ All tests passed!"
-echo ""
-echo "To use the CI gate system:"
-echo "  1. Copy hook to .git/hooks:"
-echo "     stage=\$(mktemp .git/hooks/pre-merge-commit.XXXXXX) \\"
-echo "       && cp pre-merge-commit \"\$stage\" && chmod 755 \"\$stage\" \\"
-echo "       && mv -f \"\$stage\" .git/hooks/pre-merge-commit"
-echo "  2. Customize .ci-policy.yaml"
-echo "  3. Perform a merge to test"
-echo ""
+grep -Fq 'Failed to load CI policy' "$HOME/invalid.log"
+echo "The target policy selected workflows and rejected invalid YAML."
+CHECK

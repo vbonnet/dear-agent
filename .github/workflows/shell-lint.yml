@@ -114,7 +114,7 @@ jobs:
           # fails closed on an unreadable or empty findings document.
           # `xargs < file` rather than `xargs -a file`: -a is a GNU extension
           # and silently produces nothing on BSD xargs, which would hand
-          # shellcheck-diff an empty document.
+          # the validator an empty document.
           xargs shellcheck -f json1 -S style -e "$SHELLCHECK_EXCLUDES" \
             < /tmp/changed-scripts.txt > /tmp/shellcheck.json || true
           # -U0 so each hunk's destination range is exactly the added lines;
@@ -180,6 +180,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Check the merge policy in a temporary repository
+        run: bash scripts/test-ci-gates.sh
 
       - name: Install bats
         run: sudo apt-get update && sudo apt-get install -y bats
