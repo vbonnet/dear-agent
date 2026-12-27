@@ -486,6 +486,20 @@ func TestInspectCommand_MktempUsesTempDir(t *testing.T) {
 	if allowed, msg := g.InspectCommand(cmd, "/tmp"); allowed || !strings.Contains(msg, "protected") {
 		t.Fatalf("protected TMPDIR: allowed=%v, msg=%q, want protected-path refusal", allowed, msg)
 	}
+
+	// FSG-67 falls back to the platform temp directory without an override.
+	for _, state := range []string{"empty", "unset"} {
+		t.Setenv("TMPDIR", "")
+		if state == "unset" {
+			if err := os.Unsetenv("TMPDIR"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want, _ := g.Classify(os.TempDir(), src)
+		if allowed, msg := g.InspectCommand(cmd, src); allowed != want {
+			t.Errorf("%s TMPDIR: allowed=%v, msg=%q, want platform temp verdict %v", state, allowed, msg, want)
+		}
+	}
 }
 
 // TestInspectCommand_HardeningRound2 covers the classification holes found in
