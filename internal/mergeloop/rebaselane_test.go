@@ -119,18 +119,22 @@ func TestFailedUpdateHoldsNoSlot(t *testing.T) {
 
 // MLP-27: waiting for a slot is deliberate, however long it lasts.
 func TestWaitingForASlotIsNotAStall(t *testing.T) {
-	d, tr, _, now := laneDriver(t, behindPRs(1, 2), 1)
+	d, tr, reb, now := laneDriver(t, behindPRs(1, 2), 1)
 	d.StallThreshold = time.Hour
 	d.RebaseCooldown = 6 * time.Hour
 	laneTick(t, d)
 
-	// PR 1 is up to date and its CI is still running, so only PR 2 could stall.
+	// PR 1 is up to date and its CI is still running, so it keeps the slot and
+	// only PR 2 could stall.
 	current := PR{Number: 1, MergeStateStatus: "BLOCKED", Mergeable: "MERGEABLE", Checks: []Check{reqCheck("ci", CheckPending)}}
 	d.Deps.Lister = &fakeLister{prs: append(behindPRs(2), current)}
 	*now = now.Add(2 * time.Hour)
 	res := laneTick(t, d)
 	if reason := tr.Get(2, *now).EscalationReason; reason != "" || res.Stalled != 0 {
 		t.Errorf("stalled=%d, PR 2 escalated for %q while it waited its turn", res.Stalled, reason)
+	}
+	if want := []int{1}; !slices.Equal(reb.calls, want) {
+		t.Errorf("updated %v, want PR 2 to wait for PR 1's CI", reb.calls)
 	}
 }
 
@@ -176,8 +180,9 @@ func TestMergeGoesBeforeUpdates(t *testing.T) {
 		if res.Merged != 1 || !slices.Equal(reb.calls, tc.updated) {
 			t.Errorf("slots=%d: merged=%d updated=%v, want 1 merge and updates %v", tc.slots, res.Merged, reb.calls, tc.updated)
 		}
-		if held := hasAction(audited, "update_slot_held"); held != tc.held {
-			t.Errorf("slots=%d: update_slot_held logged = %v, want %v (%v)", tc.slots, held, tc.held, auditActions(audited))
+		held := slices.ContainsFunc(audited, func(ev AuditEvent) bool { return ev.PR == 1 && ev.Action == "update_slot_held" })
+		if held != tc.held {
+			t.Errorf("slots=%d: PR 1 logged as held = %v, want %v (%v)", tc.slots, held, tc.held, auditActions(audited))
 		}
 	}
 }
