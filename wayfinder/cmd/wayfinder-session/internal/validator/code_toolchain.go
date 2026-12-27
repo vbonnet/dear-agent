@@ -204,11 +204,13 @@ func isWorkspaceFile(file string) bool {
 }
 
 // goIgnores reports whether go build ./... and go test ./... run in the
-// directory at skip file, both slash-separated from the top of the worktree:
-// the go command ignores directory and file names that begin with a dot or an
-// underscore. A testdata fixture is read by the tests, not built, and is not
-// skipped this way.
-func goIgnores(at, file string) bool {
+// directory at skip file, both slash-separated from the top of the worktree
+// at root. The go command ignores directory and file names that begin with a
+// dot or an underscore, and ./... matches no package under a vendor
+// directory: a vendored package is built only through an import, which
+// vendor/modules.txt records by listing it. A testdata fixture is read by the
+// tests, not built, and is not skipped this way.
+func goIgnores(root, at, file string) bool {
 	below := file
 	if at != "." {
 		below = strings.TrimPrefix(file, at+"/")
@@ -216,9 +218,24 @@ func goIgnores(at, file string) bool {
 	if isTestdata(path.Dir(below)) {
 		return false
 	}
-	return slices.ContainsFunc(strings.Split(below, "/"), func(name string) bool {
-		return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
-	})
+	names := strings.Split(below, "/")
+	for i, name := range names {
+		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			return true
+		}
+		if name == "vendor" && i < len(names)-1 {
+			vendor := path.Join(at, strings.Join(names[:i+1], "/"))
+			return !vendorLists(filepath.Join(root, filepath.FromSlash(vendor), "modules.txt"), strings.Join(names[i+1:len(names)-1], "/"))
+		}
+	}
+	return false
+}
+
+// vendorLists reports whether the vendor/modules.txt at list names the
+// package pkg, as go mod vendor does for each package the build imports.
+func vendorLists(list, pkg string) bool {
+	data, err := os.ReadFile(list)
+	return err == nil && slices.Contains(strings.Split(string(data), "\n"), pkg)
 }
 
 // within reports whether the slash-separated path p is parent or below it.
@@ -262,7 +279,7 @@ func unbuiltCode(root, repo string, dirs, files []string) []unbuiltFile {
 				return slices.Contains(built[dir], "go") && readsWorkspace(root, dir, file)
 			}
 			return within(owner, at) && within(at, file) && slices.ContainsFunc(checkers, func(checker string) bool {
-				return slices.Contains(built[dir], checker) && (checker != "go" || !goIgnores(at, file))
+				return slices.Contains(built[dir], checker) && (checker != "go" || !goIgnores(root, at, file))
 			})
 		})
 		if !checked {

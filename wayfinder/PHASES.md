@@ -61,7 +61,8 @@ above it with a manifest for its language (`go.mod`, `package.json`,
 `pom.xml` or `build.gradle`, a `Makefile` or `CMakeLists.txt`; C beside Go
 source is Go's, and a file under a `testdata` directory below `Repo:`, in any
 language, belongs to the project around that directory). Go never builds a
-file under a name beginning with `.` or `_`. A file counts as built only when the
+file under a name beginning with `.` or `_`, or a vendored package that
+`vendor/modules.txt` does not list. A file counts as built only when the
 checks ran a build of its language in that directory, or in `Repo:` when
 `Repo:` is inside it, which the selection above makes the case for every file
 some project holds and some toolchain builds. While any changed code file is
