@@ -37,6 +37,7 @@ Feature: Hook harness parity
       | claude-code  | pretool-bypass-guard       |
       | claude-code  | pretool-pr-guard           |
       | claude-code  | stop-guardrail-feedback    |
+      | claude-code  | spec-contract-hook         |
       | codex-cli    | pretool-spawn-routing      |
       | codex-cli    | pretool-bead-close-guard   |
       | codex-cli    | pretool-bypass-guard       |

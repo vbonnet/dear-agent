@@ -1,0 +1,120 @@
+// Command spec-contract-hook translates staged SPEC checks into turn feedback.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/vbonnet/dear-agent/internal/specguard"
+)
+
+type input struct {
+	Event   string `json:"hook_event_name"`
+	Session string `json:"session_id"`
+	Active  *bool  `json:"stop_hook_active"`
+}
+
+type response struct {
+	Decision      string `json:"decision,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	SystemMessage string `json:"systemMessage,omitempty"`
+}
+
+func main() {
+	root, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	out := review(root, os.Stdin, func() specguard.Result {
+		return specguard.Evaluate(context.Background(), specguard.Request{Repository: root, Mode: specguard.ModeStaged})
+	})
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+}
+
+func review(root string, r io.Reader, evaluate func() specguard.Result) response {
+	const limit = 1 << 20
+	var in input
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	invalid := response{SystemMessage: "Skipped SPEC feedback because the hook input was invalid."}
+	if err != nil || len(data) > limit || json.Unmarshal(data, &in) != nil || in.Session == "" || len(in.Session) > 4096 {
+		return invalid
+	}
+	session := fmt.Sprintf("%x", sha256.Sum256([]byte(root+"\x00"+in.Session)))
+	if in.Event == "UserPromptSubmit" {
+		if _, err := claim(session, ""); err != nil {
+			return response{SystemMessage: "Could not reset SPEC feedback for this prompt."}
+		}
+		return response{}
+	}
+	if (in.Event != "Stop" && in.Event != "SubagentStop") || in.Active == nil {
+		return invalid
+	}
+	return feedback(session, *in.Active, evaluate())
+}
+
+func feedback(session string, active bool, result specguard.Result) response {
+	if result.Decision == specguard.DecisionAllow {
+		return response{}
+	}
+	identity, err := json.Marshal(result)
+	if err != nil {
+		return response{SystemMessage: "Could not identify SPEC feedback."}
+	}
+	fresh, err := claim(session, fmt.Sprintf("%x", sha256.Sum256(identity)))
+	// Another hook can cause an active stop. Use that flag only if local
+	// state is unavailable, so a sibling cannot suppress new feedback.
+	if err != nil {
+		fresh = !active
+	}
+	if !fresh {
+		return response{SystemMessage: "Yielding to avoid repeated SPEC feedback. Review may still be required."}
+	}
+	reason := "Review staged contracts using docs/spec-authoring.md and spec-governance/skills/write-spec/SKILL.md."
+	if len(result.Findings) > 0 {
+		f := result.Findings[0]
+		reason = fmt.Sprintf("Fix staged SPEC check %.128s in %.512s: %.512s. %s", f.Code, f.Path, f.Message, reason)
+	}
+	return response{Decision: "block", Reason: reason}
+}
+
+// An empty identity starts a new prompt. Atomic directory creation admits
+// one caller per result, even when two stop events arrive together.
+func claim(session, identity string) (bool, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return false, err
+	}
+	dir := filepath.Join(cache, "dear-agent-spec-feedback")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return false, errors.New("SPEC cache must be private")
+	}
+	state, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	defer state.Close()
+	if identity == "" {
+		return false, state.RemoveAll(session)
+	}
+	if err := state.Mkdir(session, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return false, err
+	}
+	err = state.Mkdir(filepath.Join(session, identity), 0o700)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
