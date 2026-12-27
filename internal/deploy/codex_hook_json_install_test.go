@@ -52,7 +52,7 @@ func TestCodexHookJSONHelperUsesDigestBoundOperatorInstall(t *testing.T) {
 		}
 	}
 
-	// scripts/test-root-artifact-install.sh runs the exact bootstrap and
+	// TestRootArtifactInstallerContract runs the exact bootstrap and
 	// checks publication, reuse and cleanup on a disposable filesystem.
 	for _, name := range []string{
 		"pretool-bead-close-guard",
