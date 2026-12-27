@@ -221,7 +221,7 @@ func TestTrimCanonicalCaches_ShardRemovalFailureIsReported(t *testing.T) {
 	first, second := lock("00"), lock("01")
 	cfg := canonicalCacheConfig{Dirs: []string{dir}, Trim: true}
 	res := trimCanonicalCaches(cfg)
-	if res.BytesReclaimed != 0 || len(res.Errors) != 2 || res.Errors[first] == "" || res.Errors[second] == "" {
+	if len(res.Trimmed) != 0 || res.BytesReclaimed != 0 || len(res.Errors) != 2 || res.Errors[first] == "" || res.Errors[second] == "" {
 		t.Fatalf("both eligible entries are read-only: %+v", res)
 	}
 	if err := os.Chmod(second, 0700); err != nil {
@@ -250,13 +250,6 @@ func TestTrimCanonicalCaches_UnmeasurableShardIsReported(t *testing.T) {
 	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{dir}, MaxBytes: 1 << 40, Trim: true})
 	if _, ok := res.Errors[bad]; !ok {
 		t.Fatalf("Errors = %v, want an entry for the unreadable shard %s", res.Errors, bad)
-	}
-}
-
-// Go's own cache cleanup can remove an entry between listing and stat.
-func TestCacheMeasurementIgnoresVanishedPath(t *testing.T) {
-	if n, err := processCacheShard(filepath.Join(t.TempDir(), "gone"), time.Now(), nil); err != nil || n != 0 {
-		t.Fatalf("processCacheShard(vanished) = %d, %v; want 0, nil", n, err)
 	}
 }
 

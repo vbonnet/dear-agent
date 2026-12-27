@@ -78,6 +78,8 @@ type canonicalCacheTrimResult struct {
 	Trimmed []string `json:"trimmed,omitempty"`
 	// BytesReclaimed counts only bytes that were actually deleted.
 	BytesReclaimed int64 `json:"bytes_reclaimed"`
+	// BytesRecent is the logical size of entries protected at measurement.
+	BytesRecent int64 `json:"bytes_recent,omitempty"`
 	// BytesReclaimable is what a non-dry-run pass would have deleted.
 	BytesReclaimable int64             `json:"bytes_reclaimable,omitempty"`
 	Skipped          map[string]string `json:"skipped,omitempty"`
@@ -133,6 +135,7 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 			}
 			measured = append(measured, m)
 			total += m.total
+			res.BytesRecent += m.recent
 		}
 		if len(measured) == 0 {
 			continue
@@ -140,8 +143,8 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 		if total <= cfg.MaxBytes {
 			for _, m := range measured {
 				res.Skipped[m.root] = fmt.Sprintf(
-					"within budget (%.1f GiB removable under %s <= %.1f GiB)",
-					gib(total), group.configured, gib(cfg.MaxBytes))
+					"within budget (%s removable under %s <= %s, %s recent in this cache)",
+					humanBytes(total), group.configured, humanBytes(cfg.MaxBytes), humanBytes(m.recent))
 			}
 			continue
 		}
@@ -155,7 +158,6 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 		}
 		for _, m := range measured {
 			res.BytesReclaimed += trimCacheShards(m, g, &res)
-			res.Trimmed = append(res.Trimmed, m.root)
 		}
 	}
 	sort.Strings(res.Trimmed)
@@ -262,6 +264,7 @@ type cacheMeasurement struct {
 	root   string
 	shards []string
 	total  int64
+	recent int64
 	errs   map[string]error
 }
 
@@ -271,8 +274,9 @@ func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, boo
 		return cacheMeasurement{}, false
 	}
 	m := cacheMeasurement{root: dir, shards: shards}
+	pass := cachePass{cutoff: g.cutoff}
 	for _, shard := range shards {
-		size, err := processCacheShard(shard, g.cutoff, nil)
+		size, err := pass.shard(shard)
 		if err != nil {
 			if m.errs == nil {
 				m.errs = map[string]error{}
@@ -281,27 +285,49 @@ func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, boo
 		}
 		m.total += size
 	}
+	m.recent = pass.recent
 	return m, true
 }
 
 // trimCacheShards sums the logical sizes of successfully removed files.
 // Other hard links and filesystem snapshots may retain their physical blocks.
 func trimCacheShards(m cacheMeasurement, g canonicalCacheConfig, res *canonicalCacheTrimResult) int64 {
+	pass := cachePass{cutoff: g.cutoff, remove: g.remove}
 	var reclaimed int64
 	for _, shard := range m.shards {
-		n, err := processCacheShard(shard, g.cutoff, g.remove)
+		n, err := pass.shard(shard)
 		if err != nil {
 			res.Errors[shard] = err.Error()
 		}
 		reclaimed += n
 	}
+	if pass.removed {
+		res.Trimmed = append(res.Trimmed, m.root)
+	} else {
+		res.Skipped[m.root] = "no cold entry removed"
+	}
 	return reclaimed
 }
 
-// processCacheShard measures eligible entries when remove is nil. With a
+// A cachePass measures eligible entries when remove is nil. With a
 // remover, it counts only successful unlinks. Another cleaner winning a race
 // is neither a failure nor space reclaimed by this pass.
-func processCacheShard(shard string, cutoff time.Time, remove func(string) error) (int64, error) {
+type cachePass struct {
+	cutoff  time.Time
+	remove  func(string) error
+	recent  int64
+	removed bool
+}
+
+func (p *cachePass) unlink(path string) error {
+	err := p.remove(path)
+	if err == nil {
+		p.removed = true
+	}
+	return err
+}
+
+func (p *cachePass) shard(shard string) (int64, error) {
 	entries, err := readCacheDir(shard)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
@@ -313,7 +339,7 @@ func processCacheShard(shard string, cutoff time.Time, remove func(string) error
 	var firstErr error
 	for _, entry := range entries {
 		path := filepath.Join(shard, entry.Name())
-		n, err := processCacheEntry(path, cutoff, remove)
+		n, err := p.entry(path)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) && firstErr == nil {
 			firstErr = err
 		}
@@ -322,29 +348,34 @@ func processCacheShard(shard string, cutoff time.Time, remove func(string) error
 	return total, firstErr
 }
 
+func (p *cachePass) entry(path string) (int64, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, err
+	}
+	recent := !info.ModTime().Before(p.cutoff)
+	if info.IsDir() {
+		return p.executable(path, recent)
+	}
+	if !info.Mode().IsRegular() {
+		return 0, nil
+	}
+	if recent {
+		p.recent += info.Size()
+		return 0, nil
+	}
+	if p.remove != nil {
+		if err := p.unlink(path); err != nil {
+			return 0, err
+		}
+	}
+	return info.Size(), nil
+}
+
 // Go marks executable directories on use. Leave the whole entry alone if
 // either its directory or any of its contents is recent. Unlink only the
 // files we examined, so a newly created file is never swept up recursively.
-func processCacheEntry(path string, cutoff time.Time, remove func(string) error) (int64, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.ModTime().Before(cutoff) {
-		return 0, err
-	}
-	if info.Mode().IsRegular() {
-		if remove != nil {
-			if err := remove(path); err != nil {
-				return 0, err
-			}
-		}
-		return info.Size(), nil
-	}
-	if !info.IsDir() {
-		return 0, nil
-	}
-	return processCachedExecutable(path, cutoff, remove)
-}
-
-func processCachedExecutable(path string, cutoff time.Time, remove func(string) error) (int64, error) {
+func (p *cachePass) executable(path string, recent bool) (int64, error) {
 	files, err := readCacheDir(path)
 	if err != nil {
 		return 0, err
@@ -352,31 +383,45 @@ func processCachedExecutable(path string, cutoff time.Time, remove func(string) 
 	var total int64
 	for _, file := range files {
 		info, err := file.Info()
-		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+		if err != nil || !info.Mode().IsRegular() {
 			return 0, err
 		}
+		recent = recent || !info.ModTime().Before(p.cutoff)
 		total += info.Size()
 	}
-	if remove == nil {
+	if recent {
+		p.recent += total
+		return 0, nil
+	}
+	if p.remove == nil {
 		return total, nil
 	}
+	return p.removeExecutable(path, files)
+}
+
+func (p *cachePass) removeExecutable(path string, files []os.DirEntry) (int64, error) {
 	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || !info.ModTime().Before(cutoff) {
+	if err != nil || !info.IsDir() || !info.ModTime().Before(p.cutoff) {
 		return 0, err
 	}
 	var reclaimed int64
 	for _, file := range files {
 		name := filepath.Join(path, file.Name())
 		info, err := os.Lstat(name)
-		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(p.cutoff) {
 			return reclaimed, err
 		}
-		if err := remove(name); err != nil {
+		if err := p.unlink(name); err != nil {
 			return reclaimed, err
 		}
 		reclaimed += info.Size()
 	}
-	return reclaimed, remove(path)
+	// All listed files were removed. A new child belongs to a later build.
+	err = p.unlink(path)
+	if errors.Is(err, syscall.ENOTEMPTY) {
+		return reclaimed, nil
+	}
+	return reclaimed, err
 }
 
 func gib(b int64) float64 { return float64(b) / (1 << 30) }
@@ -487,6 +532,9 @@ func summarizeCanonicalCacheTrim(res canonicalCacheTrimResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "go cache  : %d scanned, %d trimmed, %s reclaimed",
 		res.Scanned, len(res.Trimmed), humanBytes(res.BytesReclaimed))
+	if res.BytesRecent > 0 {
+		fmt.Fprintf(&b, ", %s protected by the 25h use window", humanBytes(res.BytesRecent))
+	}
 	if res.BytesReclaimable > 0 {
 		fmt.Fprintf(&b, " (%s reclaimable)", humanBytes(res.BytesReclaimable))
 	}

@@ -90,6 +90,9 @@ func TestTrimRechecksGoArchiveAfterMeasurement(t *testing.T) {
 			if err := os.Remove(object("ff")); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Remove(filepath.Dir(object("ff"))); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return os.Remove(path)
 	}
@@ -127,21 +130,111 @@ func TestTrimPreservesRecentlyUsedExecutables(t *testing.T) {
 	inUse := executable("00", 0, cold)
 	justBuilt := executable("01", cold, 0)
 	unused := executable("02", cold, cold)
-	cfg := canonicalCacheConfig{Dirs: []string{cache}, MaxBytes: 4, Trim: true}
+	newlyUsed := executable("03", cold, cold)
+	cfg := canonicalCacheConfig{Dirs: []string{cache}, MaxBytes: 8, Trim: true}
+	cfg.remove = func(path string) error {
+		if path == unused {
+			aged(t, filepath.Dir(newlyUsed), 0)
+		}
+		return os.Remove(path)
+	}
 	if res := trimCanonicalCaches(cfg); len(res.Trimmed) != 0 || len(res.Errors) != 0 {
-		t.Fatalf("hot objects must not trigger a trim at the four-byte budget: %+v", res)
+		t.Fatalf("hot objects must not trigger a trim at the eight-byte budget: %+v", res)
 	}
 	cfg.MaxBytes--
 	res := trimCanonicalCaches(cfg)
 	if res.BytesReclaimed != 4 || len(res.Errors) != 0 {
 		t.Fatalf("only the cold executable is eligible: %+v", res)
 	}
-	for _, path := range []string{inUse, justBuilt} {
+	for _, path := range []string{inUse, justBuilt, newlyUsed} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("warm executable lost: %v", err)
 		}
 	}
 	if _, err := os.Stat(filepath.Dir(unused)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("cold executable directory survived: %v", err)
+	}
+}
+
+func TestTrimReportsRecentCacheBytes(t *testing.T) {
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	object := func(shard string) string { return filepath.Join(root, shard, shardEntryName(shard)) }
+	aged(t, object("00"), 25*time.Hour+time.Minute)
+	aged(t, object("01"), 25*time.Hour-time.Minute)
+	aged(t, object("02"), -time.Minute)
+	cfg := canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 10}
+	dry := trimCanonicalCaches(cfg)
+	if len(dry.Errors) != 0 || !strings.Contains(dry.Skipped[root], "2550 B") || !strings.Contains(dry.Skipped[root], "recent") {
+		t.Errorf("the skip reason must distinguish cold bytes from protected data: %+v", dry)
+	}
+	cfg.MaxBytes, cfg.Trim = 0, true
+	res := trimCanonicalCaches(cfg)
+	if res.BytesReclaimed != 10 || len(res.Errors) != 0 || !strings.Contains(summarizeCanonicalCacheTrim(res), "2550 B") {
+		t.Fatalf("report one cold entry and the 255 protected entries: %+v", res)
+	}
+	if _, err := os.Stat(object("00")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("25h01m old entry survived: %v", err)
+	}
+	for _, shard := range []string{"01", "02"} {
+		if _, err := os.Stat(object(shard)); err != nil {
+			t.Errorf("lost protected entry in shard %s: %v", shard, err)
+		}
+	}
+}
+
+func TestTrimDoesNotCreditConcurrentDeletion(t *testing.T) {
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	cold := filepath.Join(root, "00", shardEntryName("00"))
+	aged(t, cold, 48*time.Hour)
+	cfg := canonicalCacheConfig{Dirs: []string{root}, Trim: true}
+	cfg.remove = func(path string) error {
+		if path != cold {
+			t.Fatalf("unexpected removal of %q", path)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		return os.Remove(path)
+	}
+	res := trimCanonicalCaches(cfg)
+	if len(res.Trimmed) != 0 || res.BytesReclaimed != 0 || len(res.Errors) != 0 || res.Skipped[root] == "" {
+		t.Fatalf("another cleaner won the race, not this pass: %+v", res)
+	}
+	if _, err := os.Stat(cold); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("concurrent cleaner never ran: %v", err)
+	}
+}
+
+func TestTrimPreservesNewExecutableDuringRemoval(t *testing.T) {
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := filepath.Join(root, "00", shardEntryName("00"))
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cold := filepath.Join(dir, "old")
+	fresh := filepath.Join(dir, "new")
+	if err := os.WriteFile(cold, []byte("old"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	aged(t, cold, 48*time.Hour)
+	aged(t, dir, 48*time.Hour)
+	cfg := canonicalCacheConfig{Dirs: []string{root}, Trim: true}
+	cfg.remove = func(path string) error {
+		if path == dir {
+			if err := os.WriteFile(fresh, []byte("new"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return os.Remove(path)
+	}
+	res := trimCanonicalCaches(cfg)
+	if len(res.Errors) != 0 || res.BytesReclaimed != 3 {
+		t.Errorf("a new entry makes the directory ineligible: %+v", res)
+	}
+	if data, err := os.ReadFile(fresh); err != nil || string(data) != "new" {
+		t.Errorf("new executable lost: %q, %v", data, err)
 	}
 }
