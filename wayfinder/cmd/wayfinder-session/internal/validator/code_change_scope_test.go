@@ -247,3 +247,25 @@ func TestCodeChange_UncommittedChangesAnywhereInTheWorktree(t *testing.T) {
 		}
 	})
 }
+
+// A bugfix that names its repository only in the Fail-first proof is checked
+// there, also when its change is documentation alone and the status names
+// another repository that holds a real change.
+func TestCodeChange_BugfixUsesTheFailFirstRepo(t *testing.T) {
+	docsOnly := onMain(t)
+	docsOnly.commit(t, "docs", map[string]string{"README.md": "# greet\n\nFixed.\n"})
+	elsewhere := newCodeRepo(t)
+	st := bugfix()
+	st.Repository = elsewhere.dir
+	for name, section := range map[string]string{
+		"a test":  "## Fail-first proof\n\n- Repo: " + docsOnly.dir + "\n- Base: main\n- Test: ./greet TestHello\n",
+		"waived":  "## Fail-first proof\n\n- Repo: " + docsOnly.dir + "\n- Waived: the defect is in prose that no Go test can read\n",
+		"no base": "## Fail-first proof\n\n- Repo: " + docsOnly.dir + "\n- Test: ./greet TestHello\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := checkCodeChange(t, newSessionDir(t, section), st)
+			wantRejection(t, err, "the change in "+docsOnly.dir)
+			wantRejection(t, err, "changes only documentation: README.md")
+		})
+	}
+}
