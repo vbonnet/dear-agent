@@ -217,11 +217,29 @@ func TestResolveModelFullName_CrossHarness(t *testing.T) {
 	}
 }
 
+// Existing records must still resolve, but the picker should warn users before
+// they choose an old name for a new ChatGPT-authenticated session.
+func TestCodexCatalogFlagsLegacyModels(t *testing.T) {
+	models := GetModelsForHarness("codex-cli")
+	for alias, warning := range map[string]string{
+		"5.3-codex": "deprecated", "5.3-codex-spark": "retired",
+		"5.4": "retired", "5.4-mini": "retired", "5.5": "retired",
+		"5.6": "6.1-terra", "5.6-terra": "6.1-terra", "5.6-sol": "6.2-sol",
+	} {
+		idx := slices.IndexFunc(models, func(m ModelSpec) bool { return m.Alias == alias })
+		if idx < 0 {
+			t.Errorf("legacy Codex alias %q no longer listed", alias)
+		} else if label := models[idx].Description; !strings.Contains(strings.ToLower(label), warning) {
+			t.Errorf("Codex alias %q shows %q without %q", alias, label, warning)
+		}
+	}
+}
+
 func TestCodexResolves56Tiers(t *testing.T) {
 	// "gpt-5.6" alone is unresolvable in codex CLI; the registry must map to the
-	// explicit sol/terra/luna tier IDs, and bare "5.6" to the worker default.
+	// explicit sol/terra/luna tier IDs, and bare "5.6" to historical Terra.
 	cases := map[string]string{
-		"5.6":       "gpt-5.6-terra", // bare alias → worker default (terra), NOT frontier
+		"5.6":       "gpt-5.6-terra", // bare alias retains its original meaning
 		"5.6-sol":   "gpt-5.6-sol",
 		"5.6-terra": "gpt-5.6-terra",
 		"5.6-luna":  "gpt-5.6-luna",

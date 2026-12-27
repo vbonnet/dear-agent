@@ -124,7 +124,7 @@ is what makes a zero-valued cost report look like a cheap run.
 
 Neither rate table contains these identifiers, so `Lookup` reports
 `UnknownModel` and `GetPricingOrDefault` returns zero for them today. Wiring
-them is the separate rate-card fix described under Known drift.
+them would require a separate rate-card change.
 
 Astra's rates above are the **standard** service tier in the **short-context**
 band. Two bands reprice it and neither is modelled in the single-rate tables:
@@ -154,11 +154,6 @@ Rates and windows were read on 2026-12-26 from the
 [Codex models page](https://learn.chatgpt.com/docs/models).
 
 ## Known drift
-
-The `gpt-5.6` rate comment in `agm/internal/agent/models.go` still reads
-"sol $5/$30, terra $2.50/$15, luna $1/$6". The provider's published rates are
-now $4/$20, $2/$12, and $0.20/$1.20. That correction is deliberately not
-bundled into the Astra change; it is a separate rate-card fix.
 
 `harness-effort-defaults.yaml` still names retired o-series models (`o3`,
 `o4-mini`) in its lookup, operational, and analysis tiers. Only the `deep` tier

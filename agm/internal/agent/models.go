@@ -75,21 +75,18 @@ var HarnessModels = map[string][]ModelSpec{
 		// ChatGPT sign-in replacements: https://learn.chatgpt.com/docs/models
 		{Alias: "6.2-sol", FullName: "gpt-6.2-sol", Description: "GPT-6.2 Sol (paid ChatGPT default)"},
 		{Alias: "6-luna", FullName: "gpt-6-luna", Description: "GPT-6 Luna (fast tier)"},
-		// GPT-5.6 explicit tiers. "gpt-5.6" alone is a pre-announcement/alias
-		// string codex CLI rejects ("model metadata for gpt-5.6 not found"); the
-		// resolvable IDs are the sol/terra/luna tiers. Verified pricing (in/out
-		// per Mtok, 1.05M ctx): sol $5/$30, terra $2.50/$15, luna $1/$6.
-		{Alias: "5.6-sol", FullName: "gpt-5.6-sol", Description: "5.6 frontier tier ($5/$30) — frontier synthesis only"},
-		{Alias: "5.6-terra", FullName: "gpt-5.6-terra", Description: "5.6 balanced tier ($2.50/$15) — worker/agentic DEFAULT"},
-		{Alias: "5.6-luna", FullName: "gpt-5.6-luna", Description: "5.6 volume tier ($1/$6) — high-volume/cheap"},
-		// Bare "5.6" resolves to the worker default (terra), NOT the expensive
-		// frontier tier — spawns must opt in to sol explicitly.
-		{Alias: "5.6", FullName: "gpt-5.6-terra", Description: "5.6 alias → terra (worker default); use 5.6-sol/-luna for other tiers"},
+		// Keep historical spellings for existing records. Codex handles account
+		// migrations. The API rate table lives in docs/model-registry.md.
+		{Alias: "5.6-sol", FullName: "gpt-5.6-sol", Description: "Legacy GPT-5.6 Sol (most ChatGPT users move to gpt-6.2-sol)"},
+		{Alias: "5.6-terra", FullName: "gpt-5.6-terra", Description: "Legacy GPT-5.6 Terra (most ChatGPT users move to gpt-6.1-terra)"},
+		{Alias: "5.6-luna", FullName: "gpt-5.6-luna", Description: "GPT-5.6 Luna (historical volume tier)"},
+		// The bare generation historically selected Terra.
+		{Alias: "5.6", FullName: "gpt-5.6-terra", Description: "Alias for 5.6-terra (most ChatGPT users move to gpt-6.1-terra)"},
 		{Alias: "5.5", FullName: "gpt-5.5", Description: "Legacy GPT-5.5 (retired for ChatGPT sign-in)"},
-		{Alias: "5.4", FullName: "gpt-5.4", Description: "Flagship frontier model"},
+		{Alias: "5.4", FullName: "gpt-5.4", Description: "Legacy GPT-5.4 (retired for ChatGPT sign-in)"},
 		{Alias: "5.4-mini", FullName: "gpt-5.4-mini", Description: "Legacy GPT-5.4 mini (retired for ChatGPT sign-in)"},
-		{Alias: "5.3-codex", FullName: "gpt-5.3-codex", Description: "Industry-leading coding model"},
-		{Alias: "5.3-codex-spark", FullName: "gpt-5.3-codex-spark", Description: "Research preview"},
+		{Alias: "5.3-codex", FullName: "gpt-5.3-codex", Description: "Legacy GPT-5.3 Codex (deprecated for ChatGPT sign-in)"},
+		{Alias: "5.3-codex-spark", FullName: "gpt-5.3-codex-spark", Description: "Legacy GPT-5.3 Codex Spark (retired)"},
 	},
 	"agy": {
 		{Alias: "3.5-flash", FullName: "Gemini 3.5 Flash (Medium)", Description: "AGY default; balanced Gemini 3.5 Flash reasoning"},
@@ -143,11 +140,8 @@ var HarnessModels = map[string][]ModelSpec{
 // so every caller still crosses the normal registry and exact-label boundary.
 var legacyModelAliases = map[string]map[string]string{
 	"codex-cli": {
-		// These provider-style names are accepted by AGM input paths but are
-		// rejected by ChatGPT-account Codex auth. Resolve them to the native
-		// account-supported spellings before the private executor launches codex.
-		// "gpt-5.6" mirrors bare "5.6" below: the worker default (terra), NOT
-		// the frontier tier — callers must opt into "gpt-5.6-sol" explicitly.
+		// Preserve the original model identities for old session records.
+		// A recognized alias does not imply current account availability.
 		"gpt-5.6":       "5.6-terra",
 		"gpt-5.5-codex": "5.5",
 	},

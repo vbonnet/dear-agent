@@ -176,11 +176,11 @@ Older aliases stay registered so that existing session records still resolve:
 | `5.5` | `gpt-5.5` | Retired |
 | `5.4` | `gpt-5.4` | Retired |
 | `5.4-mini` | `gpt-5.4-mini` | Retired |
-| `5.3-codex` | `gpt-5.3-codex` | Retired |
+| `5.3-codex` | `gpt-5.3-codex` | Deprecated |
 | `5.3-codex-spark` | `gpt-5.3-codex-spark` | Retired |
 
-The [Codex models page](https://learn.chatgpt.com/docs/models) lists what is
-retired.
+The [Codex models page](https://learn.chatgpt.com/docs/models) lists account-specific
+retirements, deprecations and replacements.
 
 ## Parity Contract
 
