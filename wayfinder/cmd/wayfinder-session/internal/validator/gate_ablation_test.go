@@ -283,7 +283,7 @@ func isolateAblation(t *testing.T) *gittest.Sandbox {
 		}
 	}
 	for name, value := range map[string]string{
-		"GOWORK": "off", "GOFLAGS": "",
+		"GOWORK": "off", "GOFLAGS": "", "GOENV": "off",
 		"ANTHROPIC_API_KEY": "", "ANTHROPIC_VERTEX_PROJECT_ID": "", "VERTEX_PROJECT_ID": "", "CLAUDE_CODE_USE_VERTEX": "",
 	} {
 		t.Setenv(name, value)
@@ -780,4 +780,21 @@ func forEachShippedFile(t *testing.T, visit func(*token.FileSet, *ast.File)) {
 		}
 		visit(fset, file)
 	}
+}
+
+// Go settings saved with "go env -w" must not decide which sample tests run.
+func TestAblationIgnoresSavedGoFlags(t *testing.T) {
+	saved := filepath.Join(t.TempDir(), "go.env")
+	if err := os.WriteFile(saved, []byte("GOFLAGS=-run=^TestUnrelated$\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", saved)
+	git := isolateAblation(t)
+	for _, c := range allAblationCases() {
+		if c.name == "tests fail" {
+			checkAblation(t, c, runCase(git, t.TempDir(), c))
+			return
+		}
+	}
+	t.Fatal(`no sample named "tests fail"`)
 }
