@@ -309,13 +309,12 @@ func TestReviewCasesTellTheDefectFromItsNeighbours(t *testing.T) {
 }
 
 func TestLongOutputIsCutAndSaysSo(t *testing.T) {
-	output, err := tempCapture()
+	pass := `{"Action":"pass","Test":"TestA"}` + "\n"
+	output, err := tempCapture(int64(len(pass)) + 5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer output.file.Close()
-	pass := `{"Action":"pass","Test":"TestA"}` + "\n"
-	output.left = int64(len(pass)) + 5
 	for range 2 {
 		if n, err := output.Write([]byte(pass)); n != len(pass) || err != nil {
 			t.Fatalf("wrote %d, %v; want all of it taken, so that the command goes on", n, err)
@@ -382,9 +381,6 @@ func TestUsage(t *testing.T) {
 	if err != nil || used.tokensIn != 3210 || used.tokensCached != 3000 || used.tokensOut != 40 || used.costUSD != 0.5 || used.unknown {
 		t.Errorf("claude: %+v, %v", used, err)
 	}
-	if !used.answeredBy("claude-sonnet-5-6[1m]") || used.answeredBy("claude-fable-5-2") {
-		t.Errorf("answeredBy is wrong for %v", used.models)
-	}
 	limit := `{"is_error":true,"result":"usage limit reached","total_cost_usd":0.5}`
 	if used, err := claudeUsage(strings.NewReader(limit), nil, nil); err == nil || !strings.Contains(err.Error(), "usage limit") || used.costUSD != 0.5 || used.unknown {
 		t.Errorf("claude's own failure: %+v, %v", used, err)
@@ -409,6 +405,26 @@ func TestUsage(t *testing.T) {
 	used, err = codexUsage(strings.NewReader("warning: not an event\n"+turn+turn), fstest.MapFS{}, &costtrack.Pricing{Input: 8, CacheRead: 0.4, Output: 40})
 	if err != nil || used.tokensIn != 2000000 || used.tokensOut != 200000 || used.costUSD != 16.4 || used.unknown {
 		t.Errorf("codex: %+v, %v", used, err)
+	}
+}
+
+func TestAnsweredByTheModelAskedFor(t *testing.T) {
+	for reported, asked := range map[string]map[string]bool{
+		"claude-sonnet-5-6":          {"claude-sonnet-5-6": true, "claude-sonnet-5-6[1m]": true, "sonnet": true, "opus": false, "claude-sonnet-5": false, "[1m]": false, "": false},
+		"claude-sonnet-5-6[1m]":      {"claude-sonnet-5-6": true, "claude-sonnet-5-60": false},
+		"claude-sonnet-5-60":         {"claude-sonnet-5-6": false},
+		"claude-haiku-4-5-20251001":  {"claude-haiku-4-5": true, "claude-haiku-4-5-20251001": true, "claude-haiku-4": false, "haiku[1m]": true},
+		"claude-haiku-4-5-20251002":  {"claude-haiku-4-5-20251001": false},
+		"us.claude-sonnet-5-6-turbo": {"claude-sonnet-5-6": false},
+	} {
+		for model, want := range asked {
+			if got := (usage{models: []string{"another", reported}}).answeredBy(model); got != want {
+				t.Errorf("%q answers for %q: %v, want %v", reported, model, got, want)
+			}
+		}
+	}
+	if !(usage{}).answeredBy("any") {
+		t.Error("a tool that names no model is refused")
 	}
 }
 

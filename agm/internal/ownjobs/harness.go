@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -303,6 +304,23 @@ func eachLine(from io.Reader, read func(line []byte)) error {
 // answeredBy reports whether model is among those that answered. A provider
 // may hand a request to another model, whose score would then be booked here.
 func (u usage) answeredBy(model string) bool {
-	model, _, _ = strings.Cut(model, "[")
-	return len(u.models) == 0 || slices.ContainsFunc(u.models, func(m string) bool { return strings.Contains(m, model) })
+	return len(u.models) == 0 || slices.ContainsFunc(u.models, func(reported string) bool { return sameModel(model, reported) })
+}
+
+var (
+	// claudeFamilies are names that Claude Code takes for a family's newest.
+	claudeFamilies = []string{"fable", "opus", "sonnet", "haiku"}
+	releaseDate    = regexp.MustCompile(`^(-20\d{6})?$`)
+)
+
+// sameModel compares a model as it was asked for with one as it is reported.
+// Either may add a context size in brackets, and a report the release's date.
+func sameModel(asked, reported string) bool {
+	asked, _, _ = strings.Cut(asked, "[")
+	reported, _, _ = strings.Cut(reported, "[")
+	if slices.Contains(claudeFamilies, asked) {
+		return strings.HasPrefix(reported, "claude-"+asked+"-")
+	}
+	added, ok := strings.CutPrefix(reported, asked)
+	return asked != "" && ok && releaseDate.MatchString(added)
 }

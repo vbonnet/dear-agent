@@ -42,6 +42,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	limit, offset := min(jobFlag("--limit", 1000), 1000), jobFlag("--offset", 0)
+	if limit < 0 || offset < 0 {
+		fmt.Fprintln(os.Stderr, "limit and offset can't be negative")
+		os.Exit(1)
+	}
 	page := sessions[min(offset, len(sessions)):min(offset+limit, len(sessions))]
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"operation": "list_sessions", "sessions": page, "total": len(page), "limit": limit, "offset": offset,

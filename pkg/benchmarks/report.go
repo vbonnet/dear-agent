@@ -33,7 +33,8 @@ type Standing struct {
 
 // Standings ranks the combinations in runs, role by role: the highest solve
 // rate first and, between equals, the cheapest per solved attempt. One with a
-// cost that is unknown comes after those equals.
+// cost that is unknown comes after those equals. The runs, none of them nil,
+// have to be of one suite, since their solve rates are pooled.
 func Standings(runs []*Results) []Standing {
 	type key struct {
 		role, harness, model, effort string

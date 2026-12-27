@@ -50,6 +50,8 @@ type Runner struct {
 	cfg  Config
 	jobs []Job
 	tool harness
+	// outputLimit is how much is kept of what the tool prints.
+	outputLimit int64
 }
 
 // New reads the jobs and refuses a run that could not be scored: a missing
@@ -77,7 +79,7 @@ func New(ctx context.Context, cfg Config) (*Runner, error) {
 			return nil, fmt.Errorf("%s: %s has no commit %s; the jobs need a clone with full history: %w", job.ID, cfg.Repo, job.BaseCommit, err)
 		}
 	}
-	r := &Runner{cfg: cfg, jobs: jobs}
+	r := &Runner{cfg: cfg, jobs: jobs, outputLimit: captureLimit}
 	tool, usesModel := modelHarnesses[cfg.Harness]
 	if !usesModel {
 		return r, nil
@@ -151,7 +153,7 @@ func (r *Runner) Execute(ctx context.Context, task benchmarks.TaskSpec, mode ben
 	}
 	result.Duration = time.Since(started)
 	result.TokensIn, result.TokensOut, result.CostUSD, result.CostUnknown = used.tokensIn, used.tokensOut, used.costUSD, used.unknown
-	result.Metadata = map[string]any{"tokens_cached": used.tokensCached, "models": used.models, "refused_hosts": attempt.refused, "timed_out": attempt.timedOut}
+	result.Metadata = map[string]any{"tokens_cached": used.tokensCached, "models": used.models, "refused_hosts": attempt.refused, "timed_out": attempt.timedOut, "output_cut": attempt.cut}
 	// What a failed or interrupted attempt changed is kept too: it shows what
 	// went wrong.
 	keeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -176,6 +178,7 @@ func (r *Runner) Execute(ctx context.Context, task benchmarks.TaskSpec, mode ben
 type attemptLog struct {
 	refused  []string
 	timedOut bool
+	cut      bool // the tool printed more than was kept
 }
 
 func (r *Runner) askModel(ctx context.Context, run workspace, prompt, model string) (usage, attemptLog, error) {
@@ -186,13 +189,13 @@ func (r *Runner) askModel(ctx context.Context, run workspace, prompt, model stri
 		return usage{}, attemptLog{}, err
 	}
 	argv := append([]string{r.tool.binary}, r.tool.run(model, r.cfg.Effort)...)
-	stdout, err := tempCapture()
+	stdout, err := tempCapture(r.outputLimit)
 	if err != nil {
 		return usage{}, attemptLog{}, err
 	}
 	defer stdout.file.Close()
 	stderr, refused, runErr := iso.run(limited, run.repo, env, prompt, stdout, argv...)
-	attempt := attemptLog{refused: refused, timedOut: errors.Is(limited.Err(), context.DeadlineExceeded)}
+	attempt := attemptLog{refused: refused, timedOut: errors.Is(limited.Err(), context.DeadlineExceeded), cut: stdout.cut}
 	settings, err := os.OpenRoot(run.tool) // the attempt may have left links in it
 	if err != nil {
 		return usage{unknown: true}, attempt, err
@@ -205,7 +208,9 @@ func (r *Runner) askModel(ctx context.Context, run workspace, prompt, model stri
 	case !used.answeredBy(model):
 		err = fmt.Errorf("asked for %s but %s answered", model, strings.Join(used.models, ", "))
 	case attempt.timedOut:
-		err = nil // running out of time is the model's doing, so its work is graded
+		// Running out of time is the model's doing, so its work is graded. What
+		// is wrong with the tool's account stays in the attempt's record.
+		err = nil
 	case err != nil || runErr != nil:
 		err = fmt.Errorf("%w: %s", errors.Join(err, runErr), tail(stderr))
 	}

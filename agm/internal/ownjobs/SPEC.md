@@ -44,7 +44,7 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 
 **OWNJOBS-17** When an attempt is graded, the system shall use the programs and settings it started with, and none that the attempt left.
 
-**OWNJOBS-18** If what an attempt prints, writes for the grader, or changes is longer than the system keeps, then the system shall mark it as cut short, and shall take no verdict or cost from the part it kept.
+**OWNJOBS-18** If what an attempt prints, writes for the grader, or changes is longer than the system keeps, then the system shall mark it as cut short, shall count nothing in the part it kept as a pass, and shall take a cost it finds there for the least the attempt cost and not for the total.
 
 ## BDD Traceability
 

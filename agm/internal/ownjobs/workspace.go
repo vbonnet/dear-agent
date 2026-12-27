@@ -145,7 +145,7 @@ func (r *Runner) keepChanges(ctx context.Context, job Job, run workspace) (*capt
 	if err != nil {
 		return nil, err
 	}
-	patch := newCapture(file)
+	patch := &capture{file: file, left: captureLimit}
 	stderr, _, err := iso.run(ctx, run.repo, env, "", patch, "git", "diff", "--cached", "--binary", run.base)
 	if err != nil {
 		err = fmt.Errorf("git diff: %w: %s", err, tail(stderr))
@@ -204,7 +204,7 @@ func (r *Runner) grade(ctx context.Context, job Job, run workspace) (string, err
 		}
 		return "does not build: " + tail(stderr), nil
 	}
-	stdout, err := tempCapture()
+	stdout, err := tempCapture(captureLimit)
 	if err != nil {
 		return "", err
 	}

@@ -21,16 +21,17 @@ type capture struct {
 	cut  bool  // there was more
 }
 
-func newCapture(file *os.File) *capture { return &capture{file: file, left: captureLimit} }
-
 // tempCapture is a capture whose file has no name, so that nothing is left of
 // it once it is closed.
-func tempCapture() (*capture, error) {
+func tempCapture(limit int64) (*capture, error) {
 	file, err := os.CreateTemp("", "own-jobs-output-")
 	if err != nil {
 		return nil, err
 	}
-	return newCapture(file), os.Remove(file.Name())
+	if err := os.Remove(file.Name()); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return &capture{file: file, left: limit}, nil
 }
 
 // Write takes all of p, so that the command can go on, and keeps what fits.

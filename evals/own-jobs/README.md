@@ -77,7 +77,8 @@ on a usage limit, were not graded: they are counted apart and don't lower the
 share, but what they cost counts. A cost of `unknown` ranks after the known ones.
 Every attempt's changes are kept as a patch whose path is in the results, also
 when it broke down or you interrupted it. A patch over 256 MB is cut short, and
-the results say so (`patch_cut`).
+the results say so (`patch_cut`). The same goes for what the tool prints
+(`output_cut`), and then the cost is unknown.
 
 ## What the model can reach
 

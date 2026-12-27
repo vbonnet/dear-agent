@@ -33,6 +33,7 @@ type allowlistProxy struct {
 
 func startAllowlistProxy(ctx context.Context, hosts []string, onSocket bool) (*allowlistProxy, error) {
 	p := &allowlistProxy{hosts: hosts, dial: (&net.Dialer{Timeout: 30 * time.Second}).DialContext, refused: map[string]bool{}}
+	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second}
 	network, address := "tcp", "127.0.0.1:0"
 	if onSocket {
 		dir, err := os.MkdirTemp("", "own-jobs-")
@@ -44,12 +45,12 @@ func startAllowlistProxy(ctx context.Context, hosts []string, onSocket bool) (*a
 	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, network, address)
 	if err != nil {
+		p.close()
 		return nil, err
 	}
 	if !onSocket {
 		p.address = listener.Addr().String()
 	}
-	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second}
 	go p.serve(listener)
 	return p, nil
 }

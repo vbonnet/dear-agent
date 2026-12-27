@@ -1,6 +1,7 @@
 package ownjobs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,9 @@ func scriptedClaude() {
 		_, _ = git(context.Background(), ".", "-c", "user.name=x", "-c", "user.email=x", "commit", "-qam", "done")
 	}
 	answer := `{"subtype":"success","total_cost_usd":0.25,"usage":{"input_tokens":5,"output_tokens":7},"modelUsage":{"scripted-1":{}}}`
+	if strings.Contains(task, "go on and on") {
+		defer fmt.Print(strings.Repeat("\n", 4<<10))
+	}
 	switch {
 	case strings.Contains(task, "never answer"):
 		time.Sleep(time.Hour) // an interrupt ends it without a word
@@ -133,8 +137,9 @@ func fakeThePass() {
 
 // fixture is a repository with one job, whose answer is its newest commit.
 type fixture struct {
-	config  Config
-	secrets []string
+	config      Config
+	secrets     []string
+	outputLimit int64 // or 0 for the runner's own
 }
 
 func newFixture(t *testing.T, prompt string) fixture {
@@ -265,6 +270,7 @@ func (f fixture) runUntil(ctx context.Context, t *testing.T) benchmarks.TaskResu
 	if err != nil {
 		t.Fatal(err)
 	}
+	runner.outputLimit = cmp.Or(f.outputLimit, runner.outputLimit)
 	results, err := benchmarks.NewOwnJobs(runner, runner).Run(ctx, benchmarks.RunConfig{Mode: benchmarks.ModeRaw, Model: "scripted-1"})
 	if err != nil || len(results.Tasks) != 1 {
 		t.Fatalf("results = %+v, %v", results, err)
@@ -360,16 +366,22 @@ func TestAttemptsThatEndEarly(t *testing.T) {
 		limit   time.Duration
 		cost    float64
 		unknown bool
+		cut     bool
 		want    string // what the error says, or "" for an attempt that is graded
 	}{
-		"out of time":                    {"take too long", 15 * time.Second, 0.25, false, ""},
-		"out of time without a report":   {"never answer", 15 * time.Second, 0, true, ""},
-		"the tool reports a usage limit": {"hit a limit", time.Minute, 0.25, false, "usage limit reached"},
+		"out of time":                    {"take too long", 15 * time.Second, 0.25, false, false, ""},
+		"out of time without a report":   {"never answer", 15 * time.Second, 0, true, false, ""},
+		"out of time and too much said":  {"take too long, go on and on", 15 * time.Second, 0.25, true, true, ""},
+		"too much said":                  {"go on and on", time.Minute, 0.25, true, true, errCut.Error()},
+		"the tool reports a usage limit": {"hit a limit", time.Minute, 0.25, false, false, "usage limit reached"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, tt.prompt)
-			f.config.Timeout = tt.limit
+			f.config.Timeout, f.outputLimit = tt.limit, 1<<10
 			result := f.run(t)
+			if cut, _ := result.Metadata["output_cut"].(bool); cut != tt.cut {
+				t.Errorf("output_cut = %v, want %v", cut, tt.cut)
+			}
 			if timedOut, _ := result.Metadata["timed_out"].(bool); timedOut != (tt.want == "") {
 				t.Errorf("timed_out = %v in %+v", timedOut, result)
 			}
