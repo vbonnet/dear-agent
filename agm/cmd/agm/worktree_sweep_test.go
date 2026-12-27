@@ -159,6 +159,7 @@ func withSweepFlags(t *testing.T, dir string, execute bool, lookup func(context.
 	withSweepLookups(t, dir, execute, lookup, lookup)
 }
 
+// withSweepLookups sweeps dir, or the default locations when it is "".
 func withSweepLookups(t *testing.T, dir string, execute bool,
 	lookup, executableLookup func(context.Context) (map[string]bool, error),
 ) {
@@ -169,8 +170,11 @@ func withSweepLookups(t *testing.T, dir string, execute bool,
 		sweepWorktreesDir, sweepExecute, sweepActiveSessions, sweepExecutableActiveSessions =
 			prevDir, prevExecute, prevLookup, prevExecutableLookup
 	})
-	sweepWorktreesDir, sweepExecute, sweepActiveSessions, sweepExecutableActiveSessions =
-		[]string{dir}, execute, lookup, executableLookup
+	sweepWorktreesDir = nil
+	if dir != "" {
+		sweepWorktreesDir = []string{dir}
+	}
+	sweepExecute, sweepActiveSessions, sweepExecutableActiveSessions = execute, lookup, executableLookup
 }
 
 func failingActiveSessions(context.Context) (map[string]bool, error) {

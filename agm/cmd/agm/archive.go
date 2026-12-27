@@ -491,7 +491,8 @@ func repositoryToSweep(session *ops.GetSessionResult) string {
 // sweepRepositoryAfterArchive cleans the worktrees of one repository the way the
 // periodic sweep does. The archived session's own worktree is already gone by
 // then; this takes the other ones that it or an earlier session finished with.
-// The archive stands whatever happens here, so a failure is only a warning.
+// The archive stands whatever happens here, so a failure is only a warning, and
+// the report goes beside the archive's own output and not into it.
 func sweepRepositoryAfterArchive(repo string) {
 	if repo == "" {
 		return
@@ -509,7 +510,7 @@ func sweepRepositoryAfterArchive(repo string) {
 		repository: repo, execute: true,
 		minIdle: defaultSweepMinIdle, maxDuration: defaultSweepMaxDuration,
 	}
-	if err := request.run(os.Stdout); err != nil {
+	if err := request.run(os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: the session is archived, but its repository's worktrees were not cleaned up: %v\n", err)
 	}
 }

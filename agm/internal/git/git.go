@@ -2,9 +2,9 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -54,7 +54,7 @@ func CommitManifest(manifestPath, operation, sessionName string) error {
 
 	// Add the manifest file to staging area
 	// This is required for both new and modified files
-	addCmd := exec.Command("git", "-C", gitRoot, "add", relPath)
+	addCmd := gitCommand(context.Background(), gitRoot, "add", relPath)
 	if output, err := addCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to stage manifest file: %w\nOutput: %s", err, string(output))
 	}
@@ -65,7 +65,7 @@ func CommitManifest(manifestPath, operation, sessionName string) error {
 	// Commit only the manifest file using --only flag
 	// This commits only the specified file, even if other files are staged
 	// Note: --only requires the file to be added first (done above)
-	commitCmd := exec.Command("git", "-C", gitRoot, "commit", "--only", relPath, "-m", commitMsg)
+	commitCmd := gitCommand(context.Background(), gitRoot, "commit", "--only", relPath, "-m", commitMsg)
 	if output, err := commitCmd.CombinedOutput(); err != nil {
 		// Check if the error is because there's nothing to commit
 		// This can happen if the manifest content didn't actually change

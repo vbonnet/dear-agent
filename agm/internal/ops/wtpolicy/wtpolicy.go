@@ -70,6 +70,21 @@ type MergeVerdict struct {
 	// verdict is then conservatively not-merged and the caller should
 	// surface an "indeterminate" state rather than reaping.
 	AncestorErr error
+	// PRHeadErr is non-nil when the branch could not be compared with the head
+	// of its merged PR. The caller treats it like AncestorErr.
+	PRHeadErr error
+}
+
+// FailedCheck names the check that failed and so left the question open, or
+// returns "" when the verdict is an answer.
+func (v MergeVerdict) FailedCheck() string {
+	switch {
+	case v.AncestorErr != nil:
+		return "ancestor-check-failed"
+	case v.PRHeadErr != nil:
+		return v.Reason
+	}
+	return ""
 }
 
 // ProvablyMerged is THE merge oracle. It never uses ahead/behind (a
@@ -103,7 +118,7 @@ func ProvablyMerged(g GitProbe, mainRepo, branch, base string, checkPR bool) Mer
 		beyond, err := g.HasCommitsBeyondPR(mainRepo, branch)
 		switch {
 		case err != nil:
-			return MergeVerdict{Reason: "merged-pr-head-unverified", PRState: state}
+			return MergeVerdict{Reason: "merged-pr-head-unverified", PRState: state, PRHeadErr: err}
 		case beyond:
 			return MergeVerdict{Reason: "commits-after-merged-pr", PRState: state}
 		}

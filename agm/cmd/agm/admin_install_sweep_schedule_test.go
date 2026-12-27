@@ -95,7 +95,6 @@ func TestDailySweepScheduleRemovesWhatNobodyUsesAndKeepsTheRest(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(home, "not-this-one"))
 	restoreSweepFlags(t)
 	withSweepLookups(t, "", false, noActiveSessions, noActiveSessions)
-	sweepWorktreesDir = nil
 	cmd, flags, err := rootCmd.Find(args)
 	if err != nil || cmd != worktreeSweepCmd {
 		t.Fatalf("agm %v runs %v (err=%v), want the sweep", args, cmd, err)

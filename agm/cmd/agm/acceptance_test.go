@@ -129,12 +129,17 @@ func TestAnnounceFrameworkGuardrailsFailsSafeToDefault(t *testing.T) {
 // this routinely while macOS often coalesces).
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
-	orig := os.Stdout
+	return captureStream(t, &os.Stdout, fn)
+}
+
+func captureStream(t *testing.T, stream **os.File, fn func()) string {
+	t.Helper()
+	orig := *stream
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("pipe: %v", err)
 	}
-	os.Stdout = w
+	*stream = w
 	done := make(chan string, 1)
 	go func() {
 		b, _ := io.ReadAll(r)
@@ -142,6 +147,6 @@ func captureStdout(t *testing.T, fn func()) string {
 	}()
 	fn()
 	_ = w.Close()
-	os.Stdout = orig
+	*stream = orig
 	return <-done
 }

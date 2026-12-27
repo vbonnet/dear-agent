@@ -118,6 +118,27 @@ func TestParkWorktree_SparseCheckoutDoesNotLookLikeDeletions(t *testing.T) {
 	}
 }
 
+func TestParkDetachedCommitFromHook(t *testing.T) {
+	r, other := newParkRepo(t), newParkRepo(t)
+	r.git(r.wt, "checkout", "--detach")
+	r.write("tracked.txt", "detached change\n")
+	r.git(r.wt, "commit", "-am", "detached edit")
+	head := r.git(r.wt, "rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(other.repo, ".git"))
+	t.Setenv("GIT_WORK_TREE", other.repo)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other.repo, ".git", "index"))
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil || ref == "" {
+		t.Fatalf("unreferenced detached commit not saved: %q, %v", ref, err)
+	}
+	if got := r.git(r.repo, "rev-parse", ref); got != head {
+		t.Fatalf("kept %s, want %s", got, head)
+	}
+	if got := other.git(other.repo, "for-each-ref", ParkedRefPrefix); got != "" {
+		t.Errorf("other repo got %q", got)
+	}
+}
+
 func TestParkWorktree_CleanWorktree(t *testing.T) {
 	r := newParkRepo(t)
 	if ref, err := ParkWorktree(r.wt, "wt"); err != nil || ref != "" {
@@ -137,6 +158,19 @@ func TestParkWorktree_CleanWorktree(t *testing.T) {
 	}
 	if got := r.git(r.repo, "rev-parse", ref); got != loose {
 		t.Errorf("detached commit: kept %s, want %s", got, loose)
+	}
+}
+
+func TestParkFileNamedLikeGitlink(t *testing.T) {
+	r := newParkRepo(t)
+	const name = "quarterly 160000 report"
+	r.write(name, "ordinary file\n")
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil || ref == "" {
+		t.Fatalf("regular file not parked: %q, %v", ref, err)
+	}
+	if got := r.git(r.repo, "show", ref+":"+name); got != "ordinary file" {
+		t.Fatalf("saved content %q", got)
 	}
 }
 

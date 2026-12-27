@@ -423,13 +423,11 @@ func (u worktreeUse) verdict(opts SweepOptions, path string) (Classification, st
 	if u.holdsWorktree[path] {
 		return ClassUnknown, "holds-another-worktree", true
 	}
-	if opts.MinIdle > 0 {
-		if u.activityErr[path] != nil {
-			return ClassUnknown, "activity-check-failed", true
-		}
-		if opts.now().Sub(u.lastActivity[path]) < opts.MinIdle {
-			return ClassActive, "recently-used", true
-		}
+	if u.activityErr[path] != nil {
+		return ClassUnknown, "activity-check-failed", true
+	}
+	if opts.MinIdle > 0 && opts.now().Sub(u.lastActivity[path]) < opts.MinIdle {
+		return ClassActive, "recently-used", true
 	}
 	return "", "", false
 }
@@ -676,10 +674,10 @@ func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath
 	// Squash-safe merge oracle (shared with archive-ui via wtpolicy):
 	// ancestor-of-base OR authoritative PR==MERGED, never ahead/behind.
 	mv := wtpolicy.ProvablyMerged(deps, mainRepo, dw.Branch, base, opts.CheckPR)
-	if mv.AncestorErr != nil {
-		return setClass(st, ClassUnknown, "ancestor-check-failed")
-	}
 	st.PRState = mv.PRState
+	if failed := mv.FailedCheck(); failed != "" {
+		return setClass(st, ClassUnknown, failed)
+	}
 	if mv.Merged {
 		st.Pushed = true
 		return setClass(st, ClassMerged, mv.Reason)

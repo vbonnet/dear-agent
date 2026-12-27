@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -30,7 +31,7 @@ func IsAncestor(repoPath, ref, base string) (bool, error) {
 	if ref == "" || base == "" {
 		return false, fmt.Errorf("ref and base must both be set (ref=%q base=%q)", ref, base)
 	}
-	err = exec.Command("git", "-C", gitRoot,
+	err = gitCommand(context.Background(), gitRoot,
 		"merge-base", "--is-ancestor", ref, base).Run()
 	if err == nil {
 		return true, nil
@@ -52,7 +53,7 @@ func IsAncestor(repoPath, ref, base string) (bool, error) {
 func LastCommitInfo(worktreePath string) (when time.Time, subject string, err error) {
 	// %cI = strict-ISO-8601 committer date; NUL separates it from the
 	// subject so a subject containing any byte cannot corrupt the split.
-	out, e := exec.Command("git", "-C", worktreePath, "log", "-1",
+	out, e := gitCommand(context.Background(), worktreePath, "log", "-1",
 		"--format=%cI%x00%s").Output()
 	if e != nil {
 		return time.Time{}, "", fmt.Errorf("git log -1 in %s: %w", worktreePath, e)
@@ -84,7 +85,7 @@ func HasUnpushedCommits(worktreePath, branch string) (bool, error) {
 	if branch == "" {
 		return true, fmt.Errorf("branch must be set")
 	}
-	out, err := exec.Command("git", "-C", worktreePath, "rev-list",
+	out, err := gitCommand(context.Background(), worktreePath, "rev-list",
 		"--count", branch, "--not", "--remotes").Output()
 	if err != nil {
 		return true, fmt.Errorf("rev-list --count %s --not --remotes: %w", branch, err)

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,7 +111,6 @@ func TestArchiveSession_CleanupWorktreesSweepsTheRepository(t *testing.T) {
 			repo := setup(t)
 			restoreSweepFlags(t)
 			withSweepLookups(t, "", false, noActiveSessions, noActiveSessions)
-			sweepWorktreesDir = nil
 			original := sweepWorktrees
 			t.Cleanup(func() { sweepWorktrees = original })
 			var swept []ops.SweepOptions
@@ -182,5 +182,31 @@ func TestSweepRepositoryAfterArchive_WorksFromADeletedFolder(t *testing.T) {
 
 	if _, err := os.Stat(finished); !os.IsNotExist(err) {
 		t.Errorf("the finished worktree is still there (err=%v)", err)
+	}
+}
+
+// A caller that reads the archive's output gets nothing but the archive's output.
+func TestArchiveCleanupReportsBesideTheArchiveOutput(t *testing.T) {
+	const kept = "/worktrees/project/kept"
+	original, format := sweepWorktrees, outputFormat
+	t.Cleanup(func() { sweepWorktrees, outputFormat = original, format })
+	sweepWorktrees = func(ops.SweepOptions, ops.SweepDeps, *slog.Logger) (*ops.SweepResult, error) {
+		return &ops.SweepResult{Worktrees: []ops.WorktreeStatus{{Path: kept, Class: ops.ClassDirty}}}, nil
+	}
+	withSweepLookups(t, "", false, noActiveSessions, noActiveSessions)
+	repo := gittest.NewRepo(t)
+
+	for _, outputFormat = range []string{"text", "json"} {
+		var stdout string
+		stderr := captureStream(t, &os.Stderr, func() {
+			stdout = captureStdout(t, func() { sweepRepositoryAfterArchive(repo) })
+		})
+
+		if stdout != "" {
+			t.Errorf("-o %s: stdout got %q", outputFormat, stdout)
+		}
+		if !strings.Contains(stderr, "DIRTY") || !strings.Contains(stderr, kept) || strings.Contains(stderr, "{") {
+			t.Errorf("-o %s: stderr has no readable report of the kept worktree: %q", outputFormat, stderr)
+		}
 	}
 }

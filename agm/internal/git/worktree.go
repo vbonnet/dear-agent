@@ -2,8 +2,8 @@
 package git
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -31,7 +31,7 @@ func ListWorktrees(repoPath string) ([]Worktree, error) {
 		return nil, nil //nolint:nilerr // intentional: caller signals via separate bool/optional
 	}
 
-	cmd := exec.Command("git", "-C", gitRoot, "worktree", "list", "--porcelain")
+	cmd := gitCommand(context.Background(), gitRoot, "worktree", "list", "--porcelain")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list worktrees: %w\nOutput: %s", err, string(output))
@@ -112,7 +112,7 @@ func parseWorktreeOutput(output string) []Worktree {
 // On any error determining status it returns (true, err): the caller must
 // treat "unknown" as "dirty" so a status failure can never cause data loss.
 func HasUncommittedChanges(worktreePath string) (bool, error) {
-	cmd := exec.Command("git", "--no-optional-locks", "-C", worktreePath, "status", "--porcelain")
+	cmd := gitCommand(context.Background(), worktreePath, "--no-optional-locks", "status", "--porcelain")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return true, fmt.Errorf("failed to get status for %s: %w\nOutput: %s", worktreePath, err, string(output))
@@ -134,14 +134,14 @@ func ResolveBaseRef(repoPath string) string {
 	if err != nil {
 		return ""
 	}
-	if out, err := exec.Command("git", "-C", gitRoot,
+	if out, err := gitCommand(context.Background(), gitRoot,
 		"symbolic-ref", "--short", "refs/remotes/origin/HEAD").Output(); err == nil {
 		if ref := strings.TrimSpace(string(out)); ref != "" {
 			return ref
 		}
 	}
 	for _, ref := range []string{"origin/main", "main"} {
-		if exec.Command("git", "-C", gitRoot,
+		if gitCommand(context.Background(), gitRoot,
 			"rev-parse", "--verify", "--quiet", ref).Run() == nil {
 			return ref
 		}
@@ -169,7 +169,7 @@ func CommitsAhead(repoPath, ref, base string) (int, error) {
 	if ref == "" || base == "" {
 		return -1, fmt.Errorf("ref and base must both be set (ref=%q base=%q)", ref, base)
 	}
-	out, err := exec.Command("git", "-C", gitRoot,
+	out, err := gitCommand(context.Background(), gitRoot,
 		"rev-list", "--count", base+".."+ref).Output()
 	if err != nil {
 		return -1, fmt.Errorf("failed to count commits %s..%s: %w", base, ref, err)
@@ -190,12 +190,12 @@ func RemoveWorktree(repoPath, worktreePath string, force bool) error {
 		return fmt.Errorf("not a git repository: %w", err)
 	}
 
-	args := []string{"-C", gitRoot, "worktree", "remove", worktreePath}
+	args := []string{"worktree", "remove", worktreePath}
 	if force {
 		args = append(args, "--force")
 	}
 
-	cmd := exec.Command("git", args...)
+	cmd := gitCommand(context.Background(), gitRoot, args...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to remove worktree %s: %w\nOutput: %s", worktreePath, err, string(output))
 	}
@@ -215,7 +215,7 @@ func DeleteBranch(repoPath, branchName string, force bool) error {
 		flag = "-D"
 	}
 
-	cmd := exec.Command("git", "-C", gitRoot, "branch", flag, branchName)
+	cmd := gitCommand(context.Background(), gitRoot, "branch", flag, branchName)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to delete branch %s: %w\nOutput: %s", branchName, err, string(output))
 	}
@@ -244,9 +244,9 @@ func AddWorktreeWithOpts(repoPath, worktreePath, branch string, opts WorktreeAdd
 
 	var args []string
 	if branch != "" && !opts.Detach {
-		args = []string{"-C", gitRoot, "worktree", "add", worktreePath, "-b", branch}
+		args = []string{"worktree", "add", worktreePath, "-b", branch}
 	} else {
-		args = []string{"-C", gitRoot, "worktree", "add", "--detach", worktreePath}
+		args = []string{"worktree", "add", "--detach", worktreePath}
 	}
 
 	if opts.Lock {
@@ -256,7 +256,7 @@ func AddWorktreeWithOpts(repoPath, worktreePath, branch string, opts WorktreeAdd
 		}
 	}
 
-	cmd := exec.Command("git", args...)
+	cmd := gitCommand(context.Background(), gitRoot, args...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to add worktree at %s: %w\nOutput: %s", worktreePath, err, string(output))
 	}
@@ -270,13 +270,13 @@ func LockWorktree(repoPath, worktreePath, reason string) error {
 		return fmt.Errorf("not a git repository: %w", err)
 	}
 
-	args := []string{"-C", gitRoot, "worktree", "lock"}
+	args := []string{"worktree", "lock"}
 	if reason != "" {
 		args = append(args, "--reason", reason)
 	}
 	args = append(args, worktreePath)
 
-	cmd := exec.Command("git", args...)
+	cmd := gitCommand(context.Background(), gitRoot, args...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to lock worktree %s: %w\nOutput: %s", worktreePath, err, string(output))
 	}
@@ -291,7 +291,7 @@ func UnlockWorktree(repoPath, worktreePath string) error {
 		return fmt.Errorf("not a git repository: %w", err)
 	}
 
-	cmd := exec.Command("git", "-C", gitRoot, "worktree", "unlock", worktreePath)
+	cmd := gitCommand(context.Background(), gitRoot, "worktree", "unlock", worktreePath)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		outStr := string(output)
 		if strings.Contains(outStr, "is not locked") {

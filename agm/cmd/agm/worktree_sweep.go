@@ -167,6 +167,7 @@ type sweepRequest struct {
 	execute     bool
 	noPRCheck   bool
 	orphanOnly  bool
+	asJSON      bool
 	minIdle     time.Duration
 	maxDuration time.Duration
 	staleAfter  time.Duration
@@ -176,6 +177,7 @@ func runWorktreeSweep(cmd *cobra.Command, _ []string) error {
 	return sweepRequest{
 		folders: sweepWorktreesDir, repository: sweepRepository,
 		execute: sweepExecute, noPRCheck: sweepNoPRCheck, orphanOnly: sweepOrphanOnly,
+		asJSON:  outputFormat == "json",
 		minIdle: sweepMinIdle, maxDuration: sweepMaxDuration, staleAfter: sweepStaleAfter,
 	}.run(cmd.OutOrStdout())
 }
@@ -255,7 +257,7 @@ func (r sweepRequest) run(out io.Writer) error {
 		return fmt.Errorf("sweep failed: %w", err)
 	}
 
-	if outputFormat == "json" {
+	if r.asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
