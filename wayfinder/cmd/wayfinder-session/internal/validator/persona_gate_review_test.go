@@ -352,12 +352,13 @@ func TestAdvisoryGateWithAMissingPersonaIsNotAPass(t *testing.T) {
 // TestGateDeadlineHoldsAcrossPersonas: the caller's cancellation reaches
 // every persona review, and a cancelled gate never passes (WFVALID-43).
 func TestGateDeadlineHoldsAcrossPersonas(t *testing.T) {
-	var sawDone int
+	// A caller that is already done gets no review at all, and the gate
+	// does not pass (WFVALID-43). The running-review and mid-loop cases are
+	// TestCancellingTheGateStopsARunningCLIReview and
+	// TestCancelledGateStopsTheLoopAndNamesTheRest.
+	var calls int
 	withReview(t, api(), nil, func(ctx context.Context, persona, _, _, _ string) (*Vote, error) {
-		if ctx.Err() != nil {
-			sawDone++
-			return nil, ctx.Err()
-		}
+		calls++
 		return voteAs(allGO())(ctx, persona, "", "", "PLAN")
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -366,8 +367,8 @@ func TestGateDeadlineHoldsAcrossPersonas(t *testing.T) {
 	if err == nil {
 		t.Fatal("a cancelled PLAN review passed")
 	}
-	if sawDone == 0 {
-		t.Error("the reviewer never saw the caller's cancellation")
+	if calls != 0 {
+		t.Errorf("%d reviews ran for a caller that was already cancelled", calls)
 	}
 }
 
@@ -495,5 +496,29 @@ func TestAdvisoryGateWithNoVotesWarns(t *testing.T) {
 	blocking := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"tech-lead", "security-engineer"}}
 	if r := g.aggregateVotes(nil, failed, blocking); r.Status != "CONDITIONAL" {
 		t.Errorf("blocking gate with no votes gave %+v", r)
+	}
+}
+
+// TestCancelledGateStopsTheLoopAndNamesTheRest: once the caller cancels,
+// no further persona is asked, and the block names every unrun persona
+// together (WFVALID-39, 43).
+func TestCancelledGateStopsTheLoopAndNamesTheRest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var asked []string
+	withReview(t, api(), nil, func(c context.Context, persona, _, _, _ string) (*Vote, error) {
+		asked = append(asked, persona)
+		cancel()
+		return voteAs(allGO())(c, persona, "", "", "PLAN")
+	})
+	err := ValidateGateContext(ctx, writePlan(t), "PLAN", nil, &GateLedger{})
+	if err == nil {
+		t.Fatal("a cancelled PLAN review passed")
+	}
+	if len(asked) != 1 {
+		t.Errorf("personas asked after the cancel: %v", asked)
+	}
+	if !strings.Contains(err.Error(), "security-engineer, qa-engineer review could not run") {
+		t.Errorf("block does not name the unrun personas together: %v", err)
 	}
 }

@@ -236,7 +236,10 @@ func cliResult(out string, runErr error) (string, error) {
 		return "", fmt.Errorf("claude CLI reported an error: %s", res.Result)
 	case res != nil && runErr == nil:
 		return res.Result, nil
-	case runErr != nil && looksLikeAuthFailure(out):
+	case res == nil && runErr != nil && looksLikeAuthFailure(out):
+		// Only output with no structured result is read for a login
+		// message: once a result line parsed, the text around it is the
+		// review itself, and a failed run with one is an execution failure.
 		return "", fmt.Errorf("%w: %w", ErrCredentials, runErr)
 	case runErr != nil:
 		return "", fmt.Errorf("claude CLI failed: %w (output: %s)", runErr, tail(out, 600))
