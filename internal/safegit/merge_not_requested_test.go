@@ -1,0 +1,74 @@
+package safegit
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// SAFEGIT-43: every gate passes, then selecting the merge transport fails. That failure
+// comes before the provider merge command, so the error must say no merge was
+// requested (mergeloop gives the merge allowance back on it) and no merge call
+// may reach the provider.
+func TestAttemptMergeFailureBeforeMergeRequestIsMarkedNotRequested(t *testing.T) {
+	callLog := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("FAKE_CALL_LOG", callLog)
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	installRequiredCheckFakeGH(t, `
+printf '%s\n' "$*" >> "$FAKE_CALL_LOG"
+case "$*" in
+  "pr view 7 --repo owner/repo --json number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
+    printf '%s\n' '{"number":7,"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"topic","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}' ;;
+  "pr view 7 --repo owner/repo --json baseRefName") printf '%s\n' '{"baseRefName":"main"}' ;;
+  "api --paginate --slurp repos/owner/repo/rules/branches/main?per_page=100") printf '%s\n' '[[]]' ;;
+  "api repos/owner/repo/branches/main/protection/required_status_checks") printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
+  "pr checks 7 --repo owner/repo --required --json name,state"|\
+  "pr checks 7 --repo owner/repo --json name,state") printf '%s\n' '[]' ;;
+  "pr view 7 --repo owner/repo --json headRefOid,commits")
+    printf '%s\n' '{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commits":[{"committedDate":"2000-01-01T00:00:00Z"}]}' ;;
+  "api repos/owner/repo/pulls/7") printf '%s\n' 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+  *update-branch*|"pr merge "*|*"/merge"*) printf '%s\n' 'unexpected mutation' >&2; exit 9 ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+
+	err := attemptMerge(t.Context(), MergeConfig{
+		PRNumber:        7,
+		Repo:            "owner/repo",
+		SkipReviewCheck: true,
+		Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+	})
+	if err == nil || !strings.Contains(err.Error(), "selecting merge transport") {
+		t.Fatalf("attemptMerge error = %v, want the merge-transport failure", err)
+	}
+	if !errors.Is(err, ErrMergeNotRequested) {
+		t.Fatalf("pre-request failure not marked ErrMergeNotRequested: %v", err)
+	}
+	calls, readErr := os.ReadFile(callLog)
+	if readErr != nil {
+		t.Fatalf("read provider call log: %v", readErr)
+	}
+	if strings.Contains(string(calls), "pr merge ") || strings.Contains(string(calls), "update-branch") {
+		t.Fatalf("pre-request failure still reached a provider mutation:\n%s", calls)
+	}
+}
+
+func TestMarkMergeNotRequestedKeepsMessageAndChain(t *testing.T) {
+	inner := errors.New("soak gate: review bot has not posted")
+	got := markMergeNotRequested(inner)
+	if got.Error() != inner.Error() {
+		t.Errorf("message changed: %q, want %q", got.Error(), inner.Error())
+	}
+	if !errors.Is(got, inner) || !errors.Is(got, ErrMergeNotRequested) {
+		t.Errorf("chain lost: inner=%v marker=%v", errors.Is(got, inner), errors.Is(got, ErrMergeNotRequested))
+	}
+	if markMergeNotRequested(got) != got {
+		t.Error("marking twice must not wrap again")
+	}
+	if markMergeNotRequested(nil) != nil {
+		t.Error("nil must stay nil")
+	}
+}

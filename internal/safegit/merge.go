@@ -88,6 +88,27 @@ type AuditEntry struct {
 	Detail    string `json:"detail,omitempty"`
 }
 
+// ErrMergeNotRequested marks a SafeMerge failure that happened before the
+// provider merge command ran, so the provider was never asked to merge. Any
+// other failure may follow an accepted merge request.
+var ErrMergeNotRequested = errors.New("merge not requested")
+
+// mergeNotRequestedError keeps the original message, so callers that match on
+// a gate's wording still see it, and adds ErrMergeNotRequested to the chain.
+type mergeNotRequestedError struct{ err error }
+
+func (e *mergeNotRequestedError) Error() string { return e.err.Error() }
+func (e *mergeNotRequestedError) Unwrap() []error {
+	return []error{e.err, ErrMergeNotRequested}
+}
+
+func markMergeNotRequested(err error) error {
+	if err == nil || errors.Is(err, ErrMergeNotRequested) {
+		return err
+	}
+	return &mergeNotRequestedError{err: err}
+}
+
 // SafeMerge gates and executes a squash-merge of the given PR.
 //
 // When cfg.Watch is true, it polls the gates until they pass or cfg.WatchTimeout
@@ -106,20 +127,20 @@ func SafeMerge(cfg MergeConfig) error {
 // which gate blocked a merge and how long each took.
 func SafeMergeContext(ctx context.Context, cfg MergeConfig) error {
 	if cfg.PRNumber <= 0 {
-		return fmt.Errorf("--pr must be a positive integer")
+		return markMergeNotRequested(fmt.Errorf("--pr must be a positive integer"))
 	}
 	if cfg.Repo == "" {
-		return fmt.Errorf("--repo is required (owner/repo format)")
+		return markMergeNotRequested(fmt.Errorf("--repo is required (owner/repo format)"))
 	}
 	if _, err := escapedRepoPath(cfg.Repo); err != nil {
-		return fmt.Errorf("--repo must be in owner/repo format: %w", err)
+		return markMergeNotRequested(fmt.Errorf("--repo must be in owner/repo format: %w", err))
 	}
 
 	// Load the optional P4 config once, up front, so a malformed .safe-merge.yml
 	// fails loudly before any gate runs (and isn't re-read every watch attempt).
 	loaded, err := LoadConfig(repoRoot(), cfg.ConfigPath)
 	if err != nil {
-		return fmt.Errorf("loading %s: %w", ConfigFileName, err)
+		return markMergeNotRequested(fmt.Errorf("loading %s: %w", ConfigFileName, err))
 	}
 	cfg.config = loaded
 	cfg.flakeState = map[string]int{}
@@ -244,7 +265,17 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			attribute.String("pr.repo", cfg.Repo),
 			attribute.Bool("dry_run", cfg.DryRun),
 		))
+	// mergeRequested turns true just before the provider merge command runs.
+	// Every failure before that point provably asked the provider for nothing,
+	// so it is marked ErrMergeNotRequested: a caller spending a merge allowance
+	// can give it back, and the attempt always ends with a line naming why it
+	// stopped instead of falling silent after the last gate that passed.
+	mergeRequested := false
 	defer func() {
+		if retErr != nil && !mergeRequested && !cfg.DryRun {
+			retErr = markMergeNotRequested(retErr)
+			fmt.Fprintf(os.Stderr, "safe-merge: ✗ PR #%d stopped before the merge request: %v\n", cfg.PRNumber, retErr)
+		}
 		if retErr != nil {
 			span.SetStatus(codes.Error, retErr.Error())
 		}
@@ -416,6 +447,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		return waitForMergeCompletion(ctx, cfg.WatchTimeout, cfg.WatchInterval, confirm)
 	}
 	probeIndeterminate := indeterminateProbe(ctx, cfg.WatchInterval, confirm)
+	mergeRequested = true
 	failure := runProviderMergeTransaction(
 		ctx,
 		headInfo.Branch,

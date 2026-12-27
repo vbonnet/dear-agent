@@ -100,6 +100,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-42** When an expected reviewer has no passing review, the system shall accept that reviewer's own status comment showing a finished review of the pull request's head commit, and shall not accept one that a different account posted, that covers another commit while freshness is required, that is unfinished, that is not exactly one well-formed state marker in its own place, or that is not the only such status, since some review bots post a review only when they have findings and would otherwise never satisfy the gate on a clean pull request.
 
+**SAFEGIT-43** When a merge attempt fails before the provider merge command runs, the system shall mark the error as not requested, keep its original message, and print one line naming the PR and why the attempt stopped; a failure from the merge command or its confirmation shall not carry that mark, since the provider may have accepted the request.
+
 **SAFEGIT-44** When the provider's reply is a pull request object for the requested pull request and its stack field is absent or null, the system shall treat the pull request as not part of a stack and use the ordinary merge interface; when the reply is not such an object, names another pull request, or carries a stack value that is neither an object nor null, the system shall block the merge as undetermined, since the provider sends the stack object only for pull requests in a stack.
 
 ## BDD Traceability

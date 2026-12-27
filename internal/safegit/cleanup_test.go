@@ -93,6 +93,10 @@ func TestAttemptMergeCleanupHelper(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), wantFailure) {
 			t.Fatalf("attemptMerge error = %v, want %q", err, wantFailure)
 		}
+		// The provider command ran, so the request may have been accepted.
+		if errors.Is(err, ErrMergeNotRequested) {
+			t.Fatalf("provider merge failure marked as not requested: %v", err)
+		}
 		_, _ = os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(0)
 	}

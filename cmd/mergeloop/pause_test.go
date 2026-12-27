@@ -101,6 +101,11 @@ func TestClassifyMergeError(t *testing.T) {
 	if got := classifyMergeError(upd); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("branch update: got %v, want ErrMergeNotStarted only", got)
 	}
+	// MLC-23: a failure safe-merge marks as not requested returns the allowance.
+	notRequested := fmt.Errorf("selecting merge transport: %w", safegit.ErrMergeNotRequested)
+	if got := classifyMergeError(notRequested); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("stopped before the merge request: got %v, want ErrMergeNotStarted only", got)
+	}
 	if got := classifyMergeError(errors.New("soak window not elapsed")); !errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("soft gate: got %v, want ErrNotReady", got)
 	}
