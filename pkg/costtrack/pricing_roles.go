@@ -3,10 +3,12 @@ package costtrack
 // Prices for the models config/roles.yaml names. A test in the config package
 // keeps the two in step, so changing a model there means adding its price here.
 //
-// Read from the makers on 2026-12-27: platform.claude.com pricing, OpenAI's
-// GPT-6.3 Astra launch post and openai.com/api (a copy from 2026-12-18), and
-// Google's launch posts. Where those pages give no price for cached input,
-// CacheRead is the full input price, so a report can overstate but not hide it.
+// Read on 2026-12-27: platform.claude.com pricing, OpenAI's GPT-6.3 Astra
+// launch post, and Google's launch posts and
+// cloud.google.com/vertex-ai/generative-ai/pricing (global endpoint). The post
+// leaves out Astra's cache-write rate; that one is as this change's reviewer
+// read it at developers.openai.com/api/docs/pricing. GPT-6 Luna is in
+// pricing.go.
 var (
 	ClaudeOpus56 = Pricing{
 		Input:      4.00,
@@ -22,26 +24,23 @@ var (
 		CacheRead:  0.10,
 	}
 
-	// GPT63Astra is the rate for prompts under 272K tokens.
+	// GPT63Astra is the rate for requests of up to 272,000 input tokens.
 	GPT63Astra = Pricing{
-		Input:     8.00,
-		Output:    40.00,
-		CacheRead: 0.40,
+		Input:      8.00,
+		Output:     40.00,
+		CacheWrite: 10.00, // 30-minute cache; 12 hours costs twice as much
+		CacheRead:  0.40,
 	}
 
-	// GPT6Luna is the rate for prompts under 272K tokens.
-	GPT6Luna = Pricing{
-		Input:     0.10,
-		Output:    0.50,
-		CacheRead: 0.10, // not on the page read
-	}
-
+	// Google lists no charge for writing Carbon's cache.
 	Gemini4Carbon = Pricing{
 		Input:     4.00,
 		Output:    20.00,
-		CacheRead: 4.00, // not on the page read
+		CacheRead: 0.20,
 	}
 
+	// Google charges for writing the cache from 2027-01-12. The two CacheWrite
+	// rates below already count it.
 	Gemini4Neon = Pricing{
 		Input:      3.00,
 		Output:     15.00,
@@ -50,8 +49,9 @@ var (
 	}
 
 	Gemini4Hydrogen = Pricing{
-		Input:     1.50,
-		Output:    7.50,
-		CacheRead: 1.50, // not on the page read
+		Input:      1.50,
+		Output:     7.50,
+		CacheWrite: 1.875,
+		CacheRead:  0.075,
 	}
 )
