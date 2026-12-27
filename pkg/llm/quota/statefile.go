@@ -452,22 +452,26 @@ func ReadStateFile(path string) (*State, error) {
 	if err != nil {
 		return nil, fmt.Errorf("quota: read state file %s: %w", path, err)
 	}
-	var state State
-	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("quota: parse state file %s: %w", path, err)
-	}
-	if state.Version == ScheduledStateVersion {
-		compact, err := readScheduledState(data)
-		if err != nil {
-			return nil, fmt.Errorf("quota: read scheduled state file %s: %w", path, err)
-		}
-		_, compact.Scheduled = ScheduledSince(path)
-		return compact, nil
-	}
-	if state.Version != StateFileVersion {
-		return nil, fmt.Errorf("quota: state file %s has version %d, this build reads %d",
-			path, state.Version, StateFileVersion)
+	state, err := ParseState(data)
+	if err != nil {
+		return nil, fmt.Errorf("quota: state file %s: %w", path, err)
 	}
 	_, state.Scheduled = ScheduledSince(path)
-	return &state, nil
+	return state, nil
+}
+
+// ParseState decodes a published reading in either format, for a caller that
+// already holds the file's bytes.
+func ParseState(data []byte) (*State, error) {
+	var state State
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, fmt.Errorf("parse: %w", err)
+	}
+	switch state.Version {
+	case StateFileVersion:
+		return &state, nil
+	case ScheduledStateVersion:
+		return readScheduledState(data)
+	}
+	return nil, fmt.Errorf("has version %d, this build reads %d and %d", state.Version, StateFileVersion, ScheduledStateVersion)
 }

@@ -47,3 +47,36 @@ func TestScheduledReadings(t *testing.T) {
 		}
 	}
 }
+
+// Two rows for one plan leave no way to tell which counts.
+func TestScheduledReadingRejectsAPlanListedTwice(t *testing.T) {
+	const row = `{"family":"openai","windows":[{"remainingPercent":%d}]}`
+	data := fmt.Sprintf(`{"version":2,"generatedAt":%q,"providers":[`+row+`,`+row+`]}`, time.Now().UTC().Format(time.RFC3339), 0, 90)
+	if s, err := quota.ParseState([]byte(data)); err == nil {
+		t.Errorf("read it as %+v", s.Providers)
+	}
+}
+
+// A plan whose only window reset while CodexBar was being read has nothing left
+// to publish. That must not cost the other plans their reading.
+func TestScheduledReadingLeavesOutAPlanThatJustReset(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	path := filepath.Join(t.TempDir(), "latest.json")
+	reset := quota.ProviderState{Family: "openai", Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0, ResetAt: &now}}}
+	healthy := quota.ProviderState{Family: "gemini", Readable: true, Windows: []quota.WindowState{{RemainingPercent: 66}}}
+	s := &quota.State{GeneratedAt: now.Add(-time.Second), WrittenAt: now, Providers: []quota.ProviderState{reset, healthy}}
+	if err := quota.WriteScheduledState(path, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := quota.ReadStateFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := got.Provider("gemini"); !ok || p.RemainingPercent != 66 || len(got.Providers) != 1 {
+		t.Errorf("published %+v", got.Providers)
+	}
+	s.Providers = s.Providers[:1]
+	if err := quota.WriteScheduledState(path, s); err == nil {
+		t.Error("published a reading with no plan in it")
+	}
+}

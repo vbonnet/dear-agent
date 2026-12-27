@@ -55,6 +55,7 @@ type quotaSchedule struct {
 	dry         bool
 	files       []quotaFile // the job's own, then the marker
 	stop, start [][]string
+	stopPartial [][]string        // instead of stop, when some of the job's files are missing
 	reload      [][]string        // after files are removed, where the manager caches them
 	stopOnFail  bool              // a failed start can still leave the job enabled
 	previous    map[string][]byte // what was installed before this run
@@ -84,8 +85,12 @@ func manageQuotaSchedule(cmd *cobra.Command, platform string, remove, dry bool) 
 	if err := q.readInstalled(); err != nil {
 		return err
 	}
-	if q.hasJob() {
-		if err := q.run(q.stop); err != nil {
+	if installed := q.installedJobFiles(); installed > 0 {
+		stop := q.stop
+		if q.stopPartial != nil && installed < len(q.files)-1 {
+			stop = q.stopPartial
+		}
+		if err := q.run(stop); err != nil {
 			return err
 		}
 	} else if remove && len(q.previous) == 0 {
@@ -118,11 +123,14 @@ func newQuotaSchedule(platform, home string) (*quotaSchedule, error) {
 		base := filepath.Join(config, "systemd", "user", quotaUnit)
 		reload := []string{"systemctl", "--user", "daemon-reload"}
 		return &quotaSchedule{
-			files:      []quotaFile{{base + ".service", ""}, {base + ".timer", ""}},
-			stop:       [][]string{{"systemctl", "--user", "disable", "--now", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
-			start:      [][]string{reload, {"systemctl", "--user", "enable", "--now", quotaUnit + ".timer"}},
-			reload:     [][]string{reload},
-			stopOnFail: true,
+			files: []quotaFile{{base + ".service", ""}, {base + ".timer", ""}},
+			stop:  [][]string{{"systemctl", "--user", "disable", "--now", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
+			// Disabling a timer whose file is gone fails, which would block both
+			// the repair and the removal of a half-installed job.
+			stopPartial: [][]string{{"systemctl", "--user", "stop", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
+			start:       [][]string{reload, {"systemctl", "--user", "enable", "--now", quotaUnit + ".timer"}},
+			reload:      [][]string{reload},
+			stopOnFail:  true,
 		}, nil
 	default:
 		return nil, fmt.Errorf("quota scheduling requires macOS or Linux, got %s", platform)
@@ -156,15 +164,16 @@ func (q *quotaSchedule) readInstalled() error {
 	return nil
 }
 
-// hasJob reports whether any of the scheduler's own files was installed, and so
-// whether there is a job to stop.
-func (q *quotaSchedule) hasJob() bool {
+// installedJobFiles counts the scheduler's own files that were installed before
+// this run. The marker isn't one: with no other file there is no job to stop.
+func (q *quotaSchedule) installedJobFiles() int {
+	n := 0
 	for _, f := range q.files[:len(q.files)-1] {
 		if _, ok := q.previous[f.path]; ok {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 func (q *quotaSchedule) run(actions [][]string) error {
@@ -174,15 +183,20 @@ func (q *quotaSchedule) run(actions [][]string) error {
 			continue
 		}
 		if err := exec.CommandContext(q.cmd.Context(), args[0], args[1:]...).Run(); err != nil {
-			// launchd returns ESRCH for a job already absent from the GUI domain.
 			var exit *exec.ExitError
-			if args[1] == "bootout" && errors.As(err, &exit) && exit.ExitCode() == 3 {
+			if errors.As(err, &exit) && alreadyStopped(args, exit.ExitCode()) {
 				continue
 			}
 			return fmt.Errorf("%s %s failed: %w", args[0], strings.Join(args[1:], " "), err)
 		}
 	}
 	return nil
+}
+
+// alreadyStopped recognizes a manager saying that it doesn't have the job:
+// ESRCH from launchctl, "not loaded" from systemctl.
+func alreadyStopped(args []string, code int) bool {
+	return args[1] == "bootout" && code == 3 || args[0] == "systemctl" && args[2] == "stop" && code == 5
 }
 
 func (q *quotaSchedule) install() error {
@@ -211,7 +225,8 @@ func (q *quotaSchedule) install() error {
 }
 
 // rollback restores only the files this run replaced, then restarts the job
-// they described.
+// they described. With no whole job to go back to, the manager still has to
+// forget the one that failed.
 func (q *quotaSchedule) rollback(written []string, cause error) error {
 	for _, path := range written {
 		if body, ok := q.previous[path]; ok {
@@ -220,10 +235,10 @@ func (q *quotaSchedule) rollback(written []string, cause error) error {
 			cause = errors.Join(cause, os.Remove(path))
 		}
 	}
-	if len(q.previous) == len(q.files) {
-		cause = errors.Join(cause, q.run(q.start))
+	if q.installedJobFiles() == len(q.files)-1 {
+		return errors.Join(cause, q.run(q.start))
 	}
-	return cause
+	return errors.Join(cause, q.run(q.reload))
 }
 
 func (q *quotaSchedule) uninstall() error {

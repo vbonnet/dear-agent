@@ -45,8 +45,11 @@ func (s *State) RefreshStatus(now time.Time) string {
 		return ""
 	}
 	oldest := s.GeneratedAt
+	known := scheduledFamilies()
 	for _, p := range s.Providers {
-		if p.Readable && !p.UpdatedAt.IsZero() && p.UpdatedAt.Before(oldest) {
+		// The job doesn't keep plans it can't name, so their age says nothing
+		// about the job.
+		if known[p.Family] && p.Readable && !p.UpdatedAt.IsZero() && p.UpdatedAt.Before(oldest) {
 			oldest = p.UpdatedAt
 		}
 	}
@@ -103,7 +106,11 @@ func WriteScheduledState(path string, s *State) error {
 			}
 			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt, w.UpdatedAt})
 		}
-		r.Providers = append(r.Providers, row)
+		// A plan whose windows have all reset has nothing to say. Its empty row
+		// would make the reader reject the plans that do.
+		if len(row.Windows) > 0 {
+			r.Providers = append(r.Providers, row)
+		}
 	}
 	if _, err := r.state(); err != nil {
 		return err

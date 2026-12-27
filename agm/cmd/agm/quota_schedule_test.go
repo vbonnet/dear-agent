@@ -434,3 +434,183 @@ func TestQuotaWarningsNeedASchedule(t *testing.T) {
 	}
 	schedule(false, false)
 }
+
+func TestScheduledRefreshTakesNoOutputOptions(t *testing.T) {
+	for _, args := range [][]string{{"--scheduled"}, {"--refresh", "--scheduled", "--json"}, {"--refresh", "--scheduled", "--check"}, {"--refresh", "--scheduled", "--family", "openai"}} {
+		path := filepath.Join(t.TempDir(), "latest.json")
+		c := newQuotaMeterCommand()
+		c.SetContext(t.Context())
+		if err := c.ParseFlags(append(args, "--state-file", path, "--command", "/nonexistent/codexbar")); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RunE(c, nil); err == nil || !strings.Contains(err.Error(), "--scheduled requires --refresh") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+// The compact file leaves out tools this package has no family for, so the job
+// can't renew them and an old sample of one says nothing about the job.
+func TestScheduledWarningIgnoresPlansItCannotName(t *testing.T) {
+	dir := t.TempDir()
+	path, meter := filepath.Join(dir, "latest.json"), filepath.Join(dir, "codexbar")
+	now := time.Now().UTC()
+	payload := fmt.Sprintf(`{"schemaVersion":1,"host":{"codexBarVersion":"0.49.2"},"generatedAt":%q,"providers":[
+		{"id":"editor-x","updatedAt":%q,"windows":[{"remainingPercent":80}]},
+		{"id":"codex","windows":[{"remainingPercent":55}]}]}`, now.Add(-time.Second).Format(time.RFC3339), now.Add(-12*time.Minute).Format(time.RFC3339))
+	if err := os.WriteFile(meter, []byte("#!/bin/sh\ncat <<'EOF'\n"+payload+"\nEOF\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	installSchedule(t, path)
+	for _, args := range [][]string{{"--refresh", "--scheduled"}, {"--refresh"}} {
+		var warn bytes.Buffer
+		c := newQuotaMeterCommand()
+		c.SetContext(t.Context())
+		c.SetOut(&bytes.Buffer{})
+		c.SetErr(&warn)
+		if err := c.ParseFlags(append(args, "--state-file", path, "--command", meter)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RunE(c, nil); err != nil {
+			t.Fatal(err)
+		}
+		s, err := quota.ReadStateFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := warn.String() + s.RefreshStatus(now); got != "" {
+			t.Errorf("%v: %q", args, got)
+		}
+	}
+}
+
+// fakeManager puts a launchctl, a systemctl and a codexbar on PATH. Each logs
+// its arguments and then runs script.
+func fakeManager(t *testing.T, script string) (home string, calls func() string, run func(platform string, remove bool) error) {
+	t.Helper()
+	dir := t.TempDir()
+	home = filepath.Join(dir, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("PATH", dir)
+	log := filepath.Join(dir, "calls")
+	t.Setenv("CALLS", log)
+	for _, name := range []string{"launchctl", "systemctl", "codexbar"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\necho \"$*\" >> \"$CALLS\"\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls = func() string {
+		data, _ := os.ReadFile(log)
+		_ = os.Remove(log)
+		return string(data)
+	}
+	run = func(platform string, remove bool) error {
+		c := newQuotaScheduleCommand(platform, remove)
+		c.SetContext(t.Context())
+		c.SetOut(&bytes.Buffer{})
+		c.SetErr(&bytes.Buffer{})
+		return c.RunE(c, nil)
+	}
+	return home, calls, run
+}
+
+// systemctl refuses to disable a timer whose file is missing, and to stop a
+// unit it never loaded. Neither may trap a half-installed job.
+func TestQuotaScheduleRecoversFromAHalfInstalledJob(t *testing.T) {
+	const systemctl = `timer="$XDG_CONFIG_HOME/systemd/user/dear-agent-quota-refresh.timer"
+if [ "$2" = disable ] && [ ! -e "$timer" ]; then exit 1; fi
+if [ "$2" = stop ]; then exit 5; fi`
+	for _, missing := range []string{".timer", ".service"} {
+		for _, remove := range []bool{true, false} {
+			t.Run(fmt.Sprintf("without %s, remove %t", missing, remove), func(t *testing.T) {
+				home, _, run := fakeManager(t, systemctl)
+				base := filepath.Join(home, "config/systemd/user/dear-agent-quota-refresh")
+				if err := run("linux", false); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(base + missing); err != nil {
+					t.Fatal(err)
+				}
+				if err := run("linux", remove); err != nil {
+					t.Fatal(err)
+				}
+				for _, ext := range []string{".timer", ".service"} {
+					if _, err := os.Stat(base + ext); os.IsNotExist(err) != remove {
+						t.Errorf("%s: %v", ext, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A reinstall that can't start must leave the job that was there running, on
+// the files it had.
+func TestQuotaScheduleReinstallRollsBack(t *testing.T) {
+	home, calls, run := fakeManager(t, `if [ "$2" = enable ] && [ -e "$HOME/refuse" ]; then rm "$HOME/refuse"; exit 1; fi`)
+	base := filepath.Join(home, "config/systemd/user/dear-agent-quota-refresh")
+	if err := run("linux", false); err != nil {
+		t.Fatal(err)
+	}
+	const older = "# " + quotaOwner + "\n# as an older agm wrote it\n"
+	for _, ext := range []string{".service", ".timer"} {
+		if err := os.WriteFile(base+ext, []byte(older), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The marker is the installer's own note. Losing it is no reason to leave a
+	// stopped job stopped.
+	if err := os.Remove(filepath.Join(home, "state/dear-agent/quota/refresh-schedule")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "refuse"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls()
+	if err := run("linux", false); err == nil {
+		t.Fatal("reported success after the manager refused")
+	}
+	for _, ext := range []string{".service", ".timer"} {
+		if body, err := os.ReadFile(base + ext); err != nil || string(body) != older {
+			t.Errorf("%s wasn't restored (%v): %s", ext, err, body)
+		}
+	}
+	if got := calls(); !strings.HasSuffix(got, "--user daemon-reload\n--user enable --now dear-agent-quota-refresh.timer\n") {
+		t.Errorf("the earlier job wasn't restarted:\n%s", got)
+	}
+}
+
+// systemd keeps units in memory, so a first install that failed is only gone
+// once the manager has looked again.
+func TestQuotaScheduleFailedInstallIsForgotten(t *testing.T) {
+	_, calls, run := fakeManager(t, `[ "$2" != enable ]`)
+	if err := run("linux", false); err == nil {
+		t.Fatal("reported success after the manager refused")
+	}
+	if got := calls(); !strings.HasSuffix(got, "--user stop dear-agent-quota-refresh.service\n--user daemon-reload\n") {
+		t.Errorf("no reload after removing the units:\n%s", got)
+	}
+}
+
+// launchctl exits 3 when the agent's file is there but the agent isn't loaded,
+// as after a bootout by hand.
+func TestQuotaScheduleHandlesAMissingLaunchdJob(t *testing.T) {
+	home, calls, run := fakeManager(t, `[ "$1" != bootout ] || exit 3`)
+	plist := filepath.Join(home, "Library/LaunchAgents/com.dear-agent.quota-refresh.plist")
+	for range 2 {
+		if err := run("darwin", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := calls(); strings.Count(got, "bootstrap") != 2 || strings.Count(got, "bootout") != 1 {
+		t.Errorf("reinstall calls:\n%s", got)
+	}
+	if err := run("darwin", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(plist); !os.IsNotExist(err) {
+		t.Errorf("left %s: %v", plist, err)
+	}
+}

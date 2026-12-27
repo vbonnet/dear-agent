@@ -180,10 +180,11 @@ func ReadQuotaStatus(homeDir, provider string, now time.Time) QuotaStatus {
 		result.Reason = "parse quota state: " + err.Error()
 		return result
 	}
-	if payload["version"] == float64(quota.ScheduledStateVersion) {
+	compact := payload["version"] == float64(quota.ScheduledStateVersion)
+	if compact {
 		// The refresh job's compact format has no verdicts or provider totals.
 		// The shared reader works them out.
-		if payload, err = readCompactQuota(path); err != nil {
+		if payload, err = expandCompactQuota(data, now); err != nil {
 			result.Reason = "parse quota state: " + err.Error()
 			return result
 		}
@@ -191,6 +192,10 @@ func ReadQuotaStatus(homeDir, provider string, now time.Time) QuotaStatus {
 	selected, found := selectProvider(payload, provider)
 	if !found {
 		result.Reason = fmt.Sprintf("provider %q not found in quota state", provider)
+		return result
+	}
+	if readable, ok := selected["readable"].(bool); compact && ok && !readable {
+		result.Reason = firstString(selected, "reason")
 		return result
 	}
 	result.Available = true
@@ -221,17 +226,20 @@ func ReadQuotaStatus(homeDir, provider string, now time.Time) QuotaStatus {
 	return result
 }
 
-func readCompactQuota(path string) (map[string]any, error) {
-	state, err := quota.ReadStateFile(path)
+// expandCompactQuota judges every plan by the windows still running at now, so
+// one that has reset can't warn about a budget that is full again. Staleness
+// stays this package's call, which is why At gets no age limit.
+func expandCompactQuota(data []byte, now time.Time) (map[string]any, error) {
+	state, err := quota.ParseState(data)
 	if err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(state)
+	expanded, err := json.Marshal(state.At(now, 0))
 	if err != nil {
 		return nil, err
 	}
 	var payload map[string]any
-	if err := json.Unmarshal(data, &payload); err != nil {
+	if err := json.Unmarshal(expanded, &payload); err != nil {
 		return nil, err
 	}
 	return payload, nil
@@ -239,8 +247,9 @@ func readCompactQuota(path string) (map[string]any, error) {
 
 // updatedAtKeys are the capture-time field spellings emitted across the
 // meters that write this snapshot.
+// "sampledAt" comes first: it dates the very number a plan is judged by.
 var updatedAtKeys = []string{
-	"updated_at", "updatedAt", "timestamp", "captured_at", "capturedAt",
+	"sampledAt", "updated_at", "updatedAt", "timestamp", "captured_at", "capturedAt",
 	"generated_at", "generatedAt", "writtenAt",
 }
 

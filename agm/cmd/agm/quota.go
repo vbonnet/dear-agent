@@ -97,9 +97,14 @@ func runScheduledRefresh(cmd *cobra.Command, path, command string) error {
 		return err
 	}
 	// Never send arbitrary source strings to the scheduler or journal.
-	state, err := refreshQuotaMeter(cmd, path, command, true)
-	if err != nil {
+	if _, err := refreshQuotaMeter(cmd, path, command, true); err != nil {
 		return errors.New("scheduled quota refresh failed (missing, stale, older or unusable reading, or publication error). Check agm quota-meter")
+	}
+	// Warn about what was stored. The dashboard can also hold plans that the
+	// compact file leaves out.
+	state, err := quota.ReadStateFile(path)
+	if err != nil {
+		return errors.New("scheduled quota refresh failed (its reading can't be read back). Check agm quota-meter")
 	}
 	state.Scheduled = true
 	if msg := state.RefreshWarning(time.Now()); msg != "" {

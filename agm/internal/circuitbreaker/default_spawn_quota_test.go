@@ -153,3 +153,29 @@ func TestQuotaGateMarksAFailOpenAsUnevaluated(t *testing.T) {
 		t.Fatalf("want exactly one warning, got %d: %v", len(warnings), warnings)
 	}
 }
+
+// The refresh job saves percentages and times only, so the gate works out the
+// verdict itself. It refuses while the reading counts, and lets the launch go
+// ahead unchecked once it doesn't.
+func TestQuotaGateReadsTheRefreshJobsFormat(t *testing.T) {
+	for age, refused := range map[time.Duration]bool{14 * time.Minute: true, 16 * time.Minute: false} {
+		t.Run(age.String(), func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			path, err := quota.DefaultStateFilePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, reset := time.Now().UTC().Add(-age), time.Now().UTC().Add(3*time.Hour)
+			err = quota.WriteScheduledState(path, &quota.State{GeneratedAt: read, WrittenAt: read, Providers: []quota.ProviderState{
+				{Family: "openai", UpdatedAt: read, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0, ResetAt: &reset}}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := defaultGate("codex-cli").AllowSpawn(agent.HarnessDefaults["codex-cli"])
+			if got.Allowed == refused || got.Evaluated != refused {
+				t.Errorf("allowed %t, evaluated %t: %s", got.Allowed, got.Evaluated, got.Reason)
+			}
+		})
+	}
+}

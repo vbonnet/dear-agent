@@ -394,6 +394,45 @@ func TestReadQuotaStatusReadsTheRefreshJobsFormat(t *testing.T) {
 	}
 }
 
+// Dispatch slows down on a nearly empty plan. Once that window has reset, the
+// plan is judged by the windows still running, and by none when none are.
+func TestReadQuotaStatusFollowsTheRefreshJobsResets(t *testing.T) {
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	soon, later := now.Add(2*time.Minute), now.Add(2*time.Hour)
+	home := t.TempDir()
+	err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{
+		{Family: "openai", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0, ResetAt: &soon}, {RemainingPercent: 78, ResetAt: &later}}},
+		{Family: "gemini", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 5, ResetAt: &soon}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		provider           string
+		at                 time.Time
+		available, warning bool
+	}{
+		{"codex", soon.Add(-time.Second), true, true},
+		{"codex", soon, true, false},
+		{"gemini", soon.Add(-time.Second), true, true},
+		{"gemini", soon, false, false},
+	} {
+		got := ReadQuotaStatus(home, tc.provider, tc.at)
+		if got.Available != tc.available || got.Warning != tc.warning || got.Available == (got.Reason != "") {
+			t.Errorf("%s at %s: available %t, warning %t (%s)", tc.provider, tc.at.Format(time.TimeOnly), got.Available, got.Warning, got.Reason)
+		}
+	}
+}
+
+// A plan can be judged by a window that was read before the rest of it.
+func TestReadQuotaStatusDatesAPlanByItsBindingWindow(t *testing.T) {
+	home := writeQuota(t, `{"generatedAt":"2026-08-12T12:00:00Z","providers":[
+		{"family":"openai","sourceId":"codex","updatedAt":"2026-08-12T12:00:00Z","sampledAt":"2026-08-12T11:00:00Z","remainingPercent":60}]}`)
+	if got := ReadQuotaStatus(home, "codex", time.Date(2026, 8, 12, 12, 5, 0, 0, time.UTC)); !got.Stale {
+		t.Errorf("an hour-old number counts as current: %+v", got)
+	}
+}
+
 // The meter and this reader have to agree on the file, or a used-up plan shows
 // as unknown on a machine that sets XDG_STATE_HOME.
 func TestQuotaPathIsWhereTheMeterWrites(t *testing.T) {
