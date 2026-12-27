@@ -136,6 +136,8 @@ func gate9Targets(code codeTarget, codeFiles []string) []gate9Target {
 			// Unsupported language - graceful degradation
 			fmt.Fprintf(os.Stderr, "⚠️  %v in %s - skipping Gate 9 verification there\n", err, dir)
 			target.skip = "unsupported language"
+		case language == "go" && goWithoutModule(dir) != "":
+			target.skip = goWithoutModule(dir)
 		case !supported:
 			// Recorded as a skip: no Gate 9 command reads this language's code.
 			fmt.Fprintf(os.Stderr, "⚠️  Gate 9 has no build or test commands for %s - skipping Gate 9 verification in %s\n", language, dir)

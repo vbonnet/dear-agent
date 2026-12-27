@@ -42,7 +42,10 @@ func (c codeTarget) note() string {
 //     under a testdata directory is a fixture, which the go command ignores,
 //     so its files count as the module's that holds the testdata directory;
 //   - a changed go.work or go.work.sum builds the modules that go.work lists
-//     inside dir, since a workspace root is no module go build can run in;
+//     inside dir, since a workspace root is no module go build can run in. One
+//     under testdata is a fixture, and builds the module that holds it;
+//   - a changed Go input with no module but dir, when dir is no module,
+//     builds nowhere: its module was removed, or dir is a workspace root;
 //   - any other changed code builds in dir, as its toolchain reads dir.
 //
 // dir is kept whenever it is a Go module itself, so a root module that uses a
@@ -81,7 +84,8 @@ func changedModules(root, within string, files []string) (modules []string, inRe
 		if !isChangedCode(file) {
 			continue
 		}
-		if name := path.Base(file); name == "go.work" || name == "go.work.sum" {
+		workspace := isWorkspaceFile(file)
+		if workspace && !isTestdata(path.Dir(file)) {
 			members, ok := workspaceMembers(root, within, path.Dir(file))
 			if !ok {
 				inRepo = true
@@ -91,11 +95,18 @@ func changedModules(root, within string, files []string) (modules []string, inRe
 			}
 			continue
 		}
-		if isGoModuleInput(file) {
-			add(nestedGoModule(root, within, file))
-		} else {
+		if !workspace && !isGoModuleInput(file) {
 			add("")
+			continue
 		}
+		// A Go input, or a go.work fixture under testdata, builds in its
+		// module. With none but within, and within no module, nothing builds
+		// it: its module was removed, or within is a workspace root.
+		module := nestedGoModule(root, within, file)
+		if module == "" && !fileExists(filepath.Join(root, filepath.FromSlash(within), "go.mod")) {
+			continue
+		}
+		add(module)
 	}
 	slices.Sort(modules)
 	return modules, inRepo

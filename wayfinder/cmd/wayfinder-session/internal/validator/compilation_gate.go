@@ -147,6 +147,12 @@ func compileIn(projectDir string) (compiled, error) {
 		return compiled{buildSkip: "no recognized project language", testSkip: "no recognized project language"}, nil //nolint:nilerr // intentional: the caller records the skip
 	}
 
+	if lang == "go" {
+		if reason := goWithoutModule(projectDir); reason != "" {
+			return compiled{buildSkip: reason, testSkip: reason}, nil
+		}
+	}
+
 	// Run build verification
 	buildResult := runBuild(projectDir, lang)
 

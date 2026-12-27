@@ -40,11 +40,38 @@ func fileLanguage(file string) string {
 // it, else the language most of the code files are in. Picking by manifest
 // first keeps both gates on one toolchain, so a Go module with C files in it
 // is not handed to make.
+//
+// Without a manifest only dir's own files count, not those of a Go module
+// nested below it, whose go.mod makes them that module's: a root that only
+// holds modules is not a Go package go build can run in.
 func gateLanguage(dir string, codeFiles []string) (string, error) {
 	if language, err := detectProjectLanguage(dir); err == nil {
 		return languageFamily(language), nil
 	}
-	return detectLanguage(codeFiles)
+	return detectLanguage(slices.DeleteFunc(slices.Clone(codeFiles), func(file string) bool {
+		relative, err := filepath.Rel(dir, file)
+		return err == nil && nestedGoModule(dir, ".", filepath.ToSlash(relative)) != ""
+	}))
+}
+
+// goWithoutModule says why the go command cannot build dir as Go: neither dir
+// nor a directory above it has a go.mod, so dir is a workspace root or holds
+// Go files outside any module. It is "" when dir is in a module. go build
+// ./... and go test ./... run only inside a module, so the gates record a
+// skip there instead.
+func goWithoutModule(dir string) string {
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		if fileExists(filepath.Join(parent, "go.mod")) {
+			return ""
+		}
+		if filepath.Dir(parent) == parent {
+			break
+		}
+	}
+	if fileExists(filepath.Join(dir, "go.work")) {
+		return "Go workspace root with no go.mod: go build ./... runs only in a module, so BUILD runs it in the workspace's modules"
+	}
+	return "Go files with no go.mod: go build ./... runs only in a module"
 }
 
 // languageFamily folds TypeScript into JavaScript: npm builds and tests both.
@@ -69,6 +96,9 @@ func builtLanguages(dir string) []string {
 				languages = append(languages, language)
 			}
 		}
+	}
+	if goWithoutModule(dir) != "" {
+		languages = slices.DeleteFunc(languages, func(language string) bool { return language == "go" })
 	}
 	return languages
 }

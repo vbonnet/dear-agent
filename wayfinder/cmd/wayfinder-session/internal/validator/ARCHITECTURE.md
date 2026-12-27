@@ -53,9 +53,17 @@ most changes, and in each nested Go module a change touches, because `go build
 both. The repository stays a target whenever it is a Go module, so a root that
 uses a changed nested module through a replace directive or the workspace is
 compiled against it. A changed `go.work` selects the modules it lists, since a
-root that is only a workspace is no place `go build ./...` can run. A module
-under `testdata` is a fixture the go command ignores; its files count as the
-module's that owns the testdata directory. A `go.work` is the last project
+root that is only a workspace is no place `go build ./...` can run, and the
+members' builds count as building the `go.work` itself. No Go directory outside
+a module is ever a Go target: a Go file whose only module would be such a root
+selects nothing (its module was removed, say), and a root that is still a
+target, for a `Makefile` change or a `No code change:` line, gets a recorded
+skip from the build, tests, and Gate 9 that says why. A feature whose targets
+are all such roots is rejected with that reason. Without a manifest, Gate 9's
+fallback counts only a directory's own files, not a nested module's, so a
+manifest-less root with modules below it is not inferred to be Go. A module
+under `testdata` is a fixture the go command ignores; its files, a `go.work`
+among them, count as the module's that owns the testdata directory. A `go.work` is the last project
 marker, so a root `package.json` beside one still builds with npm. Feature, bugfix, and refactor BUILDs also need code
 those checks recognise, and a change to source, tests, or a build input such as
 `go.mod` (`code_change_paths.go`); Gate 9's `codeFileExtensions` is the one

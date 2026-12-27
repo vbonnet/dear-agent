@@ -123,13 +123,13 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 	if err != nil {
 		return codeTarget{}, err
 	}
-	if err := requireRecognisedCode(code.repo, code.where, check); err != nil {
+	builds := buildDirs(change.root, code.repo, change.files)
+	if err := requireRecognisedCode(builds, code.where, check); err != nil {
 		return codeTarget{}, err
 	}
 	if err := requireCodeInChange(change, code.where, check); err != nil {
 		return codeTarget{}, err
 	}
-	builds := buildDirs(change.root, code.repo, change.files)
 	unbuilt, err := requireBuiltCode(change, builds, code.where, check)
 	if err != nil {
 		return codeTarget{}, err
@@ -321,19 +321,34 @@ func isWayfinderDocument(name string) bool {
 	return found && strings.HasSuffix(name, ".md") && (prefix == "ADR" || slices.Contains(status.AllPhases(), prefix))
 }
 
-// requireRecognisedCode requires dir to hold code the build and test gates
-// can run, unless the project type only needs a change to exist.
-func requireRecognisedCode(dir, where string, check codeCheck) error {
-	files, err := findCodeFiles(dir)
-	if err != nil {
-		return NewValidationError(codeChangeAction, fmt.Sprintf("failed to find code files in %s: %v", where, err),
-			"Check the directory's permissions")
-	}
-	if _, langErr := detectProjectLanguage(dir); langErr == nil && len(files) > 0 {
-		return nil
-	}
+// requireRecognisedCode requires one of the build directories dirs to hold
+// code the build and test gates can run, unless the project type only needs a
+// change to exist. A Go directory with no go.mod, such as a workspace root,
+// is no such directory: the go command builds only inside a module.
+func requireRecognisedCode(dirs []string, where string, check codeCheck) error {
 	if check == codeChanged {
 		return nil
+	}
+	var noModule string
+	for _, dir := range dirs {
+		files, err := findCodeFiles(dir)
+		if err != nil {
+			return NewValidationError(codeChangeAction, fmt.Sprintf("failed to find code files in %s: %v", dir, err),
+				"Check the directory's permissions")
+		}
+		language, langErr := detectProjectLanguage(dir)
+		switch {
+		case langErr != nil || len(files) == 0:
+		case language == "go" && goWithoutModule(dir) != "":
+			noModule = goWithoutModule(dir)
+		default:
+			return nil
+		}
+	}
+	if noModule != "" {
+		return NewValidationError(codeChangeAction,
+			fmt.Sprintf("BUILD has nowhere to build the change in %s: %s, and the change touches none of its modules", where, noModule),
+			"Commit the change in one of the modules, set Repo to the module that holds it, or, if this project changes no code BUILD must build, say why on a No code change line\n\n"+codeChangeFormat)
 	}
 	return NewValidationError(codeChangeAction,
 		fmt.Sprintf("BUILD builds and tests the change, and %s has no code it recognises", where),
