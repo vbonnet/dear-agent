@@ -276,11 +276,14 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 // projectDir. Those change in every session, so they never show that code did.
 func sessionDocuments(root, projectDir string) func(string) bool {
 	never := func(string) bool { return false }
-	project, err := filepath.EvalSymlinks(projectDir)
+	// Both sides are compared as absolute paths with their links followed:
+	// a relative session folder, or one reached through a link, is still the
+	// session folder.
+	project, err := canonicalPath(projectDir)
 	if err != nil {
 		return never
 	}
-	top, err := filepath.EvalSymlinks(root)
+	top, err := canonicalPath(root)
 	if err != nil {
 		return never
 	}

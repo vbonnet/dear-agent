@@ -102,7 +102,17 @@ func resolveCodeRepo(projectDir, sessionRepository string, declared ...declaredC
 	if isLocalRepository(projectDir, sessionRepository) {
 		return resolvePhaseEngramPath(projectDir, sessionRepository)
 	}
-	return projectDir, nil
+	return filepath.Abs(projectDir)
+}
+
+// canonicalPath is path made absolute with its symbolic links followed, so two
+// spellings of one directory compare equal.
+func canonicalPath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(absolute)
 }
 
 // isLocalRepository reports whether the status's repository field names a

@@ -1,6 +1,8 @@
 package validator
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,5 +82,37 @@ func TestCodeChange_UncommittedBuildInputs(t *testing.T) {
 		if _, _, err := checkCodeChange(t, session, feature()); err != nil {
 			t.Errorf("an uncommitted README blocked BUILD: %v", err)
 		}
+	})
+}
+
+// However the session folder is written, its own documents are not the change.
+func TestCodeChange_SessionFolderByAnyPath(t *testing.T) {
+	repo := onMain(t)
+	repo.commit(t, "BUILD documents", map[string]string{
+		"sessions/add-bye/BUILD-evidence.md":   buildEvidence(""),
+		"sessions/add-bye/WAYFINDER-STATUS.md": "status",
+	})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.dir, link); err != nil {
+		t.Fatal(err)
+	}
+	st := feature()
+	st.Repository = repo.dir
+	t.Chdir(repo.dir)
+	for _, session := range []string{
+		"sessions/add-bye",
+		"./sessions/../sessions/add-bye",
+		filepath.Join(link, "sessions", "add-bye"),
+	} {
+		t.Run(session, func(t *testing.T) {
+			_, _, err := checkCodeChange(t, session, st)
+			wantRejection(t, err, "has no committed change between")
+		})
+	}
+	t.Run("a relative status repository", func(t *testing.T) {
+		st := feature()
+		st.Repository = "../.."
+		_, _, err := checkCodeChange(t, "sessions/add-bye", st)
+		wantRejection(t, err, "has no committed change between")
 	})
 }
