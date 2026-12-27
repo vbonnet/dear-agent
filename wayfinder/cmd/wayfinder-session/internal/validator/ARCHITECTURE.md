@@ -88,9 +88,11 @@ remain project-relative.
   fail-first proof may read another local repository, which it clones and
   never writes. BUILD's code checks run the project's own build and test
   commands in that repository, as its author would; Gate 9 keeps its cache in
-  the session folder, binds each pass to that worktree and its HEAD commit
-  (`gateCheckout`), so a commit that changes only a fixture or `go.mod` is
-  verified again, and the Git commands they run there only read.
+  the session folder, binds each pass to the directory it verified, its HEAD
+  commit and its toolchain (`gateEvidence`), so a commit that changes only a
+  fixture or `go.mod` is verified again, and caches nothing while the worktree
+  holds an uncommitted build input or when it changed while the commands ran
+  (`gateCheckout`); the Git commands they run there only read.
 - A declared `Repo` that starts with a dash and a `Base` that is not a branch or
   commit name are refused before any command runs.
 - External commands use fixed argument construction and timeouts.

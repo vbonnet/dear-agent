@@ -261,22 +261,37 @@ func lookupChangeBase(ctx context.Context, root, ref, head string) baseLookup {
 	return baseLookup{tried: refs, problem: baseMissing}
 }
 
-// gateCheckout names the worktree and commit Gate 9 verifies in dir, as the
-// top-level path and HEAD's commit joined by "@", or "" outside Git. Gate 9's
-// cache hashes only the source files it finds, so a commit that changes a
-// fixture, an asset or go.mod and no source would reuse an earlier pass; the
-// commit pins those too, since BUILD's code-change check has already required
-// the worktree to hold nothing uncommitted that a build could read. The path
-// keeps a pass in one worktree from standing for another.
-func gateCheckout(dir string) string {
+// gateCheckout returns the commit Gate 9 verifies in dir, or "" outside Git,
+// and whether a pass there may be cached. Gate 9's cache hashes only the source
+// files and manifests it finds, so a commit that changes a fixture or an asset
+// and no source would reuse an earlier pass; the commit pins those too, but
+// only while the worktree holds them as committed. So a worktree with an
+// uncommitted path a build could read, by the rule the code-change check
+// uses, is not cacheable, and neither is a repository with no commit. Outside
+// Git the input hash is all there is, as before Gate 9 knew about commits.
+func gateCheckout(dir, projectDir string) (head string, cacheable bool) {
 	ctx := context.Background()
 	root, err := failFirstGit(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return ""
+		return "", true
 	}
-	head, err := failFirstGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
-		return ""
+	if head, err = failFirstGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
+		return "", false
 	}
-	return root + "@" + head
+	porcelain, err := failFirstGit(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil || len(uncommittedBuildInputs(uncommittedPaths(porcelain), sessionDocuments(root, projectDir))) > 0 {
+		return "", false
+	}
+	return head, true
+}
+
+// gateEvidence is what a cached Gate 9 pass stands for: the directory it
+// verified, with links followed, the commit, and the toolchain it ran. A pass
+// for one directory of a commit does not stand for another whose source files
+// hash the same.
+func gateEvidence(dir, head, language string) string {
+	if canonical, err := canonicalPath(dir); err == nil {
+		dir = canonical
+	}
+	return dir + "@" + head + " " + language
 }
