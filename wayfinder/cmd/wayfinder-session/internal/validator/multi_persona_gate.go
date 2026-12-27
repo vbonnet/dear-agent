@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/llm/claudecli"
@@ -120,27 +118,28 @@ func (g *MultiPersonaGate) run(phaseName string, config *GateConfig, reviewer pe
 		}
 	}
 
-	// Execute Multi-Persona Review. Ctrl-C or SIGTERM cancels the reviews
-	// (and so stops their CLI processes) and fails the completion; the time
-	// limit stops outstanding reviews, which then record no vote.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	fmt.Fprintf(os.Stderr, "Running multi-persona review of %s: %d persona(s) via %s, up to %s...\n",
-		phaseName, len(config.RequiredPersonas), reviewer.name(), timeout)
-	result := g.executeReview(ctx, phaseName, config, reviewer)
-	switch {
-	case errors.Is(ctx.Err(), context.Canceled):
-		return NewValidationError(
-			"complete "+phaseName,
-			"multi-persona review interrupted",
-			"Re-run complete-phase to review the deliverable",
-		)
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		fmt.Fprintf(os.Stderr, "⚠️  Multi-persona review stopped after %s; unfinished reviews recorded no vote\n", timeout)
+	review := func(parent context.Context) error {
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		fmt.Fprintf(os.Stderr, "Running multi-persona review of %s: %d persona(s) via %s, up to %s...\n",
+			phaseName, len(config.RequiredPersonas), reviewer.name(), timeout)
+		result := g.executeReview(ctx, phaseName, config, reviewer)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fmt.Fprintf(os.Stderr, "⚠️  Multi-persona review stopped after %s; unfinished reviews recorded no vote\n", timeout)
+		}
+		return g.recordReview(result, config, ledger)
 	}
+	// The external reviewer already runs under boundedexec. An outer
+	// handler would intercept the signal that boundedexec re-raises.
+	if _, external := reviewer.(externalCLIReviewer); external {
+		return review(context.Background())
+	}
+	// Keep signal identity separate from the review deadline. A signal
+	// during CLI cleanup must still end Wayfinder with that signal.
+	return untilInterrupted(review)
+}
 
+func (g *MultiPersonaGate) recordReview(result *GateResult, config *GateConfig, ledger *GateLedger) error {
 	// Enforce gate decision rules
 	if err := g.enforceGate(result, config); err != nil {
 		return err

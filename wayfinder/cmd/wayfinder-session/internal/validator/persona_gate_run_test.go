@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -175,25 +174,6 @@ func TestGateRunPrintsStartLineAndBoundsTime(t *testing.T) {
 	}
 	if !strings.Contains(out, "stopped after 200ms") {
 		t.Errorf("no time-limit line in %q", out)
-	}
-}
-
-func TestGateRunInterruptFailsCompletion(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("cannot send os.Interrupt to self on Windows")
-	}
-	g := NewMultiPersonaGate(t.TempDir(), &status.StatusV2{})
-	// Advisory: without the interrupt check, failed reviews would pass.
-	cfg := &GateConfig{Tier: GateTierAdvisory, RequiredPersonas: []string{"tech-lead"}}
-	interrupt := func(ctx context.Context, persona string) (*Vote, error) {
-		p, _ := os.FindProcess(os.Getpid())
-		_ = p.Signal(os.Interrupt)
-		return waitForCancel(ctx, persona)
-	}
-	var err error
-	captureStderr(t, func() { err = g.run("SPEC", cfg, funcReviewer{slots: 1, fn: interrupt}, time.Minute, nil) })
-	if err == nil || !strings.Contains(err.Error(), "interrupted") {
-		t.Fatalf("want interrupted error, got %v", err)
 	}
 }
 
