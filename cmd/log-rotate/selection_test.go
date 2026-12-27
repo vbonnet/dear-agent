@@ -10,18 +10,16 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 const testLogContent = "content that must survive"
 
 func putLog(t *testing.T, name string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(name, []byte(testLogContent), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o700))
+	require.NoError(t, os.WriteFile(name, []byte(testLogContent), 0o600))
 }
 
 func wantLog(t *testing.T, name, want string) {
@@ -86,14 +84,10 @@ func TestDefaultRotationLeavesRedirectedTargetsAlone(t *testing.T) {
 	unrelated := filepath.Join(foreign, "external.log")
 	putLog(t, unrelated)
 	state := filepath.Join(home, ".local", "state")
-	if err := os.MkdirAll(state, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(state, 0o700))
 	linkLogFixture(t, foreign, filepath.Join(state, "dear-agent"))
 	trail := filepath.Join(home, ".agm", "vroom", "trail.jsonl")
-	if err := os.MkdirAll(filepath.Dir(trail), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(trail), 0o700))
 	victim := filepath.Join(foreign, "ledger.jsonl")
 	putLog(t, victim)
 	linkLogFixture(t, victim, trail)
@@ -172,9 +166,7 @@ func TestDefaultRotationPreservesSharedInodes(t *testing.T) {
 	putLog(t, name)
 	ledger := filepath.Join(home, "diskledger.jsonl")
 	putLog(t, ledger)
-	if err := os.Link(ledger, filepath.Join(state, "also.log")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Link(ledger, filepath.Join(state, "also.log")))
 	if code, err := run([]string{"--max-size", "1B"}, io.Discard, io.Discard); err != nil || code != 0 {
 		t.Fatalf("exit %d: %v", code, err)
 	}
@@ -225,18 +217,14 @@ func TestDefaultRotationContinuesAfterDiscoveryFailure(t *testing.T) {
 				putLog(t, path)
 			}
 			dir := filepath.Join(home, blocked)
-			if err := os.Chmod(dir, 0000); err != nil {
-				t.Fatal(err)
-			}
-			defer os.Chmod(dir, 0700)
+			require.NoError(t, os.Chmod(dir, 0))
+			defer os.Chmod(dir, 0o700)
 			if _, err := os.ReadDir(dir); !errors.Is(err, os.ErrPermission) {
 				t.Skipf("need an inaccessible directory, got %v", err)
 			}
 			var stderr bytes.Buffer
 			code, err := run([]string{"--max-size", "1B"}, io.Discard, &stderr)
-			if err := os.Chmod(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Chmod(dir, 0o700))
 			if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte(dir)) {
 				t.Errorf("want runtime failure for %s, got %d, %v, %s", dir, code, err, stderr.String())
 			}
@@ -258,10 +246,8 @@ func TestDiscoveryFailureWithoutMatches(t *testing.T) {
 	state := filepath.Join(home, ".local", "state", "dear-agent")
 	log := filepath.Join(state, "run.log")
 	putLog(t, log)
-	if err := os.Chmod(state, 0000); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(state, 0700)
+	require.NoError(t, os.Chmod(state, 0))
+	defer os.Chmod(state, 0o700)
 	if _, err := os.ReadDir(state); !errors.Is(err, os.ErrPermission) {
 		t.Skipf("need an unreadable state directory, got %v", err)
 	}
@@ -284,10 +270,8 @@ func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
 	for _, path := range []string{bad, good, bad + suffix, good + suffix} {
 		putLog(t, path)
 	}
-	if err := os.Chmod(bad, 0000); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(bad, 0600)
+	require.NoError(t, os.Chmod(bad, 0))
+	defer os.Chmod(bad, 0o600)
 	if _, err := os.ReadFile(bad); !errors.Is(err, os.ErrPermission) {
 		t.Skipf("need an unreadable log, got %v", err)
 	}
@@ -304,53 +288,45 @@ func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
 }
 
 func TestExplicitDiscoveryReportsInaccessibleMatches(t *testing.T) {
-	for _, shape := range []string{"literal", "glob", "unreadable directory", "glob with healthy neighbor", "nested glob", "invalid pattern last"} {
-		t.Run(shape, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern             string
+		noRead, neighbor, invalid bool
+	}{
+		{name: "literal", pattern: "blocked/bad.log"},
+		{name: "glob", pattern: "blocked/*.log"},
+		{name: "unreadable directory", pattern: "blocked/*.log", noRead: true},
+		{name: "healthy neighbor", pattern: "blocked/*.log", neighbor: true},
+		{name: "nested glob", pattern: "b*/*.log"},
+		{name: "invalid pattern last", pattern: "blocked/*.log", neighbor: true, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			blocked := filepath.Join(dir, "blocked")
-			bad := filepath.Join(blocked, "bad.log")
-			good := filepath.Join(dir, "good.log")
+			bad, good := filepath.Join(blocked, "bad.log"), filepath.Join(dir, "good.log")
 			history := bad + ".20000101-000000.gz"
 			for _, path := range []string{bad, good, history} {
 				putLog(t, path)
 			}
-			mode := os.FileMode(0400) // List names but deny access to their metadata.
-			if shape == "unreadable directory" {
-				mode = 0
+			mode, wantPath := os.FileMode(0o400), bad // List names but deny access to metadata.
+			if tc.noRead {
+				mode, wantPath = 0, blocked
 			}
-			if err := os.Chmod(blocked, mode); err != nil {
-				t.Fatal(err)
-			}
-			defer os.Chmod(blocked, 0700)
+			require.NoError(t, os.Chmod(blocked, mode))
+			defer os.Chmod(blocked, 0o700)
 			if _, err := os.Lstat(bad); !errors.Is(err, os.ErrPermission) {
 				t.Skipf("need denied lookup, got %v", err)
 			}
-			pattern := filepath.Join(blocked, "*.log")
-			wantPath := bad
-			if shape == "nested glob" {
-				pattern = filepath.Join(dir, "b*", "*.log")
-			}
-			if shape == "literal" {
-				pattern = bad
-			}
-			if shape == "unreadable directory" {
-				wantPath = blocked
-			}
-			args := []string{"--max-size", "1B", pattern}
-			wantGood := testLogContent
-			if shape == "glob with healthy neighbor" {
+			args := []string{"--max-size", "1B", filepath.Join(dir, tc.pattern)}
+			if tc.neighbor {
 				args = append(args, good)
-				wantGood = ""
 			}
-			if shape == "invalid pattern last" {
-				args = append(args, good, "[bad")
+			if tc.invalid {
+				args = append(args, "[bad")
 			}
 			var out, stderr bytes.Buffer
 			code, err := run(args, &out, &stderr)
-			if err := os.Chmod(blocked, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if shape == "invalid pattern last" {
+			require.NoError(t, os.Chmod(blocked, 0o700))
+			if tc.invalid {
 				if code != 2 || !errors.Is(err, filepath.ErrBadPattern) {
 					t.Errorf("bad input must win over discovery errors: exit %d, %v", code, err)
 				}
@@ -359,17 +335,32 @@ func TestExplicitDiscoveryReportsInaccessibleMatches(t *testing.T) {
 			}
 			wantLog(t, bad, testLogContent)
 			wantLog(t, history, testLogContent)
-			wantLog(t, good, wantGood)
+			if tc.neighbor && !tc.invalid {
+				wantLog(t, good, "")
+			} else {
+				wantLog(t, good, testLogContent)
+			}
 		})
 	}
+}
+
+func TestNestedGlobIgnoresRegularSiblings(t *testing.T) {
+	dir := t.TempDir()
+	other, selected := filepath.Join(dir, "a.log"), filepath.Join(dir, "b", "b.log")
+	putLog(t, other)
+	putLog(t, selected)
+	args := []string{"--max-size", "1B", filepath.Join(dir, "*", "*.log")}
+	if code, err := run(args, io.Discard, io.Discard); code != 0 || err != nil {
+		t.Fatalf("exit %d: %v", code, err)
+	}
+	wantLog(t, selected, "")
+	wantLog(t, other, testLogContent)
 }
 
 func TestExplicitParentAfterDirectoryLink(t *testing.T) {
 	root, other := t.TempDir(), t.TempDir()
 	nested := filepath.Join(other, "nested")
-	if err := os.Mkdir(nested, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(nested, 0o700))
 	link := filepath.Join(root, "link")
 	linkLogFixture(t, nested, link)
 	unrelated, selected := filepath.Join(root, "a.log"), filepath.Join(other, "a.log")

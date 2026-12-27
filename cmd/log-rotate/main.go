@@ -132,7 +132,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	return 0, nil
 }
 
-// Validate every pattern before discovering or rotating any of the logs.
+// explicitPatterns validates all input before discovery or rotation.
 func explicitPatterns(targets string, positional []string) ([]string, error) {
 	patterns := positional
 	if targets != "" {
@@ -153,13 +153,16 @@ func explicitPatterns(targets string, positional []string) ([]string, error) {
 		if _, err := filepath.Match(pat, ""); err != nil {
 			return nil, fmt.Errorf("bad pattern %q: %w", pattern, err)
 		}
-		expanded = append(expanded, pat)
+		// A directory-only pattern can never select a regular log.
+		if !strings.HasSuffix(pat, string(filepath.Separator)) {
+			expanded = append(expanded, pat)
+		}
 	}
 	return expanded, nil
 }
 
-// filepath.Glob silently drops filesystem errors. Expand only components
-// with pattern syntax so a failed lookup remains distinct from no matches.
+// explicitPaths distinguishes an inaccessible log from an absent match.
+// filepath.Glob would silently discard filesystem errors.
 func explicitPaths(patterns []string) ([]string, error) {
 	var failures []error
 	record := func(err error) {
@@ -195,17 +198,22 @@ func explicitPaths(patterns []string) ([]string, error) {
 
 func matchLogNames(pattern string, record func(error)) []string {
 	volume := filepath.VolumeName(pattern)
-	if !strings.ContainsAny(pattern[len(volume):], "*?[\\") {
+	meta := "*?["
+	if filepath.Separator != '\\' {
+		meta += "\\"
+	}
+	if !strings.ContainsAny(pattern[len(volume):], meta) {
 		return []string{pattern}
 	}
 	names := []string{volume}
-	for i, part := range strings.Split(pattern[len(volume):], string(filepath.Separator)) {
+	parts := strings.Split(pattern[len(volume):], string(filepath.Separator))
+	for i, part := range parts {
 		var next []string
 		for _, prefix := range names {
 			if i > 0 {
 				prefix += string(filepath.Separator)
 			}
-			if !strings.ContainsAny(part, "*?[\\") {
+			if !strings.ContainsAny(part, meta) {
 				next = append(next, prefix+part)
 				continue
 			}
@@ -216,6 +224,9 @@ func matchLogNames(pattern string, record func(error)) []string {
 			entries, err := os.ReadDir(dir)
 			record(err)
 			for _, entry := range entries {
+				if i+1 < len(parts) && !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+					continue
+				}
 				if ok, _ := filepath.Match(part, entry.Name()); ok {
 					next = append(next, prefix+entry.Name())
 				}

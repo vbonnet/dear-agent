@@ -8,14 +8,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestSelectedRetentionRequiresALiveName(t *testing.T) {
 	dir := t.TempDir()
 	old := filepath.Join(dir, "one.log.20000101-000000.gz")
-	if err := os.WriteFile(old, []byte("history"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(old, []byte("history"), 0o600))
 	link := filepath.Join(dir, "one.log.20000101-000001.gz")
 	if err := os.Symlink(old, link); err != nil {
 		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
@@ -26,16 +26,12 @@ func TestSelectedRetentionRequiresALiveName(t *testing.T) {
 	}
 	r := New(Config{})
 	for _, names := range [][]string{nil, {}, {"other.log"}} {
-		if err := r.PruneSelected(dir, names); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, r.PruneSelected(dir, names))
 		if got, err := os.ReadFile(old); err != nil || string(got) != "history" {
 			t.Fatalf("history changed for %v: %q %v", names, got, err)
 		}
 	}
-	if err := r.PruneSelected(dir, []string{"one.log"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, r.PruneSelected(dir, []string{"one.log"}))
 	if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("selected history remains: %v", err)
 	}
@@ -46,9 +42,7 @@ func TestSelectedRetentionRequiresALiveName(t *testing.T) {
 
 func TestEmptySelectionNeedsNoDirectoryAccess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	for _, names := range [][]string{nil, {}} {
 		if err := New(Config{}).PruneSelected(path, names); err != nil {
 			t.Errorf("no logs selected: %v", err)
@@ -65,14 +59,10 @@ func TestSelectedRetentionLimitsEachLiveName(t *testing.T) {
 	names := []string{"first.log", "second.log", "untouched.log"}
 	for _, name := range names {
 		for _, suffix := range []string{old, newer} {
-			if err := os.WriteFile(filepath.Join(dir, name+suffix), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name+suffix), nil, 0o600))
 		}
 	}
-	if err := rotator.PruneSelected(dir, names[:2]); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, rotator.PruneSelected(dir, names[:2]))
 	for _, name := range names {
 		if _, err := os.Stat(filepath.Join(dir, name+newer)); err != nil {
 			t.Error(err)
