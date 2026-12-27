@@ -3,6 +3,7 @@ package benchmarks
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,6 +77,59 @@ func TestSamplesGoRoundTheListAndSurviveAnInterruption(t *testing.T) {
 		if !slices.Equal(order, []string{"one", "two", "one"}) || r.Tasks[2].Sample != 2 || r.Tasks[0].Role != "r" {
 			t.Errorf("tasks = %+v, want one, two and then one again as sample 2", r.Tasks)
 		}
+	}
+}
+
+func TestRunsNeverOverwriteEachOther(t *testing.T) {
+	dir := t.TempDir()
+	for range 2 {
+		suite := NewOwnJobs(fakeLoader{tasks: []TaskSpec{{ID: "job"}}}, StubExecutor{})
+		if _, err := suite.Run(t.Context(), RunConfig{Mode: ModeRaw, Model: "m", Harness: "tool", ResultsDir: dir}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 2 {
+		t.Errorf("two runs left %v, %v; want two files", files, err)
+	}
+}
+
+func TestResultsAreReplacedWhole(t *testing.T) {
+	dir := t.TempDir()
+	path, err := WriteResults(&Results{RunID: "run", Model: "first"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := filepath.Join(t.TempDir(), "earlier.json") // a second name for the file written first
+	if err := os.Link(path, earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteResults(&Results{RunID: "run", Model: "second"}, dir); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{earlier: "first", path: "second"} {
+		if got, err := ReadResults(file); err != nil || got.Model != want {
+			t.Errorf("%s holds %+v, %v; want the %s results untouched", filepath.Base(file), got, err, want)
+		}
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Errorf("left %v, %v; want only the results", files, err)
+	}
+}
+
+// A comparison takes a majority over every attempt. A ranking rates the model,
+// so it leaves out attempts that broke down before they got a verdict.
+func TestBrokenAttemptsInComparisonsAndRankings(t *testing.T) {
+	broken := TaskResult{TaskID: "job", Solved: true, Error: "the grader stopped"}
+	run := &Results{Suite: SuiteOwnJobs, Tasks: []TaskResult{{TaskID: "job", Solved: true}, broken, broken}}
+	if summary := ComputeSummary(run.Tasks); summary.Solved != 1 || summary.Errored != 2 {
+		t.Errorf("summary = %+v, want 1 solved and 2 errored", summary)
+	}
+	solved := &Results{Suite: SuiteOwnJobs, Tasks: []TaskResult{{TaskID: "job", Solved: true}}}
+	if delta, err := ComputeDelta(solved, run); err != nil || len(delta.Regressions) != 1 {
+		t.Errorf("delta = %+v, %v; want a regression, since 1 of 3 attempts solved the task", delta, err)
+	}
+	if standing := Standings([]*Results{run})[0]; standing.SolveRate != 1 || standing.Graded != 1 || standing.Errored != 2 {
+		t.Errorf("standing = %+v, want every graded attempt solved and 2 errors apart", standing)
 	}
 }
 

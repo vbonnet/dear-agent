@@ -70,7 +70,7 @@ func (s *SWEAtlas) Analyze(results *Results) (*Insights, error) {
 			continue
 		}
 		ps.total++
-		if t.Solved {
+		if t.solved() {
 			ps.solved++
 		} else if len(ps.examples) < 5 {
 			ps.examples = append(ps.examples, t.TaskID)

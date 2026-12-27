@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/vbonnet/dear-agent/internal/fileutil"
 )
 
 // WriteResults serializes results as JSON under dir/<run_id>.json. The dir is
@@ -22,7 +24,9 @@ func WriteResults(results *Results, dir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("marshal results: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	// A run writes its results after every attempt. An interrupted write must
+	// not cost the attempts already there.
+	if err := fileutil.AtomicWrite(path, data, 0o600); err != nil {
 		return "", fmt.Errorf("write results: %w", err)
 	}
 	return path, nil

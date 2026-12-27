@@ -64,6 +64,10 @@ type TaskResult struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
+// solved reports whether the attempt counts as a solve. An attempt that broke
+// down has no verdict, whatever its Solved field says.
+func (t TaskResult) solved() bool { return t.Solved && t.Error == "" }
+
 // RunConfig configures a single benchmark run.
 type RunConfig struct {
 	Mode        Mode              `json:"mode"`

@@ -17,13 +17,23 @@ func TestOwnJobsRefusesAnOpenEndedRun(t *testing.T) {
 		args []string
 		want string
 	}{
-		"no model":       {[]string{"--budget=5"}, "--model"},
-		"no budget":      {[]string{"--model=m"}, "--budget"},
-		"zero budget":    {[]string{"--model=m", "--budget=0"}, "--budget"},
-		"dear-agent":     {[]string{"--model=m", "--budget=5", "--mode=dear-agent"}, "no dear-agent mode"},
-		"half a rate":    {[]string{"--model=m", "--budget=5", "--rate=1,2"}, "--rate"},
-		"unknown job":    {[]string{"--harness=nothing", "--only=nope", "--repo=../../.."}, "nope"},
-		"no jobs folder": {[]string{"--harness=nothing", "--repo=" + t.TempDir()}, "own-jobs"},
+		"no model":        {[]string{"--budget=5"}, "--model"},
+		"no budget":       {[]string{"--model=m"}, "--budget"},
+		"zero budget":     {[]string{"--model=m", "--budget=0"}, "--budget"},
+		"dear-agent":      {[]string{"--model=m", "--budget=5", "--mode=dear-agent"}, "no dear-agent mode"},
+		"budget of NaN":   {[]string{"--model=m", "--budget=NaN"}, "--budget"},
+		"endless budget":  {[]string{"--model=m", "--budget=+Inf"}, "--budget"},
+		"budget owed":     {[]string{"--model=m", "--budget=-1"}, "--budget"},
+		"half a rate":     {[]string{"--model=m", "--budget=5", "--rate=1,2"}, "--rate"},
+		"rate of NaN":     {[]string{"--model=m", "--budget=5", "--rate=1,NaN,2"}, "--rate"},
+		"negative rate":   {[]string{"--model=m", "--budget=5", "--rate=1,0,-2"}, "--rate"},
+		"free tokens":     {[]string{"--model=m", "--budget=5", "--rate=0,0,0"}, "--rate"},
+		"no samples":      {[]string{"--model=m", "--budget=5", "--samples=0"}, "--samples"},
+		"fewer than none": {[]string{"--model=m", "--budget=5", "--samples=-3"}, "--samples"},
+		"no time":         {[]string{"--model=m", "--budget=5", "--timeout=0s"}, "--timeout"},
+		"time gone":       {[]string{"--model=m", "--budget=5", "--timeout=-1m"}, "--timeout"},
+		"unknown job":     {[]string{"--harness=nothing", "--only=nope", "--repo=../../.."}, "nope"},
+		"no jobs folder":  {[]string{"--harness=nothing", "--repo=" + t.TempDir()}, "own-jobs"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var cfg benchmarks.RunConfig
@@ -41,6 +51,15 @@ func TestOwnJobsRefusesAnOpenEndedRun(t *testing.T) {
 				t.Errorf("error = %v, want one that names %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestReportTellsModesApart(t *testing.T) {
+	var out strings.Builder
+	printStandings(&out, []benchmarks.Standing{{Model: "m", Mode: benchmarks.ModeRaw}, {Model: "m", Mode: benchmarks.ModeDearAgent}})
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(rows) != 3 || !strings.Contains(rows[1], " raw ") || !strings.Contains(rows[2], " dear-agent ") {
+		t.Errorf("report =\n%s\nwant one row for each mode", out.String())
 	}
 }
 

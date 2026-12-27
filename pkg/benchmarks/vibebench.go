@@ -63,7 +63,7 @@ func (s *VibeBench) Analyze(results *Results) (*Insights, error) {
 	}
 
 	for _, t := range results.Tasks {
-		if t.Solved {
+		if t.solved() {
 			continue
 		}
 		key := vibeFailureKey(t)

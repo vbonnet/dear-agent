@@ -21,7 +21,14 @@ func TestMain(m *testing.M) {
 	if err := json.Unmarshal([]byte(data), &prs); err != nil {
 		panic(err)
 	}
-	fields := strings.Split(os.Args[slices.Index(os.Args, "--json")+1], ",")
+	var fields []string
+	for i, arg := range os.Args {
+		if list, ok := strings.CutPrefix(arg, "--json="); ok {
+			fields = strings.Split(list, ",")
+		} else if arg == "--json" && i+1 < len(os.Args) {
+			fields = strings.Split(os.Args[i+1], ",")
+		}
+	}
 	for _, pr := range prs {
 		for field := range pr {
 			if !slices.Contains(fields, field) {

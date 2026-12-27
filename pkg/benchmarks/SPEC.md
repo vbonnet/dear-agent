@@ -24,9 +24,9 @@
 
 **BENCHMARKS-10** When a run asks for several samples, the system shall attempt every task once before it attempts any task again.
 
-**BENCHMARKS-11** When a results directory is configured, the system shall write the results after each attempt, so that an interrupted run keeps what it finished.
+**BENCHMARKS-11** When a results directory is configured, the system shall write the results after each attempt, so that an interrupted run keeps what it finished, and shall never leave a partly written file or replace another run's results.
 
-**BENCHMARKS-12** When runs of several samples are compared, the system shall treat a task as solved only when more than half of its attempts solved it.
+**BENCHMARKS-12** When runs of several samples are compared, the system shall treat a task as solved only when more than half of its attempts solved it, counting an attempt that ended in an error as one that did not.
 
 **BENCHMARKS-13** When results are ranked, the system shall group attempts by role, coding tool, model, effort level, and mode, order each role by solve rate and then by cost per solved attempt, and leave attempts that ended in an error out of the solve rate.
 

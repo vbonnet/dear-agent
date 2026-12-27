@@ -81,12 +81,14 @@ func ComputeDelta(baseline, test *Results) (*Delta, error) {
 	return d, nil
 }
 
-// indexSolved holds the tasks solved in more than half of their attempts.
+// indexSolved holds the tasks solved in more than half of their attempts. An
+// attempt that broke down is one of those, and no solve. Standings leaves such
+// attempts out instead, since it rates the model and not the run.
 func indexSolved(tasks []TaskResult) map[string]bool {
 	solved, tried := make(map[string]int, len(tasks)), make(map[string]int, len(tasks))
 	for _, t := range tasks {
 		tried[t.TaskID]++
-		if t.Solved {
+		if t.solved() {
 			solved[t.TaskID]++
 		}
 	}

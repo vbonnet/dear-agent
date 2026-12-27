@@ -2,6 +2,7 @@ package benchmarks
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"regexp"
 	"strings"
@@ -94,10 +95,11 @@ func runTask(ctx context.Context, executor TaskExecutor, task TaskSpec, cfg RunC
 	return tr
 }
 
-// runID names a run. Runs that drive a coding tool are often started side by
-// side, so their names carry what tells them apart.
+// runID names a run, and with it the file its results go to. Runs are often
+// started side by side, so the name ends the clock's part with a random one.
+// For a run that drives a coding tool it also says which, for the reader.
 func runID(suite Suite, cfg RunConfig, now time.Time) string {
-	parts := []string{fmt.Sprintf("%s-%s-%d", suite, cfg.Mode, now.Unix())}
+	parts := []string{fmt.Sprintf("%s-%s-%d-%s", suite, cfg.Mode, now.Unix(), strings.ToLower(rand.Text()[:8]))}
 	if cfg.Harness != "" {
 		for _, part := range []string{cfg.Harness, cfg.Model, cfg.Effort} {
 			if part != "" {

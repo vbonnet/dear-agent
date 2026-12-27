@@ -3,8 +3,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -43,6 +46,9 @@ func registerOwnJobsFlags(cmd *cobra.Command) {
 
 // ownJobsBenchmark builds the suite around a real runner and completes cfg.
 func ownJobsBenchmark(cmd *cobra.Command, cfg *benchmarks.RunConfig) (benchmarks.Benchmark, error) {
+	if err := checkOwnJobsLimits(cfg.BudgetUSD); err != nil {
+		return nil, err
+	}
 	flags := cmd.Flags()
 	if flags.Changed("mode") && cfg.Mode != benchmarks.ModeRaw {
 		return nil, fmt.Errorf("own-jobs scores a model with its coding tool alone; it has no %s mode yet", cfg.Mode)
@@ -85,14 +91,32 @@ func ownJobsBenchmark(cmd *cobra.Command, cfg *benchmarks.RunConfig) (benchmarks
 	return benchmarks.NewOwnJobs(runner, runner), nil
 }
 
-func ownJobsRate(values []float64) (*costtrack.Pricing, error) {
-	switch len(values) {
-	case 0:
-		return nil, nil //nolint:nilnil // no --rate is a valid choice, and nil is how Config spells it
-	case 3:
-		return &costtrack.Pricing{Input: values[0], CacheRead: values[1], Output: values[2]}, nil
+// checkOwnJobsLimits rejects limits that would never stop a run. NaN compares
+// false with everything, so a budget of NaN is no budget.
+func checkOwnJobsLimits(budget float64) error {
+	switch {
+	case !isAmount(budget):
+		return fmt.Errorf("--budget = %v, want an amount in dollars", budget)
+	case ownJobsSamplesFlag < 1:
+		return fmt.Errorf("--samples = %d, want at least 1", ownJobsSamplesFlag)
+	case ownJobsTimeoutFlag <= 0:
+		return fmt.Errorf("--timeout = %v, want more than 0", ownJobsTimeoutFlag)
 	}
-	return nil, fmt.Errorf("--rate wants input,cached,output; got %d values", len(values))
+	return nil
+}
+
+func isAmount(dollars float64) bool { return dollars >= 0 && !math.IsInf(dollars, 0) }
+
+func ownJobsRate(values []float64) (*costtrack.Pricing, error) {
+	switch {
+	case len(values) == 0:
+		return nil, nil //nolint:nilnil // no --rate is a valid choice, and nil is how Config spells it
+	case len(values) != 3:
+		return nil, fmt.Errorf("--rate wants input,cached,output; got %d values", len(values))
+	case slices.ContainsFunc(values, func(v float64) bool { return !isAmount(v) }), values[0] == 0, values[2] == 0:
+		return nil, fmt.Errorf("--rate = %v, want dollars, and more than 0 for input and output: at no price a budget stops nothing", values)
+	}
+	return &costtrack.Pricing{Input: values[0], CacheRead: values[1], Output: values[2]}, nil
 }
 
 // benchmarkBridgeCmd is what the runner starts inside its Linux sandbox.
@@ -135,7 +159,7 @@ Example:
 			}
 		}
 		standings := benchmarks.Standings(runs)
-		return printResult(standings, func() { printStandings(standings) })
+		return printResult(standings, func() { printStandings(os.Stdout, standings) })
 	},
 }
 
@@ -143,15 +167,15 @@ func init() {
 	benchmarkCmd.AddCommand(benchmarkBridgeCmd, benchmarkReportCmd)
 }
 
-func printStandings(standings []benchmarks.Standing) {
-	table := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "role\ttool\tmodel\teffort\tsolved\trate\tcost/solved\tavg time\terrors")
+func printStandings(to io.Writer, standings []benchmarks.Standing) {
+	table := tabwriter.NewWriter(to, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "role\ttool\tmodel\teffort\tmode\tsolved\trate\tcost/solved\tavg time\terrors")
 	for _, s := range standings {
 		perSolve := "-"
 		if s.CostPerSolve != nil {
 			perSolve = fmt.Sprintf("$%.2f", *s.CostPerSolve)
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%d/%d\t%.0f%%\t%s\t%s\t%d\n", s.Role, s.Harness, s.Model, s.Effort,
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%.0f%%\t%s\t%s\t%d\n", s.Role, s.Harness, s.Model, s.Effort, s.Mode,
 			s.Solved, s.Graded, s.SolveRate*100, perSolve, s.AvgDuration.Round(time.Second), s.Errored)
 	}
 	_ = table.Flush()
