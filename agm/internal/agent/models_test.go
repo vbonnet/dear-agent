@@ -85,15 +85,15 @@ func TestDefaultModelForHarness(t *testing.T) {
 		t.Errorf("claude-code default: got (%q, %v), want (sonnet, true)", model, ok)
 	}
 	model, ok = DefaultModelForHarness("codex-cli")
-	if !ok || model != "5.5" {
-		t.Errorf("codex-cli default: got (%q, %v), want (5.5, true)", model, ok)
+	if !ok || model != "6.2-sol" {
+		t.Errorf("codex-cli default: got (%q, %v), want (6.2-sol, true)", model, ok)
 	}
 	resolved := ResolveModelFullName("codex-cli", model)
 	if resolved == "gpt-5.6" {
 		t.Fatalf("codex-cli default resolved to unsupported ChatGPT-account model %q", resolved)
 	}
-	if resolved != "gpt-5.5" {
-		t.Fatalf("codex-cli default resolved to %q, want gpt-5.5", resolved)
+	if resolved != "gpt-6.2-sol" {
+		t.Fatalf("codex-cli default resolved to %q, want gpt-6.2-sol", resolved)
 	}
 	model, ok = DefaultModelForHarness("agy")
 	if !ok || model != "3.5-flash" {
@@ -187,10 +187,10 @@ func TestResolveModelFullName_CrossHarness(t *testing.T) {
 		{"gemini-cli", "sonnet", "gemini-3.1-pro-preview"},
 		{"gemini-cli", "haiku", "gemini-3.5-flash"},
 		// Claude aliases → Codex models
-		{"codex-cli", "fable", "gpt-5.5"},
-		{"codex-cli", "opus", "gpt-5.5"},
-		{"codex-cli", "sonnet", "gpt-5.5"},
-		{"codex-cli", "haiku", "gpt-5.4-mini"},
+		{"codex-cli", "fable", "gpt-6.2-sol"},
+		{"codex-cli", "opus", "gpt-6.2-sol"},
+		{"codex-cli", "sonnet", "gpt-6.2-sol"},
+		{"codex-cli", "haiku", "gpt-6-luna"},
 		// Claude aliases → current AGY catalog models
 		{"agy", "fable", "Claude Opus 4.6 (Thinking)"},
 		{"agy", "opus", "Claude Opus 4.6 (Thinking)"},

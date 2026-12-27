@@ -72,6 +72,9 @@ var HarnessModels = map[string][]ModelSpec{
 		// does not yet expose for local codex launches (see docs/model-registry.md).
 		{Alias: "astra", FullName: "gpt-6-astra", Description: "GPT-6 Astra, frontier tier ($10/$50) — 272k ctx, efforts low..ultra"},
 		{Alias: "6-astra", FullName: "gpt-6-astra", Description: "GPT-6 Astra (explicit generation spelling)"},
+		// ChatGPT sign-in replacements: https://learn.chatgpt.com/docs/models
+		{Alias: "6.2-sol", FullName: "gpt-6.2-sol", Description: "GPT-6.2 Sol (paid ChatGPT default)"},
+		{Alias: "6-luna", FullName: "gpt-6-luna", Description: "GPT-6 Luna (fast tier)"},
 		// GPT-5.6 explicit tiers. "gpt-5.6" alone is a pre-announcement/alias
 		// string codex CLI rejects ("model metadata for gpt-5.6 not found"); the
 		// resolvable IDs are the sol/terra/luna tiers. Verified pricing (in/out
@@ -82,9 +85,9 @@ var HarnessModels = map[string][]ModelSpec{
 		// Bare "5.6" resolves to the worker default (terra), NOT the expensive
 		// frontier tier — spawns must opt in to sol explicitly.
 		{Alias: "5.6", FullName: "gpt-5.6-terra", Description: "5.6 alias → terra (worker default); use 5.6-sol/-luna for other tiers"},
-		{Alias: "5.5", FullName: "gpt-5.5", Description: "Flagship frontier model (ChatGPT-account default)"},
+		{Alias: "5.5", FullName: "gpt-5.5", Description: "Legacy GPT-5.5 (retired for ChatGPT sign-in)"},
 		{Alias: "5.4", FullName: "gpt-5.4", Description: "Flagship frontier model"},
-		{Alias: "5.4-mini", FullName: "gpt-5.4-mini", Description: "Fast, efficient"},
+		{Alias: "5.4-mini", FullName: "gpt-5.4-mini", Description: "Legacy GPT-5.4 mini (retired for ChatGPT sign-in)"},
 		{Alias: "5.3-codex", FullName: "gpt-5.3-codex", Description: "Industry-leading coding model"},
 		{Alias: "5.3-codex-spark", FullName: "gpt-5.3-codex-spark", Description: "Research preview"},
 	},
@@ -170,10 +173,10 @@ var CrossHarnessAliases = map[string]map[string]string{
 		"haiku":  "3.5-flash", // fast-tier → gemini-3.5-flash
 	},
 	"codex-cli": {
-		"fable":  "5.5",      // mythos-tier → gpt-5.5 (ChatGPT-account supported)
-		"opus":   "5.5",      // highest-tier → gpt-5.5
-		"sonnet": "5.5",      // mid-tier → gpt-5.5 (no direct equivalent)
-		"haiku":  "5.4-mini", // fast-tier → gpt-5.4-mini
+		"fable":  "6.2-sol", // mythos-tier → gpt-6.2-sol (ChatGPT-account supported)
+		"opus":   "6.2-sol", // highest-tier → gpt-6.2-sol
+		"sonnet": "6.2-sol", // mid-tier → gpt-6.2-sol (no direct equivalent)
+		"haiku":  "6-luna",  // fast-tier → gpt-6-luna
 	},
 	"claude-code": {
 		"2.5-pro":   "opus",   // gemini alias → claude equivalent
@@ -205,7 +208,7 @@ var CrossHarnessAliases = map[string]map[string]string{
 // the silent default.
 var HarnessDefaults = map[string]string{
 	"claude-code":  "sonnet",
-	"codex-cli":    "5.5",
+	"codex-cli":    "6.2-sol",
 	"agy":          "3.5-flash",
 	"opencode-cli": "glm-5.2",
 	"pi-cli":       "sonnet",
@@ -221,7 +224,7 @@ var HarnessModeDefaults = map[string]string{
 // These ensure predictable, low-cost test runs regardless of the caller's model.
 var TestModelDefaults = map[string]string{
 	"claude-code":  "haiku",
-	"codex-cli":    "5.4-mini",
+	"codex-cli":    "6-luna",
 	"agy":          "3.5-flash-low",
 	"opencode-cli": "haiku", // opencode supports Claude models via providers
 	"pi-cli":       "gemini-flash-lite",
@@ -487,7 +490,7 @@ func ModelFamilyForName(name string) string {
 //
 // ModelFamilyForName alone is not sufficient on a spawn path, and the reason
 // is systematic rather than incidental: every harness default is a bare tier
-// alias — claude-code "sonnet", codex-cli "5.5", agy "3.5-flash", pi-cli
+// alias — claude-code "sonnet", codex-cli "6.2-sol", agy "3.5-flash", pi-cli
 // "sonnet", plus the supervisor's "sonnet-200k" — and none of those strings
 // contains a vendor token. Inferring the family from the alias text alone
 // therefore yields "" for the default launch of every first-party provider.
@@ -502,7 +505,7 @@ func ModelFamilyForName(name string) string {
 // It returns "" only when the model is genuinely unrecognized for the harness.
 // The harness catalog is consulted before the identifier text, because the
 // catalog is authoritative and the text is only a guess. A tier alias means
-// whatever its harness says it means: "sonnet" on codex-cli launches gpt-5.5
+// whatever its harness says it means: "sonnet" on codex-cli launches gpt-6.2-sol
 // and bills OpenAI, so reading the vendor out of the alias would misattribute
 // the budget rather than merely miss it.
 func ModelFamilyForHarnessModel(harnessName, model string) string {
