@@ -34,11 +34,12 @@ var quotaCmd = skipRootInit(&cobra.Command{
 	Use:   "quota",
 	Short: "Read provider quota status captured by CodexBar",
 	Args:  cobra.NoArgs,
-	RunE: func(_ *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, _ []string) error {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
 		}
+		warnQuotaRefresh(cmd)
 		status := dispatchstate.ReadQuotaStatus(home, quotaProvider, time.Now())
 		if quotaJSON || quotaCheck {
 			return json.NewEncoder(os.Stdout).Encode(status)

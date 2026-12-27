@@ -386,6 +386,10 @@ func WriteStateFile(path string, state *State) error {
 		return errors.New("quota: refusing to write a nil state")
 	}
 	state.sort()
+	return writeStateJSON(path, state)
+}
+
+func writeStateJSON(path string, state any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("quota: create state directory %s: %w", dir, err)
@@ -447,6 +451,9 @@ func ReadStateFile(path string) (*State, error) {
 	var state State
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, fmt.Errorf("quota: parse state file %s: %w", path, err)
+	}
+	if state.Version == scheduledVersion {
+		return readScheduledState(data)
 	}
 	if state.Version != StateFileVersion {
 		return nil, fmt.Errorf("quota: state file %s has version %d, this build reads %d",

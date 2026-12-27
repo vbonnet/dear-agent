@@ -1,0 +1,140 @@
+package quota
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// RefreshPeriod leaves room to notice a missed run before the reading expires.
+const RefreshPeriod = DefaultMaxSnapshotAge / 3
+
+// RefreshWarning gives one interval of notice without changing the gate's
+// verdict. A new dashboard may carry forward an older provider sample.
+func (s *State) RefreshWarning(now time.Time) string {
+	label := s.RefreshStatus(now)
+	if label == "" {
+		return ""
+	}
+	return fmt.Sprintf("warning: %s (stale after %s). Check the schedule or run agm quota-meter --refresh --scheduled", label, DefaultMaxSnapshotAge)
+}
+
+// RefreshStatus is the short operator-facing label for the tmux status line.
+func (s *State) RefreshStatus(now time.Time) string {
+	oldest := s.GeneratedAt
+	for _, p := range s.Providers {
+		if p.Readable && !p.UpdatedAt.IsZero() && p.UpdatedAt.Before(oldest) {
+			oldest = p.UpdatedAt
+		}
+	}
+	age := now.Sub(oldest)
+	if oldest.IsZero() || age > DefaultMaxSnapshotAge {
+		return "quota stale"
+	}
+	if age < 2*RefreshPeriod {
+		return ""
+	}
+	return "quota refresh overdue"
+}
+
+// Version 2 is a separate, minimal wire format. Keep only fixed family keys,
+// freshness clocks, percentages and reset times. Never marshal a raw State
+// here: even window labels and breaker explanations can contain user data.
+const scheduledVersion = 2
+
+type scheduledReading struct {
+	Version     int                 `json:"version"`
+	GeneratedAt time.Time           `json:"generatedAt"`
+	Providers   []scheduledProvider `json:"providers"`
+}
+type scheduledProvider struct {
+	Family    string            `json:"family"`
+	UpdatedAt time.Time         `json:"updatedAt,omitzero"`
+	Windows   []scheduledWindow `json:"windows"`
+}
+type scheduledWindow struct {
+	Remaining *float64   `json:"remainingPercent"`
+	Reset     *time.Time `json:"resetAt,omitempty"`
+}
+
+// WriteScheduledState uses the same atomic replacement as manual publication.
+func WriteScheduledState(path string, s *State) error {
+	if s == nil {
+		return errors.New("missing scheduled quota reading")
+	}
+	r := scheduledReading{Version: scheduledVersion, GeneratedAt: s.GeneratedAt}
+	for _, p := range s.Providers {
+		if !p.Readable {
+			continue
+		}
+		row := scheduledProvider{Family: p.Family, UpdatedAt: p.UpdatedAt}
+		for _, w := range p.Windows {
+			// A reset may have passed during collection. Don't reintroduce
+			// an expired zero window when replaying the compact sample.
+			if w.ResetAt != nil && !s.WrittenAt.Before(*w.ResetAt) {
+				continue
+			}
+			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt})
+		}
+		r.Providers = append(r.Providers, row)
+	}
+	if _, err := r.state(); err != nil {
+		return err
+	}
+	return writeStateJSON(path, r)
+}
+
+func readScheduledState(data []byte) (*State, error) {
+	var r scheduledReading
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, err
+	}
+	return r.state()
+}
+
+// Rebuild the verdict with the existing percentage policy. Evaluate at the
+// source timestamp so an old blocked sample cannot become a newer recovery.
+func (r scheduledReading) state() (*State, error) {
+	if r.GeneratedAt.IsZero() || len(r.Providers) == 0 {
+		return nil, errors.New("missing scheduled quota reading")
+	}
+	s := &State{Version: StateFileVersion, GeneratedAt: r.GeneratedAt}
+	known := map[string]bool{}
+	for _, family := range DefaultFamilyAliases() {
+		known[family] = true
+	}
+	for _, p := range r.Providers {
+		if !known[p.Family] || len(p.Windows) == 0 {
+			return nil, errors.New("invalid or duplicate scheduled quota provider")
+		}
+		delete(known, p.Family)
+		q := ProviderQuota{Family: p.Family, UpdatedAt: p.UpdatedAt, Availability: AvailabilityOK}
+		row := ProviderState{Family: p.Family, UpdatedAt: p.UpdatedAt, Readable: true, Availability: string(AvailabilityOK)}
+		for i, w := range p.Windows {
+			if w.Remaining == nil || *w.Remaining < 0 || *w.Remaining > 100 {
+				return nil, errors.New("invalid scheduled percentage")
+			}
+			window := Window{Label: fmt.Sprintf("window %d", i+1), RemainingPercent: *w.Remaining}
+			if w.Reset != nil {
+				window.ResetAt = *w.Reset
+			}
+			q.Windows = append(q.Windows, window)
+			row.Windows = append(row.Windows, WindowState{RemainingPercent: *w.Remaining, UsedPercent: 100 - *w.Remaining, ResetAt: w.Reset})
+		}
+		snap := &Snapshot{GeneratedAt: r.GeneratedAt, Providers: []ProviderQuota{q}}
+		d := Evaluate(snap, p.Family, r.GeneratedAt, Policy{})
+		if !d.Known() {
+			return nil, errors.New("missing active quota window")
+		}
+		v := (&Breaker{}).verdictFor(d, nil)
+		row.RemainingPercent, row.RoutingClass, row.ConstrainedWindow = d.RemainingPercent, string(d.Class), d.ConstrainedWindow
+		row.BreakerState, row.Reason = string(v.State), v.Reason
+		worst, _ := q.MostConstrainedActive(r.GeneratedAt)
+		if !worst.ResetAt.IsZero() {
+			row.ResetsAt = &worst.ResetAt
+		}
+		s.Providers = append(s.Providers, row)
+	}
+	return s, nil
+}
