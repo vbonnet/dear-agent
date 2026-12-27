@@ -72,12 +72,15 @@ func run(args []string, stdout, stderr *os.File) int {
 	hooksDir, sourceNote := resolveHooksDir(repoRoot, home)
 	hookDst := filepath.Join(hooksDir, "post-merge")
 	fmt.Fprintf(stdout, "Target: %s\n        (%s)\n\n", hookDst, sourceNote)
+	if *refresh {
+		if reason := whyNotRefreshable(hookDst); reason != "" {
+			fmt.Fprintln(stdout, reason)
+			return 0
+		}
+	}
 
 	existing, err := os.ReadFile(hookDst)
 	switch {
-	case errors.Is(err, fs.ErrNotExist) && *refresh:
-		fmt.Fprintln(stdout, "No post-merge hook is installed — nothing to refresh.")
-		return 0
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		fmt.Fprintf(stderr, "Error: cannot read %s: %v\n", hookDst, err)
 		return 1
@@ -98,6 +101,19 @@ func run(args []string, stdout, stderr *os.File) int {
 		return code
 	}
 	return install(repoRoot, hookDst, stdout, stderr)
+}
+
+// whyNotRefreshable returns why there is no installed hook for a deploy to look
+// at, and nothing when there is one.
+func whyNotRefreshable(hookDst string) string {
+	if relative := relativeHooksPath(); relative != "" {
+		return "core.hooksPath = " + relative + " is a folder in each checkout, so a deploy cannot tell which one to refresh.\n" +
+			"Run `make install-post-merge-hook` in the checkout that uses the hook."
+	}
+	if _, err := os.Lstat(hookDst); errors.Is(err, fs.ErrNotExist) {
+		return "No post-merge hook is installed — nothing to refresh."
+	}
+	return ""
 }
 
 // refuse explains why the hook cannot be written, and returns the exit code for
@@ -187,6 +203,16 @@ func resolveHooksDir(repoRoot, home string) (dir, note string) {
 		gitPath = filepath.Join(repoRoot, gitPath)
 	}
 	return gitPath, "repo-local hooks dir = " + gitPath
+}
+
+// relativeHooksPath returns core.hooksPath if git resolves it against the
+// checkout that a hook runs in, and nothing otherwise.
+func relativeHooksPath() string {
+	path, err := gitOutput("config", "--get", "core.hooksPath")
+	if err != nil || strings.HasPrefix(path, "~/") || filepath.IsAbs(path) {
+		return ""
+	}
+	return path
 }
 
 // expandHooksPath interprets a core.hooksPath value exactly as git does: a

@@ -64,12 +64,23 @@ func (h hookHost) chezmoiManages(t *testing.T, paths string) {
 
 func (h hookHost) run(t *testing.T, args ...string) int {
 	t.Helper()
-	discard, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	code, _ := h.output(t, args...)
+	return code
+}
+
+func (h hookHost) output(t *testing.T, args ...string) (code int, output string) {
+	t.Helper()
+	out, err := os.Create(filepath.Join(t.TempDir(), "output"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = discard.Close() }()
-	return run(args, discard, discard)
+	defer func() { _ = out.Close() }()
+	code = run(args, out, out)
+	text, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, string(text)
 }
 
 func requireHook(t *testing.T, path, want string) {
@@ -172,6 +183,31 @@ func TestRefresh_LeavesWhatItDoesNotOwn(t *testing.T) {
 			t.Errorf("installed a hook that nobody asked for: %v", err)
 		}
 	})
+}
+
+// With a relative hooks path every checkout has hooks of its own. The deploy runs
+// in a temporary checkout, which cannot tell whose hook ran.
+func TestRefresh_SaysThatARelativeHooksPathIsNotItsToUpdate(t *testing.T) {
+	h := newHookHost(t)
+	writeFile(t, filepath.Join(h.home, ".gitconfig"), "[core]\n\thooksPath = custom-hooks\n", 0o600)
+	installed := filepath.Join(h.repo, "custom-hooks", "post-merge")
+	writeFile(t, installed, shippedHook, 0o755)
+	temporary := filepath.Join(h.home, "build")
+	gittest.Run(t, h.repo, "worktree", "add", "--detach", temporary)
+	t.Chdir(temporary)
+
+	code, output := h.output(t, "--refresh")
+
+	if code != 0 || !strings.Contains(output, "make install-post-merge-hook") {
+		t.Errorf("exit code %d; want advice on what to run, got:\n%s", code, output)
+	}
+	requireHook(t, installed, shippedHook)
+
+	t.Chdir(h.repo)
+	if code := h.run(t); code != 0 {
+		t.Errorf("exit code %d for the advised command", code)
+	}
+	requireHook(t, installed, currentHook)
 }
 
 func TestInstall_RefusesToReplaceAHookOfTheUsersOwn(t *testing.T) {

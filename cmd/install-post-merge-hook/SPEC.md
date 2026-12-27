@@ -26,7 +26,7 @@ configuration-managed artifacts.
 
 **PMI-08** When the installed hook is a regular file with exactly the content of a version in the repository's history, and chezmoi is absent or reports that it does not manage that file, the installer shall replace it atomically with the current version.
 
-**PMI-09** Where `--refresh` is given, the installer shall install no hook on a host without one, and shall report a hook that it leaves alone without failing.
+**PMI-09** Where `--refresh` is given, the installer shall install no hook on a host without one, and shall report a hook that it leaves alone without failing. When `core.hooksPath` is relative, every checkout has hooks of its own, and the installer shall change none of them and name the command that updates one.
 
 **PMI-10** When host artifacts are deployed with `make dear-deploy-sync`, the system shall refresh the installed post-merge hook, so that a merged fix to the hook reaches the host.
 
