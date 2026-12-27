@@ -372,71 +372,105 @@ func parsePythonTestOutput(lines []string) (testCount, failureCount int) {
 	return testCount, failureCount
 }
 
-// workspacePrefix is what a monorepo runner puts before each line of a package's
-// own output: "web:test: " from Turborepo, "packages/web test: " from pnpm -r.
-// It names the test script, so a test's own log line rarely looks like one.
-const workspacePrefix = `^(?:\S+[: ]test[\w:-]*: ?)?`
-
-// JavaScript runners' own summary lines. Each states the run's totals, so when
-// any is present it is the whole answer, and a test's own log line, such as a
-// console.log of "FAILOVER" or "AUTH_FAILED", never reaches the count. They
-// also sit at the end of the log, which bounded output always keeps. In a
-// monorepo each package prints one, and they are summed.
+// JavaScript runners' own summary lines. Each states a run's totals, so when a
+// package printed one it is the whole answer for that package, and a test's own
+// log line, such as a console.log of "FAILOVER" or "AUTH_FAILED", never reaches
+// the count. They also sit at the end of the log, which bounded output always
+// keeps.
 var (
 	ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	// What a monorepo runner puts before each line of a package's own output:
+	// "web:test: " from Turborepo, "packages/web test: " from pnpm -r. It names
+	// the test script, so a test's own log line rarely looks like one.
+	workspacePrefix = regexp.MustCompile(`^\S+[: ]test[\w:-]*: ?`)
+	// The line npm prints before it runs a package's script, which is all that
+	// separates one package from the next under npm workspaces:
+	// "> demo@1.0.0 test".
+	npmScriptHeader = regexp.MustCompile(`^> \S+@\S* \S+`)
 	// Jest: "Tests:       1 failed, 1 skipped, 2 passed, 4 total".
 	// Vitest: "      Tests  1 failed | 3 passed (4)".
-	jsTestsSummary = regexp.MustCompile(workspacePrefix + `\s*Tests:?\s+\d+ `)
+	jsTestsSummary = regexp.MustCompile(`^\s*Tests:?\s+\d+ `)
 	jsPassedCount  = regexp.MustCompile(`(\d+) passed`)
 	jsFailedCount  = regexp.MustCompile(`(\d+) failed`)
 	// Mocha: "  2 passing (8ms)" and "  1 failing".
-	mochaSummary = regexp.MustCompile(workspacePrefix + `\s*(\d+) (passing|failing)\b`)
-	// node:test: "ℹ pass 2" from the spec reporter, "# pass 2" from TAP.
-	nodeTestSummary = regexp.MustCompile(workspacePrefix + `(?:ℹ|#) (pass|fail) (\d+)$`)
+	mochaSummary = regexp.MustCompile(`^\s*(\d+) (passing|failing)\b`)
+	// node:test: "ℹ pass 2" from the spec reporter, "# pass 2" from TAP. A
+	// cancelled test did not finish, and node exits non-zero for it.
+	nodeTestSummary = regexp.MustCompile(`^(?:ℹ|#) (pass|fail|cancelled) (\d+)$`)
 	// Per-test status marks, used only when no summary was printed.
-	jsPassMark = regexp.MustCompile(workspacePrefix + `\s*[✓✔√] `)
-	jsFailMark = regexp.MustCompile(workspacePrefix + `\s*[✕✗✖×] `)
+	jsPassMark = regexp.MustCompile(`^\s*[✓✔√] `)
+	jsFailMark = regexp.MustCompile(`^\s*[✕✗✖×] `)
 )
 
+// jsTally counts one package's test results, from its runner's summary and,
+// separately, from its per-test status marks.
+type jsTally struct {
+	summary                  bool
+	passed, failed           int
+	marksPassed, marksFailed int
+}
+
+// add counts one line of the package's output, without its workspace prefix.
+func (t *jsTally) add(line string) {
+	switch {
+	case jsTestsSummary.MatchString(line):
+		t.addSummary(firstCount(jsPassedCount, line), firstCount(jsFailedCount, line))
+	case mochaSummary.MatchString(line):
+		m := mochaSummary.FindStringSubmatch(line)
+		if m[2] == "passing" {
+			t.addSummary(parseCount(m[1]), 0)
+		} else {
+			t.addSummary(0, parseCount(m[1]))
+		}
+	case nodeTestSummary.MatchString(line):
+		m := nodeTestSummary.FindStringSubmatch(line)
+		if m[1] == "pass" {
+			t.addSummary(parseCount(m[2]), 0)
+		} else {
+			t.addSummary(0, parseCount(m[2]))
+		}
+	case jsPassMark.MatchString(line):
+		t.marksPassed++
+	case jsFailMark.MatchString(line):
+		t.marksFailed++
+	}
+}
+
+func (t *jsTally) addSummary(passed, failed int) {
+	t.summary = true
+	t.passed += passed
+	t.failed += failed
+}
+
 // parseJSTestOutput parses Jest, Vitest, Mocha and node:test output. It reads
-// the runner's summary lines, and falls back to per-test status marks at the
-// start of a line only when the log has no summary.
+// each package's summary lines, and falls back to per-test status marks at the
+// start of a line for a package that printed none, such as one that crashed
+// while the others in the monorepo finished. The packages are then summed.
 func parseJSTestOutput(lines []string) (testCount, failureCount int) {
-	var passed, failed, marksPassed, marksFailed int
-	summary := false
+	// The current tally of each prefix; runners interleave their packages.
+	current := map[string]*jsTally{}
+	var tallies []*jsTally
 	for _, raw := range lines {
 		line := strings.TrimRight(ansiEscape.ReplaceAllString(raw, ""), "\r")
-		switch {
-		case jsTestsSummary.MatchString(line):
-			summary = true
-			passed += firstCount(jsPassedCount, line)
-			failed += firstCount(jsFailedCount, line)
-		case mochaSummary.MatchString(line):
-			summary = true
-			m := mochaSummary.FindStringSubmatch(line)
-			if m[2] == "passing" {
-				passed += parseCount(m[1])
-			} else {
-				failed += parseCount(m[1])
-			}
-		case nodeTestSummary.MatchString(line):
-			summary = true
-			m := nodeTestSummary.FindStringSubmatch(line)
-			if m[1] == "pass" {
-				passed += parseCount(m[2])
-			} else {
-				failed += parseCount(m[2])
-			}
-		case jsPassMark.MatchString(line):
-			marksPassed++
-		case jsFailMark.MatchString(line):
-			marksFailed++
+		prefix := workspacePrefix.FindString(line)
+		line = line[len(prefix):]
+		tally := current[prefix]
+		if tally == nil || npmScriptHeader.MatchString(line) {
+			tally = &jsTally{}
+			current[prefix] = tally
+			tallies = append(tallies, tally)
 		}
+		tally.add(line)
 	}
-	if !summary {
-		passed, failed = marksPassed, marksFailed
+	for _, t := range tallies {
+		passed, failed := t.passed, t.failed
+		if !t.summary {
+			passed, failed = t.marksPassed, t.marksFailed
+		}
+		testCount += passed + failed
+		failureCount += failed
 	}
-	return passed + failed, failed
+	return testCount, failureCount
 }
 
 // rustTestResult matches the line cargo prints after each test binary: the
@@ -464,16 +498,31 @@ func parseRustTestOutput(lines []string) (testCount, failureCount int) {
 // "[INFO] " and "[ERROR] " prefixes Maven adds do not hide it.
 var mavenTestsRun = regexp.MustCompile(`Tests run: (\d+), Failures: (\d+), Errors: (\d+)(?:, Skipped: (\d+))?`)
 
+// mavenModuleHeader matches the line that opens each module of a reactor build:
+// "[INFO] Building api 1.0 [2/2]".
+var mavenModuleHeader = regexp.MustCompile(`\bBuilding .+ \[\d+/\d+\]\s*$`)
+
 // parseJavaTestOutput parses Maven Surefire output. Surefire prints a count
 // line per test class, with "Time elapsed", and then, under "Results:", a total
-// for the module without it. Only the totals are summed, one per module in a
-// reactor build, so classes are not counted twice; per-class lines are summed
-// only when no total was printed. Errors count as failures, and skipped tests
-// are not counted as run.
+// for the module without it. The total replaces the class lines before it, so
+// classes are not counted twice; the class lines of a module that ended before
+// its total, because its test process crashed, are counted themselves. Modules
+// are summed. Errors count as failures, and skipped tests are not counted as
+// run.
 func parseJavaTestOutput(lines []string) (testCount, failureCount int) {
-	var totalTests, totalFailures, classTests, classFailures int
-	sawTotal := false
-	for _, line := range lines {
+	// Class lines not yet covered by their module's total.
+	var classTests, classFailures int
+	closeModule := func() {
+		testCount += classTests
+		failureCount += classFailures
+		classTests, classFailures = 0, 0
+	}
+	for _, raw := range lines {
+		line := ansiEscape.ReplaceAllString(raw, "")
+		if mavenModuleHeader.MatchString(line) {
+			closeModule()
+			continue
+		}
 		m := mavenTestsRun.FindStringSubmatch(line)
 		if m == nil {
 			continue
@@ -485,14 +534,12 @@ func parseJavaTestOutput(lines []string) (testCount, failureCount int) {
 			classFailures += failed
 			continue
 		}
-		sawTotal = true
-		totalTests += run
-		totalFailures += failed
+		classTests, classFailures = 0, 0
+		testCount += run
+		failureCount += failed
 	}
-	if !sawTotal {
-		return classTests, classFailures
-	}
-	return totalTests, totalFailures
+	closeModule()
+	return testCount, failureCount
 }
 
 // firstCount returns the number captured by re's first group in line, or 0.

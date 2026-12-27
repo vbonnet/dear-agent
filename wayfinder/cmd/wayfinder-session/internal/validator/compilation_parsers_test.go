@@ -224,6 +224,26 @@ Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
 			wantTests:    5,
 			wantFailures: 1,
 		},
+		{
+			name: "a module that crashed before its total keeps its failures",
+			output: `[INFO] Building core 1.0                                                 [1/2]
+[INFO] Running com.example.core.CoreTest
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.02 s <<< FAILURE! -- in com.example.core.CoreTest
+[ERROR] The forked VM terminated without properly saying goodbye. VM crash or System.exit called?
+[INFO]
+[INFO] Building api 1.0                                                  [2/2]
+[INFO] Running com.example.api.ApiTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.03 s -- in com.example.api.ApiTest
+[INFO]
+[INFO] Results:
+[INFO]
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+[INFO]
+[INFO] BUILD FAILURE
+`,
+			wantTests:    7,
+			wantFailures: 1,
+		},
 	})
 }
 
@@ -375,6 +395,47 @@ packages/cli test: ℹ pass 4
 packages/cli test: ℹ fail 0
 `,
 			wantTests:    10,
+			wantFailures: 1,
+		},
+		{
+			name: "a package without a summary keeps its marks beside one that finished",
+			output: `api:test: ✖ failed to load
+web:test: ✓ ok
+web:test: Tests:       2 passed, 2 total
+api:test: ✔ ok
+`,
+			wantTests:    4,
+			wantFailures: 1,
+		},
+		{
+			name: "npm workspaces, where the first package crashed before its summary",
+			output: `
+> api@1.0.0 test
+> mocha
+
+  ✔ logs in
+  ✖ charges the card
+
+> web@1.0.0 test
+> jest
+
+  ✓ renders (2 ms)
+  ✓ submits (1 ms)
+Tests:       2 passed, 2 total
+`,
+			wantTests:    4,
+			wantFailures: 1,
+		},
+		{
+			name: "node test runner counts a cancelled test as a failure",
+			output: `✔ logs in (0.8ms)
+✖ waits for the queue (30001.2ms)
+ℹ tests 2
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 1
+`,
+			wantTests:    2,
 			wantFailures: 1,
 		},
 	})
