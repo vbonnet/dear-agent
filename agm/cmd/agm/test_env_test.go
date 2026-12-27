@@ -32,6 +32,7 @@ func TestTestEnvironmentCreateListDestroySharesOwnedRoot(t *testing.T) {
 	})
 	require.Contains(t, createOutput, "AGM_TEST_ENV="+name)
 	require.Contains(t, createOutput, tc.BaseDir)
+	require.Error(t, testEnvCreateCmd.RunE(testEnvCreateCmd, nil))
 
 	listOutput := captureStdout(t, func() {
 		require.NoError(t, testEnvListCmd.RunE(testEnvListCmd, nil))
@@ -100,4 +101,15 @@ func TestTestEnvironmentDestroyRemovesRetiredRoot(t *testing.T) {
 		_, err := os.Lstat(removed)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	}
+}
+
+func TestTestModeStopsBeforeActivation(t *testing.T) {
+	old := testMode
+	t.Cleanup(func() { testMode = old })
+	testMode = true
+	t.Setenv("HOME", "")
+	t.Setenv(testcontext.EnvTestRunID, "")
+	t.Setenv(testcontext.EnvTestEnv, "")
+	require.Error(t, setupTestEnvironment())
+	require.Empty(t, os.Getenv(testcontext.EnvTestRunID))
 }

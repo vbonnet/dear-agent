@@ -28,6 +28,8 @@
 
 **TCTX-12** If an owned retired environment already uses a requested name, then the system shall reject new canonical creation while retaining reconstruction and explicit-destroy access to the existing environment.
 
+**TCTX-13** When creating a test environment, the system shall make the complete environment available under its requested name only after setup succeeds and without replacing an existing environment.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/test_support_package_guardrails.feature`

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/testcontext"
@@ -45,18 +44,8 @@ var testEnvCreateCmd = &cobra.Command{
 			}
 		}
 
-		if err := tc.EnsureDirs(); err != nil {
-			return fmt.Errorf("failed to create test environment dirs: %w", err)
-		}
-
-		hostHome, err := os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get host home directory: %w", err)
-		}
-
-		authMode := testcontext.AuthMode(authModeStr)
-		if err := tc.ForwardAuth(hostHome, authMode); err != nil {
-			return fmt.Errorf("failed to forward auth: %w", err)
+		if err := tc.Create(testcontext.AuthMode(authModeStr)); err != nil {
+			return fmt.Errorf("create test environment: %w", err)
 		}
 
 		fmt.Printf("AGM_TEST_ENV=%s\n", tc.RunID)

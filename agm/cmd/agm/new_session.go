@@ -494,24 +494,14 @@ func setupTestEnvironment() error {
 	}
 	if testMode {
 		tc := testcontext.New()
-		if err := tc.EnsureDirs(); err != nil {
-			return fmt.Errorf("failed to create test environment dirs: %w", err)
-		}
-		hostHome, _ := os.UserHomeDir()
-		if err := tc.ForwardAuth(hostHome, testcontext.AuthModeInherit); err != nil {
-			debug.Log("Warning: auth forwarding failed (non-fatal): %v", err)
+		if err := tc.Create(testcontext.AuthModeInherit); err != nil {
+			return fmt.Errorf("create test environment: %w", err)
 		}
 		if err := tc.SetEnv(); err != nil {
 			return fmt.Errorf("failed to set test environment env: %w", err)
 		}
 		debug.Log("Test environment created: RunID=%s BaseDir=%s HomeDir=%s", tc.RunID, tc.BaseDir, tc.HomeDir)
 		ui.PrintSuccess(fmt.Sprintf("Test environment: %s", tc.BaseDir))
-		// Note: Cleanup deferred at the call site below by re-creating tc.
-		// For test mode we want the cleanup to happen before the function exits;
-		// we emulate that via a goroutine-free runtime finalizer. Since we can
-		// no longer install a defer here, schedule cleanup at process exit by
-		// registering it through testcontext.New() (it stores its own teardown).
-		_ = tc
 		return nil
 	}
 	if os.Getenv("AGM_TEST_SANDBOX") == "1" {
