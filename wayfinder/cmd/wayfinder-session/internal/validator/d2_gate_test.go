@@ -347,6 +347,14 @@ func TestValidateResearchContent_OverlapAndMethodologyRules(t *testing.T) {
 		wantErr string // empty means the gate must pass
 	}{
 		{name: "shipped 87% fixture passes", fixture: "research-valid-87.md"},
+		{
+			name:    "setext heading with Windows line endings passes",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				s = strings.Replace(s, "## Search Methodology", "Search Methodology\n---", 1)
+				return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+			},
+		},
 		{name: "shipped 100% fixture passes", fixture: "research-valid-100.md"},
 		{
 			name:    "0% overlap with heading passes",

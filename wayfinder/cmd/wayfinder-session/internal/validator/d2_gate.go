@@ -131,7 +131,7 @@ func extractOverlapPercentage(content string) (int, error) {
 // ("## Search Methodology", optionally bold) or a setext heading underlined
 // with = or -. A mention inside prose does not match.
 var searchMethodologyHeading = regexp.MustCompile(
-	`(?im)^ {0,3}(?:#{1,6}[ \t]+\**search methodology\b|\**search methodology\b.*\r?\n {0,3}(?:=+|-+)[ \t]*$)`,
+	`(?im)^ {0,3}(?:#{1,6}[ \t]+\**search methodology\b|\**search methodology\b.*\r?\n {0,3}(?:=+|-+)[ \t]*\r?$)`,
 )
 
 // hasSearchMethodology reports whether RESEARCH content has a search
