@@ -625,12 +625,15 @@ func (g *Guard) checkGit(args []string, currentDir string) (allowed bool, messag
 
 // applyPatchCall matches Codex's apply_patch program in command position, with an
 // optional prefix such as `timeout 30`. What follows the name tells a call from a
-// line of prose that starts with it, and from a search pattern such as
-// 'applypatch|apply_patch'.
+// line of prose that starts with it.
 var applyPatchCall = regexp.MustCompile("(?m)(?:^|[;&|(){`!])\\s*" +
 	`(?:command(?:\s+(?:-p|--))*\s+|` + // `command -v` only looks the program up
 	`(?:\w+=\S*|(?:\S*/)?(?:do|elif|else|env|exec|if|nice|nohup|sudo|then|time|timeout|until|while))\s+(?:-\S+\s+|\d\S*\s+)*)*` +
 	`(?:\S*/)?apply_?patch(?:$|[<>;&]|\s+(?:$|\d*[<>]|["'$;&|)#\\]|` + "`))")
+
+// quotedText matches a quoted argument, which can't start a program. A double
+// quote that holds a command substitution doesn't match, because that can.
+var quotedText = regexp.MustCompile("'[^']*'|\"(?:[^\"\\\\`$]|\\\\.|\\$[^(\"])*\"")
 
 var applyPatchName = regexp.MustCompile(`\bapply_?patch\b`)
 
@@ -639,7 +642,7 @@ var applyPatchName = regexp.MustCompile(`\bapply_?patch\b`)
 // a patch stops tokenize. A command that holds a whole patch and names the
 // program counts however the two are joined.
 func runsApplyPatch(command string) bool {
-	return applyPatchCall.MatchString(command) ||
+	return applyPatchCall.MatchString(quotedText.ReplaceAllString(command, `""`)) ||
 		strings.Contains(command, "*** Begin Patch") && applyPatchName.MatchString(command)
 }
 
