@@ -29,7 +29,9 @@ func ProcessWorkingDirs() ([]string, error) {
 	dirs, err := processDirsFromProc("/proc")
 	if errors.Is(err, os.ErrNotExist) {
 		// Only a system without /proc asks lsof, which would hide any other failure.
-		return processDirsFromLsof()
+		ctx, cancel := context.WithTimeout(context.Background(), processDirsTimeout)
+		defer cancel()
+		return processDirsFromLsof(ctx)
 	}
 	return dirs, err
 }
@@ -85,7 +87,10 @@ func startedByThisUser(process string) bool {
 		return true
 	}
 	held, err := capabilities(process, "CapPrm")
-	return err != nil || held&^own == 0
+	if err != nil {
+		return !hasExited(err)
+	}
+	return held&^own == 0
 }
 
 func processName(process string) string {
@@ -111,10 +116,9 @@ func capabilities(process, set string) (uint64, error) {
 }
 
 // processDirsFromLsof tolerates a non-zero exit with output, which lsof uses
-// for "some files could not be inspected", and treats no output as a failure.
-func processDirsFromLsof() ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), processDirsTimeout)
-	defer cancel()
+// for "some files could not be inspected". No output is a failure, and so is a
+// listing that was cut off.
+func processDirsFromLsof(ctx context.Context) ([]string, error) {
 	lsof, err := exec.LookPath("lsof")
 	if err != nil {
 		lsof = systemLsof
