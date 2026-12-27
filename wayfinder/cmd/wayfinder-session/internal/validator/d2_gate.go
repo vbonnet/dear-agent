@@ -102,7 +102,7 @@ func validateResearchContentFor(projectDir, op string) error {
 var errOverlapOutOfRange = errors.New("overlap percentage out of range")
 
 // overlapPattern matches "Overlap: X%" with optional markdown bold stars.
-var overlapPattern = regexp.MustCompile(`\*?\*?Overlap:\*?\*?\s*(\d+)%`)
+var overlapPattern = regexp.MustCompile(`\*?\*?Overlap:\*?\*?[ \t]*(-?\d+)%`)
 
 // extractOverlapPercentage parses "Overlap: X%" field from RESEARCH content.
 // Returns the percentage as integer, or error if not found/malformed.

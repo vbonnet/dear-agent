@@ -397,6 +397,28 @@ func TestValidateResearchContent_OverlapAndMethodologyRules(t *testing.T) {
 			wantErr: "too short",
 		},
 		{
+			name:    "negative overlap is not hidden by a later percentage",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string { return "Overlap: -5%\n" + s },
+			wantErr: "outside 0-100%",
+		},
+		{
+			name:    "a later paragraph cannot fill an empty overlap",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				return strings.Replace(s, "**Overlap:** 87%", "**Overlap:**\n<!-- TODO -->\n87% of cases", 1)
+			},
+			wantErr: "missing overlap",
+		},
+		{
+			name:    "a hidden block cannot turn a mention into a setext heading",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				return strings.Replace(s, "## Search Methodology", "Search methodology described below.\n<!-- comment -->\n---", 1)
+			},
+			wantErr: "search methodology",
+		},
+		{
 			name:    "mid-sentence methodology mention rejected",
 			fixture: "research-valid-87.md",
 			replace: func(s string) string {
