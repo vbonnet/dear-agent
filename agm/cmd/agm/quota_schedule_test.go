@@ -68,6 +68,9 @@ func TestQuotaSchedulePrivacyAndWarning(t *testing.T) {
 	if err := run("--refresh", "--scheduled"); err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(warn.String(), "overdue") {
+		t.Fatalf("the job published an 11-minute-old reading without a word: %q", warn.String())
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

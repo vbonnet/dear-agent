@@ -101,6 +101,7 @@ func runScheduledRefresh(cmd *cobra.Command, path, command string) error {
 	if err != nil {
 		return errors.New("scheduled quota refresh failed (missing, stale, older or unusable reading, or publication error). Check agm quota-meter")
 	}
+	state.Scheduled = true
 	if msg := state.RefreshWarning(time.Now()); msg != "" {
 		fmt.Fprintln(cmd.ErrOrStderr(), msg)
 	}
