@@ -127,6 +127,8 @@ state why.
 
 **FSG-23** When the command is `perl` with the `-i` flag, the system shall classify path-shaped positional arguments as write targets.
 
+**FSG-70** When a command runs Codex's `apply_patch` or `applypatch` program through the shell, the system shall block it and name the `apply_patch` tool as the way to make the edit, because the targets are inside the patch text and Codex checks them only when the tool is used. The check shall read the raw command text, so that a patch which cannot be tokenised is still blocked. It shall also block any command that names the program and contains `*** Begin Patch`, and shall allow a command that only mentions the name in an argument, or in prose where no line reads like a call. Like the other shell checks, this one recognises the usual forms and is not complete.
+
 #### Redirection detection
 
 **FSG-24** When a command contains a `>` or `>>` redirection operator, the system shall classify the redirect target as a write target.

@@ -2,6 +2,7 @@ package fsguard
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/vbonnet/dear-agent/internal/safegit"
@@ -622,6 +623,25 @@ func (g *Guard) checkGit(args []string, currentDir string) (allowed bool, messag
 		"git in the worktree."
 }
 
+// applyPatchCall matches Codex's apply_patch program in command position, with an
+// optional prefix such as `timeout 30`. What follows the name tells a call from a
+// line of prose that starts with it, and from a search pattern such as
+// 'applypatch|apply_patch'.
+var applyPatchCall = regexp.MustCompile("(?m)(?:^|[;&|(){`!])\\s*" +
+	`(?:(?:\w+=\S*|(?:\S*/)?(?:command|do|elif|else|env|exec|if|nice|nohup|sudo|then|time|timeout|until|while))\s+(?:-\S+\s+|\d\S*\s+)*)*` +
+	`(?:\S*/)?apply_?patch(?:$|[<>;&]|\s+(?:$|\d*[<>]|["'$;&|)#\\]|` + "`))")
+
+var applyPatchName = regexp.MustCompile(`\bapply_?patch\b`)
+
+// runsApplyPatch reports whether a command runs Codex's apply_patch program, which
+// Codex puts on the shell's PATH. It reads the raw text because an apostrophe in
+// a patch stops tokenize. A command that holds a whole patch and names the
+// program counts however the two are joined.
+func runsApplyPatch(command string) bool {
+	return applyPatchCall.MatchString(command) ||
+		strings.Contains(command, "*** Begin Patch") && applyPatchName.MatchString(command)
+}
+
 // InspectCommand parses a Bash command for filesystem-mutating operations and
 // returns the first policy violation as (false, guidance). A command that
 // trips no write pattern — pure reads like cat/grep/ls/git log — is allowed.
@@ -636,6 +656,11 @@ func (g *Guard) inspect(command, cwd string, depth int) (allowed bool, message s
 	}
 	if strings.TrimSpace(command) == "" {
 		return true, ""
+	}
+	if runsApplyPatch(command) {
+		return false, "You're trying to run apply_patch as a shell command, where " +
+			"this guard can't tell which files it changes. Use the apply_patch " +
+			"tool instead. It takes the same patch."
 	}
 	tokens, ok := tokenize(command)
 	if !ok {

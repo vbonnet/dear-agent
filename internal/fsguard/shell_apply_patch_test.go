@@ -1,0 +1,62 @@
+package fsguard
+
+import (
+	"strings"
+	"testing"
+)
+
+// Codex puts an apply_patch program on the shell's PATH. Run that way, an edit
+// reaches only the Bash guard, with its targets hidden in the patch text.
+func TestInspectCommand_ApplyPatchThroughShell(t *testing.T) {
+	t.Parallel()
+	const patch = "*** Begin Patch\n*** Add File: a.txt\n+it's here\n*** End Patch"
+	g := &Guard{Home: "/home/u"}
+	const worktree = "/home/u/worktrees/repo/branch"
+
+	for _, command := range []string{
+		"apply_patch '" + patch + "'",
+		"apply_patch <<'EOF'\n" + patch + "\nEOF",
+		"apply_patch 2>&1 <<'EOF'\n" + patch + "\nEOF",
+		"\"apply_patch\" <<'EOF'\n" + patch + "\nEOF",
+		"timeout 30 apply_patch <<'EOF'\n" + patch + "\nEOF",
+		"if apply_patch <<'EOF'\n" + patch + "\nEOF\nthen echo ok; fi",
+		"bash -lc \"apply_patch <<'EOF'\n" + patch + "\nEOF\"",
+		"cd ~/src/repo; apply_patch <<EOF\n" + patch + "\nEOF",
+		"cd ~/src/repo && apply_patch << EOF\n" + patch + "\nEOF",
+		"true&&applypatch \"$PATCH\"",
+		"cat change.patch | apply_patch",
+		"cat change.patch |apply_patch 2>&1 | tail -5",
+		"cat change.patch | apply_patch # note",
+		"apply_patch >/dev/null < change.patch",
+		"sudo -n timeout 30 apply_patch < change.patch",
+		"while apply_patch < change.patch; do :; done",
+		"/opt/codex/apply_patch < change.patch",
+		"LANG=C exec apply_patch 0< change.patch",
+		"/usr/bin/env apply_patch < change.patch",
+		"if true; then apply_patch < change.patch; fi",
+		"echo ready\napply_patch $(cat change.patch)",
+		"bash -c 'apply_patch < change.patch'",
+	} {
+		allowed, message := g.InspectCommand(command, worktree)
+		if allowed || !strings.Contains(message, "apply_patch tool") {
+			t.Errorf("InspectCommand(%q) = %t, %q; want a block that names the tool", command, allowed, message)
+		}
+	}
+
+	for _, command := range []string{
+		"grep -rn apply_patch internal",
+		"grep -rn 'apply_patch' internal",
+		"git log --grep=apply_patch",
+		"go test -run ApplyPatch ./...",
+		"cat apply_patch.md",
+		"rg -n 'applypatch|apply_patch' internal | head",
+		"grep -rnE '(apply_patch|applypatch)' internal",
+		"sed -n 1,20p codex-rs/apply_patch/parser.rs",
+		"cat > notes.md <<EOF\nHow a patch starts: *** Begin Patch\nEOF",
+		"git commit -m 'Read Codex patches\n\napply_patch carries several files in one patch.'",
+	} {
+		if allowed, message := g.InspectCommand(command, worktree); !allowed {
+			t.Errorf("InspectCommand(%q) blocked: %s", command, message)
+		}
+	}
+}
