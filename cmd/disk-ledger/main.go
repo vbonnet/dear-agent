@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -162,23 +161,24 @@ func sameFile(a, b string) bool {
 	return aname == bname && os.SameFile(ai, bi)
 }
 
-// Let the OS follow links and ".." in the existing prefix. Cleaning the
-// whole path first would turn link/../runs into a different destination.
+// Use the same physical parent resolution as the writer, including when
+// the spelling ends in a directory suffix that Stat would reject on a file.
 func existingAncestor(path string) (os.FileInfo, string) {
+	path, err := diskledger.ResolvePath(path)
+	if err != nil {
+		return nil, ""
+	}
 	var missing string
 	for {
 		info, err := os.Stat(path)
 		if !os.IsNotExist(err) {
 			return info, missing
 		}
-		dir, name := filepath.Split(strings.TrimRight(filepath.ToSlash(path), "/"))
-		if dir == "" {
-			dir = "."
-		}
+		dir := filepath.Dir(path)
 		if dir == path {
 			return nil, missing
 		}
-		path, missing = dir, filepath.Join(name, missing)
+		path, missing = dir, filepath.Join(filepath.Base(path), missing)
 	}
 }
 
@@ -353,6 +353,9 @@ func reclaimEvidence(budgets []diskledger.RootBudget, name string, n int64) (map
 }
 
 func writeHeartbeat(path string, rep report) error {
+	if _, name := filepath.Split(path); name == "" || name == "." || name == ".." {
+		return fmt.Errorf("heartbeat requires a file name: %q", path)
+	}
 	path, err := diskledger.ResolvePath(path)
 	if err != nil {
 		return err

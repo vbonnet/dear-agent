@@ -125,6 +125,35 @@ func TestHeartbeatCannotReplaceTheLedger(t *testing.T) {
 	}
 }
 
+func TestHeartbeatWithDirectorySuffixPreservesFiles(t *testing.T) {
+	for _, suffix := range []string{"/", "/."} {
+		for _, target := range []string{"runs", "unrelated"} {
+			t.Run(target+suffix, func(t *testing.T) {
+				dir := t.TempDir()
+				t.Setenv("HOME", dir)
+				t.Setenv("XDG_CACHE_HOME", "")
+				t.Chdir(dir)
+				const history = `{"run_id":"existing"}` + "\n"
+				if err := os.WriteFile(target, []byte(history), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var out, stderr bytes.Buffer
+				code, err := run([]string{"--ledger", "runs", "--heartbeat", target + suffix}, &out, &stderr)
+				if target == "runs" {
+					if code != exitUsage || err == nil || out.Len() != 0 {
+						t.Errorf("ledger alias accepted: exit=%d error=%v report length=%d", code, err, out.Len())
+					}
+				} else if code != 0 || err != nil || out.Len() == 0 || stderr.Len() == 0 {
+					t.Errorf("invalid heartbeat should warn and preserve the verdict: exit=%d error=%v stderr=%s", code, err, stderr.String())
+				}
+				if data, readErr := os.ReadFile(target); readErr != nil || string(data) != history {
+					t.Errorf("changed existing file %q, read error=%v", target, readErr)
+				}
+			})
+		}
+	}
+}
+
 func TestHeartbeatCreatesPhysicalParents(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
