@@ -44,7 +44,7 @@ by the developer in the same change per ADR-027.
 
 **EBD-16** When a requirement keyword is wrapped in Markdown emphasis such as `_shall_`, the system shall detect the requirement as earslint does after `NormalizeRequirementLine()`.
 
-**EBD-17** When a bold identifier appears later in a requirement line than its start, after any list or heading marker, the system shall leave `Requirement.ID` empty rather than take that reference as the identifier.
+**EBD-17** When a bold identifier appears later in a requirement line than its start, after an optional list marker followed by optional heading markers, the system shall leave `Requirement.ID` empty rather than take that reference as the identifier.
 
 ### Generation
 

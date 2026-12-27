@@ -201,3 +201,14 @@ func TestExtractTakesIDOnlyFromLinePrefix(t *testing.T) {
 		t.Fatalf("expected IDs only from line prefixes, got %+v", reqs)
 	}
 }
+
+func TestExtractTakesIDAfterListAndHeadingMarkers(t *testing.T) {
+	spec := "- ### **REQ-1** The system shall persist all state.\n\n1. **REQ-2** The system shall log.\n\n- See **REQ-9** The system shall not count this.\n"
+	reqs, err := Extract("SPEC.md", strings.NewReader(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reqs) != 3 || reqs[0].ID != "REQ-1" || reqs[1].ID != "REQ-2" || reqs[2].ID != "" {
+		t.Fatalf("expected REQ-1 and REQ-2 from their prefixes and no ID for a reference, got %+v", reqs)
+	}
+}
