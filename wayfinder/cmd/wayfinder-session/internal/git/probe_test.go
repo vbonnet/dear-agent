@@ -8,11 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vbonnet/dear-agent/internal/gittest"
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
 )
 
 // installGit puts a shell script named `git` first on PATH.
@@ -120,6 +122,14 @@ func TestQueriesIgnoreGitWarnings(t *testing.T) {
 // which kind it was.
 func TestProbeFailureCarriesGitDiagnostic(t *testing.T) {
 	const diagnostic, reason = "warning: synthetic diagnostic", "fatal: synthetic reason"
+	flood := func(size int) string {
+		return "head -c " + strconv.Itoa(size) + " /dev/zero | tr '\\000' x >&2\necho '" + reason + "' >&2\nexit 3\n"
+	}
+	isShortened := func(err error) bool {
+		var exitErr *exec.ExitError
+		return errors.As(err, &exitErr) && exitErr.ExitCode() == 3 && strings.HasSuffix(err.Error(), reason) &&
+			strings.Contains(err.Error(), "[diagnostic shortened]") && len(err.Error()) < 2*maxDiagnosticBytes
+	}
 	for _, tc := range []struct {
 		name, script string
 		timeout      time.Duration
@@ -130,11 +140,8 @@ func TestProbeFailureCarriesGitDiagnostic(t *testing.T) {
 			var exitErr *exec.ExitError
 			return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
 		}, "partial\n"},
-		{"long diagnostic", "head -c 65536 /dev/zero | tr '\\000' x >&2\necho '" + reason + "' >&2\nexit 3\n", time.Minute,
-			func(err error) bool {
-				return strings.HasSuffix(err.Error(), reason) && strings.Contains(err.Error(), "bytes omitted") &&
-					len(err.Error()) < 2*maxDiagnosticBytes
-			}, ""},
+		{"long diagnostic", flood(64 << 10), time.Minute, isShortened, ""},
+		{"diagnostic past the capture limit", flood(boundedexec.MaxOutputBytes + 1024), time.Minute, isShortened, ""},
 		{"timeout", "exec sleep 600\n", time.Second,
 			func(err error) bool { return errors.Is(err, ErrProbeTimedOut) }, ""},
 		{"truncated output", "head -c 9437184 /dev/zero\n", time.Minute,
@@ -223,5 +230,23 @@ func TestCheckGitRepoReadsTheWholeDiagnostic(t *testing.T) {
 				t.Errorf("CheckGitRepo() = %v, %.200v; want false with error %v", isRepo, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestCheckGitRepoReportsBrokenGitFile uses real Git in directories whose .git
+// file is unusable. Git exits 128 there as it does outside a repository, and
+// quotes the path, so a directory named after either message must not turn a
+// broken checkout into "no repository".
+func TestCheckGitRepoReportsBrokenGitFile(t *testing.T) {
+	for _, name := range []string{"ordinary", "not a git repository", "must be run in a work tree"} {
+		for content, kind := range map[string]string{"garbage\n": "malformed", "gitdir: gone\n": "dangling"} {
+			t.Run(kind+" in "+name, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), name)
+				writeRepoFile(t, dir, ".git", content)
+				if isRepo, err := New(dir).CheckGitRepo(); isRepo || err == nil {
+					t.Errorf("CheckGitRepo() = %v, %v; want false with an error", isRepo, err)
+				}
+			})
+		}
 	}
 }

@@ -101,16 +101,31 @@ func withDiagnostic(err error, diagnostic string) error {
 const maxDiagnosticBytes = 4 << 10
 
 // shortenDiagnostic trims text and, when it is still too long to read in an
-// error message, replaces its middle with a note of how much was left out. Git
-// warns first and says why it gave up last, so both ends are worth keeping.
+// error message, replaces its middle with a note that something was left out.
+// Git warns first and says why it gave up last, so both ends are worth keeping.
 func shortenDiagnostic(text string) string {
 	text = strings.TrimSpace(text)
-	omitted := len(text) - maxDiagnosticBytes
-	if omitted <= 0 {
+	if len(text) <= maxDiagnosticBytes {
 		return text
 	}
 	head, tail := text[:maxDiagnosticBytes/2], text[len(text)-maxDiagnosticBytes/2:]
-	return fmt.Sprintf("%s\n[%d bytes omitted]\n%s", strings.ToValidUTF8(head, ""), omitted, strings.ToValidUTF8(tail, ""))
+	return strings.ToValidUTF8(head, "") + "\n[diagnostic shortened]\n" + strings.ToValidUTF8(tail, "")
+}
+
+// confirmsNoRepository reports whether Git gave up because it found no
+// repository. It compares whole messages, because Git also quotes paths, and a
+// directory can be named after one. "not a git repository: <path>" does not
+// count: there Git followed a .git file or GIT_DIR to a repository that is gone.
+func confirmsNoRepository(diagnostic string) bool {
+	for line := range strings.Lines(strings.ToLower(diagnostic)) {
+		line = strings.TrimSpace(line)
+		if line == "fatal: not a git repository" ||
+			strings.HasPrefix(line, "fatal: not a git repository (or any ") ||
+			line == "fatal: this operation must be run in a work tree" {
+			return true
+		}
+	}
+	return false
 }
 
 // SetVerificationStamp sets the Wayfinder-Verified trailer for the next
@@ -129,11 +144,8 @@ func (g *GitIntegrator) CheckGitRepo() (bool, error) {
 		return true, nil
 	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 {
-		reason := strings.ToLower(diagnostic)
-		if strings.Contains(reason, "not a git repository") || strings.Contains(reason, "must be run in a work tree") {
-			return false, nil
-		}
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 && confirmsNoRepository(diagnostic) {
+		return false, nil
 	}
 	return false, fmt.Errorf("git repository check failed: %w", withDiagnostic(err, diagnostic))
 }
