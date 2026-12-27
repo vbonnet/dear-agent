@@ -312,29 +312,45 @@ func TestTrimMixedCheckoutAges(t *testing.T) {
 	}
 }
 
-// A second cleaner can remove a listed object before its metadata is read.
-// A dry run must neither promise its bytes nor turn normal churn into an error.
+// Another cleaner can move a whole shard before it is listed or a single
+// entry after listing. Neither is a failure or space this pass can claim.
 func TestTrimDryRunExcludesVanishedObject(t *testing.T) {
-	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
-	fatten(t, root, 4)
-	shard := filepath.Join(root, "ff")
-	name := filepath.Join(shard, shardEntryName("ff"))
-	saved := readCacheDir
-	t.Cleanup(func() { readCacheDir = saved })
-	removed := false
-	readCacheDir = func(path string) ([]os.DirEntry, error) {
-		entries, err := saved(path)
-		if path == shard && err == nil && !removed {
-			if err := os.Remove(name); err != nil {
-				t.Fatal(err)
+	for _, kind := range []string{"entry", "shard"} {
+		t.Run(kind, func(t *testing.T) {
+			base := t.TempDir()
+			root := mkBuildCache(t, filepath.Join(base, "go-build"))
+			fatten(t, root, 4)
+			shard := filepath.Join(root, "ff")
+			outside := filepath.Join(base, "moved-out")
+			before := cacheBytes(t, root)
+
+			saved := readCacheDir
+			t.Cleanup(func() { readCacheDir = saved })
+			moved := false
+			readCacheDir = func(path string) ([]os.DirEntry, error) {
+				if path != shard || moved {
+					return saved(path)
+				}
+				moved = true
+				if kind == "shard" {
+					if err := os.Rename(shard, outside); err != nil {
+						t.Fatal(err)
+					}
+					return saved(path)
+				}
+				entries, err := saved(path)
+				if err := os.Rename(filepath.Join(shard, shardEntryName("ff")), outside); err != nil {
+					t.Fatal(err)
+				}
+				return entries, err
 			}
-			removed = true
-		}
-		return entries, err
-	}
-	dry := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}})
-	if !removed || len(dry.Errors) != 0 || dry.BytesReclaimable != cacheBytes(t, root) || dry.BytesReclaimed != 0 {
-		t.Fatalf("vanished object must not count as an error or a reclaim: %+v", dry)
+			dry := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}})
+			left, gone := cacheBytes(t, root), cacheBytes(t, outside)
+			if gone == 0 || left+gone != before || len(dry.Errors) != 0 ||
+				dry.BytesReclaimable != left || dry.BytesReclaimed != 0 {
+				t.Fatalf("vanished %s: before=%d left=%d gone=%d report=%+v", kind, before, left, gone, dry)
+			}
+		})
 	}
 }
 
