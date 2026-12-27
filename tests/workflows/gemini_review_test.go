@@ -46,6 +46,8 @@ func TestGeminiFallbackAttestation(t *testing.T) {
 		valid                                           bool
 	}{
 		{"current Agy", "owner", head, "COMMENTED", body, agy, true},
+		{"second approved model", "owner", head, "COMMENTED", strings.Replace(body, agy, "gemini-4-neon-medium", 1), agy + ",gemini-4-neon-medium", true},
+		{"model prefix", "owner", head, "COMMENTED", body, agy + "er,gemini-4-neon-medium", false},
 		{"web", "owner", head, "COMMENTED", strings.Replace(body, model, "Gemini Flash-Lite web", 1), agy, true},
 		{"unconfigured Agy", "owner", head, "COMMENTED", body, "", false},
 		{"changed Agy model", "owner", head, "COMMENTED", strings.Replace(body, agy, "gemini-4-carbon-high", 1), "gemini-4-carbon-high", true},
@@ -73,7 +75,7 @@ func TestGeminiFallbackAttestation(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", "gh() { cat; }\n"+script)
 			cmd.Dir = dir
 			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out, "GITHUB_REPOSITORY=owner/repo",
-				"PR_NUMBER=1", "AGY_MODEL=" + tc.configured, "REVIEWER=" + tc.reviewer, "HEAD_SHA=" + head, "BASE_SHA=" + base}
+				"PR_NUMBER=1", "AGY_MODELS=" + tc.configured, "REVIEWER=" + tc.reviewer, "HEAD_SHA=" + head, "BASE_SHA=" + base}
 			cmd.Stdin = strings.NewReader("[]\n" + string(page))
 			if log, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("review step failed: %v\n%s", err, log)
