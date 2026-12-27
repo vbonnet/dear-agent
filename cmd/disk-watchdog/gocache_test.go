@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,24 +197,47 @@ func TestTrimCanonicalCaches_DryRunDeletesNothing(t *testing.T) {
 	}
 }
 
-// TestTrimCanonicalCaches_ShardRemovalFailureIsReported: a shard that cannot
-// be removed must surface as an error rather than be counted as reclaimed.
-// Over-reporting reclaim is how a full disk gets declared healthy.
+// A permission failure must neither credit the protected input nor hide an
+// adjacent successful deletion. Use real shard permissions and timestamps.
 func TestTrimCanonicalCaches_ShardRemovalFailureIsReported(t *testing.T) {
-	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
-
-	res := trimCanonicalCaches(canonicalCacheConfig{
-		Dirs:     []string{dir},
-		MaxBytes: 0,
-		Trim:     true,
-		remove:   func(string) error { return errors.New("read-only file system") },
-	})
-
-	if res.BytesReclaimed != 0 {
-		t.Fatalf("BytesReclaimed = %d after every removal failed, want 0", res.BytesReclaimed)
+	if os.Geteuid() == 0 {
+		t.Skip("root can unlink files in read-only directories")
 	}
-	if len(res.Errors) != 256 {
-		t.Fatalf("len(Errors) = %d, want one per failed shard (256)", len(res.Errors))
+	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	object := func(shard string) string { return filepath.Join(dir, shard, shardEntryName(shard)) }
+	aged(t, object("00"), 48*time.Hour)
+	aged(t, object("01"), 25*time.Hour+time.Minute)
+	aged(t, object("02"), 25*time.Hour-time.Minute)
+	aged(t, object("03"), -time.Minute)
+	lock := func(name string) string {
+		t.Helper()
+		shard := filepath.Join(dir, name)
+		if err := os.Chmod(shard, 0500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
+		return shard
+	}
+	first, second := lock("00"), lock("01")
+	cfg := canonicalCacheConfig{Dirs: []string{dir}, Trim: true}
+	res := trimCanonicalCaches(cfg)
+	if res.BytesReclaimed != 0 || len(res.Errors) != 2 || res.Errors[first] == "" || res.Errors[second] == "" {
+		t.Fatalf("both eligible entries are read-only: %+v", res)
+	}
+	if err := os.Chmod(second, 0700); err != nil {
+		t.Fatal(err)
+	}
+	res = trimCanonicalCaches(cfg)
+	if res.BytesReclaimed != 10 || len(res.Errors) != 1 || res.Errors[first] == "" {
+		t.Fatalf("one eligible entry was removed: %+v", res)
+	}
+	if _, err := os.Stat(object("01")); !os.IsNotExist(err) {
+		t.Errorf("cold writable entry survived: %v", err)
+	}
+	for _, shard := range []string{"00", "02", "03"} {
+		if _, err := os.Stat(object(shard)); err != nil {
+			t.Errorf("lost protected entry in %s: %v", shard, err)
+		}
 	}
 }
 
