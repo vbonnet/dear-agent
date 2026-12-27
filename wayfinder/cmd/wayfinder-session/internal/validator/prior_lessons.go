@@ -114,6 +114,13 @@ func lessonProse(block ast.Node, source []byte) string {
 			if inline.SoftLineBreak() || inline.HardLineBreak() {
 				out.WriteByte('\n')
 			}
+		case *ast.RawHTML:
+			// Goldmark parses an unfilled <lesson> or <where> as a tag.
+			// Keep that boundary so later prose cannot fill the blank.
+			raw := string(inline.Segments.Value(source))
+			if !strings.HasPrefix(raw, "<!--") {
+				out.WriteString(raw)
+			}
 		case *ast.AutoLink:
 			out.Write(inline.Label(source))
 		case *ast.Image:
