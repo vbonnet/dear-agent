@@ -97,7 +97,7 @@ roles:
   research:
     description: "long-context analysis"
     primary:
-      model: gemini-3.1-pro
+      model: gemini-4-carbon
       effort: high
       max_context: 1000000
 ```
@@ -133,12 +133,16 @@ Anthropic, OpenAI, and Google. The benefits:
 - Each role's secondary/tertiary tiers spill onto the other two providers,
   so any single role survives the loss of any single vendor.
 
-| Role           | Primary (vendor)             | Secondary       | Tertiary        | Why this primary                        |
-|----------------|------------------------------|-----------------|-----------------|------------------------------------------|
-| `research`     | `gemini-3.1-pro` (Google)    | `claude-opus-4-7` | `gpt-5.5-pro` | 1M-context window, strong synthesis      |
-| `implementer`  | `claude-opus-4-7` (Anthropic)| `gpt-5.5-pro`   | `gemini-3.1-pro`| Highest accepted-patch rate in evals     |
-| `reviewer`     | `gpt-5.5-pro` (OpenAI)       | `claude-opus-4-7` | `gemini-2.5-pro` | Off-vendor critic — different blind spots |
-| `orchestrator` | `claude-sonnet-4-6` (Anthropic)| `gemini-3.5-flash` | `gpt-5.4-mini` | Cheap/fast for high-volume routing       |
+| Role           | Primary (vendor)                | Secondary           | Tertiary        | Why this primary                             |
+|----------------|---------------------------------|---------------------|-----------------|----------------------------------------------|
+| `research`     | `gemini-4-carbon` (Google)      | `claude-opus-5-6`   | `gpt-6.3-astra` | 1M-token limit, built for open-ended research |
+| `implementer`  | `claude-opus-5-6` (Anthropic)   | `gpt-6.3-astra`     | `gemini-4-neon` | Built for long-running agentic coding        |
+| `reviewer`     | `gpt-6.3-astra` (OpenAI)        | `claude-opus-5-6`   | `gemini-4-neon` | Off-vendor critic with different blind spots |
+| `orchestrator` | `claude-sonnet-5-6` (Anthropic) | `gemini-4-hydrogen` | `gpt-6-luna`    | Fast and cheaper for high-volume routing     |
+
+The reasons are the makers' own descriptions, not results from this
+repository's work. The file is compiled into the binaries and is what they
+fall back to when no roles file is found.
 
 The `Resolver` walks tiers in order and skips any tier whose model fails the
 node's capability or budget filters, or that the optional
