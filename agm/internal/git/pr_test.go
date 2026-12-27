@@ -1,9 +1,39 @@
 package git
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
+
+// A hook starts in another repository. Resolve the branch with real Git in
+// the CLI's working directory, without sending a request to GitHub.
+func TestPullRequestLookupsUseTheSelectedRepository(t *testing.T) {
+	selected, hook := newParkRepo(t), newParkRepo(t)
+	bin := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+head=$(git symbolic-ref --short HEAD)
+printf 'OPEN\t%s%s\n' "$head" "$NUMBER_FIELD"
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_DIR", filepath.Join(hook.repo, ".git"))
+	t.Setenv("GIT_WORK_TREE", hook.repo)
+	t.Setenv("NUMBER_FIELD", "")
+	if state, known := PRState(selected.wt, "feature"); !known || state != "OPEN" {
+		t.Errorf("selected branch state = %q, known = %v", state, known)
+	}
+	t.Setenv("NUMBER_FIELD", "\t42")
+	if number, known := OpenPRForBranch(selected.wt, "feature"); !known || number != 42 {
+		t.Errorf("selected branch PR = %d, known = %v", number, known)
+	}
+	if _, known := OpenPRForBranch(selected.wt, "main"); known {
+		t.Error("the hook branch supplied the selected repository's result")
+	}
+}
 
 // The reaper's safety rests on PRMergedState answering "unknown" (false,false)
 // whenever it cannot positively prove a merge. These are the deterministic
