@@ -45,7 +45,7 @@ func TestCacheShardsAcceptsFuzzDirectory(t *testing.T) {
 // corpus is an input that took CPU time to find and is not reproducible on
 // demand. Deleting it to reclaim disk would be a data loss, not a reclaim.
 func TestTrimCanonicalCachesPreservesFuzzCorpus(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 	fuzzCorpus := filepath.Join(dir, "fuzz", "FuzzParse")
 	if err := os.MkdirAll(fuzzCorpus, 0o755); err != nil {
 		t.Fatalf("create fuzz corpus: %v", err)

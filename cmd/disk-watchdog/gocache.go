@@ -26,67 +26,42 @@ import (
 // `go clean -cache` and reclaimed ~44 GiB. The watchdog reclaimed nothing,
 // because reapAbandonedBuildCaches scans /tmp and $TMPDIR for caches nobody
 // owns any more, and the canonical cache is neither: it lives under
-// os.UserCacheDir, and every build touches it, so an age gate can never fire.
+// os.UserCacheDir, and every build touches its root.
 //
 // Two consequences shape this file.
 //
-// The gate is size, not age. A cache is not stale, it is oversized, and the
-// budget is the only thing that distinguishes "warm" from "the reason writes
-// fail".
+// Apply the size budget to cold entries. The whole root stays active on
+// a build host even when most of its contents have fallen out of use.
 //
 // The trim runs only under disk pressure. Everything here is regenerable at
 // the cost of rebuild time, so spending that cost on a healthy host is a pure
 // loss; measuring alone means walking hundreds of thousands of files. Under
 // pressure the trade inverts completely.
 //
-// Deletion safety is inherited wholesale from isGoBuildCacheRoot: a directory
-// is emptied only when every top-level entry is a hex shard or known cache
-// furniture and every sampled shard holds nothing but content-addressed
+// isGoBuildCacheRoot requires every root entry to be a hex shard or known cache
+// furniture and checks that sampled shards hold only content-addressed
 // entries. That proof is what keeps a mis-set GOCACHE pointing at a worktree
 // from costing anyone their source.
 //
-// Unlike the abandoned-cache reaper, there is deliberately no liveness gate.
-// A concurrent build almost always holds this cache open, so requiring an idle
-// directory would mean never firing on the host that needs it. Removing an
-// entry under a running build is a cache miss, not a corruption, because the
-// cache is content-addressed. The shard directories are the exception: Go
-// creates all 256 once, when it opens the cache, and does not recreate them, so
-// the trim removes only the entries inside each shard and leaves every shard
-// directory in place (see trimCacheShards).
+// A live build can resolve an archive path minutes before a compiler opens
+// it. Content addressing cannot repair an ENOENT at that point. Go's cache
+// contract (cmd/go/internal/cache, Cache.Close) recommends keeping at least
+// the last day of Get/Put results. markUsed coalesces mtime updates for up
+// to an hour. Protect both intervals, per entry, even on a breached tick.
+const cacheUseWindow = 24*time.Hour + time.Hour
 
-// canonicalCacheConfig parameterises one trim pass. The seams exist so the
-// policy is testable without real deletions.
 type canonicalCacheConfig struct {
-	// Dirs are canonical cache roots (GOCACHE, GOLANGCI_LINT_CACHE).
-	Dirs []string
-	// MaxBytes is the size budget. A cache at or under it is left alone.
+	Dirs     []string
 	MaxBytes int64
-	// Trim distinguishes a real pass from a --dry-run measurement.
-	Trim bool
-
-	sizeOf func(path string) int64
-	// measure sizes one shard for the budget decision and reports any I/O
-	// error. A shard that cannot be walked must not count as zero bytes: that
-	// would let an unreadable, over-budget cache pass as within budget with
-	// Errors empty, leaving the admission brake disengaged (DW-62).
-	measure func(path string) (int64, error)
-	remove  func(path string) error
+	Trim     bool
+	cutoff   time.Time
+	remove   func(string) error
 }
 
 func (c canonicalCacheConfig) withDefaults() canonicalCacheConfig {
-	if c.measure == nil {
-		if c.sizeOf != nil {
-			sizeOf := c.sizeOf
-			c.measure = func(p string) (int64, error) { return sizeOf(p), nil }
-		} else {
-			c.measure = dirBytesStrict
-		}
-	}
-	if c.sizeOf == nil {
-		c.sizeOf = dirBytes
-	}
+	c.cutoff = time.Now().Add(-cacheUseWindow)
 	if c.remove == nil {
-		c.remove = os.RemoveAll
+		c.remove = os.Remove
 	}
 	return c
 }
@@ -109,10 +84,10 @@ type canonicalCacheTrimResult struct {
 	Errors           map[string]string `json:"errors,omitempty"`
 }
 
-// trimCanonicalCaches empties every configured cache root that is both
-// provably a Go-style build cache and over its size budget.
+// trimCanonicalCaches removes cold entries from proven Go-style build
+// caches whose removable size exceeds their budget.
 //
-// Only the entries inside each shard are removed. The shard directories, the
+// Only eligible entries inside a shard are removed. The shard directories, the
 // root and its furniture (README, trim.txt, a fuzz corpus) all survive, so a
 // concurrent build finds every directory it already opened.
 //
@@ -280,119 +255,128 @@ func entryReadError(e os.DirEntry) error {
 // reassigns it.
 var readCacheDir = os.ReadDir
 
-// cacheMeasurement is one root measured once.
-//
-// The budget decision, the dry-run reclaimable figure, and the post-deletion
-// accounting all read from this single pass. The trim used to walk the whole
-// root for the budget and then walk every shard again to total the deletion,
-// so a cache of several hundred thousand files paid for two full metadata
-// passes before the first byte came back, during the emergency the trim
-// exists to end.
+// cacheMeasurement records the cold bytes discovered for a root. Each shard
+// is measured once. On a real trim we check last-use times again as we unlink
+// entries, because a compiler can resolve a path after the budget decision.
 type cacheMeasurement struct {
 	root   string
 	shards []string
-	sizes  map[string]int64
-	// total counts only bytes this trim can actually remove. Preserved
-	// furniture, including a fuzz corpus, is not reclaimable, so counting it
-	// toward the budget would let a corpus push an in-budget cache over the
-	// line and wipe newly warmed shards on every breached tick without ever
-	// bringing the measured size down.
-	total int64 // errs holds shards whose size could not be fully read. Their bytes are a
-	// lower bound, so the pass reports each one as an error.
-	errs map[string]error
+	total  int64
+	errs   map[string]error
 }
 
-// measureRemovable walks each shard of dir exactly once.
 func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, bool) {
 	shards, _, ok := cacheShards(dir)
 	if !ok {
 		return cacheMeasurement{}, false
 	}
-	m := cacheMeasurement{root: dir, shards: shards, sizes: make(map[string]int64, len(shards))}
+	m := cacheMeasurement{root: dir, shards: shards}
 	for _, shard := range shards {
-		size, err := g.measure(shard)
+		size, err := processCacheShard(shard, g.cutoff, nil)
 		if err != nil {
 			if m.errs == nil {
 				m.errs = map[string]error{}
 			}
 			m.errs[shard] = err
 		}
-		m.sizes[shard] = size
 		m.total += size
 	}
 	return m, true
 }
 
-// dirBytesStrict is dirBytes for the budget decision: it returns the first
-// I/O error it meets instead of skipping it, so a partial sum is never taken
-// for the whole. An entry that vanished mid-walk is skipped, not an error.
-func dirBytesStrict(dir string) (int64, error) {
-	var total int64
-	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
-		// An entry Go's own cache cleanup removed after the listing is churn,
-		// not a fault: it holds no bytes and needs no remediation.
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, ierr := d.Info()
-		if errors.Is(ierr, fs.ErrNotExist) {
-			return nil
-		}
-		if ierr != nil {
-			return ierr
-		}
-		if info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total, err
-}
-
-// trimCacheShards empties each measured shard and returns the bytes deletion
-// actually reclaimed. A shard that fails to empty is recorded as an error and
-// contributes only what the filesystem gave back: counting an undeleted shard
-// as reclaimed is how a still-full disk gets reported as remediated.
-//
-// The shard directories themselves survive. Go creates all 256 once, when it
-// opens the cache, and later writes entries into them without recreating the
-// parent, so removing a shard under a concurrent build turns a cache miss,
-// which this trim is allowed to cause, into an ENOENT that some build paths
-// propagate as a failure. Go's own cache trimming removes entries and keeps
-// the shards.
+// trimCacheShards sums the logical sizes of successfully removed files.
+// Other hard links and filesystem snapshots may retain their physical blocks.
 func trimCacheShards(m cacheMeasurement, g canonicalCacheConfig, res *canonicalCacheTrimResult) int64 {
 	var reclaimed int64
 	for _, shard := range m.shards {
-		before := m.sizes[shard]
-		if err := emptyShard(shard, g); err != nil {
+		n, err := processCacheShard(shard, g.cutoff, g.remove)
+		if err != nil {
 			res.Errors[shard] = err.Error()
-			reclaimed += before - g.sizeOf(shard)
-			continue
 		}
-		reclaimed += before
+		reclaimed += n
 	}
 	return reclaimed
 }
 
-// emptyShard removes every entry in shard, leaving the directory itself.
-func emptyShard(shard string, g canonicalCacheConfig) error {
-	entries, err := os.ReadDir(shard)
+// processCacheShard measures eligible entries when remove is nil. With a
+// remover, it counts only successful unlinks. Another cleaner winning a race
+// is neither a failure nor space reclaimed by this pass.
+func processCacheShard(shard string, cutoff time.Time, remove func(string) error) (int64, error) {
+	entries, err := readCacheDir(shard)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
-		return err
+		return 0, err
 	}
+	var total int64
 	var firstErr error
-	for _, e := range entries {
-		if rerr := g.remove(filepath.Join(shard, e.Name())); rerr != nil && firstErr == nil {
-			firstErr = rerr
+	for _, entry := range entries {
+		path := filepath.Join(shard, entry.Name())
+		n, err := processCacheEntry(path, cutoff, remove)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && firstErr == nil {
+			firstErr = err
 		}
+		total += n
 	}
-	return firstErr
+	return total, firstErr
+}
+
+// Go marks executable directories on use. Leave the whole entry alone if
+// either its directory or any of its contents is recent. Unlink only the
+// files we examined, so a newly created file is never swept up recursively.
+func processCacheEntry(path string, cutoff time.Time, remove func(string) error) (int64, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.ModTime().Before(cutoff) {
+		return 0, err
+	}
+	if info.Mode().IsRegular() {
+		if remove != nil {
+			if err := remove(path); err != nil {
+				return 0, err
+			}
+		}
+		return info.Size(), nil
+	}
+	if !info.IsDir() {
+		return 0, nil
+	}
+	return processCachedExecutable(path, cutoff, remove)
+}
+
+func processCachedExecutable(path string, cutoff time.Time, remove func(string) error) (int64, error) {
+	files, err := readCacheDir(path)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, file := range files {
+		info, err := file.Info()
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			return 0, err
+		}
+		total += info.Size()
+	}
+	if remove == nil {
+		return total, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || !info.ModTime().Before(cutoff) {
+		return 0, err
+	}
+	var reclaimed int64
+	for _, file := range files {
+		name := filepath.Join(path, file.Name())
+		info, err := os.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			return reclaimed, err
+		}
+		if err := remove(name); err != nil {
+			return reclaimed, err
+		}
+		reclaimed += info.Size()
+	}
+	return reclaimed, remove(path)
 }
 
 func gib(b int64) float64 { return float64(b) / (1 << 30) }

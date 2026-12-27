@@ -4,6 +4,8 @@
 
 - Feature: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
 - Canonical Go build cache evidence: `cmd/disk-watchdog/gocache_test.go` (DW-52 through DW-57),
+  `cmd/disk-watchdog/gocache_active_test.go` (DW-52, DW-55 and DW-58 cover a real
+  compiler reusing its archive, executable entries and concurrent cache changes),
   `cmd/disk-watchdog/gocache_fuzz_test.go` (DW-52, DW-55, DW-60) and
   `cmd/disk-watchdog/gocache_review_test.go` (DW-52, DW-55 through DW-59:
   shard directories survive the trim, the budget counts only removable bytes,
@@ -180,15 +182,15 @@ would worsen an outage rather than resolve it.
 
 **DW-51** If the absence-alarm heartbeat file cannot be read, contains invalid JSON, does not contain a valid `tick_time` timestamp, or records a `tick_time` older than the configured absence-alarm heartbeat window (default 30m), then the system shall classify the absence-alarm scheduler as stale and shall emit a WARN alarm without latching the admission brake.
 
-**DW-52** When a disk threshold is breached, the system shall trim every configured canonical Go build cache (GOCACHE, GOLANGCI_LINT_CACHE) whose removable size exceeds the configured budget, by removing the entries inside its shard directories while leaving the shard directories themselves, the cache root, and its furniture in place.
+**DW-52** When a disk threshold is breached, the system shall trim every configured canonical Go build cache (GOCACHE, GOLANGCI_LINT_CACHE) whose removable size exceeds the configured budget, by removing only eligible cold entries inside its shard directories while leaving the shard directories themselves, the cache root, and its furniture in place.
 
 **DW-53** While no disk threshold is breached, the system shall not walk or trim any canonical Go build cache, because the cache is worth its disk until it is the reason writes fail and measuring it costs a walk of hundreds of thousands of files.
 
 **DW-54** When trimming a canonical Go build cache, the system shall require the same structural proof it requires of an abandoned cache (DW-33) and shall never rely on the directory's name, so a GOCACHE mis-set to a source tree reclaims nothing.
 
-**DW-55** When identifying a canonical Go build cache, the system shall apply no age or liveness gate, because every build touches the canonical cache and a content-addressed entry removed under a running build is a cache miss rather than a corruption. The shard directory a concurrent build has already opened is not itself regenerable on demand, so it shall survive the trim.
+**DW-55** When measuring or trimming a canonical Go build cache, the system shall preserve each shard and exclude entries modified within 25 hours of the start of the pass. This protects a day of recent lookups plus Go's one-hour timestamp granularity. The system shall recheck each entry before deletion, preserve executables with a recent directory or file, and exclude concurrent deletions from the reclaimed byte count.
 
-**DW-56** When a shard directory cannot be emptied, the system shall record it as an error and shall count only the bytes the filesystem actually returned, so a still-full disk is never reported as remediated.
+**DW-56** If deletion of an eligible cache entry fails, then the system shall record an error for the shard and count only the logical size of successfully removed files.
 
 **DW-57** When the configured canonical-cache budget is negative, not a number, not finite, or larger than a representable byte count, the system shall reject it as a usage error and exit 2. Zero is a valid budget meaning "trim on any breached tick"; passing empty cache directories is the supported way to disable the trim.
 

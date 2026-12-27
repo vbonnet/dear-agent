@@ -32,6 +32,7 @@ func fatten(t *testing.T, dir string, size int) {
 			if err := os.WriteFile(filepath.Join(shard, f.Name()), payload, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			aged(t, filepath.Join(shard, f.Name()), 48*time.Hour)
 		}
 	}
 }

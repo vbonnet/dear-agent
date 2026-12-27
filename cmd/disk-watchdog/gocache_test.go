@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The canonical Go build cache is a different problem from an abandoned one.
@@ -19,8 +20,8 @@ import (
 // touches it, so a 24h age gate can never fire on it. A human ran
 // `go clean -cache` and reclaimed ~44 GiB.
 //
-// So the gate here is size, not age, and the trim runs only under disk
-// pressure: a warm cache is worth keeping until it is the reason writes fail.
+// The gate is the size of the cold entries in this frequently used root.
+// Recent build inputs must remain usable during disk pressure.
 
 // cacheBytes sums the regular files under dir, the same accounting the trim
 // reports as reclaimed.
@@ -44,11 +45,8 @@ func cacheBytes(t *testing.T, dir string) int64 {
 
 // nonEmptyShards counts shard directories that still hold entries.
 //
-// The trim empties shards and leaves the directories in place. Go creates all
-// 256 once, when it opens the cache, and later writes entries into them
-// without recreating the parent, so removing a shard under a concurrent build
-// turns a cache miss into an ENOENT that some build paths propagate. The
-// contract is therefore "no cache entries survive", not "no shards survive".
+// Cold fixtures should lose their entries and retain all 256 shards.
+// Go creates the directories when it first opens the cache.
 func nonEmptyShards(t *testing.T, dir string) int {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -75,7 +73,7 @@ func nonEmptyShards(t *testing.T, dir string) int {
 // defect 1: an over-budget canonical cache is emptied and the reclaimed bytes
 // are reported, which is what makes disk pressure resolve without a human.
 func TestTrimCanonicalCaches_ReclaimsOverBudgetCache(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 	before := cacheBytes(t, dir)
 	if before == 0 {
 		t.Fatal("fixture wrote no bytes")
@@ -100,8 +98,7 @@ func TestTrimCanonicalCaches_ReclaimsOverBudgetCache(t *testing.T) {
 		t.Fatalf("%d shard directories survived, want all 256: removing them "+
 			"breaks a concurrent build that already opened the cache", n)
 	}
-	// The root itself must survive: Go recreates shards on demand but an
-	// absent GOCACHE root is a different failure for a concurrent build.
+	// A live build expects both the root and all 256 shards to survive.
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("cache root must survive the trim: %v", err)
 	}
@@ -111,7 +108,7 @@ func TestTrimCanonicalCaches_ReclaimsOverBudgetCache(t *testing.T) {
 // worth its disk. Trimming it on every breach would throw away build time for
 // no reclaim.
 func TestTrimCanonicalCaches_KeepsCacheWithinBudget(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 	before := cacheBytes(t, dir)
 
 	res := trimCanonicalCaches(canonicalCacheConfig{
@@ -151,7 +148,7 @@ func TestTrimCanonicalCaches_RefusesUnprovenDirectory(t *testing.T) {
 	}
 
 	// A cache-shaped directory that hides one foreign file among its shards.
-	poisoned := mkBuildCache(t, filepath.Join(root, "poisoned"))
+	poisoned := newColdGoCache(t, filepath.Join(root, "poisoned"))
 	if err := os.WriteFile(filepath.Join(poisoned, "00", "NOTES.md"), []byte("real work"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +178,7 @@ func TestTrimCanonicalCaches_RefusesUnprovenDirectory(t *testing.T) {
 // what a real tick would reclaim, so an operator can size the budget without
 // spending the cache.
 func TestTrimCanonicalCaches_DryRunDeletesNothing(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 	before := cacheBytes(t, dir)
 
 	res := trimCanonicalCaches(canonicalCacheConfig{
@@ -205,7 +202,7 @@ func TestTrimCanonicalCaches_DryRunDeletesNothing(t *testing.T) {
 // be removed must surface as an error rather than be counted as reclaimed.
 // Over-reporting reclaim is how a full disk gets declared healthy.
 func TestTrimCanonicalCaches_ShardRemovalFailureIsReported(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 
 	res := trimCanonicalCaches(canonicalCacheConfig{
 		Dirs:     []string{dir},
@@ -222,37 +219,22 @@ func TestTrimCanonicalCaches_ShardRemovalFailureIsReported(t *testing.T) {
 	}
 }
 
-// TestTrimCanonicalCaches_UnmeasurableShardIsReported: a shard the walk cannot
-// read must surface as an error, not count as zero bytes. Otherwise an
-// over-budget cache whose large shard is unreadable reads as within budget
-// with Errors empty, and the admission brake stays off (DW-62).
+// DW-62. A read failure outside the structural proof sample must still
+// reach the admission brake, even when measured bytes are below budget.
 func TestTrimCanonicalCaches_UnmeasurableShardIsReported(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 	bad := filepath.Join(dir, "ff")
-
-	res := trimCanonicalCaches(canonicalCacheConfig{
-		Dirs:     []string{dir},
-		MaxBytes: 1 << 40,
-		Trim:     true,
-		measure: func(p string) (int64, error) {
-			if p == bad {
-				return 0, errors.New("permission denied")
-			}
-			return dirBytesStrict(p)
-		},
-	})
-
+	failCacheDirRead(t, bad)
+	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{dir}, MaxBytes: 1 << 40, Trim: true})
 	if _, ok := res.Errors[bad]; !ok {
 		t.Fatalf("Errors = %v, want an entry for the unreadable shard %s", res.Errors, bad)
 	}
 }
 
-// TestDirBytesStrict_IgnoresAVanishedPath: Go's own cache cleanup can remove an
-// entry between a listing and its stat. That is churn, not a measurement
-// failure, so it must not engage the brake (DW-62).
-func TestDirBytesStrict_IgnoresAVanishedPath(t *testing.T) {
-	if n, err := dirBytesStrict(filepath.Join(t.TempDir(), "gone")); err != nil || n != 0 {
-		t.Fatalf("dirBytesStrict(vanished) = %d, %v; want 0, nil", n, err)
+// Go's own cache cleanup can remove an entry between listing and stat.
+func TestCacheMeasurementIgnoresVanishedPath(t *testing.T) {
+	if n, err := processCacheShard(filepath.Join(t.TempDir(), "gone"), time.Now(), nil); err != nil || n != 0 {
+		t.Fatalf("processCacheShard(vanished) = %d, %v; want 0, nil", n, err)
 	}
 }
 
@@ -260,7 +242,7 @@ func TestDirBytesStrict_IgnoresAVanishedPath(t *testing.T) {
 // cache means walking hundreds of thousands of files. That cost is justified
 // when writes are failing and pointless every five minutes on a healthy host.
 func TestTrimOversizedCanonicalCaches_OnlyUnderDiskPressure(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 	cfg := config{goCacheDirs: dir, goCacheMaxBytes: 0}
 
 	if got := trimOversizedCanonicalCaches(cfg, false); got != nil {
@@ -289,7 +271,7 @@ func TestTrimOversizedCanonicalCaches_EmptyDirsDisables(t *testing.T) {
 // empties an over-budget cache and says so in its report. This is the path
 // that did not exist when the disk filled.
 func TestRun_TrimsCanonicalCacheUnderDiskPressure(t *testing.T) {
-	dir := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
 	before := cacheBytes(t, dir)
 
 	var out bytes.Buffer

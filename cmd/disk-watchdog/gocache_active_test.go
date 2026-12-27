@@ -1,0 +1,147 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Exercise the same contract as a multi-stage build: once go has resolved a
+// packagefile, the compiler opens that exact pathname without a second lookup.
+func TestTrimPreservesResolvedGoArchive(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "go-build")
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module fixture.test/cache\n\ngo 1.24\n")
+	write("lib.go", "package lib\nconst Value = 42\n")
+	runGo := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "go", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GOCACHE=" + cache, "GOENV=off", "GOPROXY=off", "GOWORK=off", "GOTOOLCHAIN=local"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	archive := runGo("list", "-export", "-f", "{{.Export}}", ".")
+	if !within(archive, cache) {
+		t.Fatalf("archive %q outside disposable cache", archive)
+	}
+	write("importcfg", "packagefile fixture.test/cache="+archive+"\n")
+	write("client.go", "package client\nimport \"fixture.test/cache\"\nconst Answer = lib.Value\n")
+	compile := func() { runGo("tool", "compile", "-importcfg", "importcfg", "-o", "client.o", "client.go") }
+	compile()
+	// Put a cold object alongside the warm one in the same shard.
+	shard := filepath.Base(filepath.Dir(archive))
+	stale := filepath.Join(cache, shard, shardEntryName(shard))
+	if stale == archive {
+		t.Fatal("fixture would replace live archive")
+	}
+	if err := os.WriteFile(stale, []byte("cold"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	aged(t, stale, 48*time.Hour)
+	cfg := canonicalCacheConfig{Dirs: []string{cache}, MaxBytes: 3}
+	if dry := trimCanonicalCaches(cfg); dry.BytesReclaimable != 4 || len(dry.Errors) != 0 {
+		t.Errorf("only the old object is reclaimable: %+v", dry)
+	}
+	cfg.Trim = true
+	res := trimCanonicalCaches(cfg)
+	if res.BytesReclaimed != 4 || len(res.Errors) != 0 {
+		t.Errorf("expected only the old object removed: %+v", res)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("old object survived: %v", err)
+	}
+	compile()
+}
+
+func newColdGoCache(t *testing.T, dir string) string {
+	t.Helper()
+	mkBuildCache(t, dir)
+	for _, shard := range shardNames(t, dir) {
+		aged(t, filepath.Join(dir, shard, shardEntryName(shard)), 48*time.Hour)
+	}
+	return dir
+}
+
+func TestTrimRechecksGoArchiveAfterMeasurement(t *testing.T) {
+	cache := newColdGoCache(t, filepath.Join(t.TempDir(), "go-build"))
+	object := func(shard string) string { return filepath.Join(cache, shard, shardEntryName(shard)) }
+	// Go coalesces last-use updates over one hour. Preserve that margin even
+	// when an archive was last used nearly a day ago.
+	aged(t, object("aa"), 24*time.Hour+30*time.Minute)
+	before := cacheBytes(t, cache)
+	cfg := canonicalCacheConfig{Dirs: []string{cache}, Trim: true}
+	cfg.remove = func(path string) error {
+		if path == object("00") {
+			aged(t, object("fe"), 0)
+			if err := os.Remove(object("ff")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return os.Remove(path)
+	}
+	res := trimCanonicalCaches(cfg)
+	for _, shard := range []string{"aa", "fe"} {
+		if _, err := os.Stat(object(shard)); err != nil {
+			t.Errorf("recently used object lost: %v", err)
+		}
+	}
+	if len(res.Errors) != 0 || res.BytesReclaimed != before-30 {
+		t.Fatalf("two hot objects and a concurrent deletion must not be credited: %+v", res)
+	}
+}
+
+func TestTrimPreservesRecentlyUsedExecutables(t *testing.T) {
+	cache := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	cold := 48 * time.Hour
+	executable := func(shard string, directoryAge, fileAge time.Duration) string {
+		t.Helper()
+		dir := filepath.Join(cache, shard, shardEntryName(shard))
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, "tool")
+		if err := os.WriteFile(file, []byte("tool"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		aged(t, file, fileAge)
+		aged(t, dir, directoryAge)
+		return file
+	}
+	inUse := executable("00", 0, cold)
+	justBuilt := executable("01", cold, 0)
+	unused := executable("02", cold, cold)
+	cfg := canonicalCacheConfig{Dirs: []string{cache}, MaxBytes: 4, Trim: true}
+	if res := trimCanonicalCaches(cfg); len(res.Trimmed) != 0 || len(res.Errors) != 0 {
+		t.Fatalf("hot objects must not trigger a trim at the four-byte budget: %+v", res)
+	}
+	cfg.MaxBytes--
+	res := trimCanonicalCaches(cfg)
+	if res.BytesReclaimed != 4 || len(res.Errors) != 0 {
+		t.Fatalf("only the cold executable is eligible: %+v", res)
+	}
+	for _, path := range []string{inUse, justBuilt} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("warm executable lost: %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(unused)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("cold executable directory survived: %v", err)
+	}
+}
