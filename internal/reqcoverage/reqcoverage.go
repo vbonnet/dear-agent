@@ -79,11 +79,12 @@ func (r Report) Passed() bool { return len(r.Findings) == 0 }
 // hyphen before the number is optional.
 var tagID = regexp.MustCompile(`^@([A-Z][A-Z0-9-]*\d+)$`)
 
-// idPrefix returns the part of a requirement ID before its final numeric
-// segment ("WAY" for "WAY-20", "AGM-CLI" for "AGM-CLI-3", "REQ" for "REQ1").
-func idPrefix(id string) string {
-	trimmed := strings.TrimRight(id, "0123456789")
-	return strings.TrimSuffix(trimmed, "-")
+// idStem returns a requirement ID without its final number, keeping any
+// hyphen before it: "WAY-" for "WAY-20", "AGM-CLI-" for "AGM-CLI-3" and
+// "REQ" for "REQ1". Comparing stems keeps metadata such as @P1 apart from a
+// P-1 requirement, while a stale @WAY-99 is still recognised as a WAY- tag.
+func idStem(id string) string {
+	return strings.TrimRight(id, "0123456789")
 }
 
 // Check reads the SPEC at specPath and the feature files in featurePaths and
@@ -127,7 +128,7 @@ func Check(specPath string, featurePaths []string) (Report, error) {
 			continue
 		}
 		known[r.ID] = r
-		prefixes[idPrefix(r.ID)] = true
+		prefixes[idStem(r.ID)] = true
 	}
 
 	for _, path := range featurePaths {
@@ -245,7 +246,7 @@ func requirementTags(path string, tags []*messages.Tag, known map[string]earsbdd
 			ids = append(ids, id)
 			continue
 		}
-		if prefixes[idPrefix(id)] {
+		if prefixes[idStem(id)] {
 			report.Findings = append(report.Findings, Finding{
 				Kind: KindUnknownTag, ID: id, File: path, Line: int(tag.Location.Line),
 				Message: fmt.Sprintf("tag @%s names a requirement the SPEC does not define", id),
@@ -331,6 +332,10 @@ func readBounded(path string) ([]byte, error) {
 // BUILD-start coverage gate and lists the covering feature files.
 const ConfigFile = ".bddcoverage.yml"
 
+// misspelledConfigFile is the common alternative spelling, rejected so that a
+// project which meant to opt in is not silently left ungated.
+const misspelledConfigFile = ".bddcoverage.yaml"
+
 // ErrNotConfigured reports that a project has no ConfigFile, so the coverage
 // gate does not apply to it.
 var ErrNotConfigured = errors.New(ConfigFile + " not present")
@@ -341,11 +346,16 @@ var ErrNotConfigured = errors.New(ConfigFile + " not present")
 // returns ErrNotConfigured when the project has no ConfigFile.
 func CheckProject(projectDir, specFile string) (Report, []string, error) {
 	cfgPath := filepath.Join(projectDir, ConfigFile)
-	if _, err := os.Stat(cfgPath); err != nil {
-		if os.IsNotExist(err) {
-			return Report{}, nil, ErrNotConfigured
+	// Lstat, so a dangling symlink counts as a broken config, not as no config.
+	if _, err := os.Lstat(cfgPath); err != nil {
+		if !os.IsNotExist(err) {
+			return Report{}, nil, fmt.Errorf("check %s: %w", cfgPath, err)
 		}
-		return Report{}, nil, fmt.Errorf("check %s: %w", cfgPath, err)
+		alt := filepath.Join(projectDir, misspelledConfigFile)
+		if _, altErr := os.Lstat(alt); altErr == nil {
+			return Report{}, nil, fmt.Errorf("found %s, but the coverage config must be named %s", alt, ConfigFile)
+		}
+		return Report{}, nil, ErrNotConfigured
 	}
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {

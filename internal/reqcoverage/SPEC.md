@@ -32,7 +32,7 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-07** When an identified requirement has no covering scenario, the system shall report an uncovered-requirement finding naming the identifier.
 
-**RQC-08** When a scenario tag names an identifier with a SPEC prefix that the SPEC does not define, the system shall report an unknown-requirement-tag finding.
+**RQC-08** When a scenario tag names an identifier that shares a SPEC requirement's stem (the identifier without its final number, including any hyphen) but that the SPEC does not define, the system shall report an unknown-requirement-tag finding.
 
 **RQC-09** When a feature file is not valid Gherkin or a SPEC, feature, or configuration file exceeds the read limit, the system shall return an error instead of a coverage result.
 
@@ -47,6 +47,8 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 **RQC-14** When an Examples block of a tagged scenario has no rows, the system shall not count that block's tags as coverage, and when no Examples block of the scenario has rows, the system shall report an empty-scenario finding.
 
 **RQC-15** When a requirement identifier has no hyphen before its number, the system shall match scenario tags to that identifier exactly as it matches hyphenated identifiers.
+
+**RQC-16** When a project directory has a `.bddcoverage.yaml` instead of a `.bddcoverage.yml`, or its `.bddcoverage.yml` is a link to a missing file, the system shall return an error instead of reporting that coverage is not configured.
 
 ## BDD Traceability
 

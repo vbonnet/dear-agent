@@ -319,3 +319,74 @@ func TestCheckRejectsOutlineWithNoExampleRows(t *testing.T) {
 		t.Fatalf("expected one empty-scenario and two uncovered findings, got %v", r.Findings)
 	}
 }
+
+func TestCheckKeepsMetadataTagsApartFromHyphenatedIDs(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", `# Spec
+
+**P-1** When a user saves, the system shall persist the record.
+`)
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  @P-1 @P1 @P2
+  Scenario: Save
+    When a user saves
+    Then the record is persisted
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Passed() {
+		t.Fatalf("expected @P1 and @P2 to be treated as metadata, got %v", r.Findings)
+	}
+}
+
+func TestCheckStillFlagsStaleTagInSameIDStyle(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", `# Spec
+
+**P-1** When a user saves, the system shall persist the record.
+
+**REQ1** When a user deletes, the system shall remove the record.
+`)
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  @P-1 @REQ1 @P-7 @REQ9 @REQ-9
+  Scenario: Save
+    When a user saves
+    Then the record is persisted
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stale []string
+	for _, f := range r.Findings {
+		if f.Kind == KindUnknownTag {
+			stale = append(stale, f.ID)
+		}
+	}
+	if len(stale) != 2 || stale[0] != "P-7" || stale[1] != "REQ9" || len(r.Findings) != 2 {
+		t.Fatalf("expected stale P-7 and REQ9 only, got %v", r.Findings)
+	}
+}
+
+func TestCheckProjectRejectsDanglingConfigLink(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "SPEC-solution-requirements.md", twoReqSpec)
+	if err := os.Symlink(filepath.Join(dir, "missing.yml"), filepath.Join(dir, ConfigFile)); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	if _, _, err := CheckProject(dir, "SPEC-solution-requirements.md"); err == nil || errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("expected an error for a dangling %s, got %v", ConfigFile, err)
+	}
+}
+
+func TestCheckProjectRejectsMisspelledConfigName(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "SPEC-solution-requirements.md", twoReqSpec)
+	write(t, dir, ".bddcoverage.yaml", "features:\n  - demo.feature\n")
+	_, _, err := CheckProject(dir, "SPEC-solution-requirements.md")
+	if err == nil || errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("expected .bddcoverage.yaml to be rejected rather than ignored, got %v", err)
+	}
+}

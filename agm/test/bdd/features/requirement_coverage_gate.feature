@@ -141,7 +141,7 @@ Feature: Requirement coverage gate
     Given the coverage project has feature "demo.feature":
       """
       Feature: Demo
-        @DEMO-01 @DEMO-02 @DEMO-09 @OTHER-03
+        @DEMO-01 @DEMO-02 @DEMO-09 @DEMO9 @OTHER-03
         Scenario: Both
           Then the records change
       """
@@ -149,6 +149,16 @@ Feature: Requirement coverage gate
     When requirement coverage is checked
     Then requirement coverage reports a "unknown-requirement-tag" finding for "DEMO-09"
     And requirement coverage reports 1 finding
+
+  @RQC-16
+  Scenario: A misspelled coverage config is an error, not an opt-out
+    Given the coverage project has file ".bddcoverage.yaml":
+      """
+      features:
+        - demo.feature
+      """
+    When requirement coverage is checked
+    Then the requirement coverage check fails with "must be named .bddcoverage.yml"
 
   @RQC-01
   Scenario: A SPEC without requirements has nothing to cover

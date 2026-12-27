@@ -42,6 +42,7 @@ func RegisterRequirementCoverageGateSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^the coverage project SPEC is replaced with:$`, replaceRequirementCoverageSpec)
 	ctx.Step(`^the coverage project SPEC is larger than the read limit$`, oversizeRequirementCoverageSpec)
 	ctx.Step(`^the coverage project has feature "([^"]*)":$`, writeRequirementCoverageFeature)
+	ctx.Step(`^the coverage project has file "([^"]*)":$`, writeRequirementCoverageFeature)
 	ctx.Step(`^the coverage config lists "([^"]*)"$`, writeRequirementCoverageConfigEntry)
 	ctx.Step(`^the coverage config is:$`, writeRequirementCoverageConfig)
 	ctx.Step(`^requirement coverage is checked$`, checkRequirementCoverage)
