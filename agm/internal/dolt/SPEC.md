@@ -30,6 +30,8 @@
 
 **DOLTR-14** When AGM creates or updates a session, the Dolt adapter shall reject lifecycle and outcome values outside the manifest-owned closed vocabulary. When it decodes a persisted session status or metadata outcome, it shall accept legacy empty status and `active` as the empty lifecycle, but shall return an error for every other unknown nonempty status or outcome instead of coercing or erasing it.
 
+**DOLTR-15** When storage detaches a child directly or detaches an observed child while deleting its parent, the storage adapter shall update the child's revision in the same mutation so a subsequent session read identifies the change even when the timestamp has not advanced.
+
 **DOLTR-16** When AGM records a worker's submitted result, the storage adapter shall write only that metadata key in one statement, leaving every other stored session value as it was.
 
 **DOLTR-17** When AGM updates a session from a snapshot older than the stored worker result, the storage adapter shall carry the stored result forward instead of overwriting it, also when that result is submitted, or tied to a completion, while the update runs.
@@ -40,6 +42,7 @@
 
 - Feature: `agm/test/bdd/features/legacy_spec_strictness_guardrails.feature`
 - Feature: `agm/test/bdd/features/harness_parity.feature`
+- No BDD change for DOLTR-15: `agm/internal/dolt/hierarchy_detach_sqlite_test.go` exercises direct detach and the observed-child delete cascade in isolated storage. Concurrent attachments outside the delete's observation are not covered by this guarantee.
 - No BDD change for DOLTR-16 to DOLTR-18, with reason: these are storage write rules with no session behavior of their own; `agm/internal/dolt/worker_result_store_test.go` checks them on SQLite and the in-memory store, and `agm/internal/dolt/worker_result_live_dolt_test.go` on a live Dolt server.
 
 <!-- Last audited at: 2026-07-21 -->

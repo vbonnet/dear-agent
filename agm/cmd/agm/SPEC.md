@@ -158,6 +158,12 @@ Provide a production-ready CLI that:
 
 **CLI-69** When a completion carries a worker's submitted result, the completion notification and relay shall show its status, submission time, summary, concerns, blocker, pull requests, and check outcomes in place of the terminal excerpt, and shall otherwise show the terminal excerpt unchanged.
 
+**CLI-70** When an operator confirms an archive or deletion in `agm admin clean`, the command shall act only on the confirmed stable session ID after serializing with session lifecycle operations and rechecking the current snapshot, eligible age and lifecycle, and absence of an active tmux session.
+
+**CLI-71** If a selected cleanup target changed or its eligibility cannot be verified, then the command shall leave that target untouched, report why, and exclude it from the completed counts.
+
+**CLI-72** When a confirmed cleanup batch is interrupted, the command shall report counts for completed mutations, leave remaining selections untouched, and exit nonzero.
+
 ## Requirements
 
 ### Functional Requirements
@@ -1152,6 +1158,7 @@ agm 3.0.0 (/usr/local/bin/agm)
 - Feature: `agm/test/bdd/features/harness_parity.feature`
 - Test consequence: CLI-57 through CLI-60 are verified by deterministic unit tests rather than new scenarios — `runtime_authority_test.go` covers fail-closed centralized bootstrap and the isolated-HOME authority recapture through `preflight`, and `new_sandbox_test.go` covers authority-derived provisioning plus the missing-snapshot and no-authority refusals.
 - Test consequence: CLI-67 is verified by deterministic command-package tests rather than a scenario because its observable contract is filesystem authority selection, not command grammar or cross-harness behavior. `doctor_home_test.go` loads through a synthetic symlinked HOME, moves live HOME, and proves retained-path resolution plus install and sessions projections; `doctor_harness_test.go` proves the explicit home reaches harness reporting.
+- No BDD change for CLI-70 through CLI-72: command-package tests use isolated storage and a controllable tmux probe to exercise exact selection, eligibility changes, and cancellation without operating on live sessions.
 
 ## Package Test Traceability
 
@@ -1159,6 +1166,8 @@ agm 3.0.0 (/usr/local/bin/agm)
 - `agm/cmd/agm/runtime_authority_test.go`
 - `agm/cmd/agm/doctor_home_test.go`
 - `agm/cmd/agm/doctor_harness_test.go`
+- `agm/cmd/agm/clean_session_identity_test.go`
+- `agm/cmd/agm/clean_revalidation_test.go`
 
 ## References
 

@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
+	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/agm/internal/session"
 	"github.com/vbonnet/dear-agent/agm/internal/ui"
 )
@@ -44,16 +49,7 @@ Examples:
 		}
 
 		// Convert to UI sessions with status
-		uiSessions := make([]*ui.Session, len(manifests))
-		statuses := session.ComputeStatusBatch(manifests, tmuxClient)
-
-		for i, m := range manifests {
-			uiSessions[i] = &ui.Session{
-				Manifest:  m,
-				Status:    statuses[m.Name],
-				UpdatedAt: m.UpdatedAt,
-			}
-		}
+		uiSessions := uiSessionsFromManifests(manifests, tmuxClient)
 
 		// Show multi-select cleanup UI
 		result, err := ui.CleanupMultiSelect(uiSessions, uiCfg)
@@ -66,17 +62,13 @@ Examples:
 			return nil
 		}
 
-		// Build confirmation message
-		var toArchiveNames, toDeleteNames []string
-		for _, s := range result.ToArchive {
-			toArchiveNames = append(toArchiveNames, s.Name)
-		}
-		for _, s := range result.ToDelete {
-			toDeleteNames = append(toDeleteNames, s.Name)
-		}
-
 		// Confirm cleanup
-		confirmed, err := ui.ConfirmCleanup(toArchiveNames, toDeleteNames, uiCfg)
+		confirmed, err := ui.ConfirmCleanup(
+			cmd.Context(),
+			cleanupConfirmationLabels(result.ToArchive),
+			cleanupConfirmationLabels(result.ToDelete),
+			uiCfg,
+		)
 		if err != nil {
 			return err
 		}
@@ -85,36 +77,183 @@ Examples:
 			fmt.Println("Cancelled.")
 			return nil
 		}
-
-		// Perform cleanup operations
-		archived := 0
-		deleted := 0
-
-		// Archive stopped sessions
-		for _, s := range result.ToArchive {
-			if err := archiveSessionManifest(adapter, s.Manifest); err != nil {
-				ui.PrintWarning(fmt.Sprintf("Failed to archive %s: %v", s.Name, err))
-			} else {
-				archived++
-				fmt.Printf("📦 Archived: %s\n", s.Name)
-			}
+		strictTmux, ok := tmuxClient.(session.StrictSessionExistenceChecker)
+		if !ok {
+			return fmt.Errorf("cleanup requires a strict tmux session checker")
 		}
 
-		// Delete archived sessions
-		for _, s := range result.ToDelete {
-			if err := deleteSessionManifest(s.Manifest); err != nil {
-				ui.PrintWarning(fmt.Sprintf("Failed to delete %s: %v", s.Name, err))
-			} else {
-				deleted++
-				fmt.Printf("🗑️  Deleted: %s\n", s.Name)
-			}
+		counts, err := runCleanupBatch(cmd.Context(), result, uiCfg,
+			func(ctx context.Context, s *ui.Session, action cleanupAction, threshold int) (bool, string, error) {
+				return applyCleanupSelection(ctx, adapter, s, action, threshold, strictTmux)
+			})
+		if err != nil {
+			return err
 		}
-
-		// Summary
 		fmt.Println()
-		ui.PrintSuccess(fmt.Sprintf("Cleanup complete: %d archived, %d deleted", archived, deleted))
+		ui.PrintSuccess(fmt.Sprintf("Cleanup complete: %d archived, %d deleted", counts[cleanupArchive], counts[cleanupDelete]))
 		return nil
 	},
+}
+
+// cleanupCanceled reports whether the batch was interrupted rather than
+// hitting a per-item problem.
+//
+// SIGINT and SIGTERM cancel the root command context, and applyCleanupSelection
+// surfaces that as an ordinary error. Treating it as a per-item warning let
+// both loops run to completion and RunE print "Cleanup complete" and return
+// nil, so an interrupted batch exited successfully while silently leaving
+// every remaining selection untouched.
+func cleanupCanceled(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+// cleanupCancellation reports what the interrupted batch did manage to do, and
+// returns a non-nil error so the command's exit status says it did not finish.
+func cleanupCancellation(ctx context.Context, err error, counts cleanupCounts) error {
+	return fmt.Errorf("cleanup interrupted after %d archived and %d deleted; no later selections were started: %w",
+		counts[cleanupArchive], counts[cleanupDelete], errors.Join(ctx.Err(), err))
+}
+
+type cleanupAction uint8
+
+const (
+	cleanupArchive cleanupAction = iota
+	cleanupDelete
+)
+
+type cleanupCounts [2]int
+
+func runCleanupBatch(ctx context.Context, result *ui.CleanupResult, cfg *ui.Config,
+	apply func(context.Context, *ui.Session, cleanupAction, int) (bool, string, error)) (cleanupCounts, error) {
+	batches := []struct {
+		action    cleanupAction
+		targets   []*ui.Session
+		threshold int
+		verb      string
+		done      string
+	}{
+		{cleanupArchive, result.ToArchive, cfg.Defaults.CleanupThresholdDays, "archive", "📦 Archived"},
+		{cleanupDelete, result.ToDelete, cfg.Defaults.ArchiveThresholdDays, "delete", "🗑️  Deleted"},
+	}
+	var counts cleanupCounts
+	for _, batch := range batches {
+		for _, target := range batch.targets {
+			if ctx.Err() != nil {
+				return counts, cleanupCancellation(ctx, nil, counts)
+			}
+			applied, reason, err := apply(ctx, target, batch.action, batch.threshold)
+			// Count completed mutations before reporting cancellation: the
+			// mutation may already have finished when the signal arrives.
+			if applied {
+				counts[batch.action]++
+				fmt.Printf("%s: %s\n", batch.done, target.Name)
+			}
+			if cleanupCanceled(ctx, err) {
+				return counts, cleanupCancellation(ctx, err, counts)
+			}
+			if err != nil {
+				ui.PrintWarning(fmt.Sprintf("Failed to %s %s: %v", batch.verb, target.Name, err))
+			} else if !applied {
+				ui.PrintWarning(fmt.Sprintf("Skipped %s (%s): %s", batch.verb, target.Name, reason))
+			}
+		}
+	}
+	return counts, nil
+}
+
+// applyCleanupSelection never acts on the manifest held across the interactive
+// picker and confirmation. It shares the lifecycle lock with archive and resume.
+func applyCleanupSelection(ctx context.Context, adapter *dolt.Adapter, selected *ui.Session,
+	action cleanupAction, thresholdDays int, checker session.StrictSessionExistenceChecker) (bool, string, error) {
+	if err := validateCleanupSelection(selected, checker); err != nil {
+		return false, "", err
+	}
+	var applied bool
+	var reason string
+	err := ops.WithSessionLockContext(ctx, selected.SessionID, func() error {
+		var operationErr error
+		applied, reason, operationErr = applyLockedCleanupSelection(ctx, adapter, selected,
+			action, thresholdDays, checker)
+		return operationErr
+	})
+	return applied, reason, err
+}
+
+func validateCleanupSelection(selected *ui.Session, checker session.StrictSessionExistenceChecker) error {
+	if selected == nil || selected.Manifest == nil || selected.SessionID == "" {
+		return fmt.Errorf("cleanup selection has no stable session ID")
+	}
+	if id := selected.SessionID; id == "." || id == ".." || filepath.Base(id) != id || filepath.IsAbs(id) {
+		return fmt.Errorf("cleanup session ID %q is not a single path component", id)
+	}
+	if checker == nil {
+		return fmt.Errorf("strict tmux probe is required")
+	}
+	return nil
+}
+
+func applyLockedCleanupSelection(ctx context.Context, adapter *dolt.Adapter, selected *ui.Session,
+	action cleanupAction, thresholdDays int, checker session.StrictSessionExistenceChecker) (bool, string, error) {
+	id := selected.SessionID
+	current, err := adapter.GetSession(id)
+	if err != nil {
+		return false, "", fmt.Errorf("reload session %s: %w", id, err)
+	}
+	if current == nil || current.SessionID != id {
+		return false, "", fmt.Errorf("reload session %s: stable identity missing", id)
+	}
+	reason, err := cleanupEligibility(current, selected, action, thresholdDays)
+	if err != nil || reason != "" {
+		return false, reason, err
+	}
+	active, err := checker.HasSessionStrict(ctx, session.TmuxSessionName(current))
+	if err != nil {
+		return false, "", fmt.Errorf("check tmux session %s: %w", id, err)
+	}
+	if active {
+		return false, "session has an active tmux pane", nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, "", err
+	}
+	if action == cleanupArchive {
+		err = archiveSessionManifest(adapter, current)
+	} else {
+		err = deleteSessionManifest(current)
+	}
+	return err == nil, "", err
+}
+
+func cleanupEligibility(current *manifest.Manifest, selected *ui.Session,
+	action cleanupAction, thresholdDays int) (string, error) {
+	if !current.UpdatedAt.Equal(selected.UpdatedAt) || !reflect.DeepEqual(current, selected.Manifest) {
+		return "session changed after selection", nil
+	}
+	if thresholdDays > 0 && !current.UpdatedAt.Before(time.Now().AddDate(0, 0, -thresholdDays)) {
+		return "session no longer meets the age threshold", nil
+	}
+	switch action {
+	case cleanupArchive:
+		if current.Lifecycle != manifest.LifecycleLegacy {
+			return "session is no longer stopped", nil
+		}
+	case cleanupDelete:
+		if current.Lifecycle != manifest.LifecycleArchived {
+			return "session is no longer archived", nil
+		}
+	default:
+		return "", fmt.Errorf("unknown cleanup action %d", action)
+	}
+	return "", nil
+}
+
+func cleanupConfirmationLabels(sessions []*ui.Session) []string {
+	labels := make([]string, len(sessions))
+	for i, s := range sessions {
+		labels[i] = fmt.Sprintf("%q [ID: %q]", s.Name, s.SessionID)
+	}
+	return labels
 }
 
 func archiveSessionManifest(adapter *dolt.Adapter, m *manifest.Manifest) error {

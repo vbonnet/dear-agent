@@ -19,9 +19,15 @@ themes, hierarchy views, tables, JSON output, and cleanup selection.
 
 **UI-05** When an operator form or picker has no valid choices, the system shall return an explicit error instead of presenting an unusable interaction.
 
-**UI-06** When cleanup is confirmed, the system shall return the selected archive and delete actions without performing hidden extra selections.
+**UI-06** When an operator selects cleanup actions, the system shall bind each choice to its stable session ID and return only those targets and actions, even when display names match.
 
 **UI-07** When confirmation is disabled by configuration, the system shall follow the configured non-interactive default deterministically.
+
+**UI-08** When prompting for batch cleanup confirmation, the system shall display every selected archive and deletion target with its stable session ID and the irreversible-delete warning before accepting input.
+
+**UI-09** If the batch cleanup confirmation cannot display the selected targets, then the system shall not confirm the batch.
+
+**UI-10** If the operator interrupts the batch cleanup confirmation, then the system shall return without confirming or waiting for further input.
 
 ## BDD Traceability
 

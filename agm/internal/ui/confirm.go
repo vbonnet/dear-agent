@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 
 	"github.com/charmbracelet/huh"
 	"github.com/vbonnet/dear-agent/agm/internal/fuzzy"
@@ -62,29 +66,56 @@ func DidYouMean(input string, matches []fuzzy.Match, cfg *Config) (string, error
 }
 
 // ConfirmCleanup confirms batch archive/delete operations
-func ConfirmCleanup(toArchive, toDelete []string, cfg *Config) (bool, error) {
+func ConfirmCleanup(ctx context.Context, toArchive, toDelete []string, cfg *Config) (bool, error) {
+	return confirmCleanupWithIO(ctx, toArchive, toDelete, cfg, os.Stderr, os.Stdin)
+}
+
+func confirmCleanupWithIO(ctx context.Context, toArchive, toDelete []string, cfg *Config, out io.Writer, in io.Reader) (bool, error) {
 	if len(toArchive) == 0 && len(toDelete) == 0 {
 		return false, fmt.Errorf("no sessions selected")
 	}
-
-	desc := ""
-	if len(toArchive) > 0 {
-		desc += fmt.Sprintf("Archive %d sessions\n", len(toArchive))
+	if _, err := fmt.Fprintln(out, cleanupConfirmationDescription(toArchive, toDelete)+"\n\nConfirm cleanup:"); err != nil {
+		return false, fmt.Errorf("display cleanup targets: %w", err)
 	}
-	if len(toDelete) > 0 {
-		desc += fmt.Sprintf("Delete %d sessions\n", len(toDelete))
-	}
-	desc += "\nThis action cannot be undone for deleted sessions."
 
 	var confirmed bool
-	err := huh.NewConfirm().
-		Title("Confirm cleanup").
-		Description(desc).
+	prompt := huh.NewConfirm().
 		Affirmative("Yes, proceed").
 		Negative("Cancel").
-		Value(&confirmed).
+		Value(&confirmed)
+	// Keep the transcript in scrollback. Huh's accessible reader waits on
+	// stdin without a context, so use the cancellable inline prompt.
+	err := huh.NewForm(huh.NewGroup(prompt)).
+		WithAccessible(false).
 		WithTheme(getTheme(cfg.UI.Theme)).
-		Run()
+		WithOutput(out).
+		WithInput(in).
+		RunWithContext(ctx)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 
 	return confirmed, err
+}
+
+func cleanupConfirmationDescription(toArchive, toDelete []string) string {
+	var desc strings.Builder
+	writeCleanupConfirmationTargets(&desc, "Archive", toArchive)
+	writeCleanupConfirmationTargets(&desc, "Delete", toDelete)
+	desc.WriteString("\nThis action cannot be undone for deleted sessions.")
+	return desc.String()
+}
+
+func writeCleanupConfirmationTargets(desc *strings.Builder, action string, targets []string) {
+	if len(targets) == 0 {
+		return
+	}
+	fmt.Fprintf(desc, "%s %d session", action, len(targets))
+	if len(targets) != 1 {
+		desc.WriteByte('s')
+	}
+	desc.WriteString(":\n")
+	for _, target := range targets {
+		fmt.Fprintf(desc, "  - %s\n", target)
+	}
 }
