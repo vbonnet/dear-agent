@@ -1,15 +1,19 @@
 package diskledger
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Op names the two halves of a ledger entry.
@@ -72,24 +76,15 @@ type Record struct {
 	LeakedBytes int64 `json:"leaked_bytes"`
 	// BaselineBytes is what the path measured at open, so a reader can tell a
 	// run that grew a shared cache from one that never cleaned its own.
-	BaselineBytes int64 `json:"baseline_bytes,omitempty"`
+	BaselineBytes   int64 `json:"baseline_bytes,omitempty"`
+	BaselinePartial bool  `json:"baseline_partial,omitempty"`
 }
 
 // Ledger appends run records to a JSONL file.
 //
-// It keeps the open baselines in memory as well as on disk: the in-memory map
-// serves Close within a process, and the on-disk log is what a Close from a
-// different process (an agent session commonly outlives the command that
-// opened it) and Reconcile after a crash fall back to.
+// Cooperating writers use the same durable history for every transition.
 type Ledger struct {
 	path string
-
-	mu   sync.Mutex
-	open map[string]Record
-
-	// wmu serializes appends from this process so two records can never
-	// interleave on one line, independent of the OS's O_APPEND guarantees.
-	wmu sync.Mutex
 }
 
 // DefaultPath returns ~/.agm/logs/diskledger.jsonl.
@@ -106,7 +101,7 @@ func New(path string) (*Ledger, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create ledger dir: %w", err)
 	}
-	return &Ledger{path: path, open: make(map[string]Record)}, nil
+	return &Ledger{path: path}, nil
 }
 
 // NewDefault creates a Ledger at DefaultPath.
@@ -137,76 +132,56 @@ func (l *Ledger) Open(run Run) error {
 		Kind: run.Kind, Path: run.Path, Usage: u,
 		BaselineBytes: u.AllocatedBytes,
 	}
-	// Durable first: a run becomes closable only once its open record is on
-	// disk, so a concurrent Close can never write its close line ahead of the
-	// open line, and a failed write leaves no phantom in-memory entry.
-	if err := l.append(rec); err != nil {
-		return err
-	}
-	l.mu.Lock()
-	l.open[run.RunID] = rec
-	l.mu.Unlock()
-	return nil
+	// The on-disk transition is authoritative across all writers.
+	return l.append(rec)
 }
 
-// Close charges only growth above the run's opening measurement.
-//
-// The baseline comes from this process's memory when the run was opened here,
-// and otherwise from the durable open record, so a run opened by one process
-// can be closed by another.
+// Close measures outside the writer lock. The append checks that the durable
+// baseline is still current, including when a second process closes first.
 func (l *Ledger) Close(runID string) error {
-	l.mu.Lock()
-	base, ok := l.open[runID]
-	if ok {
-		delete(l.open, runID)
+	f, err := os.Open(l.path)
+	if err != nil {
+		return fmt.Errorf("read ledger: %w", err)
 	}
-	l.mu.Unlock()
-	if !ok {
-		var err error
-		if base, ok, err = l.persistedOpen(runID); err != nil {
-			return err
-		}
+	base, _, err := lastRun(f, runID)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return errors.Join(err, closeErr)
 	}
-	if !ok {
+	if base.Op != OpOpen {
 		return fmt.Errorf("diskledger: close of unknown run %q", runID)
 	}
-
 	u, err := Measure(base.Path)
 	if err != nil {
-		u.Partial = true
+		return fmt.Errorf("measure closing run %q: %w", runID, err)
 	}
-	if err := l.append(Record{
+	if u.Partial {
+		return fmt.Errorf("diskledger: incomplete closing measurement for %q", runID)
+	}
+	u, growth := measuredGrowth(base, u)
+	return l.append(Record{
 		Op: OpClose, At: time.Now(), RunID: base.RunID, Owner: base.Owner,
-		Kind: base.Kind, Path: base.Path, Usage: u,
-		LeakedBytes:   max(u.AllocatedBytes-base.BaselineBytes, 0),
-		BaselineBytes: base.BaselineBytes,
-	}); err != nil {
-		// The close is not durable, so the run is still open: keep it
-		// closable so the caller can retry (disk-full is the realistic cause
-		// here) instead of getting "unknown run" against a ledger that still
-		// shows it open.
-		l.mu.Lock()
-		if _, reopened := l.open[runID]; !reopened {
-			l.open[runID] = base
-		}
-		l.mu.Unlock()
-		return err
-	}
-	return nil
+		Kind: base.Kind, Path: base.Path, Usage: u, LeakedBytes: growth,
+		BaselineBytes: base.BaselineBytes, BaselinePartial: base.Usage.Partial,
+	})
 }
 
-// persistedOpen returns the still-open durable record for runID, if any.
-func (l *Ledger) persistedOpen(runID string) (Record, bool, error) {
-	recs, err := ReadRecords(l.path)
-	if err != nil {
-		return Record{}, false, fmt.Errorf("read ledger: %w", err)
+// Never subtract an unreadable opening measurement as though it were zero.
+// An unreadable current measurement can be retried on the next report.
+func measureGrowth(base Record) (Usage, int64) {
+	u, err := Measure(base.Path)
+	u.Partial = u.Partial || err != nil
+	return measuredGrowth(base, u)
+}
+
+func measuredGrowth(base Record, u Usage) (Usage, int64) {
+	if u.Missing {
+		return u, 0
 	}
-	for _, r := range OpenEntries(recs) {
-		if r.RunID == runID {
-			return r, true, nil
-		}
+	u.Partial = u.Partial || base.BaselinePartial || (base.Op == OpOpen && base.Usage.Partial)
+	if u.Partial {
+		return u, 0
 	}
-	return Record{}, false, nil
+	return u, max(u.AllocatedBytes-base.BaselineBytes, 0)
 }
 
 // LogLeak appends a reconciliation-discovered leak.
@@ -218,27 +193,59 @@ func (l *Ledger) LogLeak(rec Record) error {
 	return l.append(rec)
 }
 
-func (l *Ledger) append(rec Record) error {
+// lastRun keeps memory bounded by a single line even for long-lived logs.
+// A torn tail needs a separator before the next append or it will swallow it.
+func lastRun(f *os.File, id string) (last Record, needsNewline bool, err error) {
+	reader := bufio.NewReader(f)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			var rec Record
+			if json.Unmarshal(line, &rec) == nil && rec.RunID == id {
+				last = rec
+			}
+			needsNewline = line[len(line)-1] != '\n'
+		}
+		if errors.Is(readErr, io.EOF) {
+			return last, needsNewline, nil
+		}
+		if readErr != nil {
+			return Record{}, false, readErr
+		}
+	}
+}
+
+func (l *Ledger) append(rec Record) (err error) {
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("marshal ledger record: %w", err)
 	}
-	l.wmu.Lock()
-	defer l.wmu.Unlock()
-	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return fmt.Errorf("open ledger: %w", err)
 	}
+	// Closing this descriptor releases the advisory lock, even on an error.
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		return fmt.Errorf("lock ledger: %w", err)
+	}
+	last, separator, err := lastRun(f, rec.RunID)
+	if err != nil {
+		return fmt.Errorf("read ledger: %w", err)
+	}
+	if rec.Op == OpOpen && last.Op != "" {
+		return fmt.Errorf("diskledger: duplicate run %q", rec.RunID)
+	}
+	if rec.Op == OpClose && last.Op != OpOpen {
+		return fmt.Errorf("diskledger: close of unknown run %q", rec.RunID)
+	}
+	if separator {
+		data = append([]byte{'\n'}, data...)
+	}
 	if _, err := f.Write(append(data, '\n')); err != nil {
-		_ = f.Close() // the write error is the one worth reporting
 		return fmt.Errorf("write ledger: %w", err)
 	}
-	// Close can surface a deferred write error (NFS, quota); a record that
-	// did not reach the file must not be reported as written.
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close ledger: %w", err)
-	}
-	return nil
+	return f.Sync()
 }
 
 // ReadRecords parses a ledger file. A malformed line is skipped rather than
@@ -304,11 +311,7 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 		if now.Sub(r.At) < grace {
 			continue
 		}
-		u, err := Measure(r.Path)
-		if err != nil {
-			u.Partial = true
-		}
-		growth := max(u.AllocatedBytes-r.BaselineBytes, 0)
+		u, growth := measureGrowth(r)
 		if u.Missing || (growth == 0 && !u.Partial) {
 			// Nothing remains beyond the baseline, even though the run never closed.
 			// A zero from a failed or partial walk is NOT that: it means the
@@ -379,14 +382,10 @@ func remeasureClosed(r Record, now time.Time) (Record, bool) {
 	if r.LeakedBytes <= 0 && !r.Usage.Partial {
 		return Record{}, false
 	}
-	u, err := Measure(r.Path)
-	if err != nil {
-		u.Partial = true
-	}
+	u, leaked := measureGrowth(r)
 	if u.Missing {
 		return Record{}, false
 	}
-	leaked := max(u.AllocatedBytes-r.BaselineBytes, 0)
 	if leaked == 0 && !u.Partial {
 		return Record{}, false
 	}
