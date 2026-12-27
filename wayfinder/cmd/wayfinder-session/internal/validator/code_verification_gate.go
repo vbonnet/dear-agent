@@ -135,22 +135,27 @@ func phaseRunsCodeVerification(phaseName string) bool {
 	return phaseName == "BUILD"
 }
 
+// codeFileExtensions are the source extensions Gate 9 recognises, from the
+// canonical SPEC contract. The code-change check counts the same files.
+var codeFileExtensions = map[string]bool{
+	".go":   true,
+	".py":   true,
+	".js":   true,
+	".ts":   true,
+	".rs":   true,
+	".c":    true,
+	".cpp":  true,
+	".java": true,
+}
+
+// isCodeFile reports whether a file name has a source extension Gate 9
+// recognises. Test files are source files too.
+func isCodeFile(name string) bool { return codeFileExtensions[filepath.Ext(name)] }
+
 // findCodeFiles recursively finds all code files in project directory.
 // Returns list of absolute file paths.
 func findCodeFiles(projectDir string) ([]string, error) {
 	var codeFiles []string
-
-	// Supported extensions from the canonical SPEC contract.
-	supportedExts := map[string]bool{
-		".go":   true,
-		".py":   true,
-		".js":   true,
-		".ts":   true,
-		".rs":   true,
-		".c":    true,
-		".cpp":  true,
-		".java": true,
-	}
 
 	// Walk project directory
 	err := filepath.Walk(projectDir, func(path string, info os.FileInfo, err error) error {
@@ -168,9 +173,7 @@ func findCodeFiles(projectDir string) ([]string, error) {
 			return nil
 		}
 
-		// Check if file has supported extension
-		ext := filepath.Ext(path)
-		if supportedExts[ext] {
+		if isCodeFile(path) {
 			codeFiles = append(codeFiles, path)
 		}
 

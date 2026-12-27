@@ -26,8 +26,9 @@ const codeChangeFormat = `Add this section to BUILD-evidence.md:
 - Repo: <path to the worktree that holds the change; default: the Fail-first proof's Repo, then this session's repository>
 - Base: <branch or commit the change starts from; default: origin's default branch>
 
-Wayfinder builds and tests that worktree, and needs at least one committed
-change between the merge base of Base and HEAD, and HEAD.
+Wayfinder builds and tests that worktree, and needs a committed change to
+source, tests or a build file such as go.mod between the merge base of Base
+and HEAD, and HEAD. Documentation alone is not a code change.
 If this project changes no code, replace those lines with
 - No code change: <why, in at least 8 words>`
 
@@ -127,6 +128,9 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 		return "", err
 	}
 	if err := requireRecognisedCode(repo, where, check); err != nil {
+		return "", err
+	}
+	if err := requireCodeInChange(change, where, check); err != nil {
 		return "", err
 	}
 	fmt.Fprintf(os.Stderr, "✓ Code change: %s\n", change)

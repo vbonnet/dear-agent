@@ -40,8 +40,11 @@ else the session folder. It requires a committed change there between HEAD and
 its merge base with `Base:` or origin's default branch, without counting the
 session's own Wayfinder documents, and then runs the build, test, and Gate 9
 checks in that repository. Feature, bugfix, and refactor BUILDs also need code
-those checks recognise; infrastructure, often OpenTofu, shell, or CI files,
-needs only the change, and the build and test gates record their skips. A
+those checks recognise, and a change to source, tests, or a build input such as
+`go.mod` (`code_change_paths.go`): a commit that touches only a README is not an
+implementation, whatever the repository holds. Infrastructure, often OpenTofu,
+shell, or CI files, needs a change to something other than documentation, and
+the build and test gates record their skips. A
 `No code change:` line with a reason is the one recorded way out. Research
 BUILDs keep running those checks in the session folder.
 

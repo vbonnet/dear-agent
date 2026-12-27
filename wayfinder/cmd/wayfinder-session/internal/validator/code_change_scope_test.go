@@ -1,0 +1,61 @@
+package validator
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
+)
+
+// These tests cover what the code-change check counts as the change: which
+// changed paths show that code changed, which uncommitted files make the
+// committed change untrustworthy, and how it tells the session's own
+// documents from the change however the session folder is named.
+
+// onMain is a code repository whose checked-out branch starts at origin/main
+// with no change of its own yet.
+func onMain(t *testing.T) fixRepo {
+	t.Helper()
+	repo := newCodeRepo(t)
+	repo.run(t, "reset", "--quiet", "--hard", "main")
+	return repo
+}
+
+// A change to documentation alone is not an implementation, whatever the
+// repository around it holds.
+func TestCodeChange_DocumentationIsNotACodeChange(t *testing.T) {
+	infrastructure := &status.StatusV2{ProjectType: status.ProjectTypeInfrastructure}
+	for name, st := range map[string]*status.StatusV2{"feature": feature(), "bugfix": bugfix(), "infrastructure": infrastructure} {
+		t.Run(name, func(t *testing.T) {
+			repo := onMain(t)
+			repo.commit(t, "docs", map[string]string{
+				"README.md":          "# greet\n\nNow says bye.\n",
+				"docs/guide.rst":     "Guide\n=====\n",
+				"greet/CHANGELOG.md": "- Bye\n",
+				"NOTES.txt":          "notes\n",
+			})
+			_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "main")), st)
+			wantRejection(t, err, "changes only documentation: NOTES.txt, README.md, docs/guide.rst, greet/CHANGELOG.md")
+		})
+	}
+	t.Run("a build input is a code change", func(t *testing.T) {
+		repo := onMain(t)
+		repo.commit(t, "go 1.26", map[string]string{"go.mod": "module example.com/greet\n\ngo 1.26.0\n"})
+		if _, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "main")), feature()); err != nil || !strings.HasSuffix(stamp, ", 1 file)") {
+			t.Errorf("got %q, %v; want go.mod counted as the change", stamp, err)
+		}
+	})
+	t.Run("a feature needs source, tests or a build input", func(t *testing.T) {
+		repo := onMain(t)
+		repo.commit(t, "settings", map[string]string{".golangci.yml": "version: \"2\"\n"})
+		_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "main")), feature())
+		wantRejection(t, err, "changes no source, test or build file: .golangci.yml")
+	})
+	t.Run("infrastructure counts its configuration", func(t *testing.T) {
+		repo := onMain(t)
+		repo.commit(t, "ci", map[string]string{".github/workflows/ci.yml": "on: push\n", "README.md": "# greet\n"})
+		if _, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "main")), infrastructure); err != nil {
+			t.Errorf("an infrastructure change to CI configuration was rejected: %v", err)
+		}
+	})
+}

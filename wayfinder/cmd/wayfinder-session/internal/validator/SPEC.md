@@ -81,7 +81,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-40** When BUILD is completed for a feature, bugfix, refactor, or infrastructure session, the system shall reject completion unless that repository is in a Git worktree with no uncommitted code and at least one path changed between HEAD and its merge base with the declared `Base`, or with origin's default branch when none is declared, not counting the Wayfinder documents in the session folder.
 
-**WFVALID-41** When BUILD is completed for a feature, bugfix, or refactor session and that repository has no project language or code files that the build and test gates recognise, the system shall reject completion instead of recording those gates as skipped.
+**WFVALID-41** When BUILD is completed for a feature, bugfix, or refactor session whose repository has no project language or code files that the build and test gates recognise, or whose changed paths include no source or test file those gates recognise and no build input such as `go.mod`, a lock file, or a `Makefile`, or for an infrastructure session whose changed paths are all documentation, the system shall reject completion instead of recording those gates as skipped.
 
 **WFVALID-42** When BUILD is completed for a research session, or for a session with no project type, the system shall run the build, test, and code-verification gates in the session folder and record any of them that finds nothing to run as skipped.
 
@@ -98,5 +98,5 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
-- BUILD code change (WFVALID-39 to WFVALID-46): `code_change_build_test.go` completes BUILD through `CanCompletePhase` with the phase documents and the code in separate temporary Git repositories, and `code_change_gate_test.go` covers each way the check rejects or records a skip. No BDD change, with reason: the check adds no command or flag, and those tests run the real gates through `git`, `go build`, and `go test`.
+- BUILD code change (WFVALID-39 to WFVALID-46): `code_change_build_test.go` completes BUILD through `CanCompletePhase` with the phase documents and the code in separate temporary Git repositories, and `code_change_gate_test.go` and `code_change_scope_test.go` cover each way the check rejects or records a skip. No BDD change, with reason: the check adds no command or flag, and those tests run the real gates through `git`, `go build`, and `go test`.
 - Fail-first proof (WFVALID-26 to WFVALID-34): `fail_first_gate_test.go` and `fail_first_isolation_test.go` run the real gate against temporary Git repositories, and `fail_first_interrupt_test.go` covers WFVALID-21 and WFVALID-24 for it. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.

@@ -41,8 +41,10 @@ least one committed change between HEAD and its merge base with `Base:`; this
 session's own Wayfinder documents do not count. The build, test and Gate 9
 checks then run there, and the `code-change` entry of the verification stamp
 names the worktree and the commit range. A feature, bugfix or refactor change
-must also be code those checks recognise (a Go, JavaScript, TypeScript,
-Python, Rust or Java project); infrastructure needs only the change. When a
+must also be in a project those checks recognise (Go, JavaScript, TypeScript,
+Python, Rust or Java) and touch its source, tests or a build file such as
+`go.mod` or a lock file; documentation alone is not a code change.
+Infrastructure needs a change to something other than documentation. When a
 project of these types changes no code, a `No code change: <reason>` line of at
 least eight words replaces the others and is recorded as a skip. Research
 projects keep the old checks.
