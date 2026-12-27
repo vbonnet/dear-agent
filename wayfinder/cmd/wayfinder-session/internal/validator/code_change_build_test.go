@@ -160,3 +160,43 @@ func TestCanCompletePhase_ResearchBuildIsUnchanged(t *testing.T) {
 		t.Errorf("stamp = %q, want %q", stamp, want)
 	}
 }
+
+const (
+	fixtureTest = "package greet\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestGreetingFixture(t *testing.T) {\n\twant, err := os.ReadFile(\"testdata/greeting.txt\")\n\tif err != nil || string(want) != Hello() {\n\t\tt.Fatalf(\"fixture %q, %v; Hello() = %q\", want, err, Hello())\n\t}\n}\n"
+)
+
+// Gate 9 verifies the code repository and keeps its cache in the session
+// folder. A pass is bound to the checkout and commit it verified, so a
+// commit that changes no source file, such as a test fixture or go.mod,
+// is verified again rather than passing on an earlier result.
+func TestGate9_CacheIsBoundToTheCheckout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in a temporary module")
+	}
+	t.Setenv("GOWORK", "off")
+	repo := newCodeRepo(t)
+	repo.commit(t, "a fixture test", map[string]string{"greet/fixture_test.go": fixtureTest, "greet/testdata/greeting.txt": "hello"})
+	session := newSessionDir(t, "")
+	verify := func() (string, error) {
+		ledger := &GateLedger{}
+		err := validateCodeDeliverables(status.PhaseV2Build, session, repo.dir, ledger)
+		return ledger.Stamp(), err
+	}
+	if stamp, err := verify(); err != nil || stamp != "code-verification=passed" {
+		t.Fatalf("got %q, %v; want a pass", stamp, err)
+	}
+	if stamp, err := verify(); err != nil || stamp != "code-verification=passed (cached)" {
+		t.Fatalf("got %q, %v; want the same commit to reuse the pass", stamp, err)
+	}
+	data, err := os.ReadFile(filepath.Join(session, ".wayfinder-cache", "code-verification", "gate9-verification.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := repo.dir + "@" + repo.run(t, "rev-parse", "HEAD"); !strings.Contains(string(data), `"checkout": "`+want+`"`) {
+		t.Errorf("the cache entry does not name the checkout %s:\n%s", want, data)
+	}
+
+	repo.commit(t, "a new greeting", map[string]string{"greet/testdata/greeting.txt": "howdy"})
+	_, err = verify()
+	wantRejection(t, err, "Test Hygiene")
+}

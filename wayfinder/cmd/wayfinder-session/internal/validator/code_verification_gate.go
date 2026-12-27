@@ -31,6 +31,9 @@ type CodeVerificationCache struct {
 	TestPassed      bool      `json:"test_passed"`
 	ArtifactsPassed bool      `json:"artifacts_passed"`
 	LastVerified    time.Time `json:"last_verified"`
+	// Checkout is gateCheckout for the run that passed; a run in another
+	// worktree or on another commit does not reuse the pass.
+	Checkout string `json:"checkout"`
 }
 
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
@@ -76,10 +79,11 @@ func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *Gat
 		return nil
 	}
 
-	// Check cache (skip validation if files unchanged)
+	// Check cache (skip validation if files and checkout unchanged)
+	checkout := gateCheckout(codeDir)
 	beadID := "gate9-verification"
 	cache, cacheHit := checkCodeVerificationCache(projectDir, beadID, codeFiles, codeFiles)
-	if cacheHit && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
+	if cacheHit && cache.Checkout == checkout && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
 		ledger.pass(GateCodeVerification, "cached")
 		return nil
@@ -109,6 +113,7 @@ func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *Gat
 		TestPassed:      true,
 		ArtifactsPassed: true,
 		LastVerified:    time.Now(),
+		Checkout:        checkout,
 	}
 
 	// Calculate hashes for cache

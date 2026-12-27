@@ -91,7 +91,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-45** When a declared `Repo` starts with a dash, or a declared `Base` starts with a character other than a letter, digit, or underscore, the system shall reject completion without running a command with that value.
 
-**WFVALID-46** When the code-verification gate runs in a repository other than the session folder, the system shall keep its cache in the session folder.
+**WFVALID-46** When the code-verification gate runs in a repository other than the session folder, the system shall keep its cache in the session folder, and shall reuse a cached pass only when the pass was recorded for the same top-level directory of that repository's worktree and the same HEAD commit.
 
 ## Traceability
 

@@ -252,3 +252,23 @@ func lookupChangeBase(ctx context.Context, root, ref, head string) baseLookup {
 	}
 	return baseLookup{tried: refs, problem: baseMissing}
 }
+
+// gateCheckout names the worktree and commit Gate 9 verifies in dir, as the
+// top-level path and HEAD's commit joined by "@", or "" outside Git. Gate 9's
+// cache hashes only the source files it finds, so a commit that changes a
+// fixture, an asset or go.mod and no source would reuse an earlier pass; the
+// commit pins those too, since BUILD's code-change check has already required
+// the worktree to hold nothing uncommitted that a build could read. The path
+// keeps a pass in one worktree from standing for another.
+func gateCheckout(dir string) string {
+	ctx := context.Background()
+	root, err := failFirstGit(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return ""
+	}
+	head, err := failFirstGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return ""
+	}
+	return root + "@" + head
+}
