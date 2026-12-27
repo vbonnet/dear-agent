@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -106,7 +107,7 @@ func TestRotationPrunesOnlySelectedHistory(t *testing.T) {
 	if code, err := run([]string{selected}, io.Discard, io.Discard); code != 0 || err != nil {
 		t.Fatalf("exit %d: %v", code, err)
 	}
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("old selected history was not pruned: %v", err)
 	}
 	wantLog(t, unrelated, testLogContent)
@@ -178,7 +179,7 @@ func TestExplicitSymlinkCannotRotateItsReferent(t *testing.T) {
 }
 
 func TestDefaultRotationContinuesAfterDiscoveryFailure(t *testing.T) {
-	for _, blocked := range []string{".agm", ".local"} {
+	for _, blocked := range []string{".agm", ".local", ".local/state/dear-agent"} {
 		t.Run(blocked, func(t *testing.T) {
 			home := t.TempDir()
 			setLogHome(t, home)
@@ -193,11 +194,11 @@ func TestDefaultRotationContinuesAfterDiscoveryFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer os.Chmod(dir, 0700)
-			if _, err := os.ReadDir(dir); !os.IsPermission(err) {
+			if _, err := os.ReadDir(dir); !errors.Is(err, os.ErrPermission) {
 				t.Skipf("need an inaccessible directory, got %v", err)
 			}
-			var out, stderr bytes.Buffer
-			code, err := run([]string{"--max-size", "1B"}, &out, &stderr)
+			var stderr bytes.Buffer
+			code, err := run([]string{"--max-size", "1B"}, io.Discard, &stderr)
 			if err := os.Chmod(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -216,6 +217,30 @@ func TestDefaultRotationContinuesAfterDiscoveryFailure(t *testing.T) {
 	}
 }
 
+func TestDiscoveryFailureWithoutMatches(t *testing.T) {
+	home := t.TempDir()
+	setLogHome(t, home)
+	state := filepath.Join(home, ".local", "state", "dear-agent")
+	log := filepath.Join(state, "run.log")
+	putLog(t, log)
+	if err := os.Chmod(state, 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(state, 0700)
+	if _, err := os.ReadDir(state); !errors.Is(err, os.ErrPermission) {
+		t.Skipf("need an unreadable state directory, got %v", err)
+	}
+
+	var out, stderr bytes.Buffer
+	code, err := run(nil, &out, &stderr)
+	if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte(state)) {
+		t.Errorf("want discovery failure for %s, got %d, %v, %s", state, code, err, stderr.String())
+	}
+	if bytes.Contains(out.Bytes(), []byte("no matching log files")) {
+		t.Errorf("failed discovery reported a clean scan: %s", out.String())
+	}
+}
+
 func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad.log")
@@ -228,7 +253,7 @@ func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(bad, 0600)
-	if _, err := os.ReadFile(bad); !os.IsPermission(err) {
+	if _, err := os.ReadFile(bad); !errors.Is(err, os.ErrPermission) {
 		t.Skipf("need an unreadable log, got %v", err)
 	}
 	var stderr bytes.Buffer
@@ -238,7 +263,7 @@ func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
 	}
 	wantLog(t, good, "")
 	wantLog(t, bad+suffix, testLogContent)
-	if _, err := os.Stat(good + suffix); !os.IsNotExist(err) {
+	if _, err := os.Stat(good + suffix); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("successful log kept expired history: %v", err)
 	}
 }

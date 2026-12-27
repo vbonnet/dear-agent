@@ -23,9 +23,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -115,7 +116,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		dir := filepath.Dir(p)
 		dirs[dir] = append(dirs[dir], filepath.Base(p))
 	}
-	for _, d := range sortedKeys(dirs) {
+	for _, d := range slices.Sorted(maps.Keys(dirs)) {
 		if err := r.PruneSelected(d, dirs[d]); err != nil {
 			fmt.Fprintf(stderr, "log-rotate: prune %s: %v\n", d, err)
 			failed = true
@@ -157,7 +158,7 @@ func resolvePaths(targets string, positional []string) ([]string, error) {
 			}
 		}
 	}
-	return sortedKeys(seen), nil
+	return slices.Sorted(maps.Keys(seen)), nil
 }
 
 func absoluteHome() (string, error) {
@@ -195,7 +196,7 @@ func defaultPaths(home string) ([]string, error) {
 	var failures []error
 	consider := func(path string) {
 		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return
 		}
 		if err != nil {
@@ -235,7 +236,7 @@ func logDirectory(home, relative string) (string, bool, error) {
 	for component := range strings.SplitSeq(relative, "/") {
 		dir = filepath.Join(dir, component)
 		info, err := os.Lstat(dir)
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return "", false, nil
 		}
 		if err != nil {
@@ -294,14 +295,4 @@ func parseDuration(s string) (time.Duration, error) {
 		return time.Duration(days * float64(24*time.Hour)), nil
 	}
 	return time.ParseDuration(s)
-}
-
-// sortedKeys returns map keys in lexical order.
-func sortedKeys[T any](m map[string]T) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }

@@ -1,6 +1,7 @@
 package logrotate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,7 +30,7 @@ func TestSelectedRetentionRequiresALiveName(t *testing.T) {
 	if err := r.PruneSelected(dir, []string{"one.log"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(old); !os.IsNotExist(err) {
+	if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("selected history remains: %v", err)
 	}
 	if _, err := os.Readlink(link); err != nil {
@@ -71,7 +72,7 @@ func TestSelectedRetentionLimitsEachLiveName(t *testing.T) {
 			t.Error(err)
 		}
 		_, err := os.Stat(filepath.Join(dir, name+old))
-		if name == "untouched.log" && err != nil || name != "untouched.log" && !os.IsNotExist(err) {
+		if name == "untouched.log" && err != nil || name != "untouched.log" && !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("unexpected retention for %s: %v", name, err)
 		}
 	}
