@@ -148,7 +148,6 @@ func detectProjectLanguage(projectDir string) (string, error) {
 	}{
 		{"go.mod", "go"},
 		{"go.sum", "go"},
-		{"go.work", "go"}, // a workspace of modules below it
 		{"package.json", "javascript"},
 		{"tsconfig.json", "typescript"},
 		{"requirements.txt", "python"},
@@ -156,6 +155,9 @@ func detectProjectLanguage(projectDir string) (string, error) {
 		{"Cargo.toml", "rust"},
 		{"pom.xml", "java"},
 		{"build.gradle", "java"},
+		// Last: a go.work alone is a workspace of modules below it, and a
+		// root that also holds an application's manifest builds as that.
+		{"go.work", "go"},
 	}
 
 	for _, check := range checks {

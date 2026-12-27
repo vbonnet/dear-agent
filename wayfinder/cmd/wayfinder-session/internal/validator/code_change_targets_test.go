@@ -1,0 +1,88 @@
+package validator
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
+)
+
+// These tests cover which directories BUILD builds for a change in a
+// repository of several Go modules or toolchains, and that each runs its own
+// toolchain. Each completes BUILD through CanCompletePhase on a real temporary
+// repository whose origin/main holds base and whose branch commits change.
+
+const (
+	rootUsesSub       = "package root\n\nimport \"example.com/sub\"\n\nfunc Root() int { return sub.Sub() }\n"
+	rootUsesTest      = "package root\n\nimport \"testing\"\n\nfunc TestRoot(t *testing.T) {\n\tif Root() != 1 {\n\t\tt.Fatal(Root())\n\t}\n}\n"
+	secondModule      = "package second\n\nfunc Second() int { return 2 }\n"
+	secondTest        = "package second\n\nimport \"testing\"\n\nfunc TestSecond(t *testing.T) {\n\tif Second() != 2 {\n\t\tt.Fatal(Second())\n\t}\n}\n"
+	appJS             = "const greeting = 'hello';\n"
+	appPackage        = `{"name": "app", "version": "1.0.0", "scripts": {"build": "node -e \"require('fs').mkdirSync('dist', {recursive: true})\"", "test": "node --check app.js && echo PASS app.js"}}` + "\n"
+	appGitignore      = "dist/\nnode_modules/\n"
+	subGoMod          = "module example.com/sub\n\ngo 1.26\n"
+	rootGoModSub      = "module example.com/root\n\ngo 1.26\n\nrequire example.com/sub v0.0.0\n\nreplace example.com/sub => ./sub\n"
+	cFile             = "int f(void) { return 1; }\n"
+	subChangedSig     = "package sub\n\nfunc Sub(n int) int { return n }\n"
+	subChangedSigTest = "package sub\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tif Sub(1) != 1 {\n\t\tt.Fatal(Sub(1))\n\t}\n}\n"
+)
+
+// repoWithChange is a repository whose origin/main commits base and whose
+// checked-out branch commits change on top.
+func repoWithChange(t *testing.T, base, change map[string]string) fixRepo {
+	t.Helper()
+	r := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
+	r.run(t, "init", "--quiet")
+	r.git.HardenRepo(t, r.dir)
+	r.commit(t, "start", base)
+	r.run(t, "update-ref", "refs/remotes/origin/main", "HEAD")
+	r.run(t, "checkout", "--quiet", "-b", "change")
+	r.commit(t, "change", change)
+	return r
+}
+
+// buildChange completes a feature BUILD for repo with GOWORK as given.
+func buildChange(t *testing.T, repo fixRepo, gowork string) (string, error) {
+	t.Helper()
+	t.Setenv("GOWORK", gowork)
+	return completeBuildInGoEnv(t, status.ProjectTypeFeature, "", newSessionDir(t, declareRepo(repo.dir, "")))
+}
+
+func wantGates(t *testing.T, stamp string, gates ...string) {
+	t.Helper()
+	for _, gate := range gates {
+		if !strings.Contains(stamp, gate) {
+			t.Errorf("stamp %q lacks %s", stamp, gate)
+		}
+	}
+}
+
+func skipWithoutNPM(t *testing.T) {
+	t.Helper()
+	for _, tool := range []string{"node", "npm"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("needs %s to build the JavaScript application: %v", tool, err)
+		}
+	}
+}
+
+// A root package.json beside a go.work that lists nested modules is still a
+// JavaScript application: a change to it builds with npm, not Go.
+func TestCanCompletePhase_RootApplicationBesideAGoWorkspace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs npm in a temporary application")
+	}
+	skipWithoutNPM(t)
+	repo := repoWithChange(t, map[string]string{
+		"package.json": appPackage, ".gitignore": appGitignore, "app.js": appJS,
+		"go.work":    "go 1.26\n\nuse ./sub\n",
+		"sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest,
+	}, map[string]string{"app.js": "const greeting = 'howdy';\n"})
+	stamp, err := buildChange(t, repo, "")
+	if err != nil {
+		t.Fatalf("a working JavaScript change was rejected: %v", err)
+	}
+	wantGates(t, stamp, "build=passed", "tests=passed", "code-verification=passed")
+}
