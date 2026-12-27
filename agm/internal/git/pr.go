@@ -2,7 +2,6 @@ package git
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -71,12 +70,7 @@ func PRState(repoPath, branch string) (state string, known bool) {
 		"--jq", `.state + "\t" + .headRefName`,
 		"--", branch)
 	cmd.Dir = gitRoot
-	cmd.Env = withoutRepository(os.Environ())
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GH_PROMPT_DISABLED=1",
-		"GH_NO_UPDATE_NOTIFIER=1",
-	)
+	cmd.Env = nonInteractiveEnv()
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -125,12 +119,7 @@ func OpenPRForBranch(repoPath, branch string) (number int, known bool) {
 		"--jq", `.state + "\t" + .headRefName + "\t" + (.number|tostring)`,
 		"--", branch)
 	cmd.Dir = gitRoot
-	cmd.Env = withoutRepository(os.Environ())
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GH_PROMPT_DISABLED=1",
-		"GH_NO_UPDATE_NOTIFIER=1",
-	)
+	cmd.Env = nonInteractiveEnv()
 
 	out, err := cmd.Output()
 	if err != nil {
