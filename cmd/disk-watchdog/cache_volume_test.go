@@ -110,13 +110,15 @@ func TestUnavailableMeasurementHasReasonAndNoCounters(t *testing.T) {
 	if err == nil {
 		t.Fatal("closed handle reported usable counters")
 	}
-	res := canonicalCacheTrimResult{Trimmed: []string{"cache"}, VolumeSpace: map[string]volumeReceipt{"cache": unavailableVolume(err)}}
+	// A failed attempt may have a volume observation but no successful removal.
+	res := canonicalCacheTrimResult{Scanned: 1, VolumeSpace: map[string]volumeReceipt{"cache": unavailableVolume(err)}}
 	obs := readTrimReceipt(t, res).Volumes["cache"]
 	if obs.Error == "" || obs.Before != nil || obs.After != nil || obs.Delta != nil {
 		t.Errorf("invalid measurement was published: %+v", obs)
 	}
-	if !strings.Contains(summarizeCanonicalCacheTrim(res), obs.Error) {
-		t.Errorf("measurement failure missing from summary: %s", summarizeCanonicalCacheTrim(res))
+	summary := summarizeCanonicalCacheTrim(res)
+	if !strings.Contains(summary, obs.Error) || !strings.Contains(summary, `"cache"`) || !strings.Contains(summary, "1 trim attempt") {
+		t.Errorf("failed attempt missing from summary: %s", summary)
 	}
 }
 

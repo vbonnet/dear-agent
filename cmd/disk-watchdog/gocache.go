@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -504,12 +506,18 @@ func trimOversizedCanonicalCaches(cfg config, breached bool) *canonicalCacheTrim
 // summarizeCanonicalCacheTrim renders one line for the watchdog's report.
 func summarizeCanonicalCacheTrim(res canonicalCacheTrimResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "go cache  : %d scanned, %d trim attempts, %s estimated logical bytes removed",
-		res.Scanned, len(res.Trimmed), humanBytes(res.BytesReclaimed))
+	// A root can have an observation even when no removal succeeded.
+	roots := slices.Sorted(maps.Keys(res.VolumeSpace))
+	attempts := "trim attempts"
+	if len(roots) == 1 {
+		attempts = "trim attempt"
+	}
+	fmt.Fprintf(&b, "go cache  : %d scanned, %d %s, %s estimated logical bytes removed",
+		res.Scanned, len(roots), attempts, humanBytes(res.BytesReclaimed))
 	if res.BytesReclaimable > 0 {
 		fmt.Fprintf(&b, " (%s logical size eligible)", humanBytes(res.BytesReclaimable))
 	}
-	for _, root := range res.Trimmed {
+	for _, root := range roots {
 		v := res.VolumeSpace[root]
 		if v.spaceSample == nil {
 			fmt.Fprintf(&b, ", volume change unavailable for %q (%q)", root, v.Error)
