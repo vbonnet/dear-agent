@@ -61,7 +61,7 @@
 
 **WAY-28** When BUILD is completed for a bugfix session, the system shall require a declared test that fails without the fix and passes with it, or a stated reason why no test can show the bug.
 
-**WAY-30** When BUILD is completed for a feature, bugfix, refactor, or infrastructure session, the system shall require a committed change in the repository that holds the code and run the build and test gates where that change is built, which for a repository of several Go modules or a Go workspace is each module the change touches and the repository's own module, each with the toolchain its manifest names, and shall reject a change none of whose code those gates build, or require a stated reason why the session changes no code.
+**WAY-30** When BUILD is completed for a feature, bugfix, refactor, or infrastructure session, the system shall require a committed change in the repository that holds the code and run the build and test gates where that change is built, which for a repository of several Go modules or a Go workspace is each module the change touches and the repository's own module, never a directory outside any Go module such as a root that is only a `go.work`, each with the toolchain its manifest names, and shall reject a change none of whose code those gates build, or require a stated reason why the session changes no code.
 
 ## Traceability
 
