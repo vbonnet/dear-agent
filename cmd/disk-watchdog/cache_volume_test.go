@@ -86,7 +86,7 @@ func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
 		t.Skip("root bypasses directory permissions")
 	}
 	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1, Trim: true})
-	if res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 {
+	if res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 || len(res.Trimmed) != 1 || res.Trimmed[0] != root {
 		t.Fatalf("partial trim lost evidence: %+v", res)
 	}
 	obs, ok := readTrimReceipt(t, res).Volumes[root]
@@ -119,6 +119,32 @@ func TestUnavailableMeasurementHasReasonAndNoCounters(t *testing.T) {
 	summary := summarizeCanonicalCacheTrim(res)
 	if !strings.Contains(summary, obs.Error) || !strings.Contains(summary, `"cache"`) || !strings.Contains(summary, "1 trim attempt") {
 		t.Errorf("failed attempt missing from summary: %s", summary)
+	}
+}
+
+func TestVolumeSummarySeparatesMixedAttempts(t *testing.T) {
+	res := canonicalCacheTrimResult{
+		Scanned:        2,
+		Trimmed:        []string{"z-cache"},
+		BytesReclaimed: 10,
+		VolumeSpace: map[string]volumeReceipt{
+			"z-cache": observedMovement(90, 86),
+			"a-cache": {Error: "incomplete trim"},
+		},
+	}
+	got := readTrimReceipt(t, res)
+	delta := got.Volumes["z-cache"].Delta
+	if got.Removed != 10 || delta == nil || *delta != -4 || got.Volumes["a-cache"].Delta != nil || got.Volumes["a-cache"].Error == "" {
+		t.Fatalf("mixed trim receipt: %+v", got)
+	}
+	summary := summarizeCanonicalCacheTrim(res)
+	for _, want := range []string{"2 trim attempts", "10 B estimated logical", "a-cache", "incomplete trim", "z-cache", "-4 B"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("missing %q in mixed summary: %s", want, summary)
+		}
+	}
+	if strings.Index(summary, "a-cache") > strings.Index(summary, "z-cache") {
+		t.Errorf("unstable root order: %s", summary)
 	}
 }
 
