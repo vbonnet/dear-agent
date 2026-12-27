@@ -2,7 +2,7 @@
 model: haiku
 effort: low
 content-hash: 7785d651322981e1f2238990e52ce5fba34ced7045cdc79630096529bfb3e4ee
-description: Lint an dear-agent-kb wiki for broken links, orphan pages, stale pages, and metadata gaps. Use for a read-only wiki health report.
+description: Run a read-only wiki health report for broken links, orphan pages, stale pages, and metadata gaps. The default wiki is dear-agent-kb.
 argument-hint: "[--kb PATH] [--json]"
 allowed-tools: Bash(agm wiki lint *)
 ---
