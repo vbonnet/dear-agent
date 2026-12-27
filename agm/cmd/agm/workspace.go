@@ -13,11 +13,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
-	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ui"
 	"github.com/vbonnet/dear-agent/pkg/workspace"
-	"gopkg.in/yaml.v3"
 )
 
 // workspaceInfo holds display information for a workspace
@@ -514,8 +512,8 @@ func runWorkspaceNew(cmd *cobra.Command, args []string) error {
 		wsConfig.DefaultWorkspace = workspaceName
 	}
 
-	// Save config (atomically with backup)
-	if err := saveWorkspaceConfigAtomic(workspaceConfigPath, wsConfig); err != nil {
+	// Publish the updated registry without moving the original aside.
+	if err := workspace.SaveConfig(workspaceConfigPath, wsConfig); err != nil {
 		return fmt.Errorf("failed to save workspace config: %w", err)
 	}
 
@@ -573,38 +571,6 @@ func promptWorkspaceRoot() (string, error) {
 		return "", err
 	}
 	return rootPath, nil
-}
-
-// saveWorkspaceConfigAtomic saves workspace config atomically with backup
-func saveWorkspaceConfigAtomic(path string, config *workspace.Config) error {
-	// Validate config before saving
-	if err := workspace.ValidateConfig(config); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
-	}
-
-	// Marshal to YAML
-	data, err := yaml.Marshal(config)
-	if err != nil {
-		return fmt.Errorf("failed to marshal config: %w", err)
-	}
-
-	// Create backup of existing config if it exists
-	if _, err := os.Stat(path); err == nil {
-		backupPath := path + ".backup"
-		if err := os.Rename(path, backupPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to create backup: %v\n", err)
-		} else {
-			// Remove backup on success
-			defer func() { _ = os.Remove(backupPath) }()
-		}
-	}
-
-	// Write atomically using fileutil.AtomicWrite
-	if err := fileutil.AtomicWrite(path, data, 0600); err != nil {
-		return fmt.Errorf("failed to write config: %w", err)
-	}
-
-	return nil
 }
 
 func init() {

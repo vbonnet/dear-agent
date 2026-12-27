@@ -6,6 +6,8 @@
 
 **WSR-02** If workspace detection is unavailable, then the workspace command shall return an explicit fallback or error without exposing another workspace's sessions.
 
+**WSR-04** When a workspace registration is created or removed, the command shall publish a complete private configuration atomically. If the save fails, the previous file shall remain in place.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/legacy_spec_strictness_guardrails.feature`
@@ -228,14 +230,14 @@ Sessions in workspace:
 **Behavior**:
 - Interactive prompts for workspace path
 - Validates path exists
-- Updates `~/.agm/config.yaml` atomically (with backup)
+- Updates `~/.agm/config.yaml` atomically
 - Handles validation and confirmation
 
 **Atomic Update Strategy**:
-1. Create backup of existing config
-2. Write new config to temp file
-3. Rename temp file to config path (atomic operation)
-4. On error: Restore from backup
+1. Validate the registry and follow an existing configuration link to its target. Stop if the link cannot be resolved.
+2. Write the new YAML to a private temporary file in the target directory and sync it.
+3. Rename the completed file over the target with mode `0600`. Existing readers keep the old snapshot.
+4. On error, return the failure without displacing the previous file. Leave any existing `.backup` file alone.
 
 #### 4.4. Delete Workspace
 
@@ -245,7 +247,7 @@ Sessions in workspace:
 - Prompts for confirmation
 - Removes workspace from config
 - **Sessions NOT deleted** (only config updated)
-- Atomic config update with backup
+- Use the same atomic save as workspace creation
 
 ---
 
@@ -317,7 +319,7 @@ Uses `engram/core/pkg/workspace` for workspace detection:
 |----------|----------|-----------------|
 | Workspace already exists | Error | "Workspace 'name' already exists" |
 | Invalid workspace path | Error | "Path does not exist" |
-| Config write failure | Error + rollback | "Failed to write config" (backup restored) |
+| Config write failure | Report the error | Keep the prior configuration in place |
 | Workspace not found (del) | Error | "Workspace 'name' not found" |
 
 ---
@@ -364,7 +366,7 @@ Uses `engram/core/pkg/workspace` for workspace detection:
 - **Path traversal**: Workspace roots validated against directory traversal attacks
 - **Config validation**: YAML parsing protected against malformed configs
 - **Atomic updates**: Config writes are atomic to prevent partial corruption
-- **Backup strategy**: Config backups created before updates for rollback safety
+- **Recovery**: The previous configuration stays at its path until the replacement is ready. A save does not create or consume backup files.
 
 ---
 

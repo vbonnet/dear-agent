@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/vbonnet/dear-agent/internal/fileutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -43,7 +44,8 @@ func LoadConfig(path string) (*Config, error) {
 	return &config, nil
 }
 
-// SaveConfig writes config to YAML file.
+// SaveConfig publishes a complete private YAML snapshot, keeping an existing
+// symlink in place and leaving the prior file untouched on failure.
 func SaveConfig(path string, config *Config) error {
 	// Validate before saving
 	if err := ValidateConfig(config); err != nil {
@@ -53,10 +55,17 @@ func SaveConfig(path string, config *Config) error {
 	// Expand path
 	expandedPath := ExpandHome(path)
 
-	// Ensure directory exists
-	dir := filepath.Dir(expandedPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create config directory: %w", err)
+	// Renaming onto a link would replace the link instead of updating the
+	// file read by other users of the same configuration.
+	info, err := os.Lstat(expandedPath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("inspect workspace config: %w", err)
+	}
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		expandedPath, err = filepath.EvalSymlinks(expandedPath)
+		if err != nil {
+			return fmt.Errorf("resolve workspace config: %w", err)
+		}
 	}
 
 	// Marshal to YAML
@@ -66,7 +75,7 @@ func SaveConfig(path string, config *Config) error {
 	}
 
 	// Write file with user-only permissions
-	if err := os.WriteFile(expandedPath, data, 0600); err != nil {
+	if err := fileutil.AtomicWrite(expandedPath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 
