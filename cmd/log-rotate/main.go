@@ -42,17 +42,6 @@ func main() {
 	os.Exit(code)
 }
 
-// defaultTargets are the glob patterns swept when the user names no paths.
-// Best-effort: patterns that match nothing are silently skipped.
-func defaultTargets() []string {
-	home, _ := os.UserHomeDir()
-	return []string{
-		filepath.Join(home, ".agm", "vroom", "trail.jsonl"),
-		filepath.Join(home, ".local", "state", "dear-agent", "*.log"),
-		filepath.Join(home, ".local", "state", "dear-agent", "*.jsonl"),
-	}
-}
-
 func run(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("log-rotate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -80,7 +69,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		return 2, fmt.Errorf("--max-age: %w", err)
 	}
 
-	paths, err := resolvePaths(selectPatterns(*targets, fs.Args()))
+	paths, err := resolvePaths(*targets, fs.Args())
 	if err != nil {
 		return 2, err
 	}
@@ -99,16 +88,18 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 
 	// Rotate every file, then prune each distinct directory once.
 	failed := false
-	dirs := map[string]struct{}{}
+	dirs := map[string][]string{}
 	for _, p := range paths {
 		if err := r.Rotate(p); err != nil {
 			fmt.Fprintf(stderr, "log-rotate: rotate %s: %v\n", p, err)
 			failed = true
+			continue
 		}
-		dirs[filepath.Dir(p)] = struct{}{}
+		dir := filepath.Dir(p)
+		dirs[dir] = append(dirs[dir], filepath.Base(p))
 	}
 	for _, d := range sortedKeys(dirs) {
-		if err := r.Prune(d); err != nil {
+		if err := r.PruneSelected(d, dirs[d]); err != nil {
 			fmt.Fprintf(stderr, "log-rotate: prune %s: %v\n", d, err)
 			failed = true
 		}
@@ -121,57 +112,126 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	return 0, nil
 }
 
-// selectPatterns chooses the target glob patterns: --targets wins (comma-split),
-// else positional args, else the built-in default set. User-supplied patterns
-// get leading-~ expansion; defaults are already absolute.
-func selectPatterns(targets string, posArgs []string) []string {
-	var patterns []string
-	switch {
-	case targets != "":
+// resolvePaths keeps the default home literal. Only user-supplied patterns
+// are expanded as globs. Discovery never treats a directory as a live log.
+func resolvePaths(targets string, positional []string) ([]string, error) {
+	if targets == "" && len(positional) == 0 {
+		return defaultPaths()
+	}
+	patterns := positional
+	if targets != "" {
+		patterns = nil
 		for p := range strings.SplitSeq(targets, ",") {
 			if p = strings.TrimSpace(p); p != "" {
-				patterns = append(patterns, expandHome(p))
+				patterns = append(patterns, p)
 			}
 		}
-	case len(posArgs) > 0:
-		for _, p := range posArgs {
-			patterns = append(patterns, expandHome(p))
-		}
-	default:
-		patterns = defaultTargets()
 	}
-	return patterns
-}
-
-// resolvePaths expands glob patterns to a deduplicated, sorted list of regular
-// files. A literal (non-glob) path that doesn't exist is dropped silently so a
-// scheduled sweep over default targets never errors on absent logs.
-func resolvePaths(patterns []string) ([]string, error) {
 	seen := map[string]struct{}{}
-	for _, pat := range patterns {
+	for _, pattern := range patterns {
+		pat, err := expandHome(pattern)
+		if err != nil {
+			return nil, err
+		}
 		matches, err := filepath.Glob(pat)
 		if err != nil {
 			return nil, fmt.Errorf("bad pattern %q: %w", pat, err)
 		}
 		for _, m := range matches {
-			info, err := os.Stat(m)
-			if err != nil || info.IsDir() {
-				continue
+			info, err := os.Lstat(m)
+			if err == nil && info.Mode().IsRegular() {
+				seen[filepath.Clean(m)] = struct{}{}
 			}
-			seen[m] = struct{}{}
 		}
 	}
 	return sortedKeys(seen), nil
 }
 
-// expandHome replaces a leading ~ with the user's home directory.
-func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+func absoluteHome() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", errors.New("log rotation requires an absolute home directory")
+	}
+	return filepath.Clean(home), nil
+}
+
+func expandHome(pattern string) (string, error) {
+	if pattern != "~" && !strings.HasPrefix(pattern, "~/") {
+		return pattern, nil
+	}
+	home, err := absoluteHome()
+	if err != nil {
+		return "", err
+	}
+	// filepath.Glob must interpret metacharacters only in the supplied suffix.
+	literal := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(home)
+	if filepath.Separator == '\\' {
+		// Windows glob patterns use backslashes as path separators.
+		literal = strings.ReplaceAll(home, "[", "[[]")
+	}
+	return filepath.Join(literal, strings.TrimPrefix(pattern, "~")), nil
+}
+
+// Restrict automatic selection to the two original log locations. A
+// directory link below HOME is not a new destination for unattended work.
+func defaultPaths() ([]string, error) {
+	home, err := absoluteHome()
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, subdir := range []string{".agm/vroom", ".local/state/dear-agent"} {
+		dir, ok, err := logDirectory(home, subdir)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			name := file.Name()
+			if subdir == ".agm/vroom" && name != "trail.jsonl" {
+				continue
+			}
+			if !strings.HasSuffix(name, ".log") && !strings.HasSuffix(name, ".jsonl") {
+				continue
+			}
+			info, err := file.Info()
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			path := filepath.Join(dir, name)
+			if info.Mode().IsRegular() && singleLogFile(path, info) {
+				paths = append(paths, path)
+			}
 		}
 	}
-	return p
+	return paths, nil
+}
+
+func logDirectory(home, relative string) (string, bool, error) {
+	dir := home
+	for component := range strings.SplitSeq(relative, "/") {
+		dir = filepath.Join(dir, component)
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if !info.IsDir() {
+			return "", false, nil
+		}
+	}
+	return dir, true, nil
 }
 
 // parseSize parses a human byte size like "10MB", "512KB", "2GB", or a bare
@@ -223,7 +283,7 @@ func parseDuration(s string) (time.Duration, error) {
 }
 
 // sortedKeys returns the keys of a set sorted lexicographically.
-func sortedKeys(m map[string]struct{}) []string {
+func sortedKeys[T any](m map[string]T) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

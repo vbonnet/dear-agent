@@ -9,13 +9,13 @@ size, age, count, and optional compression.
 
 ## EARS Requirements
 
-**LRC-01** When no targets are supplied, the command shall sweep the default VROOM and dear-agent state log patterns.
+**LRC-01** When no targets are supplied, the command shall select only single-link regular files at the VROOM trail and dear-agent state log locations under a literal absolute home, skip linked files and directory components below that home, and refuse a missing or relative home before rotation.
 
-**LRC-02** When explicit target patterns are supplied, the command shall expand home references, globs, regular files, deduplication, and lexical order deterministically.
+**LRC-02** When explicit target patterns are supplied, the command shall expand a leading home reference literally, expand globs in the supplied suffix, and select regular files in deduplicated lexical order.
 
 **LRC-03** When a live log exceeds the configured size, the command shall rotate it through the shared log-rotation implementation.
 
-**LRC-04** When rotated siblings exceed age or count limits, the command shall prune them according to the configured policy.
+**LRC-04** When rotated siblings exceed age or count limits, the command shall apply retention only to the selected live log basenames and leave unrelated history intact.
 
 **LRC-05** When dry-run mode is selected, the command shall report intended rotation and pruning without changing files.
 
