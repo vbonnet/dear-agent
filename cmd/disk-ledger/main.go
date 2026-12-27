@@ -18,13 +18,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/diskledger"
@@ -39,12 +42,13 @@ const (
 
 // report is the machine-readable shape emitted with --json.
 type report struct {
-	At          time.Time                `json:"at"`
-	Roots       []diskledger.RootVerdict `json:"roots"`
-	Health      diskledger.ReclaimHealth `json:"reclaim_health"`
-	Leaks       []diskledger.Record      `json:"leaks,omitempty"`
-	LeakedBytes int64                    `json:"leaked_bytes_total"`
-	Exit        int                      `json:"exit"`
+	At               time.Time                `json:"at"`
+	Roots            []diskledger.RootVerdict `json:"roots"`
+	Health           diskledger.ReclaimHealth `json:"reclaim_health"`
+	UnverifiedOwners int                      `json:"unverified_owners,omitempty"`
+	Leaks            []diskledger.Record      `json:"leaks,omitempty"`
+	LeakedBytes      int64                    `json:"leaked_bytes_total"`
+	Exit             int                      `json:"exit"`
 }
 
 func main() {
@@ -72,6 +76,10 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		return exitUsage, nil //nolint:nilerr // flag package already reported it
 	}
 
+	if !validArguments(fs.NArg(), *grace, *window, *reclaimed) {
+		return exitUsage, fmt.Errorf("expected only flags, a nonnegative grace period, a positive window and reclaimed bytes >= -1")
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return exitUsage, fmt.Errorf("resolve home: %w", err)
@@ -89,14 +97,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return exitUsage, fmt.Errorf("read ledger: %w", err)
 	}
-	// An owner is live if a sandbox/worktree for it still resolves to a
-	// running session. Without a session store we fall back to "assume dead
-	// after grace", which is safe here because Reconcile only ever REPORTS.
-	leaks := diskledger.Reconcile(diskledger.OpenEntries(recs), nil, *grace)
-	// Runs that closed normally but left bytes behind are the common leak,
-	// and only their close records show it; open-entry reconciliation alone
-	// would report them as healthy.
-	leaks = append(leaks, diskledger.ClosedLeaks(recs)...)
+	leaks, unverified := reconcileRuns(recs, *grace)
 
 	bytesReclaimed := *reclaimed
 	if bytesReclaimed < 0 {
@@ -105,11 +106,14 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 
 	health := diskledger.CheckReclaimHealth(roots, bytesReclaimed, *window)
 
-	rep := report{At: time.Now(), Roots: roots, Health: health, Leaks: leaks}
+	rep := report{At: time.Now(), Roots: roots, Health: health, Leaks: leaks, UnverifiedOwners: unverified}
 	for _, l := range leaks {
 		rep.LeakedBytes += l.LeakedBytes
 	}
 	rep.Exit = exitFor(health, leaks)
+	if rep.UnverifiedOwners > 0 {
+		rep.Exit = max(rep.Exit, exitDegraded)
+	}
 
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -130,6 +134,67 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		}
 	}
 	return rep.Exit, nil
+}
+
+func validArguments(extra int, grace, window time.Duration, reclaimed int64) bool {
+	return extra == 0 && grace >= 0 && window > 0 && reclaimed >= -1
+}
+
+func reconcileRuns(recs []diskledger.Record, grace time.Duration) ([]diskledger.Record, int) {
+	// Query at most once, only for older runs with unexplained growth.
+	owners := sync.OnceValue(observeOwners)
+	unknown := make(map[string]bool)
+	leaks := diskledger.Reconcile(diskledger.OpenEntries(recs), func(id string) bool {
+		switch owners()[id] {
+		case "stopped", "archived":
+			return false
+		case "active":
+			return true
+		default:
+			unknown[id] = true
+			return true
+		}
+	}, grace)
+	// Runs that closed normally but left bytes behind are the common leak,
+	// and only their close records show it; open-entry reconciliation alone
+	// would report them as healthy.
+	leaks = append(leaks, diskledger.ClosedLeaks(recs)...)
+
+	return leaks, len(unknown)
+}
+
+// observeOwners uses the stable session ID from AGM. Absence from a filtered
+// or paginated view does not prove that an owner stopped.
+func observeOwners() map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "agm", "session", "list", "--all", "--json", "--fields", "id,status")
+	cmd.WaitDelay = time.Second
+	data, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var list struct {
+		Sessions []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	states := make(map[string]string)
+	for _, row := range list.Sessions {
+		if row.ID == "" {
+			continue
+		}
+		if _, exists := states[row.ID]; exists {
+			states[row.ID] = "unknown"
+		} else {
+			states[row.ID] = row.Status
+		}
+	}
+	return states
 }
 
 // exitFor maps a health verdict to the health-binary exit contract.
@@ -163,17 +228,32 @@ func writeText(w io.Writer, rep report) {
 		fmt.Fprintf(w, "  %-16s %10s  [budget %8s]  %s\n", r.Name, gib(r.AllocatedBytes), gib(r.BudgetBytes), state)
 	}
 	fmt.Fprintf(w, "  reclaimed in %s: %s\n", rep.Health.Window, gib(rep.Health.BytesReclaimed))
+	if rep.UnverifiedOwners > 0 {
+		fmt.Fprintf(w, "  owners with unknown liveness: %d\n", rep.UnverifiedOwners)
+	}
 	if len(rep.Leaks) > 0 {
 		fmt.Fprintf(w, "  attributable leaks: %d run(s), %s\n", len(rep.Leaks), gib(rep.LeakedBytes))
 		for _, l := range rep.Leaks {
 			fmt.Fprintf(w, "    %-24s owner=%-24s %8s  %s\n", l.RunID, l.Owner, gib(l.LeakedBytes), l.Path)
 		}
 	}
-	fmt.Fprintf(w, "\nStatus: %s", rep.Health.Status)
+	fmt.Fprintf(w, "\nStatus: %s", rep.status())
 	if rep.Health.Detail != "" {
 		fmt.Fprintf(w, " (%s)", rep.Health.Detail)
 	}
 	fmt.Fprintln(w)
+}
+
+func (rep report) status() string {
+	if rep.Health.Status == diskledger.StatusOK {
+		if rep.UnverifiedOwners > 0 {
+			return "unknown"
+		}
+		if len(rep.Leaks) > 0 {
+			return "leaks"
+		}
+	}
+	return string(rep.Health.Status)
 }
 
 func gib(b int64) string {
@@ -219,7 +299,8 @@ func writeHeartbeat(path string, rep report) error {
 	data, err := json.Marshal(map[string]any{
 		"at":                 rep.At,
 		"exit":               rep.Exit,
-		"status":             rep.Health.Status,
+		"status":             rep.status(),
+		"unverified_owners":  rep.UnverifiedOwners,
 		"leaked_bytes_total": rep.LeakedBytes,
 	})
 	if err != nil {

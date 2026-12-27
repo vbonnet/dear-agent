@@ -45,7 +45,7 @@ had roughly 70 GiB free.
 
 **DL-13** While an open entry is younger than the grace period, the system shall not report it as a leak, because a slow run must never be mistaken for a leaked one.
 
-**DL-14** While an open entry owner is still live, the system shall not report that entry as a leak.
+**DL-14** While an open entry owner is live or its liveness is unverified, the system shall exclude that entry from attributed leaks.
 
 **DL-15** If an open entry path no longer exists, then the system shall report no leak for it even though it was never closed.
 

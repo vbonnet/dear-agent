@@ -170,7 +170,10 @@ func TestReconcileKeepsEntryItCannotMeasure(t *testing.T) {
 	unmeasurable := filepath.Join(file, "child")
 
 	open := []Record{{Op: OpOpen, At: time.Now().Add(-2 * time.Hour), RunID: "r", Owner: "dead", Kind: KindSandbox, Path: unmeasurable}}
-	leaks := Reconcile(open, nil, time.Hour)
+	if got := Reconcile(open, nil, time.Hour); len(got) != 0 {
+		t.Fatalf("attributed bytes without evidence of owner termination: %+v", got)
+	}
+	leaks := Reconcile(open, func(string) bool { return false }, time.Hour)
 	if len(leaks) != 1 {
 		t.Fatalf("got %d leaks, want the unmeasurable entry kept", len(leaks))
 	}

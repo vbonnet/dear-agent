@@ -14,7 +14,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-01** When invoked, the system shall report each tracked root with its allocated bytes, its budget, and whether it is over budget.
 
-**CMD-DISK-LEDGER-02** When invoked, the system shall reconcile open ledger entries and report leaks attributable to owners that are no longer live.
+**CMD-DISK-LEDGER-02** When invoked, the system shall attribute open-run growth only when AGM reports a single matching session ID in the stopped or archived state.
 
 **CMD-DISK-LEDGER-03** While an open ledger entry is younger than the grace period, the system shall not report that entry.
 
@@ -40,11 +40,15 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-14** If a root cannot be measured completely, then the system shall flag the partial measurement and exit at least 1.
 
+**CMD-DISK-LEDGER-15** If an older run has unexplained growth and its owner cannot be verified, then the system shall report the unverified owner count, exclude that run from attributed bytes and exit at least 1.
+
+**CMD-DISK-LEDGER-16** If arguments include a positional value, a negative grace period, a nonpositive window or a reclaim value below the default sentinel of -1, then the system shall exit 3 before writing a report or heartbeat.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/disk_ledger_guardrails.feature`
 - Test consequence: the feature enforces that both disk-ledger packages keep co-located SPEC coverage; a package that drops its SPEC fails the scenario.
-- Command tests: `cmd/disk-ledger/main_test.go`
+- Command tests: `cmd/disk-ledger/main_test.go`, `cmd/disk-ledger/owner_evidence_test.go`
 - Library spec: `pkg/diskledger/SPEC.md`
 - Schedule: `deploy/launchd/com.dear-agent.disk-ledger.plist`
 - Heartbeat pulse: `disk-ledger-heartbeat` in `deploy/absence-alarm/pulses.json`

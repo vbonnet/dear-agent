@@ -289,7 +289,7 @@ func OpenEntries(recs []Record) []Record {
 	return out
 }
 
-// AliveFunc reports whether an owner is still live.
+// AliveFunc returns false only for owners confirmed to have stopped.
 type AliveFunc func(owner string) bool
 
 // Reconcile finds entries whose owner is gone but whose bytes are not.
@@ -304,9 +304,6 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 		if now.Sub(r.At) < grace {
 			continue
 		}
-		if alive != nil && alive(r.Owner) {
-			continue
-		}
 		u, err := Measure(r.Path)
 		if err != nil {
 			u.Partial = true
@@ -317,6 +314,9 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 			// A zero from a failed or partial walk is NOT that: it means the
 			// size is unknown, and dropping it would let an unreadable leaked
 			// tree vanish from every report. It is kept, marked Partial.
+			continue
+		}
+		if alive == nil || alive(r.Owner) {
 			continue
 		}
 		leaks = append(leaks, Record{
