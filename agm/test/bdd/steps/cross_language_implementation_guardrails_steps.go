@@ -45,7 +45,6 @@ var crossLanguageImplementationDirs = []string{
 	"scripts",
 	"tests/bats",
 	"tools/devlog/diagrams",
-	"wayfinder/cmd/wayfinder-session/internal/lintcontext/testdata/eslint-flat",
 }
 
 type crossLanguageGuardrailStateKey struct{}

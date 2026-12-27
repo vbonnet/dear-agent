@@ -11,10 +11,12 @@ import (
 var ErrFinalWaypoint = errors.New("already at final waypoint RETRO")
 
 // NextWaypoint returns the next waypoint in the V2 sequence
+// Returns current waypoint if it's not completed yet, including RETRO: once
+// BUILD completes, complete-phase moves the pointer onto RETRO, and RETRO is
+// still the next action until it completes.
 // Returns error if:
-// - Already at final waypoint (RETRO)
+// - The final waypoint (RETRO) is completed (ErrFinalWaypoint)
 // - Current waypoint is invalid
-// Returns current waypoint if it's not completed yet
 func (s *StatusV2) NextWaypoint() (string, error) {
 	allWaypoints := AllWaypointsV2Schema()
 
@@ -36,14 +38,15 @@ func (s *StatusV2) NextWaypoint() (string, error) {
 		return "", fmt.Errorf("invalid current waypoint: %s", s.CurrentWaypoint)
 	}
 
+	// Check if current waypoint is completed. This comes before the final
+	// waypoint check so a pending RETRO is reported as the next action.
+	if !s.isWaypointCompleted(s.CurrentWaypoint) {
+		return s.CurrentWaypoint, nil
+	}
+
 	// Check if at final waypoint
 	if currentIdx == len(allWaypoints)-1 {
 		return "", ErrFinalWaypoint
-	}
-
-	// Check if current waypoint is completed
-	if !s.isWaypointCompleted(s.CurrentWaypoint) {
-		return s.CurrentWaypoint, nil
 	}
 
 	// Return the next waypoint, advancing past any phases the harness profile

@@ -57,15 +57,23 @@ func TestGetStoragePath(t *testing.T) {
 }
 
 func TestDetectWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(home)
+	t.Setenv("ENGRAM_TEST_MODE", "")
+	t.Setenv("ENGRAM_TEST_WORKSPACE", "")
+	t.Setenv("ENGRAM_WORKSPACE", "")
 	tests := []struct {
 		name          string
 		nameOrPath    string
 		envVars       map[string]string
+		want          string
 		expectedError bool
 	}{
 		{
 			name:          "absolute path exists",
-			nameOrPath:    "/tmp",
+			nameOrPath:    home,
+			want:          home,
 			expectedError: false,
 		},
 		{
@@ -74,7 +82,9 @@ func TestDetectWorkspace(t *testing.T) {
 			envVars: map[string]string{
 				"ENGRAM_TEST_MODE":      "1",
 				"ENGRAM_TEST_WORKSPACE": "/tmp/test-workspace",
+				"ENGRAM_WORKSPACE":      "/tmp/other",
 			},
+			want:          "/tmp/test-workspace",
 			expectedError: false,
 		},
 		{
@@ -83,6 +93,7 @@ func TestDetectWorkspace(t *testing.T) {
 			envVars: map[string]string{
 				"ENGRAM_WORKSPACE": "/tmp/engram-workspace",
 			},
+			want:          "/tmp/engram-workspace",
 			expectedError: false,
 		},
 		{
@@ -97,7 +108,6 @@ func TestDetectWorkspace(t *testing.T) {
 			// Set environment variables
 			for key, value := range tt.envVars {
 				t.Setenv(key, value)
-				defer os.Unsetenv(key)
 			}
 
 			workspace, err := DetectWorkspace(tt.nameOrPath)
@@ -114,12 +124,8 @@ func TestDetectWorkspace(t *testing.T) {
 				return
 			}
 
-			if workspace == "" {
-				t.Errorf("workspace path is empty")
-			}
-
-			if !filepath.IsAbs(workspace) {
-				t.Errorf("workspace path should be absolute, got: %s", workspace)
+			if workspace != tt.want {
+				t.Errorf("workspace = %q, want %q", workspace, tt.want)
 			}
 		})
 	}
