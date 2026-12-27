@@ -26,15 +26,11 @@ func writeFile(t *testing.T, path string, size int) {
 
 func statForTest(t *testing.T, path string) *syscall.Stat_t {
 	t.Helper()
-	info, err := os.Lstat(path)
-	if err != nil {
+	var stat syscall.Stat_t
+	if err := syscall.Lstat(path, &stat); err != nil {
 		t.Fatal(err)
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat == nil {
-		t.Fatalf("no block accounting for %s", path)
-	}
-	return stat
+	return &stat
 }
 
 func referencedBytes(t *testing.T, paths ...string) int64 {
@@ -46,8 +42,8 @@ func referencedBytes(t *testing.T, paths ...string) int64 {
 	return total
 }
 
-func TestWalkWhileNamesChange(t *testing.T) {
-	for _, action := range []string{"evict", "rename"} {
+func TestWalkBetweenEntries(t *testing.T) {
+	for _, action := range []string{"evict", "rename", "cancel"} {
 		t.Run(action, func(t *testing.T) {
 			dir := t.TempDir()
 			a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
@@ -57,38 +53,46 @@ func TestWalkWhileNamesChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			entries, err := os.ReadDir(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			var u Usage
-			visit := u.visitor(t.Context(), dir, root)
-			for i, entry := range entries {
-				if i == 0 && action == "evict" {
-					err = os.Rename(a, a+".gone")
+			visit := u.visitor(ctx, dir, root)
+			err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+				// WalkDir has listed both names but only the first has been measured.
+				if path == b {
+					switch action {
+					case "evict":
+						if err := os.Remove(b); err != nil {
+							return err
+						}
+					case "rename":
+						if err := os.Rename(a, b); err != nil {
+							return err
+						}
+					case "cancel":
+						cancel()
+					}
 				}
-				if i == 1 && action == "rename" {
-					err = os.Rename(a, b)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := visit(filepath.Join(dir, entry.Name()), entry, nil); err != nil {
-					t.Fatal(err)
-				}
+				return visit(path, entry, walkErr)
+			})
+			if action == "cancel" && !errors.Is(err, context.Canceled) || action != "cancel" && err != nil {
+				t.Fatalf("walk after %s: %v", action, err)
 			}
-			if u.Partial || u.Files != 1 || u.ApparentBytes != 4096 {
+			if u.Partial != (action == "cancel") || u.Files != 1 || u.ApparentBytes != 4096 {
 				t.Fatalf("expected one file after %s: %+v", action, u)
 			}
 		})
 	}
 }
 
-func TestMeasureCountsRegularFiles(t *testing.T) {
+func TestRegularFilesAndHardlinks(t *testing.T) {
 	dir := t.TempDir()
 	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "sub", "b")
 	writeFile(t, a, 8192)
 	writeFile(t, b, 8192)
+	if err := os.Link(a, filepath.Join(dir, "sub", "alias")); err != nil {
+		t.Fatal(err)
+	}
 	got, err := Measure(dir)
 	want := referencedBytes(t, dir, a, filepath.Dir(b), b)
 	if err != nil || got.Files != 2 || got.Dirs != 2 || got.ApparentBytes != 16384 || got.AllocatedBytes != want || got.Partial {
@@ -121,30 +125,6 @@ func TestFileCannotBeUsedAsDirectory(t *testing.T) {
 	}
 }
 
-func TestCancelBetweenFiles(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "a"), 4096)
-	writeFile(t, filepath.Join(dir, "b"), 8192)
-	root, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var u Usage
-	visit := u.visitor(ctx, dir, root)
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
-		err := visit(path, entry, walkErr)
-		if u.Files == 1 {
-			cancel()
-		}
-		return err
-	})
-	if !errors.Is(err, context.Canceled) || !u.Partial || u.Files != 1 || u.ApparentBytes != 4096 {
-		t.Fatalf("cancel after one file: %+v, %v", u, err)
-	}
-}
-
 func TestForeignMountIsNotCharged(t *testing.T) {
 	dir := t.TempDir()
 	root, err := os.Stat(dir)
@@ -159,20 +139,6 @@ func TestForeignMountIsNotCharged(t *testing.T) {
 	err = u.visitor(t.Context(), dir, root)("/dev", fs.FileInfoToDirEntry(mount), nil)
 	if !errors.Is(err, filepath.SkipDir) || u != (Usage{}) {
 		t.Fatalf("foreign mount: got %+v, %v", u, err)
-	}
-}
-
-func TestMeasureDeduplicatesHardlinks(t *testing.T) {
-	dir := t.TempDir()
-	orig := filepath.Join(dir, "orig")
-	writeFile(t, orig, 65536)
-	if err := os.Link(orig, filepath.Join(dir, "alias")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := Measure(dir)
-	want := referencedBytes(t, dir, orig)
-	if err != nil || got.Files != 1 || got.Dirs != 1 || got.ApparentBytes != 65536 || got.AllocatedBytes != want {
-		t.Fatalf("expected one directory and one inode with %d referenced bytes: %+v, %v", want, got, err)
 	}
 }
 

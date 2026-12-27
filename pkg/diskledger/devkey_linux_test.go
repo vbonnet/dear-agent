@@ -8,9 +8,7 @@ import (
 )
 
 func TestDeviceIdentityKeepsHighBits(t *testing.T) {
-	low := syscall.Stat_t{Dev: 7}
-	high := syscall.Stat_t{Dev: 1<<32 | 7}
-	if sameDevice(&low, &high) {
+	if sameDevice(&syscall.Stat_t{Dev: 7}, &syscall.Stat_t{Dev: 1<<32 | 7}) {
 		t.Fatal("two distinct Linux devices received the same identity")
 	}
 }

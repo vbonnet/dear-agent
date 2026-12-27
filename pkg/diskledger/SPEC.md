@@ -1,8 +1,6 @@
 # Disk usage measurement
 
-A tree can reference more blocks than deleting it would free. Compare apparent
-lengths and filesystem allocation separately. Measure free space on the volume
-to determine whether a cleanup actually returned space.
+Referenced blocks can survive deletion. Check volume space to measure actual reclaim.
 
 ## EARS Requirements
 
@@ -16,8 +14,9 @@ to determine whether a cleanup actually returned space.
 
 **DL-05** If a path does not exist, then the system shall report zero usage marked missing rather than an error.
 
-**DL-06** If part of a tree is unreadable, then the system shall return the partial total marked partial. A child that disappears during enumeration shall contribute zero without making the remaining inventory partial.
+**DL-06** If part of a tree is unreadable, then the system shall return the partial total marked partial. A child that disappears during enumeration shall contribute zero without making the remaining inventory partial. Cancellation between entries shall return the context error and preserve the partial total.
 
 ## BDD traceability
 
-- No BDD change, with reason: deterministic filesystem tests in `pkg/diskledger/measure_test.go` verify byte counts, aliases and incomplete walks. `pkg/diskledger/devkey_linux_test.go` verifies full-width Linux device identifiers. This slice has no command or workflow.
+- Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
+- Filesystem tests in `pkg/diskledger/measure_test.go` cover changes during enumeration. `pkg/diskledger/devkey_linux_test.go` checks full-width Linux device identifiers.

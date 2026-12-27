@@ -9,6 +9,7 @@
 # RELATED-SPEC: pkg/absencealarm/SPEC.md
 # RELATED-SPEC: cmd/merge-health/SPEC.md
 # RELATED-SPEC: cmd/merge-outcomes/SPEC.md
+# RELATED-SPEC: pkg/diskledger/SPEC.md
 # RELATED-SPEC: pkg/gatehealth/SPEC.md
 # RELATED-SPEC: cmd/gate-health/SPEC.md
 # RELATED-SPEC: cmd/bead-health/SPEC.md
@@ -39,6 +40,7 @@ Feature: Observability package guardrails
       | internal/telemetry/analysis   |
       | internal/telemetry/enrichment |
       | internal/telemetry/errors     |
+      | pkg/diskledger                |
       | pkg/gatehealth                |
       | pkg/otelsetup                 |
       | pkg/recoveryloop              |
@@ -56,6 +58,7 @@ Feature: Observability package guardrails
       | internal/telemetry/analysis | TEL-ANALYSIS-01 | context is canceled     |
       | pkg/otelsetup               | OTELSETUP-07   | revision is shorter     |
       | cmd/jaeger-health           | JAEGER-HEALTH-02 | times out              |
+      | pkg/diskledger              | DL-06          | Cancellation between entries |
       | pkg/gatehealth              | GH-05          | exclude that pull request |
       | cmd/gate-health             | GHC-03         | exit 2                  |
       | cmd/bead-health             | BH-05          | in the future           |
