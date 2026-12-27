@@ -32,10 +32,11 @@ func reportCacheTrim(m cacheMeasurement, g canonicalCacheConfig, res *canonicalC
 		defer file.Close()
 		before, err = availableBytes(file)
 	}
-	priorErrors := len(res.Errors)
 	res.BytesReclaimed += trimCacheShards(m, g, res)
-	if len(m.errs) > 0 || len(res.Errors) > priorErrors {
-		return volumeReceipt{Error: "incomplete trim"}
+	for _, shard := range m.shards {
+		if _, failed := res.Errors[shard]; failed {
+			return volumeReceipt{Error: "incomplete trim"}
+		}
 	}
 	if err != nil {
 		return unavailableVolume(err)

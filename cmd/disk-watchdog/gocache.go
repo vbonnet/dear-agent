@@ -512,7 +512,7 @@ func summarizeCanonicalCacheTrim(res canonicalCacheTrimResult) string {
 	for _, root := range res.Trimmed {
 		v := res.VolumeSpace[root]
 		if v.spaceSample == nil {
-			fmt.Fprintf(&b, ", volume change unavailable for %q", root)
+			fmt.Fprintf(&b, ", volume change unavailable for %q (%q)", root, v.Error)
 			continue
 		}
 		fmt.Fprintf(&b, ", available volume change for %q: %+d B", root, v.Delta)

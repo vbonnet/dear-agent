@@ -65,7 +65,7 @@ func TestCanonicalCacheReportsVolumeMovementSeparately(t *testing.T) {
 	if !ok || len(report.Volumes) != 1 || obs.Before == nil || obs.After == nil || obs.Delta == nil || obs.Error != "" {
 		t.Fatalf("missing volume samples for a successful trim: %+v", report)
 	}
-	if *obs.Before <= 0 || *obs.After <= 0 || *obs.After-*obs.Before != *obs.Delta || report.Removed != before {
+	if *obs.Before < 0 || *obs.After < 0 || *obs.After-*obs.Before != *obs.Delta || report.Removed != before {
 		t.Errorf("incorrect receipt: %+v", report)
 	}
 	summary := summarizeCanonicalCacheTrim(result)
@@ -77,13 +77,46 @@ func TestCanonicalCacheReportsVolumeMovementSeparately(t *testing.T) {
 func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
 	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
 	ageTrimEntries(t, root)
-	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1, Trim: true, remove: func(string) error { return os.ErrPermission }})
-	if len(res.Errors) == 0 || nonEmptyShards(t, root) != 256 {
-		t.Fatalf("failed trim lost evidence: %+v", res)
+	shard := filepath.Join(root, "00")
+	if err := os.Chmod(shard, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1, Trim: true})
+	if res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 {
+		t.Fatalf("partial trim lost evidence: %+v", res)
 	}
 	obs, ok := readTrimReceipt(t, res).Volumes[root]
 	if !ok || obs.Error == "" || obs.Delta != nil {
 		t.Fatalf("failed trim should have no measured result: %+v", obs)
+	}
+	if !strings.Contains(summarizeCanonicalCacheTrim(res), obs.Error) {
+		t.Errorf("missing cause of unavailable measurement: %s", summarizeCanonicalCacheTrim(res))
+	}
+}
+
+func TestUnavailableMeasurementHasReasonAndNoCounters(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = availableBytes(dir)
+	if err == nil {
+		t.Fatal("closed handle reported usable counters")
+	}
+	res := canonicalCacheTrimResult{Trimmed: []string{"cache"}, VolumeSpace: map[string]volumeReceipt{"cache": unavailableVolume(err)}}
+	obs := readTrimReceipt(t, res).Volumes["cache"]
+	if obs.Error == "" || obs.Before != nil || obs.After != nil || obs.Delta != nil {
+		t.Errorf("invalid measurement was published: %+v", obs)
+	}
+	if !strings.Contains(summarizeCanonicalCacheTrim(res), obs.Error) {
+		t.Errorf("measurement failure missing from summary: %s", summarizeCanonicalCacheTrim(res))
 	}
 }
 

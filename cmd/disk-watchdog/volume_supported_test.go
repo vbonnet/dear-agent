@@ -9,8 +9,9 @@ import (
 
 func TestVolumeObservationKeepsZeroAndNegativeValues(t *testing.T) {
 	for _, delta := range []int64{-4096, 0, 4096} {
-		got := observedMovement(8192, 8192+delta)
-		if got.spaceSample == nil || got.Delta != delta || got.Error != "" {
+		res := canonicalCacheTrimResult{VolumeSpace: map[string]volumeReceipt{"cache": observedMovement(4096, 4096+delta)}}
+		got := readTrimReceipt(t, res).Volumes["cache"]
+		if got.Delta == nil || *got.Delta != delta || got.Error != "" || got.After == nil || *got.After != 4096+delta {
 			t.Errorf("change %d: %+v", delta, got)
 		}
 	}

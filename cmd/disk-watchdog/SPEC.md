@@ -189,7 +189,7 @@ would worsen an outage rather than resolve it.
 
 **DW-55** When identifying a canonical Go build cache, the system shall apply no age or liveness gate, because every build touches the canonical cache and a content-addressed entry removed under a running build is a cache miss rather than a corruption. The shard directory a concurrent build has already opened is not itself regenerable on demand, so it shall survive the trim.
 
-**DW-56** When a shard cannot be emptied, the system shall record the error and report the root’s volume change as unavailable. A partial trim shall never supply a successful reclaim observation.
+**DW-56** If deletion of an eligible cache entry fails, the system shall record the error and report the root’s volume change as unavailable. A partial trim shall never supply a successful reclaim observation.
 
 **DW-57** When the configured canonical-cache budget is negative, not a number, not finite, or larger than a representable byte count, the system shall reject it as a usage error and exit 2. Zero is a valid budget meaning "trim on any breached tick"; passing empty cache directories is the supported way to disable the trim.
 

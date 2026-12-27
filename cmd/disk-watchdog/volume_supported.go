@@ -17,7 +17,7 @@ func availableBytes(dir *os.File) (int64, error) {
 	if err := unix.Fstatfs(int(dir.Fd()), &stat); err != nil {
 		return 0, err
 	}
-	return checkedAvailable(stat.Bavail, int64(stat.Bsize))
+	return checkedAvailable(stat.Bavail, volumeUnit(&stat))
 }
 
 func checkedAvailable(blocks uint64, size int64) (int64, error) {
