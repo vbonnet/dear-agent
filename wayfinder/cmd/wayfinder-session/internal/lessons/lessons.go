@@ -108,7 +108,8 @@ func (s *search) visit(path string, d fs.DirEntry, walkErr error) error {
 	if err != nil {
 		return err
 	}
-	if d.Type().IsRegular() && isRetrospective(path) {
+	// Include the selected root's name, never its parent directories.
+	if d.Type().IsRegular() && isRetrospective(filepath.Join(filepath.Base(s.root), rel)) {
 		s.read(path, rel)
 	}
 	return nil

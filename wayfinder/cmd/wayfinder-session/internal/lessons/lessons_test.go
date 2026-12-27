@@ -119,6 +119,17 @@ func TestSearchHandlesArchiveEntryPoints(t *testing.T) {
 	}
 }
 
+func TestSearchIgnoresDirectoriesAboveSelectedRoot(t *testing.T) {
+	archive := writeArchive(t, map[string]string{
+		"retrospectives/project/README.md":         "retry",
+		"retrospectives/project/RETRO-decision.md": "retry later",
+	})
+	report, err := Search(filepath.Join(archive, "retrospectives", "project"), []string{"retry"})
+	if err != nil || report.Searched != 1 || !slices.Equal(paths(report), []string{"RETRO-decision.md"}) {
+		t.Errorf("archive location changed which files count: %+v, %v", report, err)
+	}
+}
+
 func TestSearchShowsLateMatchOnLongLine(t *testing.T) {
 	root := writeArchive(t, map[string]string{"RETRO-a.md": strings.Repeat("é", 240) + " retry later"})
 	report, err := Search(root, []string{"RETRY"})
