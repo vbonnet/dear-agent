@@ -74,5 +74,5 @@ The linter looks at neither, and no test calls a model.
 
 ## BDD Traceability
 
-- `agm/test/bdd/features/skill_contract_guardrails.feature` is this package's own feature.
-- `agm/test/bdd/features/plugin_skill_package_guardrails.feature` enforces that this package keeps co-located SPEC coverage.
+- Feature: `agm/test/bdd/features/skill_contract_guardrails.feature`
+- Feature: `agm/test/bdd/features/plugin_skill_package_guardrails.feature`
