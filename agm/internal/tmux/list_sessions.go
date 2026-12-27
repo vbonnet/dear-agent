@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -38,6 +39,28 @@ func ListSessionsWithInfoStrict() ([]SessionInfo, error) {
 		return nil, fmt.Errorf("failed to list tmux sessions: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return parseSessionInfoLines(string(output)), nil
+}
+
+// SessionMayRun reports whether AGM's tmux server could still hold the session.
+// Unlike HasSessionStrict it also takes the absence of a server as an answer: no
+// socket, or tmux's own word that nothing listens there. When tmux cannot tell,
+// it returns true with the reason, so that a caller about to delete what the
+// session uses errs on the side of keeping it.
+func SessionMayRun(ctx context.Context, name string) (bool, error) {
+	socketPath := GetSocketPath()
+	if _, err := os.Lstat(socketPath); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	name = NormalizeTmuxSessionName(name)
+	output, err := RunWithTimeout(ctx, globalTimeout, "tmux", "-S", socketPath, "has-session", "-t", FormatSessionTarget(name))
+	switch {
+	case err == nil:
+		return true, nil
+	case isMissingSessionOutput(output), isEmptyServerOutput(string(output)):
+		return false, nil
+	default:
+		return true, tmuxCommandError("check session", name, output, err)
+	}
 }
 
 // isEmptyServerOutput reports whether tmux's own message describes a server

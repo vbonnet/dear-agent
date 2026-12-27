@@ -114,11 +114,11 @@ func TestCheckActiveTmuxBlock_EmptySessionNameFallback(t *testing.T) {
 	}
 
 	// Without force, the active pane must block archive.
-	if err := checkActiveTmuxBlock(m, false); err == nil {
+	if err := checkActiveTmuxBlock(t.Context(), m, false); err == nil {
 		t.Error("checkActiveTmuxBlock returned nil for a live pane with empty Tmux.SessionName; expected a block")
 	}
 	// Force still overrides the block.
-	if err := checkActiveTmuxBlock(m, true); err != nil {
+	if err := checkActiveTmuxBlock(t.Context(), m, true); err != nil {
 		t.Errorf("checkActiveTmuxBlock with force=true should return nil, got %v", err)
 	}
 

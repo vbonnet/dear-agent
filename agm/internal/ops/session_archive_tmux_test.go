@@ -1,14 +1,21 @@
 package ops
 
 import (
+	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
+	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 )
 
 // tmuxServers starts AGM's tmux server and a separate default server, the one
@@ -18,7 +25,12 @@ func tmuxServers(t *testing.T) (agm, personal func(args ...string) string) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not available")
 	}
-	dir := t.TempDir()
+	// t.TempDir() can be longer than a socket address may be.
+	dir, err := os.MkdirTemp("/tmp", "agm-") //nolint:usetesting // socket path-length constraint
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) }) // runs after the servers are gone
 	socket := filepath.Join(dir, "agm.sock")
 	t.Setenv("AGM_TMUX_SOCKET", socket)
 	t.Setenv("TMUX_TMPDIR", dir)
@@ -41,8 +53,10 @@ func startSession(t *testing.T, server func(...string) string, name string) {
 	}
 }
 
+// workSession has an ID that no command line can hold by accident: an archive
+// ends every process whose command line does.
 func workSession() *manifest.Manifest {
-	return &manifest.Manifest{SessionID: "id", Name: "work", Tmux: manifest.Tmux{SessionName: "work"}}
+	return &manifest.Manifest{SessionID: uuid.NewString(), Name: "work", Tmux: manifest.Tmux{SessionName: "work"}}
 }
 
 func sessionsOf(server func(...string) string) []string {
@@ -55,7 +69,7 @@ func TestKillTmuxAndProcessGroup_StopsOnlyTheArchivedSession(t *testing.T) {
 	startSession(t, agm, "work-next")
 	startSession(t, personal, "work")
 
-	if err := killTmuxAndProcessGroup(workSession()); err != nil {
+	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,7 +86,7 @@ func TestKillTmuxAndProcessGroup_EndedSessionDoesNotStopOneWithALongerName(t *te
 	agm, _ := tmuxServers(t)
 	startSession(t, agm, "work-next")
 
-	if err := killTmuxAndProcessGroup(workSession()); err != nil {
+	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,26 +99,119 @@ func TestCheckActiveTmuxBlock_IgnoresASessionWithALongerName(t *testing.T) {
 	agm, _ := tmuxServers(t)
 	startSession(t, agm, "work-next")
 	ended := workSession()
-	if err := checkActiveTmuxBlock(ended, false); err != nil {
+	if err := checkActiveTmuxBlock(t.Context(), ended, false); err != nil {
 		t.Errorf("an ended session cannot be archived because of work-next: %v", err)
 	}
 	startSession(t, agm, "work")
-	if err := checkActiveTmuxBlock(ended, false); err == nil {
+	if err := checkActiveTmuxBlock(t.Context(), ended, false); err == nil {
 		t.Error("a running session was not protected")
 	}
 }
 
+// unreadableSocket makes AGM's tmux server one that tmux cannot ask: the file is
+// there, and its path is longer than a socket address can be.
+func unreadableSocket(t *testing.T) {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), strings.Repeat("x", 200))
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGM_TMUX_SOCKET", socket)
+}
+
 // "It ended already" and "tmux could not tell" are different answers.
 func TestKillTmuxAndProcessGroup_ReportsOnlyWhatItCouldNotEstablish(t *testing.T) {
-	tmuxServers(t)
-	if err := killTmuxAndProcessGroup(workSession()); err != nil {
-		t.Errorf("no server runs, so nothing is left to stop: %v", err)
+	agm, _ := tmuxServers(t)
+	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err != nil {
+		t.Errorf("no server ever ran, so nothing is left to stop: %v", err)
+	}
+	startSession(t, agm, "last")
+	agm("kill-server")
+	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err != nil {
+		t.Errorf("the server has ended, so nothing is left to stop: %v", err)
 	}
 
-	// Longer than a socket address can be, so tmux cannot even ask.
-	t.Setenv("AGM_TMUX_SOCKET", filepath.Join(t.TempDir(), strings.Repeat("x", 200)))
-	if err := killTmuxAndProcessGroup(workSession()); err == nil {
+	unreadableSocket(t)
+	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err == nil {
 		t.Error("tmux could not reach its socket, and nobody hears about it")
+	}
+}
+
+func TestCheckActiveTmuxBlock_BlocksWhenTmuxCannotTell(t *testing.T) {
+	tmuxServers(t)
+	unreadableSocket(t)
+	if err := checkActiveTmuxBlock(t.Context(), workSession(), false); err == nil {
+		t.Error("the session may still run, and archiving it was allowed")
+	}
+	if err := checkActiveTmuxBlock(t.Context(), workSession(), true); err != nil {
+		t.Errorf("--force must archive anyway: %v", err)
+	}
+}
+
+// A server that hangs must not hang the archive.
+func TestKillTmuxAndProcessGroup_GivesUpOnAHangingServer(t *testing.T) {
+	tmuxServers(t)
+	if err := os.WriteFile(tmux.GetSocketPath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stub := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stub, "tmux"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stub+string(os.PathListSeparator)+os.Getenv("PATH"))
+	limit := tmux.GetTimeout()
+	tmux.SetTimeout(200 * time.Millisecond)
+	t.Cleanup(func() { tmux.SetTimeout(limit) })
+
+	begin := time.Now()
+	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err == nil {
+		t.Error("tmux never answered, and nobody hears about it")
+	}
+	if took := time.Since(begin); took > 20*time.Second {
+		t.Errorf("gave up after %v", took)
+	}
+}
+
+// What a session that may still run is using stays, and the result says so.
+func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stoppable bool
+	}{{"stopped", true}, {"tmux cannot tell", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmuxServers(t)
+			t.Setenv("HOME", t.TempDir())
+			if !tc.stoppable {
+				unreadableSocket(t)
+			}
+			repo := newSandboxBranchRepo(t)
+			worktree := filepath.Join(t.TempDir(), "work")
+			runGit(t, repo, "worktree", "add", "-q", "-b", "work", worktree)
+
+			storage := dolt.NewMockAdapter()
+			m := workSession()
+			m.SchemaVersion, m.Harness = manifest.SchemaVersion, "agy"
+			m.WorkingDirectory, m.Context.Project = worktree, repo
+			if err := storage.CreateSession(m); err != nil {
+				t.Fatal(err)
+			}
+			result, err := ArchiveSession(&OpContext{Storage: storage}, &ArchiveSessionRequest{Identifier: m.SessionID, Force: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			data, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(data), `"tmux_stop_error":"`); got == tc.stoppable {
+				t.Errorf("tmux_stop_error in the result = %v: %s", got, data)
+			}
+			_, statErr := os.Stat(worktree)
+			if removed := os.IsNotExist(statErr); removed != tc.stoppable {
+				t.Errorf("worktree removed = %v, want %v", removed, tc.stoppable)
+			}
+		})
 	}
 }
 

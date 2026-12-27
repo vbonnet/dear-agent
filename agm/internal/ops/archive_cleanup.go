@@ -32,6 +32,7 @@ type CleanupAction struct {
 // CleanupResult summarises all post-archive cleanup work.
 type CleanupResult struct {
 	// TmuxStopError says why the session's tmux session may still be running.
+	// When it is set, nothing else was cleaned up.
 	TmuxStopError       string `json:"tmux_stop_error,omitempty"`
 	WorktreesRemoved    int    `json:"worktrees_removed"`
 	PrimaryWorktreeKept bool   `json:"primary_worktree_kept"`
