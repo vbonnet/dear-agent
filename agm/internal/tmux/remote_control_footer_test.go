@@ -19,6 +19,12 @@ func TestClaudeRemoteControlFooter(t *testing.T) {
 		ready bool
 	}{
 		{"standalone session link", strings.Repeat(" ", 75) + rc, true},
+		{"dim session link", "\x1b[2m" + rc + "\x1b[0m", true},
+		{"styled label", link(session, "\x1b[38;5;12m/rc\x1b[0m"), true},
+		{"no parameters", "\x1b]8;;https://claude.ai/code/session_abc123\x1b\\/rc\x1b]8;;\x1b\\", true},
+		{"bell terminators", strings.ReplaceAll(rc, "\x1b\\", "\a"), true},
+		{"styled bare label", "\x1b[2m/rc\x1b[0m", false},
+		{"cursor movement", "\x1b[2K" + rc, false},
 		{"unstyled label", "/rc", false},
 		{"unrelated domain", link("https://example.org/code/session_abc", "/rc"), false},
 		{"different destination", link("https://claude.ai/settings", "/rc"), false},

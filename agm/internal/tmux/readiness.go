@@ -766,7 +766,11 @@ var claudeStatusCwdPattern = regexp.MustCompile(`^\S+@\S+:`)
 // An authenticated Claude session adds a standalone remote-control link.
 // Reject ordinary hyperlinks, bare /rc output and links embedded in progress.
 var claudeRemoteControlLink = regexp.MustCompile(
-	`^\x1b\]8;(?:id=[A-Za-z0-9_-]+)?;https://claude\.ai/code/session_[A-Za-z0-9_-]+(?:\?from=cli)?\x1b\\/rc\x1b\]8;;\x1b\\$`)
+	`^\x1b\]8;(?:id=[A-Za-z0-9_-]+)?;https://claude\.ai/code/session_[A-Za-z0-9_-]+(?:\?from=cli)?(?:\x1b\\|\a)/rc\x1b\]8;;(?:\x1b\\|\a)$`)
+
+// Remove only color and text styling. Cursor movement or unrelated terminal
+// commands are not evidence of an idle session.
+var claudeFooterStyle = regexp.MustCompile(`\x1b\[[0-9:;]*m`)
 
 // isClaudeComposerFooterChrome reports whether a line rendered below the ❯ input
 // line is part of the composer's idle box/status footer rather than active
@@ -775,8 +779,11 @@ var claudeRemoteControlLink = regexp.MustCompile(
 // composer is not mistaken for a running turn (ce-wn4qe), while a spinner or any
 // dynamic tool output below the composer still fails closed.
 func isClaudeComposerFooterChrome(line string) bool {
-	if claudeRemoteControlLink.MatchString(strings.TrimSpace(line)) {
-		return true
+	if strings.Contains(line, "\x1b]8;") {
+		unstyled := claudeFooterStyle.ReplaceAllString(line, "")
+		if claudeRemoteControlLink.MatchString(strings.TrimSpace(unstyled)) {
+			return true
+		}
 	}
 	plain := strings.TrimSpace(stripANSI(line))
 	if plain == "" {
