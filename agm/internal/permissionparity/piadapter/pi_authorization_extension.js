@@ -691,7 +691,8 @@ export async function runProjectHooks(eventName, call, cwd = process.cwd(), runt
 				if (failure) return failure;
 				continue;
 			}
-			const structured = parseHookOutput(result.stdout);
+			// Incomplete output cannot identify a valid feedback attempt.
+			const structured = result.error ? undefined : parseHookOutput(result.stdout);
 			if (terminal && structured?.specFeedbackID && !specFeedbackIDs.includes(structured.specFeedbackID) && specFeedbackIDs.length < MAX_TERMINAL_HOOK_HANDLERS) {
 				specFeedbackIDs.push(structured.specFeedbackID);
 			}

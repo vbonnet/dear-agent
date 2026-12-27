@@ -407,7 +407,7 @@ func agmExercisesPiTerminalHookBounds(ctx context.Context) error {
 		return err
 	}
 	state.piTerminalOutput, state.piTerminalRegression = runLocalGuardrailGoTest(ctx,
-		`^(TestPiProductionTerminalTimeoutBudgetsAreHonored|TestEmbeddedPiExtensionDecisionParity|TestPiHookSupervisorKillsTermIgnoringDescendantAfterHookExit|TestPiHookSupervisorSettlesEscapedSessionWithoutStaleGroupSignal|TestPiHookSupervisorPreservesSuccessAndNonzeroOutput|TestPiHookSupervisorFailsClosedOnMalformedPrematureOrResultExitState|TestPiHookSupervisorRejectsAcknowledgedUnexpectedExitWithoutParentSignal)$`,
+		`^(TestPiProductionTerminalTimeoutBudgetsAreHonored|TestPiTerminalHookTimeoutKillsTermIgnoringProcessGroup|TestEmbeddedPiExtensionDecisionParity|TestPiHookSupervisorKillsTermIgnoringDescendantAfterHookExit|TestPiHookSupervisorSettlesEscapedSessionWithoutStaleGroupSignal|TestPiHookSupervisorPreservesSuccessAndNonzeroOutput|TestPiHookSupervisorFailsClosedOnMalformedPrematureOrResultExitState|TestPiHookSupervisorRejectsAcknowledgedUnexpectedExitWithoutParentSignal)$`,
 		"./agm/internal/permissionparity",
 	)
 	return nil
@@ -422,6 +422,7 @@ func piTerminalHookBoundsRemainFailClosed(ctx context.Context) error {
 		return fmt.Errorf("pi terminal hook bound regression: %w: %s", state.piTerminalRegression, state.piTerminalOutput)
 	}
 	if !strings.Contains(state.piTerminalOutput, "--- PASS: TestPiProductionTerminalTimeoutBudgetsAreHonored") ||
+		!strings.Contains(state.piTerminalOutput, "--- PASS: TestPiTerminalHookTimeoutKillsTermIgnoringProcessGroup") ||
 		!strings.Contains(state.piTerminalOutput, "--- PASS: TestEmbeddedPiExtensionDecisionParity") ||
 		!strings.Contains(state.piTerminalOutput, "--- PASS: TestPiHookSupervisorKillsTermIgnoringDescendantAfterHookExit") ||
 		!strings.Contains(state.piTerminalOutput, "--- PASS: TestPiHookSupervisorSettlesEscapedSessionWithoutStaleGroupSignal") ||

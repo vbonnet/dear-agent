@@ -212,6 +212,9 @@ if (slowResult?.context !== "long terminal handler completed") throw new Error("
 }
 
 func TestPiTerminalHookTimeoutKillsTermIgnoringProcessGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX signals and shell")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is required to execute the Pi-native extension fixture")
@@ -227,7 +230,10 @@ func TestPiTerminalHookTimeoutKillsTermIgnoringProcessGroup(t *testing.T) {
 	}
 	childPIDPath := filepath.Join(t.TempDir(), "term-ignoring-child.pid")
 	childReadyPath := filepath.Join(t.TempDir(), "term-ignoring-child.ready")
-	const hooks = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"trap '' TERM; (trap '' TERM; printf ready > \"$PI_CHILD_READY_FILE\"; while :; do sleep 1; done) & child=$!; while test ! -s \"$PI_CHILD_READY_FILE\"; do sleep 0.01; done; printf '%s' \"$child\" > \"$PI_CHILD_PID_FILE\"; while :; do sleep 1; done","timeout":1}]}]}}`
+	// End both fixture loops even if the supervisor fails its cleanup.
+	// A PID from a completed subprocess may already have been recycled.
+	t.Cleanup(func() { _ = os.Remove(childReadyPath) })
+	const hooks = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"printf '%s\\n' '{\"decision\":\"block\",\"reason\":\"premature result\",\"dearAgentSpecFeedbackId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}'; trap '' TERM; (trap '' TERM; printf ready > \"$PI_CHILD_READY_FILE\"; while test -e \"$PI_CHILD_READY_FILE\"; do sleep 0.1; done) & child=$!; while test -d \"$PI_CHILD_DIR\" && test ! -s \"$PI_CHILD_READY_FILE\"; do sleep 0.01; done; printf '%s' \"$child\" > \"$PI_CHILD_PID_FILE\"; while test -e \"$PI_CHILD_READY_FILE\"; do sleep 0.1; done","timeout":1}]}]}}`
 	if err := os.WriteFile(filepath.Join(project, ".pi", "hooks.json"), []byte(hooks), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -239,6 +245,7 @@ const started = Date.now();
 const result = await mod.runProjectHooks("Stop", {}, process.argv[2]);
 const elapsed = Date.now() - started;
 if (!result?.block || !result.reason.includes("ETIMEDOUT")) throw new Error("TERM-ignoring terminal hook did not fail closed: " + JSON.stringify(result));
+if (result.specFeedbackIDs?.length) throw new Error("timed-out output consumed feedback budget");
 if (elapsed > 1500) throw new Error("TERM-ignoring terminal hook exceeded its bounded cleanup window: " + elapsed);
 const childPID = Number(readFileSync(process.argv[3], "utf8"));
 await new Promise((resolve) => setTimeout(resolve, 100));
@@ -250,7 +257,7 @@ try {
 }
 `
 	command := exec.Command(node, "--input-type=module", "-e", script, filepath.Clean(extensionPath), filepath.Clean(project), filepath.Clean(childPIDPath))
-	command.Env = append(os.Environ(), "PI_CHILD_PID_FILE="+childPIDPath, "PI_CHILD_READY_FILE="+childReadyPath)
+	command.Env = append(os.Environ(), "PI_CHILD_PID_FILE="+childPIDPath, "PI_CHILD_READY_FILE="+childReadyPath, "PI_CHILD_DIR="+filepath.Dir(childReadyPath))
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("TERM-ignoring Pi hook cleanup: %v\n%s", err, output)
 	}
