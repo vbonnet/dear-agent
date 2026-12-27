@@ -265,6 +265,48 @@ Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
 			output: `[WARNING] Tests run: 0, Failures: 0, Errors: 0, Skipped: 1
 `,
 		},
+		{
+			name: "JUnit's own two-field totals, one per run",
+			output: `There was 1 failure:
+1) rejects(com.example.AppTest)
+
+FAILURES!!!
+Tests run: 3,  Failures: 1
+
+Tests run: 2, Failures: 0
+`,
+			wantTests:    5,
+			wantFailures: 1,
+		},
+		{
+			name: "a two-field total covers the class lines before it",
+			output: `[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.02 s -- in com.example.AppTest
+[ERROR] Tests run: 4, Failures: 1
+`,
+			wantTests:    4,
+			wantFailures: 1,
+		},
+		{
+			name: "a two-field total printed by a test is not the module's",
+			output: `[INFO] Running com.example.RunnerTest
+Tests run: 1,  Failures: 1
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.02 s -- in com.example.RunnerTest
+Tests run: 1,  Failures: 1
+[INFO] Results:
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+`,
+			wantTests: 2,
+		},
+		{
+			name: "two-field totals printed by tests do not hide a crashed module's class lines",
+			output: `Tests run: 5,  Failures: 2
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.02 s <<< FAILURE! -- in com.example.RunnerTest
+Tests run: 1,  Failures: 0
+[ERROR] The forked VM terminated without properly saying goodbye. VM crash or System.exit called?
+`,
+			wantTests:    3,
+			wantFailures: 1,
+		},
 	})
 }
 
@@ -504,6 +546,31 @@ Test Suites: 1 failed, 1 total
 Tests:       2 failed, 2 total
 `,
 			wantTests:    2,
+			wantFailures: 3,
+		},
+		{
+			name: "a jest run cut off before its Tests line keeps its failed suite when jest runs again",
+			output: `Test Suites: 1 failed, 1 total
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 2 total
+`,
+			wantTests:    2,
+			wantFailures: 3,
+		},
+		{
+			name: "a cut-off jest run keeps its failed suite beside a later run that passed",
+			output: `Test Suites: 2 failed, 2 total
+Test Suites: 1 passed, 1 total
+Tests:       3 passed, 3 total
+`,
+			wantTests:    3,
+			wantFailures: 2,
+		},
+		{
+			name: "two jest runs that were both cut off keep both runs' failed suites",
+			output: `Test Suites: 2 failed, 2 total
+Test Suites: 1 failed, 1 total
+`,
 			wantFailures: 3,
 		},
 	})

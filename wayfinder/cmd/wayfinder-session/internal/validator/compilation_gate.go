@@ -416,12 +416,16 @@ type jsTally struct {
 	// suitesFailed is the failed suites of the run whose summary is being read:
 	// Jest and Vitest print it just before that run's "Tests" line.
 	suitesFailed int
+	// lostSuites is the failed suites of runs that ended before their "Tests"
+	// line, which a later run's totals do not cover.
+	lostSuites int
 }
 
 // add counts one line of the package's output, without its workspace prefix.
 func (t *jsTally) add(line string) {
 	switch {
 	case jsFailedSuites.MatchString(line):
+		t.lostSuites += t.suitesFailed
 		t.suitesFailed = firstCount(jsFailedSuites, line)
 	case jsTestsSummary.MatchString(line):
 		t.addSummary(firstCount(jsPassedCount, line), firstCount(jsFailedCount, line))
@@ -457,10 +461,11 @@ func (t *jsTally) addSummary(passed, failed int) {
 
 // counts returns the tests the package ran and its failures.
 func (t *jsTally) counts() (tests, failures int) {
+	suites := t.lostSuites + t.suitesFailed
 	if !t.summary {
-		return t.marksPassed + t.marksFailed, max(t.marksFailed, t.suitesFailed)
+		return t.marksPassed + t.marksFailed, max(t.marksFailed, suites)
 	}
-	return t.tests, t.failures + t.suitesFailed
+	return t.tests, t.failures + suites
 }
 
 // parseJSTestOutput parses Jest, Vitest, Mocha and node:test output. It reads
@@ -513,12 +518,21 @@ func parseRustTestOutput(lines []string) (testCount, failureCount int) {
 }
 
 // mavenTestsRun matches a Surefire count line anywhere in the line, so the
-// "[INFO] " and "[ERROR] " prefixes Maven adds do not hide it.
-var mavenTestsRun = regexp.MustCompile(`Tests run: (\d+), Failures: (\d+), Errors: (\d+)(?:, Skipped: (\d+))?`)
+// "[INFO] " and "[ERROR] " prefixes Maven adds do not hide it. JUnit's own text
+// runner prints only the first two counts: "Tests run: 3,  Failures: 1".
+var mavenTestsRun = regexp.MustCompile(`Tests run: (\d+),\s+Failures: (\d+)(?:, Errors: (\d+)(?:, Skipped: (\d+))?)?`)
 
 // mavenModuleHeader matches the line that opens each module of a reactor build:
 // "[INFO] Building api 1.0 [2/2]".
 var mavenModuleHeader = regexp.MustCompile(`\bBuilding .+ \[\d+/\d+\]\s*$`)
+
+// javaCounts is a number of tests run and how many of them failed.
+type javaCounts struct{ tests, failures int }
+
+func (c *javaCounts) add(o javaCounts) {
+	c.tests += o.tests
+	c.failures += o.failures
+}
 
 // parseJavaTestOutput parses Maven Surefire output. Surefire prints a count
 // line per test class, with "Time elapsed", and then, under "Results:", a total
@@ -527,13 +541,19 @@ var mavenModuleHeader = regexp.MustCompile(`\bBuilding .+ \[\d+/\d+\]\s*$`)
 // its total, because its test process crashed, are counted themselves. Modules
 // are summed. Errors count as failures, and skipped tests are not counted as
 // run.
+//
+// JUnit's own two-field totals have no "Errors" count. They are summed, and
+// count only when no Surefire line follows them, since a test that runs JUnit
+// itself prints one in the middle of Surefire's output. Beside class lines the
+// larger of the two counts holds, so neither can hide the other's failures.
 func parseJavaTestOutput(lines []string) (testCount, failureCount int) {
-	// Class lines not yet covered by their module's total.
-	var classTests, classFailures int
+	var total, classes, junit javaCounts
 	closeModule := func() {
-		testCount += classTests
-		failureCount += classFailures
-		classTests, classFailures = 0, 0
+		total.add(javaCounts{
+			tests:    max(classes.tests, junit.tests),
+			failures: max(classes.failures, junit.failures),
+		})
+		classes, junit = javaCounts{}, javaCounts{}
 	}
 	for _, raw := range lines {
 		line := ansiEscape.ReplaceAllString(raw, "")
@@ -545,20 +565,25 @@ func parseJavaTestOutput(lines []string) (testCount, failureCount int) {
 		if m == nil {
 			continue
 		}
-		// A class skipped as a whole can read "Tests run: 0, ... Skipped: 1".
-		run := max(0, parseCount(m[1])-parseCount(m[4]))
-		failed := parseCount(m[2]) + parseCount(m[3])
-		if strings.Contains(line, "Time elapsed") {
-			classTests += run
-			classFailures += failed
+		counts := javaCounts{
+			// A class skipped as a whole can read "Tests run: 0, ... Skipped: 1".
+			tests:    max(0, parseCount(m[1])-parseCount(m[4])),
+			failures: parseCount(m[2]) + parseCount(m[3]),
+		}
+		if m[3] == "" {
+			junit.add(counts)
 			continue
 		}
-		classTests, classFailures = 0, 0
-		testCount += run
-		failureCount += failed
+		junit = javaCounts{}
+		if strings.Contains(line, "Time elapsed") {
+			classes.add(counts)
+			continue
+		}
+		classes = javaCounts{}
+		total.add(counts)
 	}
 	closeModule()
-	return testCount, failureCount
+	return total.tests, total.failures
 }
 
 // firstCount returns the number captured by re's first group in line, or 0.
