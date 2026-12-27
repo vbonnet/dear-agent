@@ -55,6 +55,8 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-23** When safe-merge reports that a merge attempt stopped before the merge request, the command shall treat the merge as not started and return its merge allowance, so a pull request that fails a late gate on every pass cannot use up the daily merge cap; any failure without that report, whatever its wording, shall keep the allowance spent, since the provider may have accepted the request.
 
+**MLC-24** When `tick` or `run` is invoked without an update limit, the command shall keep at most two behind pull requests up to date at a time.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`

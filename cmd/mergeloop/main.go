@@ -13,6 +13,7 @@
 //
 //	mergeloop tick [--repo owner/name] [--cap N] [--max-attempts N] [--dry-run] [--enable-agents]
 //	               [--rebase-cooldown D] [--rebase-failure-backoff D]
+//	               [--max-updates-in-flight N]
 //	               [--max-merges-per-tick N] [--max-merges-per-day N]
 //	               [--pause-file PATH] [--pause-variable NAME]
 //
@@ -59,6 +60,7 @@ type options struct {
 	agentHarness       string
 	agentModel         string
 
+	maxUpdates       int
 	maxMergesPerTick int
 	maxMergesPerDay  int
 	pauseFile        string
@@ -176,6 +178,7 @@ func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 		RebaseCooldown:       opts.rebaseCooldown,
 		RebaseFailureBackoff: opts.rebaseFailBack,
 		CIPendingThreshold:   opts.ciPendingThreshold,
+		MaxUpdatesInFlight:   opts.maxUpdates,
 
 		Pause: mergeloop.AnyPause{
 			mergeloop.FilePause{Path: opts.pauseFile},
@@ -201,6 +204,7 @@ func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
 	fs.BoolVar(&opts.enableAgents, "enable-agents", false, "spawn AGM agents to fix CI/conflicts; off → defer those PRs")
 	fs.StringVar(&opts.agentHarness, "agent-harness", "claude-code", "AGM harness for repair agents")
 	fs.StringVar(&opts.agentModel, "agent-model", "", "optional AGM model or model-family alias for repair agents")
+	fs.IntVar(&opts.maxUpdates, "max-updates-in-flight", mergeloop.DefaultMaxUpdatesInFlight, "behind PRs kept up to date at a time, least recently updated first; the rest wait their turn (0 = no cap)")
 	fs.IntVar(&opts.maxMergesPerTick, "max-merges-per-tick", mergeloop.DefaultMaxMergesPerTick, "merges started per tick; further green PRs wait for the next tick (0 = no cap)")
 	fs.IntVar(&opts.maxMergesPerDay, "max-merges-per-day", mergeloop.DefaultMaxMergesPerDay, "merges in any rolling 24h, counted across ticks (0 = no cap)")
 	fs.StringVar(&opts.pauseFile, "pause-file", mergeloop.DefaultPauseFile(), "kill switch: while this file exists the loop does nothing (empty disables)")

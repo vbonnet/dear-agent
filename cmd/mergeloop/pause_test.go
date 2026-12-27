@@ -69,6 +69,9 @@ func TestMergeLoopFlagDefaults(t *testing.T) {
 	if opts.maxMergesPerTick != 1 || opts.maxMergesPerDay != 10 {
 		t.Errorf("caps = %d/tick %d/day, want 1 and 10", opts.maxMergesPerTick, opts.maxMergesPerDay)
 	}
+	if opts.maxUpdates != 2 {
+		t.Errorf("max updates in flight = %d, want 2", opts.maxUpdates)
+	}
 	if opts.pauseVariable != DefaultPauseVariable || !strings.HasSuffix(opts.pauseFile, "mergeloop.paused") {
 		t.Errorf("pause defaults = %q, %q", opts.pauseVariable, opts.pauseFile)
 	}
@@ -84,6 +87,9 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	d, err := newDriver("o/r", opts)
 	if err != nil {
 		t.Fatalf("newDriver: %v", err)
+	}
+	if d.MaxUpdatesInFlight != 2 {
+		t.Errorf("driver max updates in flight = %d, want 2", d.MaxUpdatesInFlight)
 	}
 	if d.MaxMergesPerTick != 1 || d.MaxMergesPerDay != 4 || d.Budget == nil || d.Pause == nil {
 		t.Errorf("driver caps=%d/%d budget=%v pause=%v", d.MaxMergesPerTick, d.MaxMergesPerDay, d.Budget, d.Pause)

@@ -59,6 +59,10 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-25** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes and shared by every process driving the same repository, shall persist each merge's allowance before the merge starts, shall hold the merge when that allowance cannot be persisted or no merge history is available, shall hold green pull requests once the cap is reached, shall return the allowance only when the merge was refused before it started, and shall not spend the cap in a dry run.
 
+**MLP-27** While the configured number of pull requests updated within the rebase cooldown is reached, or a merge has already been handed to the merger in the pass, the driver shall hold further updates of behind pull requests for a later pass, audit `update_slot_held`, and shall neither escalate the held pull requests nor count them as stalled, since a merge puts every other updated pull request behind again and wastes its CI run.
+
+**MLP-28** The driver shall drive pull requests that are current with the base before those behind it, and shall update the behind ones least recently updated first and lowest number first among equals, so a pull request that keeps falling behind cannot keep the others waiting.
+
 ## Verification
 
 MLP-20 is proved for a Lean model of the classifier in
