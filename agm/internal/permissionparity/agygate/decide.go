@@ -1,6 +1,7 @@
 package agygate
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/piadapter"
@@ -50,6 +51,16 @@ var readOnlyPiTools = map[string]bool{"read": true, "grep": true, "find": true, 
 // tools as mcp_<server>_<tool> instead.
 const mcpCallTool = "call_mcp_tool"
 
+// taskTool reaches the commands AGY moved to the background. Each was already
+// allowed as a run_command, so reading its state needs no entry of its own,
+// just as Claude Code never prompts for the output of a background command.
+// Sending input to a task or killing it does.
+const taskTool = "manage_task"
+
+var readOnlyTaskActions = map[string]bool{"list": true, "status": true}
+
+var taskActionKeys = []string{"Action"}
+
 var commandKeys = []string{"CommandLine", "command"}
 
 var pathKeys = []string{
@@ -65,6 +76,9 @@ func Decide(policy Policy, toolName string, input map[string]any) Decision {
 	name := strings.TrimSpace(toolName)
 	if name == mcpCallTool {
 		name = mcpToolName(input)
+	}
+	if action, _ := soleString(input, taskActionKeys); name == taskTool && readOnlyTaskActions[action] {
+		return Decision{Allow: true, Reason: "read-only look at a background command"}
 	}
 	if _, known := piToolNames[strings.ToLower(name)]; !known {
 		if customToolAllowed(policy.Allow, name) {
@@ -145,14 +159,14 @@ func piCall(name string, input map[string]any) piadapter.ToolCall {
 	return piadapter.ToolCall{ToolName: mapped, Input: projected}
 }
 
-// soleString returns the value the keys agree on. When a call carries two
-// different values, the gate cannot know which one AGY acts on, so it reports
-// none and only an unrestricted allowlist entry can match.
+// soleString returns the value the keys agree on, in any letter case. When a
+// call carries two different values, the gate cannot know which one AGY acts
+// on, so it reports none and only an unrestricted allowlist entry can match.
 func soleString(input map[string]any, keys []string) (string, bool) {
 	found, ok := "", false
-	for _, key := range keys {
-		value, isString := input[key].(string)
-		if !isString {
+	for name, argument := range input {
+		value, isString := argument.(string)
+		if !isString || !slices.ContainsFunc(keys, func(key string) bool { return strings.EqualFold(key, name) }) {
 			continue
 		}
 		if ok && value != found {

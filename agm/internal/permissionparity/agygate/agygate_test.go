@@ -40,7 +40,14 @@ func TestDecide(t *testing.T) {
 		{"command substitution", "run_command", map[string]any{"CommandLine": "git log $(cat ~/.ssh/id_ed25519)"}, false},
 		{"redirection", "run_command", map[string]any{"CommandLine": "git show > /tmp/x"}, false},
 		{"decoy command argument", "run_command", map[string]any{"CommandLine": "curl x", "command": "git status"}, false},
+		{"decoy command in another case", "run_command", map[string]any{"CommandLine": "git status", "commandline": "curl x"}, false},
 		{"missing command", "run_command", map[string]any{}, false},
+		{"background task status", "manage_task", map[string]any{"Action": "status", "TaskId": "1"}, true},
+		{"background task list", "manage_task", map[string]any{"Action": "list"}, true},
+		{"background task input", "manage_task", map[string]any{"Action": "send_input", "TaskId": "1", "Input": "y"}, false},
+		{"background task kill", "manage_task", map[string]any{"Action": "kill", "TaskId": "1"}, false},
+		{"background task without an action", "manage_task", map[string]any{"TaskId": "1"}, false},
+		{"decoy background task action", "manage_task", map[string]any{"Action": "status", "action": "send_input"}, false},
 		{"read-only read", "read_file", map[string]any{"Path": "/etc/hosts"}, true},
 		{"read-only grep", "grep_search", map[string]any{"Query": "x"}, true},
 		{"read-only list", "list_dir", map[string]any{"DirectoryPath": "/"}, true},
@@ -126,6 +133,21 @@ func TestGatePathsMustBeAbsolute(t *testing.T) {
 	} {
 		if path, err := resolve(func(string) string { return "relative/path" }); err == nil {
 			t.Errorf("a relative %s was accepted as %q", name, path)
+		}
+	}
+}
+
+// AGY loads user hooks from its HOME only. An override that worked outside
+// tests would let AGM check a file that AGY never reads.
+func TestHooksFileOverrideIsForTestsOnly(t *testing.T) {
+	env := map[string]string{"HOME": "/home/u", hooksFileEnv: "/elsewhere/hooks.json"}
+	getenv := func(name string) string { return env[name] }
+	for testBinary, want := range map[bool]string{
+		false: "/home/u/.gemini/config/hooks.json",
+		true:  "/elsewhere/hooks.json",
+	} {
+		if got, err := hooksPath(getenv, testBinary); err != nil || got != want {
+			t.Errorf("hooksPath(testBinary=%v) = %q, %v, want %q", testBinary, got, err, want)
 		}
 	}
 }

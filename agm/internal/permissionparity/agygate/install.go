@@ -37,10 +37,15 @@ func InstallHooksPath(getenv func(string) string) (string, error) {
 
 // UserHooksPathIn resolves AGY's user-level hooks file in the environment AGY
 // will run with, because AGY finds the file through its own HOME.
-// AGM_AGY_HOOKS_FILE overrides it for tests and for an AGY install that keeps
-// hooks elsewhere.
 func UserHooksPathIn(getenv func(string) string) (string, error) {
-	if path := getenv(hooksFileEnv); path != "" {
+	return hooksPath(getenv, testing.Testing())
+}
+
+// hooksPath honors AGM_AGY_HOOKS_FILE in a test binary only. AGY has no
+// setting that moves its hooks file, so anywhere else AGM would register and
+// check a gate that AGY never loads.
+func hooksPath(getenv func(string) string, testBinary bool) (string, error) {
+	if path := getenv(hooksFileEnv); path != "" && testBinary {
 		return absoluteOverride(hooksFileEnv, path)
 	}
 	home := getenv("HOME")

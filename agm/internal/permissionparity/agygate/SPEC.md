@@ -13,11 +13,11 @@ file and decides each call with the same matching rules as `piadapter`.
 
 **AGY-GATE-01** When AGM prepares any AGY launch, the system shall write the session's mode and resolved allowlist to an owner-only policy file in AGM-private storage, keyed by a hash of the session name, through an atomic rename that refuses symlink and non-regular targets. A session without a recorded AGM policy gets AGM's default allowlist; a recorded policy without entries stays empty, and a resumed session gets the allowlist it was created with.
 
-**AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as its own named hook matching every tool in the user-level hooks file of the environment AGY will run with, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written, or if `AGM_AGY_GATE_ROOT` or `AGM_AGY_HOOKS_FILE` is a relative path.
+**AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as its own named hook matching every tool in the user-level hooks file of the environment AGY will run with, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written, or if `AGM_AGY_GATE_ROOT` is a relative path. That file is always `~/.gemini/config/hooks.json` under AGY's own `HOME`, the only one AGY loads; `AGM_AGY_HOOKS_FILE` moves it in AGM's own tests and does nothing in a built agm.
 
 **AGY-GATE-03** When the private AGY executor is about to start a prompt-free launch, the system shall re-check, in the environment AGY will run with, that the session's policy is gated for that exact mode and that the registered gate is unchanged, enabled and points at the running agm binary, and shall refuse to start AGY otherwise.
 
-**AGY-GATE-04** When the gate receives a tool call in a gated session, the system shall allow read-only tools (read, grep, glob, list), allow a call whose mapped category and target match an allowlist entry, and block everything else.
+**AGY-GATE-04** When the gate receives a tool call in a gated session, the system shall allow read-only tools (read, grep, glob, list), allow `manage_task` to list background commands and read their status, allow a call whose mapped category and target match an allowlist entry, and block everything else. When a call carries two different values for the argument that decides it, in any letter case, the system shall not trust either.
 
 **AGY-GATE-05** When the gate receives a shell command with unquoted shell control, redirection or command substitution, the system shall not pre-approve it from a prefix allowlist entry.
 
