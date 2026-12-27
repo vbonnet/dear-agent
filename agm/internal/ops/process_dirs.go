@@ -13,7 +13,12 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/sandboxgc"
 )
 
-const processDirsTimeout = 60 * time.Second
+const (
+	processDirsTimeout = 60 * time.Second
+	// systemLsof is where macOS keeps lsof. Scheduled jobs often run with a
+	// PATH that leaves /usr/sbin out, and the sweep cannot run without it.
+	systemLsof = "/usr/sbin/lsof"
+)
 
 // ProcessWorkingDirs returns the working directory of every process this user
 // can inspect. It is how a sweep sees sessions that agm did not start: desktop
@@ -52,7 +57,11 @@ func processDirsFromProc(root string) ([]string, error) {
 func processDirsFromLsof() ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), processDirsTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "lsof", "-n", "-P", "-a", "-d", "cwd", "-F", "pn").Output()
+	lsof, err := exec.LookPath("lsof")
+	if err != nil {
+		lsof = systemLsof
+	}
+	out, err := exec.CommandContext(ctx, lsof, "-n", "-P", "-a", "-d", "cwd", "-F", "pn").Output()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, fmt.Errorf("running lsof: %w", ctxErr)
 	}
