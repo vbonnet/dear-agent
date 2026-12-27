@@ -12,7 +12,7 @@ const (
 	// attempts against the same failure; skipped permanently and escalated
 	// with a concrete diagnosis.
 	StateAbandoned State = "ABANDONED"
-	// StateBlockedPolicy — a genuine human-only block (security/product/money
+	// StateBlockedPolicy — a genuine human-only block (a policy
 	// label, sensitive changed paths, or a human "changes requested"). The
 	// ONLY legitimate human escalation. The loop never touches its mechanics.
 	StateBlockedPolicy State = "BLOCKED_POLICY"

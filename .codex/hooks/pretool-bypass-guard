@@ -32,8 +32,9 @@ If no approved path exists and this is an AGM session, escalate via:
   agm escalate ask --kind blocked-action --context \"<why this flag was needed>\" \"<describe what you need>\"
 Outside AGM, add --session <registered-session>; if none exists, ask the current user directly.
 The command creates a durable escalation record and routes it through supervisory review; it does not create or update a Bead."
-  hook_json -cn --arg m "$msg" \
-    '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$m},permissionDecision:"deny",denialReason:$m}'
+  # Codex blocks on exit 2 only when stderr holds the reason. Without one it
+  # records a failed hook and runs the command.
+  printf '%s\n' "$msg" >&2
   exit 2
 }
 
