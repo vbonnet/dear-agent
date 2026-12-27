@@ -216,49 +216,52 @@ func TestFindServerPIDs_RealServer(t *testing.T) {
 	// command column cannot preserve this as one -S argument.
 	dir, err := os.MkdirTemp("/tmp", "agm real") //nolint:usetesting // sockaddr_un path limit, see newSocketFile
 	require.NoError(t, err)
-	defer os.RemoveAll(dir)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "r.sock")
 
 	session := fmt.Sprintf("ce7ep9-%d", os.Getpid())
 	require.NoError(t, exec.Command("tmux", "-S", sock, "new-session", "-d",
 		"-s", session, "sleep", "120").Run())
-	var serverPIDs []int
+	unlinked := false
+	var serverPID int
 	t.Cleanup(func() {
-		// After the test unlinks sock, tmux -S can no longer reach this server.
-		// Kill the discovered server PID directly so successful runs do not leak
-		// an orphan and its sleep process until the command's timeout expires.
-		for _, pid := range serverPIDs {
-			if process, err := os.FindProcess(pid); err == nil {
-				_ = process.Kill()
-			}
+		if !unlinked {
+			_ = exec.Command("tmux", "-S", sock, "kill-server").Run()
+			return
 		}
-		// Before a PID is discovered (for example, if setup fails), the socket
-		// still exists and tmux can clean up normally.
-		_ = exec.Command("tmux", "-S", sock, "kill-server").Run()
+		// Only signal the server identified by our private socket, never
+		// a PID returned by the discovery function under test.
+		if process, err := os.FindProcess(serverPID); err == nil {
+			_ = process.Kill()
+		}
 	})
+	out, err := exec.Command("tmux", "-S", sock, "display-message", "-p", "-t", session, "#{pid}").Output()
+	require.NoError(t, err)
+	_, err = fmt.Sscan(string(out), &serverPID)
+	require.NoError(t, err)
+	require.Greater(t, serverPID, 1)
 
-	deadline := time.Now().Add(5 * time.Second)
-	var scanErr error
-	for time.Now().Before(deadline) {
-		serverPIDs, scanErr = FindServerPIDs(sock)
-		if scanErr == nil && len(serverPIDs) > 0 {
-			break
+	// An unrelated client can exit between ps and reading its argv. Retry
+	// inconclusive scans only. A successful scan must be correct immediately.
+	scan := func(path string) []int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			pids, err := FindServerPIDs(path)
+			if err == nil {
+				return pids
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("scan of %q stayed inconclusive: %v", path, err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	require.NoError(t, scanErr, "scan live tmux server process")
-	require.NotEmpty(t, serverPIDs, "should find the live server")
+	require.Equal(t, []int{serverPID}, scan(sock), "must identify the live server")
+	assert.Empty(t, scan(sock+".bak"), "must match whole argv tokens, not prefixes")
 
-	// An unrelated socket path must not match.
-	other, err := FindServerPIDs(sock + ".bak")
-	require.NoError(t, err)
-	assert.Empty(t, other, "must match whole argv tokens, not prefixes")
-
-	// Unlink the socket: the server keeps running but becomes unreachable.
 	require.NoError(t, os.Remove(sock))
+	unlinked = true
 	assert.False(t, socketDialable(sock), "socket is gone, so unreachable")
-
-	pids, err := FindServerPIDs(sock)
-	require.NoError(t, err)
-	assert.NotEmpty(t, pids, "orphaned server must remain detectable after unlink")
+	assert.Equal(t, []int{serverPID}, scan(sock), "must identify the same server after unlink")
 }
