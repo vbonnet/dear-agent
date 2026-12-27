@@ -81,15 +81,25 @@ const (
 // while it was being asked. A server ends with its last session, so that is what
 // the first question after a session stopped can meet. Whether a server is left,
 // only the next answer tells.
-func askUntilAnswered(ctx context.Context, name string, args ...string) ([]byte, error) {
+func askUntilAnswered(caller context.Context, name string, args ...string) ([]byte, error) {
+	// A replacement server has only the remainder of the first query's budget.
+	limit := GetTimeout()
+	ctx, cancel := context.WithTimeoutCause(caller, limit, &TimeoutError{
+		Problem:  fmt.Sprintf("tmux session check timed out after %v", limit),
+		Duration: limit,
+	})
+	defer cancel()
 	for retry := 0; ; retry++ {
-		output, err := RunWithTimeout(ctx, GetTimeout(), name, args...)
+		output, err := RunWithTimeout(ctx, limit, name, args...)
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
 		if err == nil || retry == serverEndingRetries || !isServerEndingOutput(output) {
 			return output, err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, context.Cause(ctx)
 		case <-time.After(serverEndingPause):
 		}
 	}

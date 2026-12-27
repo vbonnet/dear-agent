@@ -72,3 +72,42 @@ func TestSessionMayRun_AsksAgainWhenTheServerEndsMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+// Neither answer takes the entire timeout by itself. Together they do.
+// A late answer from a replacement server cannot authorize cleanup.
+func TestSessionMayRun_RejectsALateAnswerAfterServerExit(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "agm.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGM_TMUX_SOCKET", socket)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	client := `#!/bin/sh
+if [ -e "$AGM_TMUX_SOCKET.asked" ]; then
+    : > "$AGM_TMUX_SOCKET.retried"
+    sleep 1.1 >/dev/null 2>&1
+    echo 'no server running' >&2
+else
+    : > "$AGM_TMUX_SOCKET.asked"
+    sleep 0.5 >/dev/null 2>&1
+    echo 'server exited unexpectedly' >&2
+fi
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(client), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := GetTimeout()
+	SetTimeout(1400 * time.Millisecond)
+	t.Cleanup(func() { SetTimeout(old) })
+
+	mayRun, err := SessionMayRun(t.Context(), "work")
+	if _, err := os.Stat(socket + ".retried"); err != nil {
+		t.Fatalf("the query never reached the replacement server: %v", err)
+	}
+	var timeout *TimeoutError
+	if !mayRun || !errors.As(err, &timeout) {
+		t.Fatalf("late reply authorized cleanup or lost the server timeout: mayRun=%v, err=%v", mayRun, err)
+	}
+}
