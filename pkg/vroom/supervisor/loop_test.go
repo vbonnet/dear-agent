@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/vroom/decisiontrail"
@@ -287,33 +288,37 @@ func TestLoop_Run_StartupHeartbeatBeforeFirstCheck(t *testing.T) {
 	}
 }
 
+// The bubble's clock only moves while the loop waits, so a slow machine can't
+// cancel it before its first tick.
 func TestLoop_Run_StopsOnContextCancel(t *testing.T) {
-	sup := &fakeSupervisor{role: RoleOrchestrator}
-	peers := &fakePeerLookup{peers: map[Role]LoopStatus{
-		RoleOverseer:         &fakePeerStatus{role: RoleOverseer, beat: time.Now()},
-		RoleMetaOrchestrator: &fakePeerStatus{role: RoleMetaOrchestrator, beat: time.Now()},
-	}}
-	l, _ := newLoopForTest(t, sup, peers, CheckSkillFunc(func(context.Context, LoopStatus) error { return nil }))
+	synctest.Test(t, func(t *testing.T) {
+		sup := &fakeSupervisor{role: RoleOrchestrator}
+		peers := &fakePeerLookup{peers: map[Role]LoopStatus{
+			RoleOverseer:         &fakePeerStatus{role: RoleOverseer, beat: time.Now()},
+			RoleMetaOrchestrator: &fakePeerStatus{role: RoleMetaOrchestrator, beat: time.Now()},
+		}}
+		l, _ := newLoopForTest(t, sup, peers, CheckSkillFunc(func(context.Context, LoopStatus) error { return nil }))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- l.Run(ctx) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- l.Run(ctx) }()
 
-	// Let it run at least one iteration.
-	time.Sleep(5 * time.Millisecond)
-	cancel()
+		// Let it run at least one iteration.
+		time.Sleep(5 * time.Millisecond)
+		cancel()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Run returned %v, want context.Canceled", err)
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Run returned %v, want context.Canceled", err)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("Run did not return within 500ms of context cancel")
 		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("Run did not return within 500ms of context cancel")
-	}
-	if l.TickCount() == 0 {
-		t.Error("Run completed zero ticks before cancellation — interval too long or loop not running")
-	}
+		if l.TickCount() == 0 {
+			t.Error("Run completed zero ticks before cancellation — interval too long or loop not running")
+		}
+	})
 }
 
 func TestLoop_CheckCount_IncrementsForEachCheck(t *testing.T) {
@@ -655,38 +660,42 @@ func TestLoop_ZombieResetsWhenOnePeerRecovers(t *testing.T) {
 	}
 }
 
+// See TestLoop_Run_StopsOnContextCancel for why the clock isn't the machine's.
 func TestLoop_ZombieDisabledWhenNegativeThreshold(t *testing.T) {
-	sup := &fakeSupervisor{role: RoleOrchestrator}
-	staleTime := time.Now().Add(-10 * time.Minute)
-	peers := &fakePeerLookup{peers: map[Role]LoopStatus{
-		RoleOverseer:         &fakePeerStatus{role: RoleOverseer, beat: staleTime},
-		RoleMetaOrchestrator: &fakePeerStatus{role: RoleMetaOrchestrator, beat: staleTime},
-	}}
-	check := &HeartbeatCheckSkill{Threshold: 30 * time.Second}
+	synctest.Test(t, func(t *testing.T) {
+		sup := &fakeSupervisor{role: RoleOrchestrator}
+		staleTime := time.Now().Add(-10 * time.Minute)
+		peers := &fakePeerLookup{peers: map[Role]LoopStatus{
+			RoleOverseer:         &fakePeerStatus{role: RoleOverseer, beat: staleTime},
+			RoleMetaOrchestrator: &fakePeerStatus{role: RoleMetaOrchestrator, beat: staleTime},
+		}}
+		check := &HeartbeatCheckSkill{Threshold: 30 * time.Second}
 
-	trail, _ := newBufferTrail()
-	l, err := NewLoop(LoopConfig{
-		Supervisor:      sup,
-		Mesh:            peers,
-		Check:           check,
-		Trail:           trail,
-		Interval:        1 * time.Millisecond,
-		ZombieThreshold: -1,
+		trail, _ := newBufferTrail()
+		l, err := NewLoop(LoopConfig{
+			Supervisor:      sup,
+			Mesh:            peers,
+			Check:           check,
+			Trail:           trail,
+			Interval:        1 * time.Millisecond,
+			ZombieThreshold: -1,
+		})
+		if err != nil {
+			t.Fatalf("NewLoop: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		runErr := l.Run(ctx)
+
+		if !errors.Is(runErr, context.DeadlineExceeded) {
+			t.Errorf("Run returned %v, want it to run until the deadline when ZombieThreshold is negative (disabled)", runErr)
+		}
+		// The default threshold is ten, so the loop has to get past that.
+		if l.TickCount() <= 10 {
+			t.Errorf("TickCount = %d, want more than 10", l.TickCount())
+		}
 	})
-	if err != nil {
-		t.Fatalf("NewLoop: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	runErr := l.Run(ctx)
-
-	if errors.Is(runErr, ErrAllPeersDark) {
-		t.Error("Run should NOT zombie-exit when ZombieThreshold is negative (disabled)")
-	}
-	if l.TickCount() < 2 {
-		t.Errorf("TickCount = %d, want >= 2 (should keep running)", l.TickCount())
-	}
 }
 
 // trailKinds reads buf as JSONL and returns the Kind of each record.
