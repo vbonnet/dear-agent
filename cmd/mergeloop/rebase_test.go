@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,12 +23,14 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 		{"blank", "   \n", "", false},
 		{"long blank", strings.Repeat(" ", 5000), "", false},
 		{"bounded UTF-8", "a" + strings.Repeat("→", 2000) + "end", "→end", true},
+		{"excerpt only", strings.Repeat("α", 501) + "retry", "..." + strings.Repeat("α", 495) + "retry", true},
+		{"split rune", "→" + strings.Repeat(" ", 4089) + "retry", "...retry", true},
 		{"late failure", strings.Repeat("progress\n", 800) + "head moved", "head moved", true},
 		{"whitespace overflow", strings.Repeat(" ", 5000) + "late failure", "late failure", true},
 		{"invalid UTF-8", "retry\xff", "retry", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := runStreaming(context.Background(), 5*time.Second, "sh", "-c",
+			err := runStreaming(t.Context(), 5*time.Second, "sh", "-c",
 				`printf '%s' "$1" >&2; exit 17`, "test", tc.message)
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 17 {
@@ -88,10 +92,14 @@ func TestStderrTailAcrossSmallWrites(t *testing.T) {
 	}
 }
 
+// The deadline must expire before the one-second pipe drain does, after
+// the shell has had time to exit. The longer-lived descendant holds stderr.
+const drainDeadline = 950 * time.Millisecond
+
 func TestSuccessfulRebaseWithInheritedStderr(t *testing.T) {
 	// The direct child succeeds. A descendant retaining the pipe must not
 	// turn the result into a timeout when the deadline passes during drain.
-	err := runStreaming(t.Context(), 800*time.Millisecond, "sh", "-c", "sleep 2 & exit 0")
+	err := runStreaming(t.Context(), drainDeadline, "sh", "-c", "sleep 2 & exit 0")
 	if err != nil {
 		t.Fatalf("successful command reported a failure: %v", err)
 	}
@@ -100,12 +108,11 @@ func TestSuccessfulRebaseWithInheritedStderr(t *testing.T) {
 func TestFailedRebaseWithInheritedStderr(t *testing.T) {
 	// A descendant holds the pipe open beyond the deadline and WaitDelay. The direct
 	// child's status and diagnostic still belong to the audit entry.
-	err := runStreaming(t.Context(), 800*time.Millisecond, "sh", "-c", `
+	err := runStreaming(t.Context(), drainDeadline, "sh", "-c", `
 		printf 'branch moved\n' >&2
-		(i=0; while [ "$i" -lt 80 ]; do
+		(for attempt in 1 2 3; do
 			printf 'branch moved\n' >&2 || break
-			sleep 0.03
-			i=$((i + 1))
+			sleep 1
 		done) &
 		exit 17`)
 	var exit *exec.ExitError
@@ -117,7 +124,7 @@ func TestFailedRebaseWithInheritedStderr(t *testing.T) {
 func TestSignaledRebaseWithInheritedStderr(t *testing.T) {
 	// The shell terminates itself well before the deadline. Its background
 	// child keeps the pipe open while the command context expires.
-	err := runStreaming(t.Context(), 800*time.Millisecond, "sh", "-c",
+	err := runStreaming(t.Context(), drainDeadline, "sh", "-c",
 		`printf 'interrupted\n' >&2; sleep 2 & kill -TERM "$$"`)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.Exited() || !strings.Contains(err.Error(), "interrupted") {
@@ -138,5 +145,33 @@ func TestRebaseRespectsCallerCancellation(t *testing.T) {
 	err := runStreaming(ctx, time.Minute, "sh", "-c", "exit 0")
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("caller cancellation reported as a timeout: %v", err)
+	}
+}
+
+func TestCallerCancelsRunningRebase(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := filepath.Join(t.TempDir(), "started")
+	done := make(chan error, 1)
+	go func() {
+		done <- runStreaming(ctx, 15*time.Second, "sh", "-c",
+			`touch "$1" && exec sleep 10`, "test", started)
+	}()
+	// The child reports readiness. A timer alone cannot prove it ran.
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("child exited before cancellation: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("lost caller cancellation: %v", err)
 	}
 }
