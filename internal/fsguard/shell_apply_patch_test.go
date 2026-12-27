@@ -44,6 +44,8 @@ func TestInspectCommand_ApplyPatchThroughShell(t *testing.T) {
 		"echo \"`date`\"; apply_patch < change.patch; echo \"done\"",
 		"echo \"it's\"; apply_patch < change.patch; echo \"it's done\"",
 		"echo \"$(cat \"a b.patch\" | apply_patch 2>&1)\"",
+		// Text next to a substitution is checked too, though it can't run.
+		"git commit -m \"Notes of $(date): run setup; apply_patch < change.patch\"",
 		"echo \\\"; apply_patch < change.patch; echo \\\"",
 	} {
 		allowed, message := g.InspectCommand(command, worktree)
