@@ -180,6 +180,10 @@ func registerForLiveRun(t *testing.T, executable string) {
 	if info, err := os.Stat(hooksFile); err == nil {
 		mode = info.Mode().Perm()
 	}
+	lockFile := hooksFile + hooksLockSuffix
+	if _, err := os.Stat(lockFile); errors.Is(err, os.ErrNotExist) {
+		t.Cleanup(func() { _ = os.Remove(lockFile) })
+	}
 	t.Cleanup(func() {
 		if errors.Is(readErr, os.ErrNotExist) {
 			if err := os.Remove(hooksFile); err != nil && !errors.Is(err, os.ErrNotExist) {

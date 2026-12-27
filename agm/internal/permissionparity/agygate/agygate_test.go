@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/agm/internal/lock"
 )
 
 var workerAllow = []string{
@@ -63,6 +66,8 @@ func TestDecide(t *testing.T) {
 		{"mcp other tool of exact-listed server", "call_mcp_tool", map[string]any{"ServerName": "github", "ToolName": "merge_pull_request"}, false},
 		{"mcp server prefix needs separator", "call_mcp_tool", map[string]any{"ServerName": "beadsevil", "ToolName": "x"}, false},
 		{"mcp server posing as another", "call_mcp_tool", map[string]any{"ServerName": "beads__x", "ToolName": "y"}, false},
+		{"mcp call naming two servers", "call_mcp_tool", map[string]any{"ServerName": "beads", "servername": "github", "ToolName": "close"}, false},
+		{"mcp call naming two tools", "call_mcp_tool", map[string]any{"ServerName": "github", "ToolName": "get_pull_request", "toolName": "merge_pull_request"}, false},
 		{"mcp call without a server", "call_mcp_tool", map[string]any{"ToolName": "close"}, false},
 		{"eager mcp exact tool", "mcp_github_get_pull_request", nil, true},
 		{"eager mcp server prefix", "mcp_beads_close", nil, true},
@@ -327,6 +332,70 @@ func TestEnsureUserHookKeepsOtherHooksAndIsIdempotent(t *testing.T) {
 	// Both sides of that comparison round the id, so look at the file itself.
 	if !strings.Contains(string(data), "9007199254740993") {
 		t.Fatalf("another hook's id was rounded: %s", data)
+	}
+}
+
+// Other tools and the user edit the hooks file without taking AGM's lock, so an
+// edit saved while AGM prepares its own must survive.
+func TestHooksUpdateKeepsAnEditSavedMeanwhile(t *testing.T) {
+	hooksFile := filepath.Join(t.TempDir(), "hooks.json")
+	saveEdit := func(body string) {
+		if err := os.WriteFile(hooksFile, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveEdit(`{"first":{}}`)
+	attempts := 0
+	register := func(document map[string]any) bool {
+		if attempts++; attempts == 1 {
+			saveEdit(`{"first":{},"second":{"command":"a && b"}}`)
+		}
+		document[hookName] = gateEntry("/opt/agm")
+		return true
+	}
+	if err := updateHooks(hooksFile, register); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUserHook(hooksFile, "/opt/agm"); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(hooksFile); attempts != 2 || !strings.Contains(string(data), `"a && b"`) {
+		t.Fatalf("the edit was lost or rewritten after %d attempts: %s", attempts, data)
+	}
+
+	// A file that never settles stops the launch and keeps its last edit.
+	edits := 0
+	err := updateHooks(hooksFile, func(document map[string]any) bool {
+		edits++
+		saveEdit(fmt.Sprintf(`{"edit":%d}`, edits))
+		document[hookName] = gateEntry("/opt/other")
+		return true
+	})
+	if data, _ := os.ReadFile(hooksFile); err == nil || string(data) != fmt.Sprintf(`{"edit":%d}`, edits) {
+		t.Fatalf("updateHooks = %v, file %s", err, data)
+	}
+}
+
+func TestHooksUpdatesTakeTurns(t *testing.T) {
+	hooksFile := filepath.Join(t.TempDir(), "config", "hooks.json")
+	other := func() error {
+		waiting, err := lock.New(hooksFile + hooksLockSuffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = waiting.Unlock() }()
+		return waiting.TryLock()
+	}
+	if err := updateHooks(hooksFile, func(map[string]any) bool {
+		if other() == nil {
+			t.Error("a second AGM launch could edit the hooks file at the same time")
+		}
+		return false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := other(); err != nil {
+		t.Fatalf("the lock outlived the update: %v", err)
 	}
 }
 

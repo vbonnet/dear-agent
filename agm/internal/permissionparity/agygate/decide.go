@@ -51,6 +51,11 @@ var readOnlyPiTools = map[string]bool{"read": true, "grep": true, "find": true, 
 // tools as mcp_<server>_<tool> instead.
 const mcpCallTool = "call_mcp_tool"
 
+var (
+	mcpServerKeys = []string{"ServerName"}
+	mcpToolKeys   = []string{"ToolName"}
+)
+
 // taskTool reaches the commands AGY moved to the background. Each was already
 // allowed as a run_command, so reading its state needs no entry of its own,
 // just as Claude Code never prompts for the output of a background command.
@@ -97,11 +102,12 @@ func Decide(policy Policy, toolName string, input map[string]any) Decision {
 }
 
 // mcpToolName names an MCP call the way AGM's allowlist does. It returns "",
-// which nothing allows, when either part is missing or when a server name
-// contains the separator and could pass for another server's tool.
+// which nothing allows, when either part is missing or given two values, or
+// when a server name contains the separator and could pass for another
+// server's tool.
 func mcpToolName(input map[string]any) string {
-	server, _ := input["ServerName"].(string)
-	tool, _ := input["ToolName"].(string)
+	server, _ := soleString(input, mcpServerKeys)
+	tool, _ := soleString(input, mcpToolKeys)
 	if server == "" || tool == "" || strings.Contains(server, "__") {
 		return ""
 	}

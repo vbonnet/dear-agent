@@ -120,7 +120,7 @@ func EnsurePolicy(root, sessionName, mode string, allow []string) (string, error
 		return "", err
 	}
 	path := PolicyPath(abs, sessionName)
-	if err := writePrivateFile(path, encoded, 0o600); err != nil {
+	if err := writePrivateFile(path, encoded, nil); err != nil {
 		return "", fmt.Errorf("install AGY permission gate policy: %w", err)
 	}
 	return path, nil
@@ -180,7 +180,8 @@ func ensurePrivateDir(root string) (string, error) {
 
 // writePrivateFile replaces path atomically through a temp file in the same
 // directory, so a concurrent reader sees the old or the new bytes, never a mix.
-func writePrivateFile(path string, data []byte, perm os.FileMode) error {
+// An error from beforeRename, which may be nil, calls the replacement off.
+func writePrivateFile(path string, data []byte, beforeRename func() error) error {
 	if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
 		return fmt.Errorf("target must be a regular file: %q", path)
 	}
@@ -190,7 +191,7 @@ func writePrivateFile(path string, data []byte, perm os.FileMode) error {
 	}
 	tempPath := temp.Name()
 	defer func() { _ = os.Remove(tempPath) }()
-	if err := temp.Chmod(perm); err != nil {
+	if err := temp.Chmod(0o600); err != nil {
 		_ = temp.Close()
 		return err
 	}
@@ -204,6 +205,11 @@ func writePrivateFile(path string, data []byte, perm os.FileMode) error {
 	}
 	if err := temp.Close(); err != nil {
 		return err
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
 	}
 	return os.Rename(tempPath, path)
 }

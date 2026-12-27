@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vbonnet/dear-agent/agm/internal/lock"
 	"github.com/vbonnet/dear-agent/agm/internal/shellquote"
 )
 
@@ -77,39 +78,78 @@ func gateEntry(executable string) map[string]any {
 }
 
 // EnsureUserHook registers AGM's PreToolUse gate in AGY's user-level hooks
-// file, keeping every other entry. It is idempotent and replaces an AGM entry
-// that points at an older agm binary.
+// file, keeping every other entry. It leaves a file that already has the gate
+// alone and replaces an AGM entry that points at an older agm binary.
 func EnsureUserHook(hooksFile, executable string) error {
 	if !filepath.IsAbs(executable) {
 		return fmt.Errorf("agy permission gate needs an absolute agm path, got %q", executable)
 	}
-	document, err := readHooksDocument(hooksFile)
+	entry := gateEntry(executable)
+	return updateHooks(hooksFile, func(document map[string]any) bool {
+		if reflect.DeepEqual(document[hookName], any(entry)) {
+			return false
+		}
+		document[hookName] = entry
+		return true
+	})
+}
+
+// hooksLockSuffix names the lock file that AGM launches take turns on.
+const hooksLockSuffix = ".agm-lock"
+
+const maxHooksAttempts = 5
+
+var errHooksChanged = errors.New("the file changed while AGM was editing it")
+
+// updateHooks applies change to the hooks file under a lock shared by AGM
+// processes, and writes only if change returns true. Editors and other tools
+// do not take that lock, so the file is read again right before it is
+// replaced: when it changed, AGM starts over from the newer one.
+func updateHooks(hooksFile string, change func(map[string]any) bool) error {
+	turn, err := lock.New(hooksFile + hooksLockSuffix)
 	if err != nil {
-		return err
+		return fmt.Errorf("open the lock for AGY's hooks file: %w", err)
 	}
-	document[hookName] = gateEntry(executable)
-	encoded, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode AGY hooks file: %w", err)
+	defer func() { _ = turn.Unlock() }()
+	if err := turn.Lock(); err != nil {
+		return fmt.Errorf("lock AGY's hooks file: %w", err)
 	}
-	encoded = append(encoded, '\n')
-	if current, readErr := os.ReadFile(hooksFile); readErr == nil && string(current) == string(encoded) {
-		return nil
+	for range maxHooksAttempts {
+		document, before, err := readHooksDocument(hooksFile)
+		if err != nil {
+			return err
+		}
+		if !change(document) {
+			return nil
+		}
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
+		encoder.SetEscapeHTML(false)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(document); err != nil {
+			return fmt.Errorf("encode AGY hooks file: %w", err)
+		}
+		err = writePrivateFile(hooksFile, encoded.Bytes(), func() error {
+			if now, err := readOptional(hooksFile); err != nil || !bytes.Equal(now, before) {
+				return errors.Join(errHooksChanged, err)
+			}
+			return nil
+		})
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errHooksChanged) {
+			return fmt.Errorf("install AGM gate in AGY hooks file: %w", err)
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(hooksFile), 0o700); err != nil {
-		return fmt.Errorf("create AGY hooks directory: %w", err)
-	}
-	if err := writePrivateFile(hooksFile, encoded, 0o600); err != nil {
-		return fmt.Errorf("install AGM gate in AGY hooks file: %w", err)
-	}
-	return nil
+	return fmt.Errorf("agy hooks file %q kept changing; the AGM gate was not registered", hooksFile)
 }
 
 // VerifyUserHook reports whether AGM's gate for executable is registered in
 // AGY's user-level hooks file exactly as EnsureUserHook writes it, so an entry
 // that was disabled, narrowed or pointed elsewhere does not pass.
 func VerifyUserHook(hooksFile, executable string) error {
-	document, err := readHooksDocument(hooksFile)
+	document, _, err := readHooksDocument(hooksFile)
 	if err != nil {
 		return err
 	}
@@ -123,16 +163,23 @@ func VerifyUserHook(hooksFile, executable string) error {
 	return nil
 }
 
-func readHooksDocument(hooksFile string) (map[string]any, error) {
-	data, err := os.ReadFile(hooksFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]any{}, nil
-	}
-	if err != nil {
+// readOptional reads a file that may not exist yet, which counts as empty.
+func readOptional(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read AGY hooks file: %w", err)
 	}
+	return data, nil
+}
+
+// readHooksDocument returns the parsed hooks file and the bytes it came from.
+func readHooksDocument(hooksFile string) (map[string]any, []byte, error) {
+	data, err := readOptional(hooksFile)
+	if err != nil {
+		return nil, nil, err
+	}
 	if strings.TrimSpace(string(data)) == "" {
-		return map[string]any{}, nil
+		return map[string]any{}, data, nil
 	}
 	// Keep every number as it is written. As a float64, a large id in someone
 	// else's hook would be saved back rounded.
@@ -146,10 +193,10 @@ func readHooksDocument(hooksFile string) (map[string]any, error) {
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("agy hooks file %q is not valid JSON: %w", hooksFile, err)
+		return nil, nil, fmt.Errorf("agy hooks file %q is not valid JSON: %w", hooksFile, err)
 	}
 	if document == nil {
 		document = map[string]any{}
 	}
-	return document, nil
+	return document, data, nil
 }
