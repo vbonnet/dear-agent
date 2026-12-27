@@ -502,6 +502,36 @@ func TestNewRefusesARunItCannotScore(t *testing.T) {
 	}
 }
 
+// A result is filed under the role that the task names, so a task from
+// elsewhere could file a reviewer's job as an implementer's.
+func TestATaskHasToBeTheJobItNames(t *testing.T) {
+	f := newFixture(t, "x")
+	f.config.Harness = HarnessReference
+	runner, err := New(t.Context(), f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := runner.Load(t.Context(), benchmarks.SuiteOwnJobs, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*benchmarks.TaskSpec){
+		"role":     func(s *benchmarks.TaskSpec) { s.Role = "another" },
+		"prompt":   func(s *benchmarks.TaskSpec) { s.Prompt = "another" },
+		"commit":   func(s *benchmarks.TaskSpec) { s.BaseCommit = "another" },
+		"metadata": func(s *benchmarks.TaskSpec) { s.Metadata = map[string]any{"a": 1} },
+	} {
+		task := tasks[0]
+		change(&task)
+		if _, err := runner.Execute(t.Context(), task, benchmarks.ModeRaw, "none"); err == nil || !strings.Contains(err.Error(), "differs") {
+			t.Errorf("another %s: error = %v, want a refusal", name, err)
+		}
+	}
+	if result, err := runner.Execute(t.Context(), tasks[0], benchmarks.ModeRaw, "none"); err != nil || !result.Solved {
+		t.Errorf("the job itself: solved = %v, error = %v", result.Solved, err)
+	}
+}
+
 func TestAttemptsShareOnlyTheSignIn(t *testing.T) {
 	r := &Runner{cfg: Config{StateDir: t.TempDir(), Harness: HarnessCodex}, tool: modelHarnesses[HarnessCodex]}
 	kept := filepath.Join(r.toolHome(), "auth.json")

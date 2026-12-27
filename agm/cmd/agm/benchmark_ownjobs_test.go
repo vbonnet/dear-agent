@@ -59,6 +59,17 @@ func TestOwnJobsRefusesAnOpenEndedRun(t *testing.T) {
 	}
 }
 
+// The runner has only its own jobs to run, whatever a file of tasks says.
+func TestOwnJobsTakesNoTasksFile(t *testing.T) {
+	registerOwnJobsFlags(&cobra.Command{}) // puts the flags that another test set back to their defaults
+	suite, file := benchRunSuiteFlag, benchRunTasksFileFlag
+	t.Cleanup(func() { benchRunSuiteFlag, benchRunTasksFileFlag = suite, file })
+	benchRunSuiteFlag, benchRunTasksFileFlag = string(benchmarks.SuiteOwnJobs), "tasks.json"
+	if err := benchmarkRunCmd.RunE(benchmarkRunCmd, nil); err == nil || !strings.Contains(err.Error(), "--tasks-file") {
+		t.Errorf("error = %v, want one that names --tasks-file", err)
+	}
+}
+
 func TestReportTellsModesApart(t *testing.T) {
 	var out strings.Builder
 	printStandings(&out, []benchmarks.Standing{{Model: "m", Mode: benchmarks.ModeRaw}, {Model: "m", Mode: benchmarks.ModeDearAgent}})

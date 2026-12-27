@@ -117,8 +117,8 @@ employer, a credential or a person: this is public.
 | `source` | The pull request, and what went wrong if it failed |
 | `base_commit` | Where the work starts. For a review, the change to review |
 | `reference_commit` | The commit that solved it. Or put `reference.patch` in `testdata/<id>/` |
-| `tests` | The packages the hidden tests are in, and the tests that must pass |
-| `review` | `max_findings`, and for each defect the lines to point at, and patterns that a finding's words must all match |
+| `tests` | For an implementer. The packages the hidden tests are in, and the tests that must pass |
+| `review` | For a reviewer. `max_findings`, and for each defect the lines to point at, and patterns that a finding's words must all match. One defect found among the first `max_findings` solves the job |
 
 Hidden tests go in `testdata/<id>/hidden/`, at the paths they have in the
 repository. They replace every test file of their package. Test what the prompt

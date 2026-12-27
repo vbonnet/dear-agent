@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/vbonnet/dear-agent/agm/internal/ownjobs"
 	"github.com/vbonnet/dear-agent/pkg/benchmarks"
@@ -50,11 +51,8 @@ func ownJobsBenchmark(cmd *cobra.Command, cfg *benchmarks.RunConfig) (benchmarks
 		return nil, err
 	}
 	flags := cmd.Flags()
-	if flags.Changed("mode") && cfg.Mode != benchmarks.ModeRaw {
-		return nil, fmt.Errorf("own-jobs scores a model with its coding tool alone; it has no %s mode yet", cfg.Mode)
-	}
-	if flags.Changed("only") && len(ownJobsOnlyFlag) == 0 {
-		return nil, errors.New("--only names no job; leave it out to run them all")
+	if err := checkOwnJobsScope(flags, cfg); err != nil {
+		return nil, err
 	}
 	cfg.Mode = benchmarks.ModeRaw
 	cfg.Harness, cfg.Effort, cfg.Samples = ownJobsHarnessFlag, ownJobsEffortFlag, ownJobsSamplesFlag
@@ -92,6 +90,19 @@ func ownJobsBenchmark(cmd *cobra.Command, cfg *benchmarks.RunConfig) (benchmarks
 		return nil, err
 	}
 	return benchmarks.NewOwnJobs(runner, runner), nil
+}
+
+// checkOwnJobsScope rejects a request for work that the runner doesn't do.
+func checkOwnJobsScope(flags *pflag.FlagSet, cfg *benchmarks.RunConfig) error {
+	switch {
+	case cfg.Loader != nil:
+		return errors.New("own-jobs takes no --tasks-file: its jobs come with their tests from --repo, and --only picks among them")
+	case flags.Changed("mode") && cfg.Mode != benchmarks.ModeRaw:
+		return fmt.Errorf("own-jobs scores a model with its coding tool alone; it has no %s mode yet", cfg.Mode)
+	case flags.Changed("only") && len(ownJobsOnlyFlag) == 0:
+		return errors.New("--only names no job; leave it out to run them all")
+	}
+	return nil
 }
 
 // checkOwnJobsLimits rejects limits that would never stop a run. NaN compares

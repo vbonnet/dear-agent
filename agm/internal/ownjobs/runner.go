@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -118,9 +119,13 @@ func (r *Runner) Load(_ context.Context, suite benchmarks.Suite, limit int) ([]b
 	}
 	tasks := make([]benchmarks.TaskSpec, len(jobs))
 	for i, job := range jobs {
-		tasks[i] = benchmarks.TaskSpec{ID: job.ID, Suite: suite, Role: job.Role, Prompt: job.Prompt, BaseCommit: job.BaseCommit}
+		tasks[i] = job.task(suite)
 	}
 	return tasks, nil
+}
+
+func (j Job) task(suite benchmarks.Suite) benchmarks.TaskSpec {
+	return benchmarks.TaskSpec{ID: j.ID, Suite: suite, Role: j.Role, Prompt: j.Prompt, BaseCommit: j.BaseCommit}
 }
 
 // Execute carries out one attempt at one job. An error means the attempt
@@ -135,6 +140,10 @@ func (r *Runner) Execute(ctx context.Context, task benchmarks.TaskSpec, mode ben
 		return result, fmt.Errorf("no job %q", task.ID)
 	}
 	job := r.jobs[i]
+	// The result is filed under the task's role, but it's the job that runs.
+	if !reflect.DeepEqual(task, job.task(task.Suite)) {
+		return result, fmt.Errorf("the task %q differs from the job of that name", task.ID)
+	}
 	run, err := r.prepare(ctx, job)
 	if err != nil {
 		return result, fmt.Errorf("prepare: %w", err)

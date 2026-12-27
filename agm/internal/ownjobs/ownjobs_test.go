@@ -111,6 +111,7 @@ reference_commit: %s
 prompt: Do it
 tests: {packages: [., ./internal/x], names: [TestX]}
 `, strings.Repeat("a", 40), strings.Repeat("b", 40))
+	const tests, review = "tests: {packages: [., ./internal/x], names: [TestX]}\n", "review: {max_findings: 5, defects: [{repaired_by: PR 2, says: [a], regions: [{file: x.go, from: 1, to: 2}]}]}\n"
 	named := func(names string) string { return strings.Replace(valid, "[TestX]", names, 1) }
 	for name, tt := range map[string]struct {
 		text   string
@@ -135,6 +136,10 @@ tests: {packages: [., ./internal/x], names: [TestX]}
 		"test outside the packages":      {valid, []string{"internal/y/y_test.go"}, "not a test file of a graded package"},
 		"package outside the repository": {strings.Replace(valid, "./internal/x", "./../x", 1), []string{"x_test.go"}, "./../x"},
 		"package that names no folder":   {strings.Replace(valid, "./internal/x", "internal/x", 1), []string{"x_test.go"}, "internal/x"},
+		"implementer with a review":      {strings.Replace(valid, tests, review, 1), nil, "role = implementer"},
+		"implementer with both":          {valid + review, []string{"x_test.go"}, "role = implementer"},
+		"implementer with neither":       {strings.Replace(valid, tests, "", 1), nil, "role = implementer"},
+		"reviewer with tests":            {strings.Replace(valid, "implementer", "reviewer", 1), []string{"x_test.go"}, "role = reviewer"},
 		"field that the format lacks":    {valid + "notes: x\n", []string{"x_test.go"}, "notes"},
 		"id that is not the file's own":  {strings.Replace(valid, "a-job", "b-job", 1), []string{"x_test.go"}, "b-job"},
 	} {
@@ -191,8 +196,15 @@ func TestJobValidation(t *testing.T) {
 		"no check":                  func(j *Job) { j.Review = nil },
 		"two checks":                func(j *Job) { j.Tests = &TestCheck{} },
 		"no reference":              func(j *Job) { j.ReferenceCommit = "" },
-		"tests without files":       func(j *Job) { j.Review, j.Tests = nil, &TestCheck{Packages: []string{"."}, Names: []string{"TestX"}} },
+		"tests without files": func(j *Job) {
+			j.Role, j.Review, j.Tests = roleImplementer, nil, &TestCheck{Packages: []string{"."}, Names: []string{"TestX"}}
+		},
 		"lines the wrong way round": func(j *Job) { j.Review.Defects[0].Regions[0].To = 0 },
+		"lines of no file":          func(j *Job) { j.Review.Defects[0].Regions[0].File = "" },
+		"a file written with ./":    func(j *Job) { j.Review.Defects[0].Regions[0].File = "./a.go" },
+		"a file written with //":    func(j *Job) { j.Review.Defects[0].Regions[0].File = "a//b.go" },
+		"a file by its full path":   func(j *Job) { j.Review.Defects[0].Regions[0].File = "/a.go" },
+		"a file outside":            func(j *Job) { j.Review.Defects[0].Regions[0].File = "../a.go" },
 		"pattern that is not one":   func(j *Job) { j.Review.Defects[0].Says = []string{"("} },
 		"nothing to say":            func(j *Job) { j.Review.Defects[0].Says = nil },
 		"empty pattern":             func(j *Job) { j.Review.Defects[0].Says = []string{"x", ""} },

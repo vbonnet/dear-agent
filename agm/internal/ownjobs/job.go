@@ -150,8 +150,8 @@ func (j Job) validate(dir string) error {
 		return errors.New("source and prompt are required")
 	case !commitPattern.MatchString(j.BaseCommit):
 		return fmt.Errorf("base_commit = %q, want a full commit id", j.BaseCommit)
-	case (j.Tests == nil) == (j.Review == nil):
-		return errors.New("a job has either tests or a review")
+	case (j.Role == roleReviewer) != (j.Review != nil), (j.Role == roleImplementer) != (j.Tests != nil):
+		return fmt.Errorf("role = %s: an implementer's job has tests and a reviewer's a review, and neither has both", j.Role)
 	}
 	if err := j.validateReference(dir); err != nil {
 		return err
@@ -265,8 +265,8 @@ func (r ReviewCheck) validate() error {
 			}
 		}
 		for _, region := range defect.Regions {
-			if region.File == "" || region.From < 1 || region.To < region.From {
-				return fmt.Errorf("region = %+v", region)
+			if !fs.ValidPath(region.File) || region.From < 1 || region.To < region.From {
+				return fmt.Errorf("region = %+v, want lines of a file, written as folder/file.go from the root", region)
 			}
 		}
 	}

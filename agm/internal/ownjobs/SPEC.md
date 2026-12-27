@@ -10,7 +10,7 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 
 ## Requirements
 
-**OWNJOBS-01** When job files are loaded, the system shall reject an unknown or missing field, a repeated id, a second document in one file, a job whose hidden tests or known answer are absent, and a named test that no hidden file defines.
+**OWNJOBS-01** When job files are loaded, the system shall reject an unknown or missing field, a repeated id, a second document in one file, a job whose role does not match the way it is graded, a job whose hidden tests or known answer are absent, and a named test that no hidden file defines.
 
 **OWNJOBS-02** When an attempt starts, the system shall give the coding tool a workspace that holds the job's base commit, the commit before it, and no later history.
 
@@ -45,6 +45,8 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 **OWNJOBS-17** When an attempt is graded, the system shall use the programs and settings it started with, and none that the attempt left.
 
 **OWNJOBS-18** If what an attempt prints, writes for the grader, or changes is longer than the system keeps, then the system shall mark it as cut short, shall count nothing in the part it kept as a pass, and shall take a cost it finds there for the least the attempt cost and not for the total.
+
+**OWNJOBS-19** If a run is given tasks from anywhere but the job files, or a task that differs from the job of its name, then the system shall refuse it.
 
 ## BDD Traceability
 

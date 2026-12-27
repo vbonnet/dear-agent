@@ -63,7 +63,7 @@ func init() {
 	benchmarkRunCmd.Flags().StringVar(&benchRunResultsDirFlag, "results-dir", "",
 		"Directory to write the JSON results file (e.g. .dear-agent/benchmarks/)")
 	benchmarkRunCmd.Flags().StringVar(&benchRunTasksFileFlag, "tasks-file", "",
-		"Path to a JSON or NDJSON file of TaskSpecs (overrides the suite's built-in fixture loader)")
+		"Path to a JSON or NDJSON file of TaskSpecs (overrides the suite's built-in fixture loader; not for own-jobs)")
 	benchmarkRunCmd.Flags().BoolVar(&benchRunFilterBySuiteFlag, "filter-by-suite", false,
 		"With --tasks-file: only run tasks whose suite field matches --suite")
 	registerOwnJobsFlags(benchmarkRunCmd)
