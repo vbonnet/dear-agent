@@ -194,6 +194,11 @@ func (m *Meter) DecisionFor(family string) Decision {
 		return d
 	}
 	snapshot, err := m.Snapshot()
+	return m.decisionIn(snapshot, err, family)
+}
+
+// decisionIn is DecisionFor in what Snapshot returned.
+func (m *Meter) decisionIn(snapshot *Snapshot, err error, family string) Decision {
 	decision := Evaluate(snapshot, family, m.now(), m.policy)
 	if err != nil && decision.Class == ClassUnknown {
 		decision.Reason = "quota unreadable: " + err.Error()

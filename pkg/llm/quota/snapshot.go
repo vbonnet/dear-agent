@@ -149,7 +149,7 @@ type Pace struct {
 	Window string
 
 	// Others are the provider's burn rates on its other overspent windows, the
-	// largest first. They take over when this one's window ends.
+	// first to run out first. They take over when this one's window ends.
 	Others []*Pace
 }
 
@@ -287,7 +287,7 @@ func (p ProviderQuota) window(id string) (Window, bool) {
 	return p.Windows[i], true
 }
 
-// only returns the burn rates that keep accepts, still the largest first.
+// only returns the burn rates that keep accepts, in the same order.
 func (p *Pace) only(keep func(*Pace) bool) *Pace {
 	if p == nil {
 		return nil

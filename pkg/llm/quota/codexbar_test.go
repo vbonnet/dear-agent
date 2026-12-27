@@ -744,3 +744,33 @@ func TestParseCodexBarPaceKeepsEveryOverspentWindow(t *testing.T) {
 		t.Errorf("%+v, want the session's burn rate and the week's behind it", pace)
 	}
 }
+
+// The burn rate that counts is the one whose window is empty first, however far
+// ahead of pace another is. One with no estimate comes after those with one.
+func TestParseCodexBarPacePutsTheFirstToRunOutFirst(t *testing.T) {
+	rung := func(delta, eta int) string {
+		return fmt.Sprintf(`{"deltaPercent":%d,"willLastToReset":false,"etaSeconds":%d,"summary":"%d in %d"}`, delta, eta, delta, eta)
+	}
+	const unknown = `{"deltaPercent":%d,"willLastToReset":false,"summary":"%d"}`
+	for name, tc := range map[string]struct {
+		session, weekly, first string
+	}{
+		"the week, at a smaller overspend":    {rung(50, 900), rung(20, 100), "weekly"},
+		"the session, at a smaller overspend": {rung(20, 100), rung(50, 900), "session"},
+		"together, at a larger overspend":     {rung(20, 100), rung(50, 100), "weekly"},
+		"the only one with an estimate":       {fmt.Sprintf(unknown, 50, 50), rung(20, 900), "weekly"},
+		"none with an estimate":               {fmt.Sprintf(unknown, 50, 50), fmt.Sprintf(unknown, 20, 20), "session"},
+		"nothing between them":                {rung(20, 100), rung(20, 100), "session"},
+	} {
+		for range 10 { // The order of a JSON object is lost.
+			byID, err := quota.ParseCodexBarPace(fmt.Appendf(nil, `[{"provider":"codex","pace":{"primary":%s,"secondary":%s,"tertiary":{"deltaPercent":90,"willLastToReset":true}}}]`, tc.session, tc.weekly))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := byID["codex"]; p.Window != tc.first || len(p.Others) != 1 || p.Others[0].Window == tc.first {
+				t.Errorf("%s: %+v, want the %s one", name, p, tc.first)
+				break
+			}
+		}
+	}
+}

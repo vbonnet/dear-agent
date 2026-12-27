@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -88,9 +89,9 @@ type codexBarUsageEntry struct {
 var paceWindows = map[string]string{"primary": "session", "secondary": "weekly"}
 
 // ParseCodexBarPace extracts burn-rate readings keyed by CodexBar provider
-// id. A provider reporting pace for more than one window gets its most alarming
-// rung, because the guardrail cares about the budget that runs out first, with
-// any other overspent windows behind it.
+// id. A provider reporting pace for more than one window gets the rung that runs
+// out first, because that is the budget the guardrail cares about, with any
+// other overspent windows behind it.
 func ParseCodexBarPace(data []byte) (map[string]*Pace, error) {
 	return parseCodexBarPace(data)
 }
@@ -105,10 +106,9 @@ func parseCodexBarPace(data []byte) (map[string]*Pace, error) {
 		if entry.Provider == "" || len(entry.Pace) == 0 {
 			continue
 		}
-		var worst *Pace
-		var overspent []*Pace
+		rungs := make([]*Pace, 0, len(entry.Pace))
 		for name, rung := range entry.Pace {
-			candidate := &Pace{
+			rungs = append(rungs, &Pace{
 				Stage:               rung.Stage,
 				DeltaPercent:        rung.DeltaPercent,
 				ExpectedUsedPercent: rung.ExpectedUsedPercent,
@@ -116,40 +116,39 @@ func parseCodexBarPace(data []byte) (map[string]*Pace, error) {
 				ExhaustsIn:          time.Duration(rung.ETASeconds * float64(time.Second)),
 				Summary:             rung.Summary,
 				Window:              paceWindows[name],
-			}
-			worst = morePressing(worst, candidate)
-			if candidate.Overspending() {
-				overspent = append(overspent, candidate)
-			}
+			})
 		}
-		if worst != nil {
-			worst.Others = slices.DeleteFunc(overspent, func(p *Pace) bool { return p == worst })
-			slices.SortFunc(worst.Others, func(a, b *Pace) int { return cmp.Compare(b.DeltaPercent, a.DeltaPercent) })
-			out[strings.ToLower(entry.Provider)] = worst
-		}
+		slices.SortFunc(rungs, byUrgency)
+		worst := rungs[0]
+		worst.Others = slices.DeleteFunc(rungs[1:], func(p *Pace) bool { return !p.Overspending() })
+		out[strings.ToLower(entry.Provider)] = worst
 	}
 	return out, nil
 }
 
-// morePressing picks the pace reading a guardrail should act on: a window
-// that will not survive to its reset outranks one that will, and among
-// equals the larger overspend wins.
-func morePressing(current, candidate *Pace) *Pace {
-	if current == nil {
-		return candidate
-	}
-	if candidate == nil {
-		return current
-	}
-	switch {
-	case current.Overspending() != candidate.Overspending():
-		if candidate.Overspending() {
-			return candidate
+// byUrgency puts the burn rate that a guardrail should act on first. A window
+// that will not survive to its reset outranks one that will, and then the one
+// that is empty first counts. Those with no estimate follow, the larger
+// overspend first. The rest only keeps the order the same on every read.
+func byUrgency(a, b *Pace) int {
+	if a.Overspending() != b.Overspending() {
+		if a.Overspending() {
+			return -1
 		}
-		return current
-	case candidate.DeltaPercent > current.DeltaPercent:
-		return candidate
-	default:
-		return current
+		return 1
 	}
+	return cmp.Or(
+		cmp.Compare(a.exhaustsIn(), b.exhaustsIn()),
+		cmp.Compare(b.DeltaPercent, a.DeltaPercent),
+		cmp.Compare(a.Window, b.Window),
+		cmp.Compare(a.Summary, b.Summary),
+	)
+}
+
+// exhaustsIn is ExhaustsIn for comparing, where no estimate is the longest.
+func (p *Pace) exhaustsIn() time.Duration {
+	if p.ExhaustsIn <= 0 {
+		return math.MaxInt64
+	}
+	return p.ExhaustsIn
 }

@@ -334,3 +334,43 @@ func checkBinding(t *testing.T, now time.Time, sources []quota.ProviderQuota, wa
 		t.Errorf("published: %+v, want %s at %s", p, state, want)
 	}
 }
+
+// A refresh can land while a verdict is being worked out. The verdict has to
+// come from the reading before it or the one after, not from some of each.
+func TestBreakerJudgesOneReading(t *testing.T) {
+	now := time.Now()
+	reader := &stubReader{}
+	meter := quota.New(quota.Options{Reader: reader, RefreshInterval: -1, Now: func() time.Time { return now }})
+	refresh := func(left float64, pace *quota.Pace) {
+		p := readable("gemini", quota.Window{ID: "session", RemainingPercent: left, ResetAt: now.Add(time.Hour)})
+		p.Pace = pace
+		reader.snapshot = snapshotAt(now, p)
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	burning := &quota.Pace{DeltaPercent: 40, Window: "session"}
+	refresh(18, burning)
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				refresh(70, nil)
+				refresh(18, burning)
+			}
+		}
+	}()
+	breaker := quota.NewBreaker(meter, quota.BreakerPolicy{})
+	for range 20000 {
+		if v := breaker.Evaluate("gemini"); (v.RemainingPercent == 18) != (v.State == quota.BreakerOpen) {
+			t.Errorf("%.0f%% left and %s, which neither reading says", v.RemainingPercent, v.State)
+			break
+		}
+	}
+	close(done)
+	<-stopped
+}

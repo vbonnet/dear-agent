@@ -60,7 +60,7 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-22** When a burn-rate read fails, the system shall retain the quota windows already parsed.
 
-**LLM-QUOTA-23** When a provider reports burn rate for more than one window, the system shall retain the reading that will exhaust first.
+**LLM-QUOTA-23** When a provider reports burn rate for more than one window, the system shall put the reading that will exhaust first ahead, and those with no estimate after the others by the size of the overspend.
 
 **LLM-QUOTA-24** When a provider's remaining quota is at or below the halt floor, the system shall open the guardrail for that provider.
 

@@ -200,8 +200,9 @@ func (b *Breaker) Evaluate(family string) Verdict {
 			Reason:  "quota guardrail disabled",
 		}
 	}
-	verdict := b.verdictFor(b.meter.DecisionFor(family), nil)
-	snapshot, _ := b.meter.Snapshot()
+	// One reading for the whole verdict. A refresh can land in between.
+	snapshot, err := b.meter.Snapshot()
+	verdict := b.verdictFor(b.meter.decisionIn(snapshot, err, family), nil)
 	if snapshot == nil {
 		return verdict
 	}
