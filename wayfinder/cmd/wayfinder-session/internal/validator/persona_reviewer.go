@@ -71,6 +71,11 @@ func boundedCLI(ctx context.Context, args, env []string, stdin string) (string, 
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if env == nil {
+		// The selected environment replaces the parent's, so an empty
+		// selection must stay empty rather than inherit everything.
+		env = []string{}
+	}
 	timeout := personaReviewTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		if left := time.Until(deadline); left < timeout {
@@ -81,15 +86,15 @@ func boundedCLI(ctx context.Context, args, env []string, stdin string) (string, 
 		return "", context.DeadlineExceeded
 	}
 	res := boundedexec.Command{
-		Dir:     os.TempDir(),
-		Label:   "persona review",
-		Name:    "claude",
-		Args:    args,
-		Env:     env,
-		Input:   stdin,
-		Context: ctx,
-		Timeout: timeout,
-		Quiet:   true,
+		Dir:        os.TempDir(),
+		Label:      "persona review",
+		Name:       "claude",
+		Args:       args,
+		ReplaceEnv: env,
+		Input:      stdin,
+		Context:    ctx,
+		Timeout:    timeout,
+		Quiet:      true,
 	}.Run()
 	if res.TimedOut {
 		return res.Output, fmt.Errorf("persona review timed out after %s: %w", timeout.Round(time.Second), context.DeadlineExceeded)
