@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,7 +158,7 @@ func commitUncommitted(worktreePath, head, name string, ignored ignoredFiles) (s
 	if err != nil {
 		return "", fmt.Errorf("%w: its index cannot be saved, as during an unresolved merge: %w", ErrCannotPark, err)
 	}
-	if _, err := gitLine(worktreePath, env, "add", "--all"); err != nil {
+	if _, err := gitLine(worktreePath, env, "add", "--all", "--sparse"); err != nil {
 		return "", err
 	}
 	if err := addIgnored(worktreePath, env, ignored.save); err != nil {
@@ -249,7 +250,7 @@ func addIgnored(worktreePath string, env, files []string) error {
 	if err := errors.Join(err, list.Close()); err != nil {
 		return err
 	}
-	_, err = gitLine(worktreePath, env, "--literal-pathspecs", "add", "--force",
+	_, err = gitLine(worktreePath, env, "--literal-pathspecs", "add", "--force", "--sparse",
 		"--pathspec-from-file="+list.Name(), "--pathspec-file-nul")
 	return err
 }
@@ -281,12 +282,8 @@ func CheckParkable(worktreePath string) error {
 	if nested != "" {
 		return fmt.Errorf("%w: it holds another repository, %s", ErrCannotPark, nested)
 	}
-	unmerged, err := gitOutput(worktreePath, nil, "ls-files", "--unmerged", "-z")
-	if err != nil {
+	if err := checkGitState(worktreePath); err != nil {
 		return err
-	}
-	if len(unmerged) > 0 {
-		return fmt.Errorf("%w: it is in the middle of an unresolved merge", ErrCannotPark)
 	}
 	ignored, err := sortIgnored(worktreePath)
 	if err != nil {
@@ -308,6 +305,55 @@ func CheckParkable(worktreePath string) error {
 	if total > MaxParkedBytes {
 		return fmt.Errorf("%w: %d MiB of uncommitted files is more than the %d MiB limit",
 			ErrCannotPark, total>>20, int64(MaxParkedBytes)>>20)
+	}
+	return nil
+}
+
+// unfinishedOperations are what git keeps in a worktree's own metadata while a
+// command waits to be continued. Some of it exists nowhere else, such as the
+// changes that `git rebase --autostash` put aside.
+var unfinishedOperations = map[string]string{
+	"rebase-merge": "rebase", "rebase-apply": "rebase", "MERGE_HEAD": "merge",
+	"CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert", "sequencer": "cherry-pick or revert",
+	"BISECT_LOG": "bisect",
+}
+
+// checkGitState refuses a worktree whose git state says that a commit of the
+// files on disk would not hold everything.
+func checkGitState(worktreePath string) error {
+	gitDir, err := gitLine(worktreePath, nil, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(unfinishedOperations)) {
+		if _, err := os.Lstat(filepath.Join(gitDir, name)); err == nil {
+			return fmt.Errorf("%w: it is in the middle of a %s", ErrCannotPark, unfinishedOperations[name])
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	unmerged, err := gitOutput(worktreePath, nil, "ls-files", "--unmerged", "-z")
+	if err != nil {
+		return err
+	}
+	if len(unmerged) > 0 {
+		return fmt.Errorf("%w: it has unresolved merge conflicts", ErrCannotPark)
+	}
+
+	// -v marks assume-unchanged files in lower case and skip-worktree ones with
+	// an S. Git reports neither as changed, whatever is on disk.
+	tagged, err := gitOutput(worktreePath, nil, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	for _, entry := range splitNUL(tagged) {
+		tag, name, _ := strings.Cut(entry, " ")
+		if tag != "S" && tag == strings.ToUpper(tag) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(worktreePath, name)); err == nil {
+			return fmt.Errorf("%w: git was told not to look at changes to %s", ErrCannotPark, name)
+		}
 	}
 	return nil
 }
@@ -386,6 +432,10 @@ func isBuildOutput(path string) bool {
 	switch filepath.Ext(path) {
 	case ".log", ".out", ".test", ".prof", ".pyc", ".o", ".a", ".so", ".dylib", ".class", ".tmp":
 		return true
+	}
+	// Opening a link or a pipe could wait forever for the other end.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return false
 	}
 	f, err := os.Open(path)
 	if err != nil {
