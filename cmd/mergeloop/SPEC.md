@@ -55,7 +55,7 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-23** When safe-merge reports that a merge attempt stopped before the merge request, the command shall treat the merge as not started and return its merge allowance, so a pull request that fails a late gate on every pass cannot use up the daily merge cap; any failure without that report, whatever its wording, shall keep the allowance spent, since the provider may have accepted the request.
 
-**MLC-25** When `--require-reviews` is set, the command shall merge a pull request only when Codex's newest clean result and the newest verdict posted for Gemini, which must be clean and come from the repository owner's account or the repository's own workflow, each cover the current head commit or an earlier commit with the same change against the default branch; it shall not ask this of pull requests opened by Dependabot.
+**MLC-25** When `--require-reviews` is set, the command shall merge a pull request only when Codex's newest clean result and the newest verdict posted for Gemini, which must be clean and come from the repository owner's account or the repository's own workflow, each cover the current head commit or an earlier commit with the identical diff against the default branch; it shall not ask this of pull requests opened by Dependabot.
 
 ## BDD Traceability
 

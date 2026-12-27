@@ -15,7 +15,8 @@ import (
 
 var (
 	reviewedSHA = strings.Repeat("a", 40)
-	updatedSHA  = strings.Repeat("b", 40) // the same change after an update from main
+	updatedSHA  = strings.Repeat("b", 40) // the same files after an update from main
+	movedSHA    = strings.Repeat("d", 40) // the same lines, in another function
 	changedSHA  = strings.Repeat("c", 40) // new code on top
 )
 
@@ -65,6 +66,7 @@ func TestMissingReviews(t *testing.T) {
 	}{
 		"both reviewed the head":                {codex, gemini, reviewedSHA, false, nil},
 		"only main moved since":                 {codex, gemini, updatedSHA, false, nil},
+		"the same lines landed in other code":   {codex, gemini, movedSHA, false, []string{"Codex", "Gemini"}},
 		"new code was pushed after the reviews": {codex, gemini, changedSHA, false, []string{"Codex", "Gemini"}},
 		"nobody reviewed":                       {nil, nil, reviewedSHA, false, []string{"Codex", "Gemini"}},
 		"Dependabot has its own rule":           {nil, nil, reviewedSHA, true, nil},
@@ -98,15 +100,6 @@ func TestMissingReviewsReportsAnUnreadableAnswer(t *testing.T) {
 	}
 }
 
-func TestWithoutPositionsKeepsBinaryContent(t *testing.T) {
-	binary := func(blob string) string {
-		return "diff --git a/i.png b/i.png\nindex 1111111.." + blob + " 100644\nBinary files a/i.png and b/i.png differ\n"
-	}
-	if withoutPositions(binary("2222222")) == withoutPositions(binary("3333333")) {
-		t.Error("a changed binary file must count as new code")
-	}
-}
-
 // fakeReviewAPI serves the posts, and each commit's change against main.
 func fakeReviewAPI(t *testing.T, comments, reviews []ghPost) {
 	t.Helper()
@@ -129,7 +122,8 @@ func fakeReviewAPI(t *testing.T, comments, reviews []ghPost) {
 		put(name, string(data))
 	}
 	put(reviewedSHA[:10], reviewedDiff)
-	put(updatedSHA[:10], strings.NewReplacer("1111111..2222222", "3333333..4444444", "@@ -3,2 +3,3 @@ func x() {", "@@ -30,2 +30,3 @@ func y() {").Replace(reviewedDiff))
+	put(updatedSHA[:10], reviewedDiff)
+	put(movedSHA[:10], strings.NewReplacer("1111111..2222222", "3333333..4444444", "@@ -3,2 +3,3 @@ func x() {", "@@ -30,2 +30,3 @@ func y() {").Replace(reviewedDiff))
 	put(changedSHA[:10], strings.Replace(reviewedDiff, "two()", "three()", 1))
 	installMergeLoopFakeGH(t, fmt.Sprintf(`
 for last; do :; done

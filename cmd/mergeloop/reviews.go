@@ -121,8 +121,10 @@ type sameChange struct {
 }
 
 // as reports whether merging the head would land the change that was reviewed
-// at commit. Bringing the branch up to date keeps that change and only moves
-// it, so line positions are ignored and everything else counts.
+// at commit. The diffs have to match exactly, blob hashes and line numbers
+// included, so every changed file is the one that was reviewed. That holds
+// after an update from the base unless the base changed one of those files too;
+// the same lines could then sit in different code, and it takes a new review.
 func (s *sameChange) as(ctx context.Context, commit string) (bool, error) {
 	if commit == "" || s.head == "" {
 		return false, nil
@@ -144,38 +146,13 @@ func (s *sameChange) as(ctx context.Context, commit string) (bool, error) {
 	return reviewed != "" && reviewed == *s.headDiff, nil
 }
 
-// changeOf returns what commit changes against the default branch, without the
-// parts that differ when only the base moved.
+// changeOf returns what commit changes against the default branch, as a diff.
 func changeOf(ctx context.Context, repo, commit string) (string, error) {
 	out, err := ghJSON(ctx, 60*time.Second, []string{
 		"api", "-H", "Accept: application/vnd.github.diff",
 		fmt.Sprintf("repos/%s/compare/HEAD...%s", repo, commit),
 	})
-	if err != nil {
-		return "", err
-	}
-	return withoutPositions(string(out)), nil
-}
-
-func withoutPositions(diff string) string {
-	var b strings.Builder
-	index := ""
-	for line := range strings.Lines(diff) {
-		switch {
-		case strings.HasPrefix(line, "index "):
-			// Blob hashes move with the base. A binary file shows nothing
-			// else of its content, so there the hashes have to count.
-			index = line
-			continue
-		case strings.HasPrefix(line, "Binary files "):
-			b.WriteString(index)
-		case strings.HasPrefix(line, "@@ "):
-			line = "@@\n"
-		}
-		index = ""
-		b.WriteString(line)
-	}
-	return b.String()
+	return string(out), err
 }
 
 func ghPosts(ctx context.Context, path string) ([]ghPost, error) {
