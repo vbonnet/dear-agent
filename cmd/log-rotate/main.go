@@ -212,7 +212,13 @@ func defaultPaths(home string) ([]string, error) {
 			failures = append(failures, err)
 			return
 		}
-		if info.Mode().IsRegular() && singleLogFile(path, info) {
+		if !info.Mode().IsRegular() {
+			return
+		}
+		single, err := singleLogFile(path, info)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("inspect links for %s: %w", path, err))
+		} else if single {
 			paths = append(paths, path)
 		}
 	}
