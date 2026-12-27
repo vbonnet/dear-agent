@@ -96,7 +96,7 @@ func TestQuotaSchedulePrivacyAndWarning(t *testing.T) {
 func TestQuotaScheduleAdmissionWarning(t *testing.T) {
 	t.Setenv(quota.SpawnGateOverrideEnvVar, "")
 	at := time.Now().UTC()
-	state := &quota.State{GeneratedAt: at, Providers: []quota.ProviderState{{Family: "openai", Readable: true, BreakerState: "open"}}}
+	state := &quota.State{Scheduled: true, GeneratedAt: at, Providers: []quota.ProviderState{{Family: "openai", Readable: true, BreakerState: "open"}}}
 	var warning string
 	gate := quota.SpawnGate{Path: "unused", MaxAge: quota.DefaultMaxSnapshotAge, ReadState: func(string) (*quota.State, error) { return state, nil }, FamilyForModel: func(string) string { return "openai" }, Warn: func(msg string) { warning = msg }}
 	for _, tc := range []struct {
@@ -276,5 +276,103 @@ func TestQuotaScheduleActivationFailure(t *testing.T) {
 	}
 	if err := c.RunE(c, nil); err == nil || !strings.Contains(err.Error(), "unmanaged") {
 		t.Fatalf("expected ownership error: %v", err)
+	}
+}
+
+// CodexBar meters many tools. One this package has no family for must cost the
+// schedule that one row, not the readings the guardrail runs on.
+func TestScheduledRefreshSkipsPlansItCannotName(t *testing.T) {
+	dir := t.TempDir()
+	path, meter := filepath.Join(dir, "latest.json"), filepath.Join(dir, "codexbar")
+	payload := fmt.Sprintf(`{"schemaVersion":1,"host":{"codexBarVersion":"0.49.2"},"generatedAt":%q,"providers":[
+		{"id":"editor-x","windows":[{"remainingPercent":80}]},
+		{"id":"claude","enabled":true,"error":{"message":"sign in"},"windows":[]},
+		{"id":"codex","windows":[{"remainingPercent":55}]}]}`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339))
+	if err := os.WriteFile(meter, []byte("#!/bin/sh\ncat <<'EOF'\n"+payload+"\nEOF\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := newQuotaMeterCommand()
+	c.SetContext(t.Context())
+	if err := c.ParseFlags([]string{"--refresh", "--scheduled", "--state-file", path, "--command", meter}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RunE(c, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "editor-x") {
+		t.Errorf("stored a provider name that isn't a fixed family: %s", data)
+	}
+	got, err := quota.ReadStateFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := got.Provider("openai"); !ok || p.RemainingPercent != 55 {
+		t.Errorf("lost the Codex reading: %+v", got.Providers)
+	}
+}
+
+// The tmux badge and the warnings mean "the job you installed has stopped".
+// Without a job they would never clear.
+func TestQuotaWarningsNeedASchedule(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("PATH", dir)
+	for _, name := range []string{"systemctl", "codexbar"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, err := quota.DefaultStateFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &quota.State{
+		Version: quota.StateFileVersion, GeneratedAt: time.Now().Add(-time.Hour),
+		Providers: []quota.ProviderState{{Family: "openai", Readable: true, Windows: []quota.WindowState{{RemainingPercent: 50}}}},
+	}
+	warning := func() string {
+		var b bytes.Buffer
+		c := newQuotaMeterCommand()
+		c.SetErr(&b)
+		warnQuotaRefresh(c)
+		return b.String()
+	}
+	if err := quota.WriteStateFile(path, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := warning(); got != "" {
+		t.Errorf("one manual refresh left a lasting warning: %q", got)
+	}
+
+	schedule := func(remove, dry bool) {
+		t.Helper()
+		c := newQuotaScheduleCommand("linux", remove)
+		c.SetContext(t.Context())
+		c.SetOut(&bytes.Buffer{})
+		c.SetErr(&bytes.Buffer{})
+		if err := c.ParseFlags([]string{fmt.Sprintf("--dry-run=%t", dry)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RunE(c, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	schedule(false, false)
+	if err := quota.WriteScheduledState(path, old); err != nil {
+		t.Fatal(err)
+	}
+	schedule(true, true)
+	if got := warning(); !strings.Contains(got, "quota stale") {
+		t.Errorf("a stopped job is not reported: %q", got)
+	}
+	schedule(true, false)
+	if got := warning(); got != "" {
+		t.Errorf("uninstalling left a lasting warning: %q", got)
 	}
 }

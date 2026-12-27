@@ -51,6 +51,10 @@ type State struct {
 	// Providers is one entry per budget. Several sources can feed a family; the
 	// one that binds it is written first, for readers that take the first match.
 	Providers []ProviderState `json:"providers"`
+
+	// Scheduled is true for a reading the refresh job wrote. Only then does an
+	// old reading mean that something has stopped.
+	Scheduled bool `json:"-"`
 }
 
 // ProviderState is the published reading of one source's budget for a provider

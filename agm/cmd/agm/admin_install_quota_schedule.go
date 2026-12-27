@@ -36,7 +36,7 @@ func newQuotaScheduleCommand(platform string, remove bool) *cobra.Command {
 	cmd := skipRootInit(&cobra.Command{
 		Use: action + "-quota-schedule", Short: verb + " the per-user five-minute CodexBar refresh job",
 		Args: cobra.NoArgs,
-		Long: "Manage the current user's launchd agent or systemd timer. Installation requires codexbar on PATH. Readings use percentages and reset times only. Uninstall leaves the last reading to expire.",
+		Long: "Manage the current user's launchd agent or systemd timer. Installation requires codexbar on PATH. Readings use percentages and reset times only. Uninstall also removes the last scheduled reading.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
 			return manageQuotaSchedule(cmd, platform, remove, dry)
@@ -48,44 +48,87 @@ func newQuotaScheduleCommand(platform string, remove bool) *cobra.Command {
 
 type quotaFile struct{ path, body string }
 
+// quotaSchedule is one platform's job: the files it owns and the scheduler
+// commands around them.
+type quotaSchedule struct {
+	cmd         *cobra.Command
+	dry         bool
+	files       []quotaFile
+	stop, start [][]string
+	reload      [][]string        // after files are removed, where the manager caches them
+	stopOnFail  bool              // a failed start can still leave the job enabled
+	previous    map[string][]byte // what was installed before this run
+}
+
 func manageQuotaSchedule(cmd *cobra.Command, platform string, remove, dry bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	var files []quotaFile
-	var stop, start [][]string
-	reload := []string{"systemctl", "--user", "daemon-reload"}
+	q, err := newQuotaSchedule(platform, home)
+	if err != nil {
+		return err
+	}
+	q.cmd, q.dry = cmd, dry
+	if !remove {
+		if err := renderQuotaSchedule(q.files, platform, home); err != nil {
+			return err
+		}
+	}
+	// Check all destinations before changing either the files or the manager.
+	if err := q.readInstalled(); err != nil {
+		return err
+	}
+	if len(q.previous) > 0 {
+		if err := q.run(q.stop); err != nil {
+			return err
+		}
+	} else if remove {
+		return nil
+	}
+	if remove {
+		return q.uninstall()
+	}
+	return q.install()
+}
+
+func newQuotaSchedule(platform, home string) (*quotaSchedule, error) {
 	switch platform {
 	case "darwin":
+		domain := fmt.Sprintf("gui/%d", os.Getuid())
 		path := filepath.Join(home, "Library", "LaunchAgents", quotaLabel+".plist")
-		files = []quotaFile{{path, ""}}
-		stop = [][]string{{"launchctl", "bootout", domain + "/" + quotaLabel}}
-		start = [][]string{{"launchctl", "bootstrap", domain, path}}
+		return &quotaSchedule{
+			files: []quotaFile{{path, ""}},
+			stop:  [][]string{{"launchctl", "bootout", domain + "/" + quotaLabel}},
+			start: [][]string{{"launchctl", "bootstrap", domain, path}},
+		}, nil
 	case "linux":
 		config := os.Getenv("XDG_CONFIG_HOME")
 		if config == "" {
 			config = filepath.Join(home, ".config")
 		}
 		if !filepath.IsAbs(config) {
-			return errors.New("XDG_CONFIG_HOME must be absolute")
+			return nil, errors.New("XDG_CONFIG_HOME must be absolute")
 		}
 		base := filepath.Join(config, "systemd", "user", quotaUnit)
-		files = []quotaFile{{base + ".service", ""}, {base + ".timer", ""}}
-		stop = [][]string{{"systemctl", "--user", "disable", "--now", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}}
-		start = [][]string{reload, {"systemctl", "--user", "enable", "--now", quotaUnit + ".timer"}}
+		reload := []string{"systemctl", "--user", "daemon-reload"}
+		return &quotaSchedule{
+			files:      []quotaFile{{base + ".service", ""}, {base + ".timer", ""}},
+			stop:       [][]string{{"systemctl", "--user", "disable", "--now", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
+			start:      [][]string{reload, {"systemctl", "--user", "enable", "--now", quotaUnit + ".timer"}},
+			reload:     [][]string{reload},
+			stopOnFail: true,
+		}, nil
 	default:
-		return fmt.Errorf("quota scheduling requires macOS or Linux, got %s", platform)
+		return nil, fmt.Errorf("quota scheduling requires macOS or Linux, got %s", platform)
 	}
-	if !remove {
-		if err := renderQuotaSchedule(files, platform, home); err != nil {
-			return err
-		}
-	}
-	// Check all destinations before changing either the files or the manager.
-	previous := make(map[string][]byte)
-	for _, f := range files {
+}
+
+// readInstalled records the job's current files and refuses to go on if one of
+// them isn't ours.
+func (q *quotaSchedule) readInstalled() error {
+	q.previous = make(map[string][]byte)
+	for _, f := range q.files {
 		info, err := os.Lstat(f.path)
 		if os.IsNotExist(err) {
 			continue
@@ -103,82 +146,102 @@ func manageQuotaSchedule(cmd *cobra.Command, platform string, remove, dry bool) 
 		if !bytes.Contains(current, []byte(quotaOwner)) {
 			return fmt.Errorf("refusing to change unmanaged schedule %s", f.path)
 		}
-		previous[f.path] = current
+		q.previous[f.path] = current
 	}
-	run := func(actions [][]string) error {
-		for _, args := range actions {
-			fmt.Fprintln(cmd.ErrOrStderr(), strings.Join(args, " "))
-			if dry {
+	return nil
+}
+
+func (q *quotaSchedule) run(actions [][]string) error {
+	for _, args := range actions {
+		fmt.Fprintln(q.cmd.ErrOrStderr(), strings.Join(args, " "))
+		if q.dry {
+			continue
+		}
+		if err := exec.CommandContext(q.cmd.Context(), args[0], args[1:]...).Run(); err != nil {
+			// launchd returns ESRCH for a job already absent from the GUI domain.
+			var exit *exec.ExitError
+			if args[1] == "bootout" && errors.As(err, &exit) && exit.ExitCode() == 3 {
 				continue
 			}
-			if err := exec.CommandContext(cmd.Context(), args[0], args[1:]...).Run(); err != nil {
-				// launchd returns ESRCH for a job already absent from the GUI domain.
-				var exit *exec.ExitError
-				if args[1] == "bootout" && errors.As(err, &exit) && exit.ExitCode() == 3 {
-					continue
-				}
-				return fmt.Errorf("%s %s failed: %w", args[0], strings.Join(args[1:], " "), err)
-			}
+			return fmt.Errorf("%s %s failed: %w", args[0], strings.Join(args[1:], " "), err)
 		}
-		return nil
 	}
-	if len(previous) > 0 {
-		if err := run(stop); err != nil {
-			return err
-		}
-	} else if remove {
-		return nil
-	}
-	// Restore only files we actually replaced if writing or activation fails.
+	return nil
+}
+
+func (q *quotaSchedule) install() error {
 	var written []string
-	rollback := func(cause error) error {
-		for _, path := range written {
-			if body, ok := previous[path]; ok {
-				cause = errors.Join(cause, fileutil.AtomicWrite(path, body, 0600))
-			} else {
-				cause = errors.Join(cause, os.Remove(path))
-			}
-		}
-		if len(previous) == len(files) {
-			cause = errors.Join(cause, run(start))
-		}
-		return cause
-	}
-	for _, f := range files {
-		if remove {
-			fmt.Fprintln(cmd.ErrOrStderr(), "remove", f.path)
-			if !dry {
-				if err := os.Remove(f.path); err != nil && !os.IsNotExist(err) {
-					return err
-				}
+	for _, f := range q.files {
+		fmt.Fprintln(q.cmd.ErrOrStderr(), "write", f.path)
+		if q.dry {
+			if _, err := fmt.Fprint(q.cmd.OutOrStdout(), f.body); err != nil {
+				return err
 			}
 			continue
 		}
-		fmt.Fprintln(cmd.ErrOrStderr(), "write", f.path)
-		if dry {
-			if _, err := fmt.Fprint(cmd.OutOrStdout(), f.body); err != nil {
-				return err
-			}
-		} else if err := fileutil.AtomicWrite(f.path, []byte(f.body), 0600); err != nil {
-			return rollback(err)
-		} else {
-			written = append(written, f.path)
+		if err := fileutil.AtomicWrite(f.path, []byte(f.body), 0600); err != nil {
+			return q.rollback(written, err)
 		}
+		written = append(written, f.path)
 	}
-	if remove {
-		if platform == "linux" {
-			return run([][]string{reload})
-		}
-		return nil
-	}
-	if err := run(start); err != nil {
+	if err := q.run(q.start); err != nil {
 		// enable --now can create the enablement link before starting fails.
-		if platform == "linux" {
-			err = errors.Join(err, run(stop))
+		if q.stopOnFail {
+			err = errors.Join(err, q.run(q.stop))
 		}
-		return rollback(err)
+		return q.rollback(written, err)
 	}
 	return nil
+}
+
+// rollback restores only the files this run replaced, then restarts the job
+// they described.
+func (q *quotaSchedule) rollback(written []string, cause error) error {
+	for _, path := range written {
+		if body, ok := q.previous[path]; ok {
+			cause = errors.Join(cause, fileutil.AtomicWrite(path, body, 0600))
+		} else {
+			cause = errors.Join(cause, os.Remove(path))
+		}
+	}
+	if len(q.previous) == len(q.files) {
+		cause = errors.Join(cause, q.run(q.start))
+	}
+	return cause
+}
+
+func (q *quotaSchedule) uninstall() error {
+	for _, f := range q.files {
+		fmt.Fprintln(q.cmd.ErrOrStderr(), "remove", f.path)
+		if q.dry {
+			continue
+		}
+		if err := os.Remove(f.path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := removeScheduledReading(q.cmd, q.dry); err != nil {
+		return err
+	}
+	return q.run(q.reload)
+}
+
+// A reading with no job behind it would show as stale from then on. A manual
+// one in the same place is left alone.
+func removeScheduledReading(cmd *cobra.Command, dry bool) error {
+	path, err := quota.DefaultStateFilePath()
+	if err != nil {
+		return err
+	}
+	state, err := quota.ReadStateFile(path)
+	if err != nil || !state.Scheduled {
+		return nil //nolint:nilerr // no readable scheduled reading, nothing to remove
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), "remove", path)
+	if dry {
+		return nil
+	}
+	return os.Remove(path)
 }
 
 // Resolve both binaries and the interactive XDG state path once. Neither

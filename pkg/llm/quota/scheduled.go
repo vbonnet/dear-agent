@@ -21,7 +21,11 @@ func (s *State) RefreshWarning(now time.Time) string {
 }
 
 // RefreshStatus is the short operator-facing label for the tmux status line.
+// It stays empty for a manual reading, which nobody promised to renew.
 func (s *State) RefreshStatus(now time.Time) string {
+	if !s.Scheduled {
+		return ""
+	}
 	oldest := s.GeneratedAt
 	for _, p := range s.Providers {
 		if p.Readable && !p.UpdatedAt.IsZero() && p.UpdatedAt.Before(oldest) {
@@ -64,8 +68,11 @@ func WriteScheduledState(path string, s *State) error {
 		return errors.New("missing scheduled quota reading")
 	}
 	r := scheduledReading{Version: scheduledVersion, GeneratedAt: s.GeneratedAt}
+	known := scheduledFamilies()
 	for _, p := range s.Providers {
-		if !p.Readable {
+		// CodexBar meters tools this package has no family for. Their names
+		// aren't fixed keys, and no launch is gated on them.
+		if !p.Readable || !known[p.Family] {
 			continue
 		}
 		row := scheduledProvider{Family: p.Family, UpdatedAt: p.UpdatedAt}
@@ -85,6 +92,14 @@ func WriteScheduledState(path string, s *State) error {
 	return writeStateJSON(path, r)
 }
 
+func scheduledFamilies() map[string]bool {
+	known := map[string]bool{}
+	for _, family := range DefaultFamilyAliases() {
+		known[family] = true
+	}
+	return known
+}
+
 func readScheduledState(data []byte) (*State, error) {
 	var r scheduledReading
 	if err := json.Unmarshal(data, &r); err != nil {
@@ -99,11 +114,8 @@ func (r scheduledReading) state() (*State, error) {
 	if r.GeneratedAt.IsZero() || len(r.Providers) == 0 {
 		return nil, errors.New("missing scheduled quota reading")
 	}
-	s := &State{Version: StateFileVersion, GeneratedAt: r.GeneratedAt}
-	known := map[string]bool{}
-	for _, family := range DefaultFamilyAliases() {
-		known[family] = true
-	}
+	s := &State{Version: StateFileVersion, GeneratedAt: r.GeneratedAt, Scheduled: true}
+	known := scheduledFamilies()
 	for _, p := range r.Providers {
 		if !known[p.Family] || len(p.Windows) == 0 {
 			return nil, errors.New("invalid or duplicate scheduled quota provider")
