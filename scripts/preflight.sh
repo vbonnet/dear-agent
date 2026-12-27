@@ -362,11 +362,12 @@ if [[ "$MODE" == "full" ]]; then
   preflight_run_go_tests "ordinary performance SLA tests failed" "$SLA_LOG" \
     env GOFLAGS='' CI='' go test -race=false -short=false -p=1 -count=1 -timeout="${TEST_TIMEOUT}" \
     ./pkg/workflow \
-    ./pkg/source/sqlite \
     ./agm/test/performance \
     ./internal/telemetry/enrichment \
     ./pkg/validation/scope ||
     fail_recorded "ordinary performance SLA tests failed"
+  bash scripts/check-sqlite-latency.sh ./pkg/source/sqlite ||
+    fail "SQLite search latency measurement failed or missing"
   ok "ordinary performance SLAs pass"
 
   step "govulncheck ./..."

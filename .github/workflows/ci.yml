@@ -172,12 +172,7 @@ jobs:
       - name: Check SQLite search latency on 10,000 documents
         if: env.RUN_BUILD == 'true' && matrix.os == 'ubuntu-latest'
         shell: bash
-        run: |
-          set -euo pipefail
-          GOFLAGS='' go test -race=false -short=false -count=1 -timeout=5m -json \
-            -run '^TestAdapter_Perf_Fetch10K$' ./pkg/source/sqlite | tee "$RUNNER_TEMP/sqlite-fetch.json"
-          jq -se 'any(.[]; .Test == "TestAdapter_Perf_Fetch10K" and .Action == "pass")' \
-            "$RUNNER_TEMP/sqlite-fetch.json"
+        run: bash scripts/check-sqlite-latency.sh ./pkg/source/sqlite
 
       - name: Lint
         if: env.RUN_BUILD == 'true'
