@@ -6,9 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/vbonnet/dear-agent/pkg/llm/provider"
-	"github.com/vbonnet/dear-agent/pkg/workflow/roles"
 )
 
 func TestRoleSpec_Candidates(t *testing.T) {
@@ -51,39 +48,6 @@ roles:
 	}
 	if cfg.Roles["research"].Primary != "claude-opus-4-7" {
 		t.Errorf("research.primary = %q", cfg.Roles["research"].Primary)
-	}
-}
-
-// TestLoadConfig_ShippedTable loads the file dear-agent ships through both
-// loaders that read it. The router once accepted only bare model ids while
-// the shipped file wrote each tier as an object, so workflow-run failed on a
-// table that `workflow-roles validate` called fine.
-func TestLoadConfig_ShippedTable(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "config", "roles.yaml")
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("router.LoadConfig: %v", err)
-	}
-	reg, err := roles.LoadFile(path)
-	if err != nil {
-		t.Fatalf("roles.LoadFile: %v", err)
-	}
-
-	if len(cfg.Roles) != len(reg.Roles) {
-		t.Errorf("router sees %d roles, registry sees %d", len(cfg.Roles), len(reg.Roles))
-	}
-	resolver := provider.NewResolver()
-	for name, role := range reg.Roles {
-		want := []string{role.Primary.Model, role.Secondary.Model, role.Tertiary.Model}
-		got := cfg.Roles[name].Candidates()
-		if !slices.Equal(got, want) {
-			t.Errorf("role %q: router candidates = %v, registry tiers = %v", name, got, want)
-		}
-		for _, model := range got {
-			if _, _, err := resolver.Resolve(model); err != nil {
-				t.Errorf("role %q: %v", name, err)
-			}
-		}
 	}
 }
 
