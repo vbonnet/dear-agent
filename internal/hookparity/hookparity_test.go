@@ -129,20 +129,24 @@ func TestSourceHooksRunOutsideTheModule(t *testing.T) {
 	} {
 		t.Run(provider.manifest, func(t *testing.T) {
 			settings := readHookSettings(t, filepath.Join(root, provider.manifest))
-			cmds := matchingCommands(eventCommands(settings, "Stop"), "cmd/spec-contract-hook")
-			if len(cmds) != 1 {
-				t.Fatalf("expected one Stop adapter, got %v", cmds)
-			}
-			command := exec.Command("/bin/sh", "-c", cmds[0])
-			command.Dir = t.TempDir()
-			command.Env = append(environmentWithout(os.Environ(), "AGM_CODEX_HOOK_ROOT", "CLAUDE_PROJECT_DIR", "PI_PROJECT_DIR", "DEAR_AGENT_HOOK_STATE_DIR"),
-				provider.rootVar+"="+root, "DEAR_AGENT_HOOK_STATE_DIR="+t.TempDir())
-			command.Stdin = strings.NewReader(`{"hook_event_name":"Stop","session_id":"outside-module","turn_id":"one","stop_hook_active":false}`)
-			var stderr bytes.Buffer
-			command.Stderr = &stderr
-			output, err := command.Output()
-			if err != nil || !json.Valid(output) {
-				t.Fatalf("Stop adapter outside root: %v, output %q, stderr %s", err, output, stderr.String())
+			for _, event := range []string{"Stop", "SubagentStop"} {
+				t.Run(event, func(t *testing.T) {
+					cmds := matchingCommands(eventCommands(settings, event), "cmd/spec-contract-hook")
+					if len(cmds) != 1 {
+						t.Fatalf("expected one terminal adapter, got %v", cmds)
+					}
+					command := exec.Command("/bin/sh", "-c", cmds[0])
+					command.Dir = t.TempDir()
+					command.Env = append(environmentWithout(os.Environ(), "AGM_CODEX_HOOK_ROOT", "CLAUDE_PROJECT_DIR", "PI_PROJECT_DIR", "DEAR_AGENT_HOOK_STATE_DIR"),
+						provider.rootVar+"="+root, "DEAR_AGENT_HOOK_STATE_DIR="+t.TempDir())
+					command.Stdin = strings.NewReader(`{"hook_event_name":"` + event + `","session_id":"outside-module","turn_id":"one","stop_hook_active":false}`)
+					var stderr bytes.Buffer
+					command.Stderr = &stderr
+					output, err := command.Output()
+					if err != nil || !json.Valid(output) {
+						t.Fatalf("terminal adapter outside root: %v, output %q, stderr %s", err, output, stderr.String())
+					}
+				})
 			}
 		})
 	}

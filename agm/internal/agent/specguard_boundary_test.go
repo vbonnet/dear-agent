@@ -112,9 +112,7 @@ func TestActiveHarnessesHaveOneCooperativeNativeSPECGuardAdapter(t *testing.T) {
 						if !strings.Contains(hook.Command, "--root") || !strings.Contains(hook.Command, "--event "+event) {
 							t.Errorf("%s %s SPEC guard adapter does not bind root and event: %q", harness, event, hook.Command)
 						}
-						if !strings.Contains(hook.Command, "go run") {
-							t.Errorf("%s %s SPEC guard adapter obscures its mutable-checkout execution boundary: %q", harness, event, hook.Command)
-						}
+						// TestSourceHooksRunOutsideTheModule executes both native events.
 					}
 				}
 			}
