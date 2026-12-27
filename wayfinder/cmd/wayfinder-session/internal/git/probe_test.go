@@ -116,17 +116,39 @@ func TestQueriesIgnoreGitWarnings(t *testing.T) {
 }
 
 // TestProbeFailureCarriesGitDiagnostic keeps the reason Git gave, which it
-// writes to stderr, in the error of a failed probe.
+// writes to stderr, in the error of every kind of failed probe, without hiding
+// which kind it was.
 func TestProbeFailureCarriesGitDiagnostic(t *testing.T) {
-	installGit(t, "echo partial\necho 'fatal: synthetic failure' >&2\nexit 3\n")
+	const diagnostic = "warning: synthetic diagnostic"
+	for _, tc := range []struct {
+		name, script string
+		timeout      time.Duration
+		check        func(err error) bool
+		wantOut      string
+	}{
+		{"exit status", "echo partial\nexit 3\n", time.Minute, func(err error) bool {
+			var exitErr *exec.ExitError
+			return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
+		}, "partial\n"},
+		{"timeout", "exec sleep 600\n", time.Second,
+			func(err error) bool { return errors.Is(err, ErrProbeTimedOut) }, ""},
+		{"truncated output", "head -c 9437184 /dev/zero\n", time.Minute,
+			func(err error) bool { return errors.Is(err, ErrProbeOutputTruncated) }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installGit(t, "echo '"+diagnostic+"' >&2\n"+tc.script)
+			previous := ProbeTimeout
+			ProbeTimeout = tc.timeout
+			t.Cleanup(func() { ProbeTimeout = previous })
 
-	out, err := Probe(t.TempDir(), "status")
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || !strings.Contains(err.Error(), "fatal: synthetic failure") {
-		t.Errorf("Probe() error = %v, want exit code 3 with Git's message", err)
-	}
-	if out != "partial\n" {
-		t.Errorf("Probe() output = %q, want stdout alone", out)
+			out, err := Probe(t.TempDir(), "status")
+			if !tc.check(err) || !strings.Contains(err.Error(), diagnostic) {
+				t.Errorf("Probe() error = %v, want this failure with Git's message", err)
+			}
+			if out != tc.wantOut {
+				t.Errorf("Probe() output = %.80q (%d bytes), want %q", out, len(out), tc.wantOut)
+			}
+		})
 	}
 }
 

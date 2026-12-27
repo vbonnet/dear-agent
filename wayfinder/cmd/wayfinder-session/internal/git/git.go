@@ -51,8 +51,9 @@ var ErrProbeOutputTruncated = errors.New("git probe output exceeded the capture 
 // standard output alone, because callers parse it: Git can warn on stderr and
 // still succeed, and a warning must not read as a path. A timeout is reported
 // as ErrProbeTimedOut and output too large to keep whole as
-// ErrProbeOutputTruncated; any other failure carries what Git wrote to stderr
-// and keeps the *exec.ExitError so callers can inspect the exit code.
+// ErrProbeOutputTruncated, with no output; any other failure keeps the
+// *exec.ExitError so callers can inspect the exit code. Every failure also
+// carries what Git wrote to stderr.
 func Probe(dir string, args ...string) (string, error) {
 	res := boundedexec.Command{
 		Dir:     dir,
@@ -64,17 +65,19 @@ func Probe(dir string, args ...string) (string, error) {
 
 		SplitStderr: true,
 	}.Run()
-	if res.TimedOut {
-		return res.Output, fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
-	}
-	if res.Truncated {
-		return "", fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
+	output, err := res.Output, res.Err
+	switch {
+	case res.TimedOut:
+		err = fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
+	case res.Truncated:
+		output = ""
+		err = fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
 			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
 	}
-	if reason := strings.TrimSpace(res.Stderr); res.Err != nil && reason != "" {
-		return res.Output, fmt.Errorf("%w: %s", res.Err, reason)
+	if reason := strings.TrimSpace(res.Stderr); err != nil && reason != "" {
+		err = fmt.Errorf("%w: %s", err, reason)
 	}
-	return res.Output, res.Err
+	return output, err
 }
 
 // SetVerificationStamp sets the Wayfinder-Verified trailer for the next

@@ -1,8 +1,11 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -196,5 +199,39 @@ func TestRunStartPhaseDirtyCheckIgnoresWayfinderBookkeeping(t *testing.T) {
 				t.Errorf("dirty-check refusal names Wayfinder's history log: %v", err)
 			}
 		})
+	}
+}
+
+// TestRunStartPhaseRefusesWhenGitCannotAnswer covers a dirty check that cannot
+// run: start-phase must stop, say how to go on, and leave the project alone.
+func TestRunStartPhaseRefusesWhenGitCannotAnswer(t *testing.T) {
+	projectDir := t.TempDir()
+	previousProjectDir, previousAllowDirty := projectDirectory, allowDirty
+	projectDirectory, allowDirty = projectDir, false
+	t.Cleanup(func() { projectDirectory, allowDirty = previousProjectDir, previousAllowDirty })
+
+	st := status.NewStatusV2("start-phase-no-git", "feature", "M")
+	if err := status.WriteV2ToDir(st, projectDir); err != nil {
+		t.Fatalf("seed status file: %v", err)
+	}
+	statusPath := filepath.Join(projectDir, status.StatusFilename)
+	before, err := os.ReadFile(statusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	err = runStartPhase(cmd, []string{status.WaypointV2Charter})
+	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "--allow-dirty") {
+		t.Errorf("runStartPhase() error = %v, want the missing Git and the --allow-dirty way out", err)
+	}
+	after, err := os.ReadFile(statusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("refused start changed the status file:\n%s", after)
 	}
 }
