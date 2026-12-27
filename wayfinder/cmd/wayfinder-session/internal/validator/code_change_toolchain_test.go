@@ -3,6 +3,7 @@ package validator
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,4 +149,58 @@ func mustMkdir(t *testing.T, dir string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// changeInNestedModule is a Go module whose base also holds a second module
+// under sub/, and whose change commits files. go build ./... and go test ./...
+// stop at sub/go.mod, so the outer module's commands never read sub/.
+func changeInNestedModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+	repo := onMain(t)
+	repo.commit(t, "nested module", map[string]string{
+		"sub/go.mod":  "module example.com/sub\n\ngo 1.26\n",
+		"sub/item.go": "package sub\n\nconst Value = 1\n",
+	})
+	base := repo.run(t, "rev-parse", "HEAD")
+	repo.commit(t, "change", files)
+	return declareRepo(repo.dir, base)
+}
+
+// go build ./... in the outer module stops at sub/go.mod, so BUILD builds the
+// nested module the change touches in its own directory, and counts its files,
+// a fixture under its testdata included, as built there.
+func TestCodeChange_NestedGoModuleIsBuiltInItsOwnDirectory(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"a change only in the nested module": {"sub/item.go": "package sub\n\nconst Value = 2\n"},
+		"its go.mod":                         {"sub/go.mod": "module example.com/sub\n\ngo 1.25\n"},
+		"a fixture under its testdata":       {"sub/testdata/case.go": "package fixture\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ledger := &GateLedger{}
+			code, err := validateCodeChange(newSessionDir(t, changeInNestedModule(t, files)), status.PhaseV2Build, feature(), ledger)
+			if err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if stamp := ledger.Stamp(); strings.Contains(stamp, "not built") {
+				t.Errorf("stamp = %q, want the nested module's files built", stamp)
+			}
+			if sub := filepath.Join(code.dir, "sub"); !slices.Contains(code.builds, sub) {
+				t.Errorf("builds %v, want %s among them", code.builds, sub)
+			}
+		})
+	}
+}
+
+// The defect as reported: only the nested module changed, to code that does
+// not compile, and BUILD passed on the outer module's build and tests.
+func TestCanCompletePhase_BrokenNestedModuleIsNotPassed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("completes BUILD through every gate")
+	}
+	section := changeInNestedModule(t, map[string]string{"sub/item.go": "package sub\n\nconst Value =\n"})
+	stamp, err := completeBuild(t, status.ProjectTypeFeature, "", newSessionDir(t, section))
+	if err == nil {
+		t.Fatalf("a broken nested module completed BUILD (verified: %s)", stamp)
+	}
+	wantRejection(t, err, "build failed")
 }

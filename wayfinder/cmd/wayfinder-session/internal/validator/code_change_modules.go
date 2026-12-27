@@ -91,33 +91,21 @@ func changedModules(root, within string, files []string) (modules []string, inRe
 			}
 			continue
 		}
-		add(nestedGoModule(root, within, file))
+		if isGoModuleInput(file) {
+			add(nestedGoModule(root, within, file))
+		} else {
+			add("")
+		}
 	}
 	slices.Sort(modules)
 	return modules, inRepo
 }
 
-// nestedGoModule is the directory, from root, of the nearest module strictly
-// below within that holds file, or "" when file is not a Go input or its
-// module is within's own. A directory at or below a testdata element is never
-// that module.
-func nestedGoModule(root, within, file string) string {
+// isGoModuleInput reports whether a changed path is one a module's own build
+// reads: a Go source file, its go.mod or its go.sum.
+func isGoModuleInput(file string) bool {
 	name := path.Base(file)
-	if path.Ext(name) != ".go" && name != "go.mod" && name != "go.sum" {
-		return ""
-	}
-	for dir := path.Dir(file); dir != within && dir != "."; dir = path.Dir(dir) {
-		if within != "." && !strings.HasPrefix(dir, within+"/") {
-			return ""
-		}
-		if isTestdata(dir) {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(dir), "go.mod")); err == nil {
-			return dir
-		}
-	}
-	return ""
+	return path.Ext(name) == ".go" || name == "go.mod" || name == "go.sum"
 }
 
 // workspaceMembers returns the modules, from root, that the go.work in

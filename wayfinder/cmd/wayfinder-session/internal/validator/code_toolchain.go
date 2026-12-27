@@ -90,7 +90,9 @@ func compilationRuns(dir, language string) bool {
 // that no toolchain BUILD runs in dirs checks, each followed by its language,
 // and how many changed files have a language at all. A file is checked when
 // one of dirs holds it and builds its language there. C and C++ in a Go
-// package count as Go's: cgo compiles them with the package.
+// package count as Go's: cgo compiles them with the package. Go's commands
+// stop at a module boundary, so a Go file inside a nested module, one below
+// dir with its own go.mod, is not checked by dir's Go toolchain.
 func unbuiltCode(root string, dirs, files []string) (unbuilt []string, owned int) {
 	built := make(map[string][]string, len(dirs))
 	for _, dir := range dirs {
@@ -108,14 +110,47 @@ func unbuiltCode(root string, dirs, files []string) (unbuilt []string, owned int
 				return false
 			}
 			languages := built[dir]
-			return slices.Contains(languages, language) ||
-				(language == "c++" && slices.Contains(languages, "go") && holdsGo(filepath.Dir(abs)))
+			if language == "go" || (language == "c++" && slices.Contains(languages, "go") && holdsGo(filepath.Dir(abs))) {
+				return slices.Contains(languages, "go") && nestedGoModule(root, worktreePath(root, dir), file) == ""
+			}
+			return slices.Contains(languages, language)
 		})
 		if !checked {
 			unbuilt = append(unbuilt, fmt.Sprintf("%s (%s)", file, language))
 		}
 	}
 	return unbuilt, owned
+}
+
+// nestedGoModule is the directory, from root, of the nearest Go module
+// strictly below within that holds file, all three slash-separated and from
+// the top of the worktree at root, or "" when file's module is within's own.
+// go build ./... and go test ./... in within stop at that module's go.mod. A
+// directory at or below a testdata element is never that module: the go
+// command ignores it, so a module there is a fixture of the module around it.
+func nestedGoModule(root, within, file string) string {
+	for dir := path.Dir(file); dir != within && dir != "."; dir = path.Dir(dir) {
+		if within != "." && !strings.HasPrefix(dir, within+"/") {
+			return ""
+		}
+		if isTestdata(dir) {
+			continue
+		}
+		if fileExists(filepath.Join(root, filepath.FromSlash(dir), "go.mod")) {
+			return dir
+		}
+	}
+	return ""
+}
+
+// worktreePath is dir, an absolute path in the worktree at root, as a
+// slash-separated path from root.
+func worktreePath(root, dir string) string {
+	relative, err := filepath.Rel(root, dir)
+	if err != nil {
+		return dir
+	}
+	return filepath.ToSlash(relative)
 }
 
 // holds reports whether the absolute path file is dir or below it.
@@ -161,8 +196,15 @@ func requireBuiltCode(change codeChange, dirs []string, where string, check code
 	if len(unbuilt) == 0 || check != codeBuilt || len(unbuilt) < owned {
 		return unbuilt, nil
 	}
-	return nil, NewValidationError(codeChangeAction,
-		fmt.Sprintf("BUILD can't verify the %s changes in %s yet: %s. The build and test gates run no toolchain there that checks them",
-			unbuiltLanguages(unbuilt), where, listPaths(unbuilt)),
+	reason := fmt.Sprintf("BUILD can't verify the %s changes in %s yet: %s. The build and test gates run no toolchain there that checks them",
+		unbuiltLanguages(unbuilt), where, listPaths(unbuilt))
+	if slices.ContainsFunc(change.files, func(file string) bool {
+		return fileLanguage(file) == "go" && slices.ContainsFunc(dirs, func(dir string) bool {
+			return nestedGoModule(change.root, worktreePath(change.root, dir), file) != ""
+		})
+	}) {
+		reason += "; go build ./... and go test ./... stop at a nested go.mod"
+	}
+	return nil, NewValidationError(codeChangeAction, reason,
 		"Set Repo to the directory whose go.mod, package.json, Cargo.toml, requirements.txt, setup.py, pom.xml or build.gradle builds and tests them, or, if this project changes no code BUILD must build, say why on a No code change line\n\n"+codeChangeFormat)
 }
