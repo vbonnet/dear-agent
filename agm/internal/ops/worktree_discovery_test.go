@@ -187,22 +187,116 @@ func TestSweep_ReportsWhatItCannotLookUp(t *testing.T) {
 	}
 }
 
+func noGit(t *testing.T, folder string) {
+	if err := os.RemoveAll(filepath.Join(folder, ".git")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loopedGit(t *testing.T, folder string) {
+	noGit(t, folder)
+	if err := os.Symlink(".git", filepath.Join(folder, ".git")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func noPermission(t *testing.T, folder string) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may read everything")
+	}
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+}
+
+// Git lists a worktree without looking inside it. Whether the sweep comes to the
+// broken folder first or hears of it from a sibling must make no difference.
+func TestSweep_ReportsABrokenWorktreeWhateverTheOrder(t *testing.T) {
+	for problem, hide := range map[string]func(*testing.T, string){
+		"no permission": noPermission, "an unreadable .git": loopedGit,
+	} {
+		for _, name := range []string{"a-broken", "z-broken"} {
+			t.Run(problem+" in "+name, func(t *testing.T) {
+				home, broken := brokenWorktree(t, filepath.Join("worktrees", "project", name), hide)
+
+				w := sweepBeside(t, home, broken)
+
+				if w.Repo != "project" {
+					t.Errorf("filed under repository %q, want project", w.Repo)
+				}
+			})
+		}
+	}
+}
+
+// Without its .git file, git takes a worktree inside the main checkout for a
+// folder of that checkout, and would answer for the wrong files.
+func TestSweep_ReportsAWorktreeThatLostItsGitFile(t *testing.T) {
+	for _, place := range []string{"worktrees/project/broken", "src/.claude/worktrees/broken"} {
+		t.Run(place, func(t *testing.T) {
+			home, broken := brokenWorktree(t, place, noGit)
+			sweepBeside(t, home, broken)
+		})
+	}
+	t.Run("and became a clone", func(t *testing.T) {
+		home, broken := brokenWorktree(t, "worktrees/project/broken", func(t *testing.T, folder string) {
+			noGit(t, folder)
+			git(t, folder, "init", "-b", "main")
+			git(t, folder, "commit", "--allow-empty", "-m", "work of its own")
+		})
+		sweepBeside(t, home, broken)
+	})
+}
+
+// brokenWorktree makes a repository with one merged worktree, and another one at
+// place that hide then breaks.
+func brokenWorktree(t *testing.T, place string, hide func(*testing.T, string)) (home, broken string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(home, "src")
+	git(t, home, "init", "-b", "main", repo)
+	git(t, repo, "commit", "--allow-empty", "-m", "init")
+	git(t, repo, "worktree", "add", "-b", "done", filepath.Join(home, "worktrees", "project", "done"))
+	broken = filepath.Join(home, place)
+	git(t, repo, "worktree", "add", "-b", "broken", broken)
+	hide(t, broken)
+	return home, broken
+}
+
+// sweepBeside sweeps home and requires that broken is kept as a failed lookup
+// and that the merged worktree is removed.
+func sweepBeside(t *testing.T, home, broken string) WorktreeStatus {
+	t.Helper()
+	res, err := Sweep(SweepOptions{
+		Where:   agent.WorktreeLocations{Folders: []string{filepath.Join(home, "worktrees")}, InRepo: []string{".claude/worktrees"}},
+		Execute: true, ActiveSessionsKnown: true,
+	}, NewRealSweepDeps(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if class, reason := classOf(t, res, broken); class != ClassUnknown || !strings.HasPrefix(reason, "lookup-failed") {
+		t.Errorf("reported as %s/%s, want it named as a failed lookup", class, reason)
+	}
+	if _, err := os.Lstat(broken); err != nil {
+		t.Errorf("it was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "worktrees", "project", "done")); !os.IsNotExist(err) {
+		t.Errorf("the merged worktree beside it was left: %v", err)
+	}
+	for _, w := range res.Worktrees {
+		if w.Path == broken {
+			return w
+		}
+	}
+	return WorktreeStatus{}
+}
+
 // One folder nobody can read must not keep the whole disk from being cleaned.
 func TestSweep_CleansBesideAFolderItCannotRead(t *testing.T) {
-	loopedGit := func(t *testing.T, folder string) {
-		if err := os.Symlink(".git", filepath.Join(folder, ".git")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	noPermission := func(t *testing.T, folder string) {
-		if os.Geteuid() == 0 {
-			t.Skip("root may read everything")
-		}
-		if err := os.Chmod(folder, 0); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
-	}
 	tests := []struct {
 		name       string
 		unreadable string // sorts before the sibling that is swept

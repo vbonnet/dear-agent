@@ -291,7 +291,7 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-149** When `Discover` reads a harness's folder whose app removes its own nested worktrees, the system shall treat only worktrees directly inside that folder as the sweep's.
 
-**OPS-153** If `Discover` cannot read a folder or list the worktrees of a checkout that it found, then the system shall report that path as `lookup-failed`, shall not remove it, and shall go on with the others.
+**OPS-153** If `Discover` cannot read a folder, cannot list the worktrees of a checkout that it found, or finds that a registered worktree has no readable `.git` file, then the system shall report that path as `lookup-failed` under its repository, shall not remove it, and shall go on with the others, in whichever order it comes to them.
 
 **OPS-152** If Git refuses to remove a worktree after `Sweep` saved its work and unlocked it, then the system shall restore the lock with its reason, shall keep the saved work, and shall report both the refusal and the ref.
 

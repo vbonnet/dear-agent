@@ -1,6 +1,7 @@
 package git
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,6 +38,47 @@ func TestNewPRIndex_PicksThePullRequestThatSpeaksForTheBranch(t *testing.T) {
 	}
 	if cut := newPRIndex(make([]prListEntry, 10), 10); cut.Complete {
 		t.Error("a listing at its limit may have been cut and is not complete")
+	}
+}
+
+// A merged pull request is a reason to remove the branch's worktree, so gh's
+// answer counts only when it is about this very branch.
+func TestPullRequestForBranch(t *testing.T) {
+	const merged = `{"number":5,"state":"MERGED","headRefName":"feature","headRefOid":"c5","isCrossRepository":false}`
+	repo := filepath.Join(t.TempDir(), "repo")
+	initTestRepo(t, repo)
+
+	tests := []struct {
+		name, repo, branch, stub string
+		want                     PullRequestHead
+		known                    bool
+	}{
+		{"this branch", repo, "feature", "printf '%s' '" + merged + "'",
+			PullRequestHead{Number: 5, State: "MERGED", HeadOID: "c5"}, true},
+		// gh reads a branch called 5 as pull request number 5.
+		{"another branch's pull request", repo, "5", "printf '%s' '" + merged + "'", PullRequestHead{}, false},
+		{"a fork's branch of the same name", repo, "feature",
+			"printf '%s' '" + strings.Replace(merged, "false", "true", 1) + "'", PullRequestHead{}, false},
+		{"no pull request", repo, "feature", "echo 'no pull requests found' >&2; exit 1", PullRequestHead{}, false},
+		{"an answer that is not JSON", repo, "feature", "echo 'a new release of gh is available'", PullRequestHead{}, false},
+		{"no branch", repo, "", "printf '%s' '" + merged + "'", PullRequestHead{}, false},
+		{"no repository", t.TempDir(), "feature", "printf '%s' '" + merged + "'", PullRequestHead{}, false},
+		{"a branch that looks like an option", repo, "--web",
+			`case "$*" in *"-- --web") printf '%s' '` + strings.Replace(merged, "feature", "--web", 1) + "';; *) exit 1;; esac",
+			PullRequestHead{Number: 5, State: "MERGED", HeadOID: "c5"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+tc.stub+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			got, known := PullRequestForBranch(tc.repo, tc.branch)
+			if got != tc.want || known != tc.known {
+				t.Errorf("got %+v, %v; want %+v, %v", got, known, tc.want, tc.known)
+			}
+		})
 	}
 }
 
