@@ -51,6 +51,8 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-21** When `tick` or `run` is invoked without cap or kill-switch flags, the command shall cap merges at one per pass and ten per rolling 24 hours, and shall honour the pause file in the dear-agent state directory and the `MERGELOOP_PAUSED` repository variable.
 
+**MLC-22** When the rebase command exits unsuccessfully with a diagnostic on stderr, the command shall report its exit status and a bounded, single-line UTF-8 excerpt of the diagnostic.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
