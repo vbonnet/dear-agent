@@ -121,7 +121,7 @@ if (timers.length !== 1 || timers[0].milliseconds !== 60000 || !timers[0].cleare
 if (groupSignals.length !== 0 || directKills.length !== 0) throw new Error("successful adapter used parent-side numeric process signalling: " + JSON.stringify({groupSignals, directKills}));
 if (!(await waitForDeath(firstCall.ppid, 3000))) throw new Error("successful adapter did not clean up its supervisor");
 if (logs.length !== 1 || logs[0].body.level !== "warn" || !logs[0].body.message.includes("bounded follow-up")) throw new Error("block log: " + JSON.stringify(logs));
-if (prompts.length !== 1 || prompts[0].path.id !== "session-1" || !prompts[0].body.messageID || !prompts[0].body.parts[0].text.includes("repair the contract")) throw new Error("bounded prompt: " + JSON.stringify(prompts));
+if (prompts.length !== 1 || prompts[0].path.id !== "session-1" || !/^msg_[0-9a-f]{12}[A-Za-z0-9]+$/.test(prompts[0].body.messageID) || !prompts[0].body.parts[0].text.includes("repair the contract")) throw new Error("bounded prompt: " + JSON.stringify(prompts));
 if (prompts[0].throwOnError !== true) throw new Error("prompt transport did not require SDK errors to throw");
 
 await hooks.event({event: {type: "session.idle", properties: {sessionID: "session-1"}}});

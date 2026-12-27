@@ -555,7 +555,10 @@ export const SpecContractGuard = async ({client, worktree, directory}) => {
     const level = result.error || result.blocked ? "warn" : "info";
     const message = result.error ? `OpenCode SPEC contract reminder unavailable: ${result.error}` : `OpenCode SPEC contract bounded follow-up: ${result.message}`;
     if (!sessionID) { void log({service: "dear-agent-spec-contract", level, message}); return; }
-    const messageID = crypto.randomUUID();
+    // Reserve the ID before promptAsync can re-enter message.updated. OpenCode
+    // accepts msg_ IDs with a six-byte time prefix and an opaque suffix.
+    const time = BigInt.asUintN(48, BigInt(Date.now()) << 12n).toString(16).padStart(12, "0");
+    const messageID = "msg_" + time + crypto.randomUUID().replaceAll("-", "").slice(-14);
     // Publish the synthetic identity before awaiting the request. OpenCode may
     // emit message.updated reentrantly while prompt_async is still resolving.
     if (remember(state, state.injected, messageID) === "exhausted") {
