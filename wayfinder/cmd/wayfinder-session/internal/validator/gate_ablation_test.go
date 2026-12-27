@@ -1,6 +1,7 @@
 package validator
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"text/tabwriter"
 	"time"
@@ -141,9 +143,7 @@ func newAblationProject(git *gittest.Sandbox, root string, c ablationCase) (*abl
 		return i < at || (i == at && !c.start)
 	}
 
-	research, err := os.ReadFile(filepath.Join(ablationPackageDir, "testdata", "research-valid-87.md"))
-	p.try(err)
-	_, researchBody, _, err := splitLeadingFrontmatter(string(research))
+	researchBody, err := ablationResearchBody()
 	p.try(err)
 
 	p.try(os.MkdirAll(p.dir, 0o700))
@@ -243,13 +243,13 @@ func runCase(git *gittest.Sandbox, root string, c ablationCase) []ablationRun {
 	return runs
 }
 
-var ablationPackageDir = func() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		panic(err)
-	}
-	return dir
-}()
+//go:embed testdata/research-valid-87.md
+var ablationResearch string
+
+var ablationResearchBody = sync.OnceValues(func() (string, error) {
+	_, body, _, err := splitLeadingFrontmatter(ablationResearch)
+	return body, err
+})
 
 // isolateAblation keeps runs away from the developer's Git config, telemetry
 // file and review credentials, while Go keeps its real caches. It returns the
@@ -313,12 +313,13 @@ func TestGateAblation(t *testing.T) {
 	results := make([][]ablationRun, len(cases))
 
 	// Only selected subtests may build projects or contribute to the report.
-	// Cleanup runs after all parallel BUILD completions finish.
+	// Planning completions inspect the working tree. Keep every case that
+	// changes process state sequential and bound the remaining Git work.
 	t.Cleanup(func() { reportAblation(t, cases, results) })
 	slots := make(chan struct{}, max(2, runtime.NumCPU()/2))
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.phase == "BUILD" && !c.start && !c.reviewers && !c.fromRoot {
+			if !isPhaseForbiddenForCode(c.phase) && !c.start && !c.reviewers && !c.fromRoot {
 				t.Parallel()
 				slots <- struct{}{}
 				defer func() { <-slots }()
@@ -467,17 +468,17 @@ func reportAblation(t *testing.T, cases []ablationCase, results [][]ablationRun)
 	for i, c := range cases {
 		// A failed fixture or incomplete comparison is a test failure, never
 		// evidence that a defect passed or that only one gate stopped it.
-		if len(results[i]) == 0 || slices.ContainsFunc(results[i], func(run ablationRun) bool { return run.err != nil }) {
+		rows := results[i]
+		if len(rows) == 0 || slices.ContainsFunc(rows, func(run ablationRun) bool { return run.err != nil }) {
 			continue
 		}
-		rows := results[i]
 		caught := rows[0].RejectedBy
 		if rows[0].GateOff != "" || (caught == "" && len(rows) != 1) ||
 			(caught != "" && (len(rows) != 2 || rows[1].GateOff != caught)) {
 			continue
 		}
 		executed++
-		for _, run := range results[i] {
+		for _, run := range rows {
 			line, err := json.Marshal(run)
 			if err != nil {
 				t.Fatal(err)
@@ -498,7 +499,7 @@ func reportAblation(t *testing.T, cases []ablationCase, results [][]ablationRun)
 			t.Errorf("unlisted rejection by %q for %q", caught, c.name)
 		case c.kind == sound:
 			tallies[caught].falseAlarm++
-		case len(results[i]) == 2 && results[i][1].RejectedBy != "":
+		case len(rows) == 2 && rows[1].RejectedBy != "":
 			tallies[caught].backedUp++
 		case c.kind == form:
 			tallies[caught].onlyForm++
@@ -555,6 +556,19 @@ func TestAblationCoversEveryGate(t *testing.T) {
 	}
 }
 
+// TestPersonaReviewStaysEnabled exercises the whole PLAN transition. The
+// persona outcome must be recorded even when the diagnostic requests it off.
+func TestPersonaReviewStaysEnabled(t *testing.T) {
+	git := isolateAblation(t)
+	approvingReviewers(t)
+	root := t.TempDir()
+	t.Chdir(root)
+	run := runAblation(git, root, ablationCase{phase: "PLAN", kind: sound}, GateReview)
+	if run.err != nil || run.RejectedBy != "" || !strings.Contains(run.Verified, "review=passed") {
+		t.Fatalf("expected a completed review, got %+v", run)
+	}
+}
+
 func TestSwitchedOffGateStaysOnTheRecord(t *testing.T) {
 	l := (&GateLedger{switchedOff: GateTests}).next()
 	ran := false
@@ -570,8 +584,8 @@ func TestSwitchedOffGateStaysOnTheRecord(t *testing.T) {
 	}
 }
 
-// The production validator may propagate an existing ledger, but it must
-// never manufacture an ablation. Exercise the guard with parsed Go snippets.
+// TestAblationGuardRejectsIntroducedOverrides checks that shipped code can
+// propagate an existing ledger but cannot manufacture an ablation.
 func TestAblationGuardRejectsIntroducedOverrides(t *testing.T) {
 	for _, tc := range []struct {
 		name, code string
@@ -610,7 +624,7 @@ func TestNoShippedCodeSwitchesAGateOff(t *testing.T) {
 	})
 }
 
-// Inspect field writes and pointer escapes. For a composite literal, infer
+// ablationOverrides finds field writes and pointer escapes. For a literal, infer
 // the types of nested elements whose Go syntax leaves the type implicit.
 func ablationOverrides(file *ast.File) []token.Pos {
 	var findings []token.Pos
@@ -674,7 +688,7 @@ func ablationOverrides(file *ast.File) []token.Pos {
 func gatesRunByTheValidator(t *testing.T) map[string]bool {
 	t.Helper()
 	values, used := map[string]string{}, map[string]bool{}
-	forEachShippedFile(t, func(_ *token.FileSet, file *ast.File) {
+	forEachShippedFile(t, func(fset *token.FileSet, file *ast.File) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.ValueSpec:
@@ -687,19 +701,36 @@ func gatesRunByTheValidator(t *testing.T) map[string]bool {
 				}
 			case *ast.CallExpr:
 				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "run" && len(n.Args) == 2 {
-					if arg, ok := n.Args[0].(*ast.Ident); ok {
-						used[arg.Name] = true
+					arg := ast.Unparen(n.Args[0])
+					if name, ok := arg.(*ast.Ident); ok {
+						used[name.Name] = true
+					} else if !isDocumentGateCall(arg) {
+						t.Errorf("%s: expected a named gate or docQualityGate", fset.Position(arg.Pos()))
 					}
 				}
 			}
 			return true
 		})
 	})
-	gates := map[string]bool{docQualityGate("DESIGN"): true, docQualityGate("SPEC"): true, docQualityGate("PLAN"): true}
+	gates := map[string]bool{}
+	for _, phase := range status.AllPhases() {
+		if gate := docQualityGate(phase); gate != "" {
+			gates[gate] = true
+		}
+	}
 	for name := range used {
 		gates[values[name]] = true
 	}
 	return gates
+}
+
+func isDocumentGateCall(expr ast.Expr) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return false
+	}
+	name, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	return ok && name.Name == "docQualityGate"
 }
 
 func forEachShippedFile(t *testing.T, visit func(*token.FileSet, *ast.File)) {

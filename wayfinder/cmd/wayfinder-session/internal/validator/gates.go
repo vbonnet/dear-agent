@@ -55,7 +55,7 @@ func (l *GateLedger) run(gate string, check func() error) error {
 	if l == nil || gate == "" {
 		return check()
 	}
-	if l.switchedOff != "" && l.switchedOff == gate {
+	if l.switchedOff == gate {
 		return nil
 	}
 	if l.observe == nil {
