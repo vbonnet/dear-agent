@@ -110,6 +110,9 @@ func markMergeNotRequested(err error) error {
 }
 
 func stoppedBeforeRequest(pr int, err error) error {
+	if err == nil {
+		return nil
+	}
 	reason := strings.Join(strings.Fields(err.Error()), " ")
 	fmt.Fprintf(os.Stderr, "safe-merge: ✗ PR #%d stopped before the merge request: %s\n", pr, reason)
 	return markMergeNotRequested(err)
@@ -133,10 +136,10 @@ func SafeMerge(cfg MergeConfig) error {
 // which gate blocked a merge and how long each took.
 func SafeMergeContext(ctx context.Context, cfg MergeConfig) error {
 	if cfg.PRNumber <= 0 {
-		return stoppedBeforeRequest(cfg.PRNumber, fmt.Errorf("--pr must be a positive integer"))
+		return stoppedBeforeRequest(cfg.PRNumber, errors.New("--pr must be a positive integer"))
 	}
 	if cfg.Repo == "" {
-		return stoppedBeforeRequest(cfg.PRNumber, fmt.Errorf("--repo is required (owner/repo format)"))
+		return stoppedBeforeRequest(cfg.PRNumber, errors.New("--repo is required (owner/repo format)"))
 	}
 	if _, err := escapedRepoPath(cfg.Repo); err != nil {
 		return stoppedBeforeRequest(cfg.PRNumber, fmt.Errorf("--repo must be in owner/repo format: %w", err))

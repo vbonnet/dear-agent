@@ -16,25 +16,7 @@ import (
 // requested (mergeloop gives the merge allowance back on it) and no merge call
 // may reach the provider.
 func TestAttemptMergeFailureBeforeMergeRequestIsMarkedNotRequested(t *testing.T) {
-	callLog := filepath.Join(t.TempDir(), "calls")
-	t.Setenv("FAKE_CALL_LOG", callLog)
-	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
-	installRequiredCheckFakeGH(t, `
-printf '%s\n' "$*" >> "$FAKE_CALL_LOG"
-case "$*" in
-  "pr view 7 "*"--json number,"*)
-    printf '%s\n' '{"number":7,"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"topic","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}' ;;
-  "pr view 7 "*"--json headRefOid,commits"*)
-    printf '%s\n' '{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commits":[{"committedDate":"2000-01-01T00:00:00Z"}]}' ;;
-  "pr view 7 "*"--json baseRefName"*) printf '%s\n' '{"baseRefName":"main"}' ;;
-  *"rules/branches/main"*) printf '%s\n' '[[]]' ;;
-  *"branches/main/protection/required_status_checks"*) printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
-  "pr checks 7 "*) printf '%s\n' '[]' ;;
-  "api repos/owner/repo/pulls/7") printf '%s\n' 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
-  *update-branch*|"pr merge "*|*"/merge"*) printf '%s\n' 'unexpected mutation' >&2; exit 9 ;;
-  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
-esac
-`)
+	callLog := installMergeProvider(t, "", false)
 
 	var err error
 	stderr := captureStderr(t, func() {
@@ -58,7 +40,7 @@ esac
 	if readErr != nil {
 		t.Fatalf("read provider call log: %v", readErr)
 	}
-	if strings.Contains(string(calls), "pr merge ") || strings.Contains(string(calls), "update-branch") {
+	if strings.Contains(string(calls), "pr merge ") || strings.Contains(string(calls), "/merge") || strings.Contains(string(calls), "update-branch") {
 		t.Fatalf("pre-request failure still reached a provider mutation:\n%s", calls)
 	}
 }
@@ -148,7 +130,7 @@ func TestSafeMergeBeforeWatching(t *testing.T) {
 			case errors.Is(tc.want, context.Canceled):
 				cancel()
 			case errors.Is(tc.want, context.DeadlineExceeded):
-				cfg.WatchTimeout = time.Nanosecond
+				cfg.WatchTimeout = -time.Second // Already expired, independent of local clock precision.
 			default:
 				cfg.ConfigPath = filepath.Join(t.TempDir(), "missing.yml")
 			}
@@ -165,14 +147,8 @@ func TestSafeMergeBeforeWatching(t *testing.T) {
 }
 
 func TestWatchCannotRefundAfterLostMergeReply(t *testing.T) {
-	t.Chdir(t.TempDir())
-	callLog := filepath.Join(t.TempDir(), "calls")
-	t.Setenv("FAKE_CALL_LOG", callLog)
-	t.Setenv("FAKE_STACK", "null")
-	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	callLog := installMergeProvider(t, "null", true)
 	t.Setenv(indeterminateConfirmWindowEnv, "40ms")
-	t.Setenv("LOSE_REPLY", "1")
-	installPendingMergeProvider(t)
 	var err error
 	output := captureStderr(t, func() {
 		err = SafeMergeContext(t.Context(), MergeConfig{
@@ -193,8 +169,40 @@ func TestWatchCannotRefundAfterLostMergeReply(t *testing.T) {
 	}
 }
 
-func installPendingMergeProvider(t *testing.T) {
+func TestWatchKeepsGateFailureWhenCanceledBetweenAttempts(t *testing.T) {
+	installMergeProvider(t, "", false)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg := MergeConfig{PRNumber: 7, Repo: "owner/repo", SkipReviewCheck: true, Watch: true}
+	var err error
+	output := captureStderr(t, func() {
+		err = watchMergeWithAttempt(ctx, cfg, func(ctx context.Context, cfg MergeConfig) error {
+			failure := attemptMerge(ctx, cfg)
+			cancel()
+			return failure
+		})
+	})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrMergeNotRequested) {
+		t.Fatalf("wanted cancellation before any request, got %v", err)
+	}
+	if strings.Count(output, "PR #7 stopped before the merge request") != 1 || !strings.Contains(output, "selecting merge transport") {
+		t.Fatalf("expected the one gate failure to be reported once: %q", output)
+	}
+}
+
+// An empty stack reply simulates a failed transport lookup. A lost reply
+// exercises a transient gate failure followed by one indeterminate request.
+func installMergeProvider(t *testing.T, stack string, loseReply bool) string {
 	t.Helper()
+	t.Chdir(t.TempDir())
+	callLog := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("FAKE_CALL_LOG", callLog)
+	t.Setenv("FAKE_STACK", stack)
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	t.Setenv("LOSE_REPLY", "0")
+	if loseReply {
+		t.Setenv("LOSE_REPLY", "1")
+	}
 	installRequiredCheckFakeGH(t, `
 printf '%s\n' "$*" >> "$FAKE_CALL_LOG"
 case "$*" in
@@ -215,7 +223,9 @@ case "$*" in
   *"rules/branches/main"*) printf '%s\n' '[[]]' ;;
   *"branches/main/protection/required_status_checks"*) printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
   "pr checks 7 "*) printf '%s\n' '[]' ;;
-  "api repos/owner/repo/pulls/7") printf '{"number":7,"stack":%s}\n' "$FAKE_STACK" ;;
+  "api repos/owner/repo/pulls/7")
+    if [ -z "$FAKE_STACK" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    printf '{"number":7,"stack":%s}\n' "$FAKE_STACK" ;;
   "api repos/owner/repo/git/ref/heads%2Fmain")
     printf '%s\n' '{"ref":"refs/heads/main","object":{"sha":"cccccccccccccccccccccccccccccccccccccccc","type":"commit"}}' ;;
   "api repos/owner/repo/compare/cccccccccccccccccccccccccccccccccccccccc...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -227,6 +237,7 @@ case "$*" in
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
+	return callLog
 }
 
 // SAFEGIT-43: once the merge command has run, a confirmation that times out
@@ -236,18 +247,12 @@ esac
 // Both merge routes run end to end through attemptMerge: the provider accepts
 // the one merge request and the PR then stays OPEN at the gated head.
 func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *testing.T) {
-	for name, tc := range map[string]struct{ stack, mergeCall string }{
-		"ordinary route":     {stack: `null`, mergeCall: "pr merge "},
-		"asynchronous route": {stack: `{}`, mergeCall: "/merge"},
+	for _, tc := range []struct{ name, stack, mergeCall string }{
+		{"ordinary route", "null", "pr merge "},
+		{"asynchronous route", "{}", "/merge"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Chdir(t.TempDir())
-			callLog := filepath.Join(t.TempDir(), "calls")
-			t.Setenv("FAKE_CALL_LOG", callLog)
-			t.Setenv("FAKE_STACK", tc.stack)
-			t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
-			t.Setenv("LOSE_REPLY", "0")
-			installPendingMergeProvider(t)
+		t.Run(tc.name, func(t *testing.T) {
+			callLog := installMergeProvider(t, tc.stack, false)
 			var err error
 			stderr := captureStderr(t, func() {
 				err = attemptMerge(t.Context(), MergeConfig{
