@@ -11,7 +11,7 @@ import (
 )
 
 func TestParseStackMembership_NullStackIsNotStacked(t *testing.T) {
-	stacked, err := parseStackMembership([]byte(`{"number":1412,"stack":null}`))
+	stacked, err := parseStackMembership([]byte(`{"number":1412,"stack":null}`), 1412)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -25,7 +25,7 @@ func TestParseStackMembership_NullStackIsNotStacked(t *testing.T) {
 // payloads for ordinary PRs carry no such key), so an absent field means not
 // stacked. Treating it as undetermined blocked every ordinary merge.
 func TestParseStackMembership_AbsentStackIsNotStacked(t *testing.T) {
-	stacked, err := parseStackMembership([]byte(`{"number":1510}`))
+	stacked, err := parseStackMembership([]byte(`{"number":1510}`), 1510)
 	if err != nil {
 		t.Fatalf("absent stack field: %v, want not stacked", err)
 	}
@@ -45,14 +45,40 @@ func TestResolveStackMembership_AbsentFieldUsesOrdinaryTransport(t *testing.T) {
 
 // SAFEGIT-32 still holds for a payload that cannot be read at all.
 func TestParseStackMembership_UnreadablePayloadBlocksTheMerge(t *testing.T) {
-	if _, err := parseStackMembership([]byte(`not json`)); err == nil {
+	if _, err := parseStackMembership([]byte(`not json`), 1510); err == nil {
 		t.Fatal("an unreadable payload must block the merge per SAFEGIT-32")
+	}
+}
+
+// SAFEGIT-32: only a PR object for the PR asked about, with the stack key
+// absent, null or an object, may choose a route. Every other reply blocks,
+// both when parsed and when it comes back from the provider probe.
+func TestStackMembership_MalformedOrMismatchedReplyBlocks(t *testing.T) {
+	for name, payload := range map[string]string{
+		"top-level null":   `null`,
+		"array":            `[]`,
+		"empty object":     `{}`,
+		"error object":     `{"message":"Not Found","status":"404"}`,
+		"another PR":       `{"number":1710}`,
+		"stack false":      `{"number":1510,"stack":false}`,
+		"stack string":     `{"number":1510,"stack":"yes"}`,
+		"number as string": `{"number":"1510"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if stacked, err := parseStackMembership([]byte(payload), 1510); err == nil {
+				t.Fatalf("parse chose stacked=%v, want a blocking error", stacked)
+			}
+			fakeGHStackProbe(t, payload)
+			if stacked, err := resolveStackMembership(context.Background(), 1510, "o/r"); err == nil {
+				t.Fatalf("resolve chose stacked=%v, want a blocking error", stacked)
+			}
+		})
 	}
 }
 
 func TestParseStackMembership_StackObjectIsStacked(t *testing.T) {
 	payload := []byte(`{"number":1411,"stack":{"id":1212736,"number":1528,"position":1,"size":3}}`)
-	stacked, err := parseStackMembership(payload)
+	stacked, err := parseStackMembership(payload, 1411)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -63,7 +89,7 @@ func TestParseStackMembership_StackObjectIsStacked(t *testing.T) {
 }
 
 func TestParseStackMembership_RejectsInvalidPayload(t *testing.T) {
-	if _, err := parseStackMembership([]byte(`not json`)); err == nil {
+	if _, err := parseStackMembership([]byte(`not json`), 1510); err == nil {
 		t.Fatal("an unparseable PR payload must be an error, not a silent 'not stacked'")
 	}
 }

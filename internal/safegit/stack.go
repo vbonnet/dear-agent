@@ -34,34 +34,46 @@ const stackProbeTimeout = mergeConfirmationCommandTimeout
 const stackProbeWaitDelay = mergeConfirmationCommandWaitDelay
 
 // stackMembership is the subset of the PR payload that decides the transport.
-// Stack is a non-pointer RawMessage so an explicit null can be told apart from
-// a field the host never sent: absent leaves it nil while "stack": null leaves
-// the literal bytes.
+// Number ties the reply to the PR that was asked about, and Stack stays a raw
+// message so its JSON type can be checked: only an object, an explicit null
+// or an absent key are forms the provider sends.
 type stackMembership struct {
-	Stack json.RawMessage `json:"stack"`
+	Number *int            `json:"number"`
+	Stack  json.RawMessage `json:"stack"`
 }
 
-// parseStackMembership reports whether a PR payload places the PR in a stack.
-// GitHub sends the stack object only for a PR that belongs to one and omits
-// the field for every other PR (a stacked PR's payload carries it; an ordinary
-// PR's payload, read Dec 2026, has no such key), so both an absent field and
-// an explicit null mean not stacked (SAFEGIT-44). If a stacked PR were ever
-// sent without the field, the ordinary merge is refused by GitHub with "part
-// of a stack" and nothing merges through a path the provider rejects, which
-// is the loud failure SAFEGIT-32 protects; an unreadable payload still blocks.
-func parseStackMembership(payload []byte) (bool, error) {
+// parseStackMembership reports whether a PR payload places PR prNum in a
+// stack. GitHub sends the stack object only for a PR that belongs to one and
+// omits the field for every other PR (a stacked PR's payload carries it; an
+// ordinary PR's payload, read Dec 2026, has no such key). So on a PR object
+// whose number matches the request, an absent key or an explicit null means
+// not stacked and an object means stacked (SAFEGIT-44). Anything else (a
+// payload that is not a PR object, a reply for another PR, or a stack value
+// of any other JSON type) leaves the transport undetermined and blocks the
+// merge (SAFEGIT-32). If a stacked PR were ever sent without the key, GitHub
+// refuses the ordinary merge with "part of a stack", so nothing merges
+// through a path the provider rejects.
+func parseStackMembership(payload []byte, prNum int) (bool, error) {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false, fmt.Errorf("parsing PR stack membership: payload is not a pull request object")
+	}
 	var m stackMembership
-	if err := json.Unmarshal(payload, &m); err != nil {
+	if err := json.Unmarshal(trimmed, &m); err != nil {
 		return false, fmt.Errorf("parsing PR stack membership: %w", err)
 	}
-	if m.Stack == nil {
-		return false, nil
+	if m.Number == nil || *m.Number != prNum {
+		return false, fmt.Errorf("parsing PR stack membership: reply is not for PR #%d", prNum)
 	}
-	trimmed := bytes.TrimSpace(m.Stack)
-	if string(trimmed) == "null" {
+	stack := bytes.TrimSpace(m.Stack)
+	switch {
+	case len(stack) == 0, string(stack) == "null":
 		return false, nil
+	case stack[0] == '{':
+		return true, nil
+	default:
+		return false, fmt.Errorf("parsing PR stack membership: stack is %s, want an object or null", stack)
 	}
-	return true, nil
 }
 
 // resolveStackMembership asks GitHub whether the PR belongs to a stack. A
@@ -95,7 +107,7 @@ func resolveStackMembership(ctx context.Context, prNum int, repo string) (bool, 
 		}
 		return false, fmt.Errorf("resolving stack membership for PR #%d: %w", prNum, err)
 	}
-	return parseStackMembership(out)
+	return parseStackMembership(out, prNum)
 }
 
 // BuildAsyncMergeArgs returns the argv for the asynchronous REST merge, the
