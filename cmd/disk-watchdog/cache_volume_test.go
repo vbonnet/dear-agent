@@ -82,10 +82,10 @@ func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
 	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
 	ageTrimEntries(t, root)
 	shard := filepath.Join(root, "00")
-	if err := os.Chmod(shard, 0500); err != nil {
+	if err := os.Chmod(shard, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
+	t.Cleanup(func() { _ = os.Chmod(shard, 0o700) })
 	other := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
 	ageTrimEntries(t, other)
 	skipped := t.TempDir()
@@ -125,7 +125,7 @@ func TestUnreadableVolumeDoesNotCancelTrim(t *testing.T) {
 	if err := os.Chmod(root, 0o100); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(root, 0o700)
+	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
 	if f, err := os.Open(root); err == nil {
 		f.Close()
 		t.Skip("platform permits opening a search-only directory")
@@ -172,7 +172,7 @@ func TestFailedGrowingShardCannotSubtractFromOtherRemovals(t *testing.T) {
 	if err := os.Chmod(shard, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(shard, 0o700)
+	t.Cleanup(func() { _ = os.Chmod(shard, 0o700) })
 	res := canonicalCacheTrimResult{Errors: make(map[string]string)}
 	sample := reportCacheTrim(m, cfg, &res)
 	if sample.Error == "" || res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 {

@@ -26,11 +26,11 @@ func observedMovement(before, after int64) volumeReceipt {
 // reportCacheTrim records volume movement separately from logical removals.
 // A measurement failure does not change which caches may be trimmed.
 func reportCacheTrim(m cacheMeasurement, g canonicalCacheConfig, res *canonicalCacheTrimResult) volumeReceipt {
-	file, err := os.Open(m.root)
+	file, beforeErr := os.Open(m.root)
 	var before int64
-	if err == nil {
+	if beforeErr == nil {
 		defer file.Close()
-		before, err = availableBytes(file)
+		before, beforeErr = availableBytes(file)
 	}
 	res.BytesReclaimed += trimCacheShards(m, g, res)
 	for _, shard := range m.shards {
@@ -38,8 +38,8 @@ func reportCacheTrim(m cacheMeasurement, g canonicalCacheConfig, res *canonicalC
 			return volumeReceipt{Error: "incomplete trim"}
 		}
 	}
-	if err != nil {
-		return unavailableVolume(err)
+	if beforeErr != nil {
+		return unavailableVolume(beforeErr)
 	}
 	after, err := availableBytes(file)
 	if err != nil {
