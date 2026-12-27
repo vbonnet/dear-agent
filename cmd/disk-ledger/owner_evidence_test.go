@@ -125,6 +125,47 @@ func TestHeartbeatCannotReplaceTheLedger(t *testing.T) {
 	}
 }
 
+func TestHeartbeatThroughSymlinkAndParent(t *testing.T) {
+	for _, tc := range []struct {
+		name, ledger string
+		collision    bool
+	}{
+		{"physical parent", "real/runs", true},
+		{"different directory", "runs", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_CACHE_HOME", "")
+			child := filepath.Join(dir, "real", "child")
+			if err := os.MkdirAll(child, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, "alias")
+			if err := os.Symlink(child, link); err != nil {
+				t.Fatal(err)
+			}
+			// filepath.Join would discard the traversal we want the OS to resolve.
+			pulse := link + filepath.FromSlash("/../runs")
+			ledger := filepath.Join(dir, tc.ledger)
+			var out, stderr bytes.Buffer
+			code, err := run([]string{"--ledger", ledger, "--heartbeat", pulse}, &out, &stderr)
+			if _, statErr := os.Lstat(ledger); !os.IsNotExist(statErr) {
+				t.Errorf("heartbeat created the absent ledger, stat error=%v", statErr)
+			}
+			if tc.collision {
+				if code != exitUsage || err == nil || out.Len() != 0 {
+					t.Errorf("alias accepted: exit=%d error=%v report length=%d", code, err, out.Len())
+				}
+				return
+			}
+			if data, readErr := os.ReadFile(pulse); code != 0 || err != nil || readErr != nil || !json.Valid(data) {
+				t.Errorf("distinct heartbeat: exit=%d error=%v read=%v stderr=%s", code, err, readErr, stderr.String())
+			}
+		})
+	}
+}
+
 func TestHeartbeatAndLedgerWithMatchingNames(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -156,27 +157,29 @@ func buildReport(roots []diskledger.RootVerdict, health diskledger.ReclaimHealth
 // sameFile also compares paths before the first run creates the ledger.
 // Missing names must match all the way back to the same existing directory.
 func sameFile(a, b string) bool {
-	ai, aerr := os.Stat(a)
-	bi, berr := os.Stat(b)
-	if aerr == nil && berr == nil {
-		return os.SameFile(ai, bi)
+	ai, aname := existingAncestor(a)
+	bi, bname := existingAncestor(b)
+	return aname == bname && os.SameFile(ai, bi)
+}
+
+// Let the OS follow links and ".." in the existing prefix. Cleaning the
+// whole path first would turn link/../runs into a different destination.
+func existingAncestor(path string) (os.FileInfo, string) {
+	var missing string
+	for {
+		info, err := os.Stat(path)
+		if !os.IsNotExist(err) {
+			return info, missing
+		}
+		dir, name := filepath.Split(strings.TrimRight(filepath.ToSlash(path), "/"))
+		if dir == "" {
+			dir = "."
+		}
+		if dir == path {
+			return nil, missing
+		}
+		path, missing = dir, filepath.Join(name, missing)
 	}
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	for a != b {
-		if filepath.Base(a) != filepath.Base(b) {
-			return false
-		}
-		a, b = filepath.Dir(a), filepath.Dir(b)
-		ai, aerr = os.Stat(a)
-		bi, berr = os.Stat(b)
-		if aerr == nil && berr == nil {
-			return os.SameFile(ai, bi)
-		}
-		if !os.IsNotExist(aerr) || !os.IsNotExist(berr) {
-			return false
-		}
-	}
-	return true
 }
 
 func validArguments(extra int, grace, window time.Duration, reclaimed int64) bool {
