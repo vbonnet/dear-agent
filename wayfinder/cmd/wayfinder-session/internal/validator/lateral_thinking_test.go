@@ -147,15 +147,87 @@ func TestExtractApproaches_SectionBoundaries(t *testing.T) {
 		t.Fatalf("got %d approaches, want 3", len(approaches))
 	}
 	last := approaches[2].Content
-	for _, kept := range []string{"#### Tradeoffs:", "make reindex", "Reads switch once the backfill finishes."} {
+	for _, kept := range []string{"#### Tradeoffs:", "Reads switch once the backfill finishes."} {
 		if !strings.Contains(last, kept) {
-			t.Errorf("last approach lost %q (deeper headings and fenced comments belong to it):\n%s", kept, last)
+			t.Errorf("last approach lost %q (deeper headings, and prose after a fenced comment, belong to it):\n%s", kept, last)
 		}
+	}
+	if strings.Contains(last, "make reindex") {
+		t.Errorf("fenced code counts as the approach's prose:\n%s", last)
 	}
 	if strings.Contains(last, "Test plan") || strings.Contains(last, "Load test") {
 		t.Errorf("last approach ran past the next level-2 heading:\n%s", last)
 	}
 	if strings.Contains(approaches[0].Content, "Approach 2") {
 		t.Errorf("first approach ran into the second:\n%s", approaches[0].Content)
+	}
+}
+
+// thirdApproach is a complete approach, so a plan with two others passes when
+// it counts and fails when it does not.
+const thirdApproach = `Approach C: Search index
+
+Serve the listing from the search index, written on every product update.
+
+**Pros:**
+- One query per page
+
+**Cons:**
+- A second write path
+`
+
+func planWithTwoApproaches(rest string) string {
+	return "# PLAN: speed up the product listing\n\n" +
+		"## Approach A: Cache-aside\n" + cacheAsideBody + "\n" +
+		"## Approach B: Materialized view\n" + materializedViewBody + "\n" + rest
+}
+
+// Only what a reader sees is an alternative that was considered. A template or
+// an example that spells out a third approach is not one.
+func TestLateralThinking_HiddenApproachIsNotAnAlternative(t *testing.T) {
+	indented := "    ## " + strings.ReplaceAll(thirdApproach, "\n", "\n    ")
+	for name, hidden := range map[string]string{
+		"fenced example":       "```markdown\n## " + thirdApproach + "```\n",
+		"tilde fence":          "~~~\n## " + thirdApproach + "~~~\n",
+		"HTML comment":         "<!--\n## " + thirdApproach + "-->\n",
+		"indented code":        "Template:\n\n" + indented + "\n",
+		"quoted earlier draft": "> ## " + strings.ReplaceAll(thirdApproach, "\n", "\n> ") + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := validateLateralThinkingEnhanced(planWithTwoApproaches("## Notes\n\n"+hidden), "PLAN", "/tmp/PLAN-design.md")
+			if err == nil || !strings.Contains(err.Error(), "found 2 approach(es)") {
+				t.Fatalf("want 2 approaches found, got %v", err)
+			}
+		})
+	}
+}
+
+// Every heading Markdown renders as one counts, both as an approach and as the
+// end of the approach before it.
+func TestLateralThinking_HeadingForms(t *testing.T) {
+	const noTradeoffs = "Approach C: Search index\n\nServe the listing from the search index.\n\n"
+	const borrowed = "\n\n**Pros:**\n- Smallest change\n\n**Cons:**\n- Stale prices\n"
+	const missing = "Approach 3 (Search index) missing tradeoff analysis"
+	for _, tc := range []struct {
+		name, rest, wantErr string
+	}{
+		{"indented heading beside a commented template", "<!--\n## Approach X: Name\n-->\n\n   ## " + thirdApproach, ""},
+		{"heading without a name", "## " + strings.Replace(thirdApproach, "Approach C: Search index", "Approach C", 1), ""},
+		{"closing hashes", "## " + strings.Replace(thirdApproach, "index\n", "index ##\n", 1), ""},
+		{"Setext approach heading", strings.Replace(thirdApproach, "index\n", "index\n--------\n", 1), ""},
+		{"Setext heading ends the approach", "## " + noTradeoffs + "Chosen design\n-------------" + borrowed, missing},
+		{"indented heading ends the approach", "## " + noTradeoffs + "   ## Chosen design" + borrowed, missing},
+		{"tradeoffs only in a comment", "## " + noTradeoffs + "<!--" + borrowed + "-->\n", missing},
+		{"nested analysis headings stay in the approach", "## " + noTradeoffs + "### Analysis\n\n#### Tradeoffs:\n\nFast reads, a second write path.\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateLateralThinkingEnhanced(planWithTwoApproaches(tc.rest), "PLAN", "/tmp/PLAN-design.md")
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("plan rejected: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("got %v, want an error containing %q", err, tc.wantErr)
+			}
+		})
 	}
 }

@@ -1,9 +1,16 @@
 package validator
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+
+	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 )
 
 // Approach represents a design approach with required content
@@ -74,94 +81,109 @@ func validateLateralThinkingEnhanced(content string, phaseName string, deliverab
 	return nil
 }
 
-// extractApproaches parses markdown to extract approaches
-func extractApproaches(content string) []Approach {
-	matches := findApproachMatches(content)
-	if len(matches) == 0 {
-		return []Approach{}
-	}
+// approachHeadingRe matches the text of an approach heading, "Approach A: Name".
+// The name may be left to the text below it.
+var approachHeadingRe = regexp.MustCompile(`(?i)^Approach\s+([A-Z]|[0-9]+)(?::?\s+(.+)|:?)$`)
 
-	approaches := make([]Approach, 0, len(matches))
-	for i, match := range matches {
-		approach := buildApproach(content, match, i, matches)
+// extractApproaches returns the approaches a reader of the rendered document
+// sees: each level 2 or 3 heading named "Approach X", with the prose under it
+// up to the next approach or the next heading of the same or a higher level.
+// Sections after the last approach, such as the chosen design or the rollout,
+// therefore do not count toward its tradeoffs or its similarity to the others.
+//
+// Fenced and indented code, HTML blocks and comments are not prose, so an
+// approach inside a template or an example is not one of the alternatives.
+func extractApproaches(content string) []Approach {
+	source := []byte(content)
+	prose := visibleProse(source)
+	headings := documentHeadings(source)
+
+	approaches := []Approach{}
+	for i, heading := range headings {
+		name := approachName(prose, heading)
+		if name == "" {
+			continue
+		}
+		end := len(prose)
+		for _, next := range headings[i+1:] {
+			if next.level <= heading.level || approachName(prose, next) != "" {
+				end = next.start
+				break
+			}
+		}
+		approach := Approach{Name: name, Content: prose[heading.end:end]}
+		analyzeApproachContent(&approach)
 		approaches = append(approaches, approach)
 	}
-
 	return approaches
 }
 
-// findApproachMatches finds all approach headers in the content.
-func findApproachMatches(content string) [][]int {
-	approachPattern := regexp.MustCompile(`(?mi)^#{2,3}\s+Approach\s+([A-Z]|[0-9]+):?\s+(.+)$`)
-	return approachPattern.FindAllStringSubmatchIndex(content, -1)
-}
-
-// buildApproach constructs an Approach from a regex match.
-func buildApproach(content string, match []int, index int, allMatches [][]int) Approach {
-	approachName := extractApproachName(content, match)
-	approachContent := extractApproachContent(content, index, allMatches)
-
-	approach := Approach{
-		Name:         approachName,
-		Content:      approachContent,
-		HasPros:      false,
-		HasCons:      false,
-		HasTradeoffs: false,
+// approachName returns the name in an approach heading, its label when it has no
+// name, or "" for any other heading.
+func approachName(prose string, heading documentHeading) string {
+	if heading.level != 2 && heading.level != 3 {
+		return ""
 	}
-
-	analyzeApproachContent(&approach)
-	return approach
-}
-
-// extractApproachName extracts the approach name from a regex match.
-func extractApproachName(content string, match []int) string {
-	// match[4] = group 2 start (name), match[5] = group 2 end
-	return strings.TrimSpace(content[match[4]:match[5]])
-}
-
-// extractApproachContent returns an approach's body: the text after its
-// heading up to the next approach heading or the next heading of the same or a
-// higher level (fewer or equal '#'), whichever comes first, or the end of the
-// document. Sections after the last approach, such as the chosen design or the
-// rollout, therefore do not count toward that approach's tradeoffs or its
-// similarity to the others.
-func extractApproachContent(content string, index int, allMatches [][]int) string {
-	match := allMatches[index]
-	startIdx := match[1]
-	endIdx := len(content)
-
-	if index+1 < len(allMatches) {
-		endIdx = allMatches[index+1][0]
+	match := approachHeadingRe.FindStringSubmatch(strings.TrimSpace(prose[heading.textStart:heading.textEnd]))
+	if match == nil {
+		return ""
 	}
-
-	level := len(content[match[0]:]) - len(strings.TrimLeft(content[match[0]:], "#"))
-	return content[startIdx:sectionEnd(content, startIdx, endIdx, level)]
+	if match[2] == "" {
+		return match[1]
+	}
+	return strings.TrimSpace(match[2])
 }
 
-// sectionEnd returns the offset of the first heading in content[start:limit]
-// whose level is level or higher, or limit when there is none. Lines inside
-// fenced code blocks are never headings, so a shell comment such as
-// "# backfill the index" in an example does not end the section.
-func sectionEnd(content string, start, limit, level int) int {
-	fence := ""
-	offset := start
-	for line := range strings.SplitAfterSeq(content[start:limit], "\n") {
-		text := strings.TrimSuffix(line, "\n")
-		if m := fenceRe.FindStringSubmatch(text); m != nil {
-			switch {
-			case fence == "":
-				fence = m[1]
-			case closesFence(fence, m[1], m[2]):
-				fence = ""
-			}
-		} else if fence == "" {
-			if m := anyHeadingRe.FindStringSubmatch(text); m != nil && len(m[1]) <= level {
-				return offset
-			}
+// visibleProse returns source with everything that is not visible Markdown
+// prose blanked. It has the same length as source, so offsets into one hold in
+// the other.
+func visibleProse(source []byte) string {
+	lines := markdownvisible.Lines(source)
+	texts := make([]string, len(lines))
+	for i, line := range lines {
+		texts[i] = line.Text
+	}
+	return strings.Join(texts, "\n")
+}
+
+// documentHeading is one section heading, as byte offsets into its document.
+// The section's body starts at end.
+type documentHeading struct {
+	level              int
+	start, end         int
+	textStart, textEnd int
+}
+
+// documentHeadings returns the document's own headings in order, ATX ("## X",
+// indented by up to three spaces) and Setext (underlined). A heading inside a
+// list item or a quote belongs to that block and does not divide the document.
+func documentHeadings(source []byte) []documentHeading {
+	var headings []documentHeading
+	document := goldmark.DefaultParser().Parse(text.NewReader(source))
+	for node := document.FirstChild(); node != nil; node = node.NextSibling() {
+		node, ok := node.(*ast.Heading)
+		if !ok {
+			continue
 		}
-		offset += len(line)
+		heading := documentHeading{level: node.Level, start: node.Pos(), textStart: node.Pos(), textEnd: node.Pos()}
+		if lines := node.Lines(); lines.Len() > 0 {
+			heading.textStart, heading.textEnd = lines.At(0).Start, lines.At(lines.Len()-1).Stop
+		}
+		heading.end = nextLine(source, max(heading.start, heading.textEnd-1))
+		if source[heading.start] != '#' {
+			heading.end = nextLine(source, heading.end) // the Setext underline
+		}
+		headings = append(headings, heading)
 	}
-	return limit
+	return headings
+}
+
+// nextLine returns the offset just after the line that holds offset.
+func nextLine(source []byte, offset int) int {
+	if newline := bytes.IndexByte(source[offset:], '\n'); newline >= 0 {
+		return offset + newline + 1
+	}
+	return len(source)
 }
 
 // analyzeApproachContent checks for pros/cons/tradeoffs markers.
