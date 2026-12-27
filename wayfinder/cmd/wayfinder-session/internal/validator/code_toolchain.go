@@ -214,8 +214,9 @@ func isWorkspaceFile(file string) bool {
 // at root. The go command ignores directory and file names that begin with a
 // dot or an underscore, and ./... matches no package under a vendor
 // directory: a vendored package is built only through an import, which
-// vendor/modules.txt records by listing it. A testdata fixture is read by the
-// tests, not built, and is not skipped this way.
+// vendor/modules.txt records by listing it, and the names the go command
+// ignores stay ignored inside a listed package. A testdata fixture is read by
+// the tests, not built, and is not skipped this way.
 func goIgnores(root, at, file string) bool {
 	below := file
 	if at != "." {
@@ -225,13 +226,18 @@ func goIgnores(root, at, file string) bool {
 		return false
 	}
 	names := strings.Split(below, "/")
+	vendored := false
 	for i, name := range names {
 		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 			return true
 		}
-		if name == "vendor" && i < len(names)-1 {
+		if name == "vendor" && !vendored && i < len(names)-1 {
 			vendor := path.Join(at, strings.Join(names[:i+1], "/"))
-			return !vendorLists(filepath.Join(root, filepath.FromSlash(vendor), "modules.txt"), strings.Join(names[i+1:len(names)-1], "/"))
+			if !vendorLists(filepath.Join(root, filepath.FromSlash(vendor), "modules.txt"), strings.Join(names[i+1:len(names)-1], "/")) {
+				return true
+			}
+			// A listed package is built, but its ignored names still are not.
+			vendored = true
 		}
 	}
 	return false
