@@ -138,8 +138,12 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		"head as published": {setup: [][]string{{"branch", "stale", "main"}, {"update-ref", "refs/remotes/origin/stale", "topic"}}, args: []string{"--head", "stale"}},
 		"head from a fork":  {setup: contributor, args: []string{"--head", "someone:patch"}},
 		"unpublished head":  {setup: [][]string{{"branch", "local", "main"}}, args: []string{"--head", "local"}, wantErr: "local isn't known here as a pushed branch"},
-		"unknown fork":      {setup: contributor[:3], args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at someone/dear-agent"},
-		"fork's other repo": {setup: append(contributor[:3:3], []string{"remote", "add", "contributor", "https://github.com/someone/other.git"}), args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at someone/dear-agent"},
+		"unknown fork":      {setup: contributor[:3], args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at github.com/someone/dear-agent"},
+		"fork's other repo": {setup: append(contributor[:3:3], []string{"remote", "add", "contributor", "https://github.com/someone/other.git"}), args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at github.com/someone/dear-agent"},
+		"named host":        {setup: append(trunk("work"), []string{"remote", "add", "work", "https://github.example.com/vbonnet/dear-agent"}), args: []string{"-R", "github.example.com/vbonnet/dear-agent", "-Btrunk"}},
+		"default elsewhere": {setup: append(trunk("work"), []string{"remote", "add", "work", "ssh://git@ssh.github.com:443/Other/Fork.git"}, []string{"config", "remote.origin.gh-resolved", "other/fork"}), args: []string{"-Btrunk"}},
+		"only remote":       {setup: [][]string{{"remote", "rename", "origin", "work"}}},
+		"no clear remote":   {setup: [][]string{{"remote", "rename", "origin", "work"}, {"remote", "add", "home", "https://github.com/other/fork"}}, wantErr: "gh repo set-default"},
 		"missing base":      {args: []string{"-B", "absent"}, wantErr: "origin/absent"},
 		"unknown repo":      {args: []string{"--repo", "other/fork"}, wantErr: "no Git remote here points at other/fork"},
 		"unknown flag":      {args: []string{"--surprise"}, wantErr: "--surprise"},
@@ -147,6 +151,7 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("GH_REPO", "")
+			t.Setenv("GH_HOST", "")
 			dir, want := renameRepo(t)
 			for _, args := range tc.setup {
 				gittest.Run(t, dir, args...)
@@ -162,5 +167,29 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 				t.Errorf("changedPaths(%q) = %q, %v, want %q", tc.args, got, err, want)
 			}
 		})
+	}
+}
+
+func TestRepoID(t *testing.T) {
+	t.Setenv("GH_HOST", "")
+	for repo, want := range map[string]string{
+		"Owner/Repo":                             "github.com/owner/repo",
+		"github.com/owner/repo":                  "github.com/owner/repo",
+		"https://www.github.com/owner/repo.git/": "github.com/owner/repo",
+		"https://user@github.com/owner/repo.git": "github.com/owner/repo",
+		"git@github.com:owner/repo.git":          "github.com/owner/repo",
+		"ssh://git@ghe.example:2222/owner/repo":  "ghe.example/owner/repo",
+		"ghe.example/owner/repo":                 "ghe.example/owner/repo",
+		"repo":                                   "",
+		"/owner/":                                "",
+		"https://ghe.example/group/owner/repo":   "",
+	} {
+		if got := repoID(repo); got != want {
+			t.Errorf("repoID(%q) = %q, want %q", repo, got, want)
+		}
+	}
+	t.Setenv("GH_HOST", "ghe.example")
+	if got := repoID("owner/repo"); got != "ghe.example/owner/repo" {
+		t.Errorf("with GH_HOST set, repoID = %q", got)
 	}
 }

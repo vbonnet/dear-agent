@@ -64,7 +64,7 @@ var changedPaths = func(ctx context.Context, dir string, ghArgs []string) ([]str
 }
 
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
-	// #nosec G204 -- fixed git binary; callers pass a fixed subcommand and put refs after --end-of-options.
+	// #nosec G204 G702 -- fixed git binary, no shell; callers pass a fixed subcommand and put refs after --end-of-options.
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()

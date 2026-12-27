@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -135,50 +136,74 @@ func listRemotes(ctx context.Context, dir string) (gitRemotes, error) {
 
 // base returns the remote gh opens the pull request in: the repository named
 // by the caller, else the one set with gh repo set-default, else the first of
-// upstream, github and origin.
+// upstream, github and origin, else the only remote there is.
 func (r gitRemotes) base(repo string) (string, error) {
-	if repo == "" {
-		for _, remote := range r {
-			if remote.resolved == "base" {
-				return remote.name, nil
-			}
-			repo = cmp.Or(repo, remote.resolved)
-		}
-	}
 	if repo != "" {
-		owner, name := ownerAndName(repo)
-		for _, remote := range r {
-			if o, n := ownerAndName(remote.url); o == owner && n == name {
-				return remote.name, nil
-			}
-		}
-		return "", fmt.Errorf("no Git remote here points at %s", repo)
+		return r.pointingAt(repo)
 	}
-	for _, name := range []string{"upstream", "github"} {
+	for _, remote := range r {
+		if remote.resolved == "base" {
+			return remote.name, nil
+		}
+	}
+	for _, remote := range r {
+		if remote.resolved != "" {
+			// gh stores OWNER/REPO here and means the remote's own host.
+			host, _, _ := strings.Cut(repoID(remote.url), "/")
+			return r.pointingAt(host + "/" + remote.resolved)
+		}
+	}
+	for _, name := range []string{"upstream", "github", "origin"} {
 		if slices.ContainsFunc(r, func(remote gitRemote) bool { return remote.name == name }) {
 			return name, nil
 		}
 	}
-	return "origin", nil
+	if len(r) != 1 {
+		return "", errors.New("several Git remotes could be the base repository; choose one with gh repo set-default")
+	}
+	return r[0].name, nil
 }
 
 // fork returns the remote for owner's copy of the repository that baseRemote
 // points at. Another repository of the same owner doesn't count.
 func (r gitRemotes) fork(baseRemote, owner string) (string, error) {
 	i := slices.IndexFunc(r, func(remote gitRemote) bool { return remote.name == baseRemote })
-	if i < 0 {
-		return "", fmt.Errorf("there is no Git remote named %s", baseRemote)
-	}
-	_, name := ownerAndName(r[i].url)
-	return r.base(owner + "/" + name)
+	parts := strings.Split(repoID(r[i].url), "/")
+	return r.pointingAt(parts[0] + "/" + owner + "/" + parts[len(parts)-1])
 }
 
-// ownerAndName reads the last two parts of OWNER/REPO, HOST/OWNER/REPO or a
-// remote URL, in lower case, because GitHub ignores case.
-func ownerAndName(repo string) (owner, name string) {
-	parts := strings.FieldsFunc(strings.ToLower(repo), func(r rune) bool { return r == '/' || r == ':' })
-	if len(parts) < 2 {
-		return "", ""
+func (r gitRemotes) pointingAt(repo string) (string, error) {
+	if id := repoID(repo); id != "" {
+		for _, remote := range r {
+			if repoID(remote.url) == id {
+				return remote.name, nil
+			}
+		}
 	}
-	return parts[len(parts)-2], strings.TrimSuffix(parts[len(parts)-1], ".git")
+	return "", fmt.Errorf("no Git remote here points at %s", repo)
+}
+
+// repoID turns OWNER/REPO, HOST/OWNER/REPO or a remote URL into
+// host/owner/repo, in lower case because GitHub ignores case. It returns ""
+// for anything else. A missing host means GH_HOST or github.com, as in gh.
+func repoID(repo string) string {
+	repo = strings.ToLower(repo)
+	if _, rest, isURL := strings.Cut(repo, "://"); isURL {
+		repo = rest
+	} else {
+		repo = strings.Replace(repo, ":", "/", 1) // git@host:owner/repo
+	}
+	parts := strings.Split(strings.TrimSuffix(repo, "/"), "/")
+	if len(parts) == 2 {
+		parts = slices.Insert(parts, 0, strings.ToLower(cmp.Or(os.Getenv("GH_HOST"), "github.com")))
+	}
+	if len(parts) != 3 || slices.Contains(parts, "") {
+		return ""
+	}
+	host := parts[0][strings.LastIndex(parts[0], "@")+1:]
+	host, _, _ = strings.Cut(host, ":")
+	if strings.HasSuffix(host, ".github.com") {
+		host = "github.com" // www and ssh
+	}
+	return host + "/" + parts[1] + "/" + strings.TrimSuffix(parts[2], ".git")
 }
