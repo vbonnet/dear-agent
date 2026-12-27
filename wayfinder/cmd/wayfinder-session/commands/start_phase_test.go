@@ -127,6 +127,16 @@ func TestRunStartPhaseDirtyCheckIgnoresWayfinderBookkeeping(t *testing.T) {
 			},
 			wantDirty: "notes.txt",
 		},
+		{
+			name: "ordinary new file hidden by the user's Git settings",
+			dirty: func(t *testing.T, projectDir string) {
+				gittest.Run(t, projectDir, "config", "status.showUntrackedFiles", "no")
+				if err := os.WriteFile(filepath.Join(projectDir, "notes.txt"), []byte("user change\n"), 0o600); err != nil {
+					t.Fatalf("write user file: %v", err)
+				}
+			},
+			wantDirty: "notes.txt",
+		},
 	}
 
 	for _, tt := range tests {

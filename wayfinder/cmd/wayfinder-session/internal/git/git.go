@@ -415,48 +415,37 @@ func isInProjectDir(filePath, projectDir string) bool {
 	return strings.HasPrefix(absFilePath, absProjectDir+string(filepath.Separator))
 }
 
-// wayfinderCacheDir is the project-local cache the validator gates write
-// (doc-quality scores, code-verification results). It is derived state, not
-// a user change.
-const wayfinderCacheDir = ".wayfinder-cache"
-
-// isWayfinderBookkeeping reports whether relPath, a path relative to the
-// project root, is a file Wayfinder writes for itself rather than a user
-// change: the .wayfinder/ metadata directory, the .wayfinder-cache/ gate
-// cache, and the append-only WAYFINDER-HISTORY.jsonl event log, all at the
-// project root where Wayfinder writes them. A refused start-phase appends a
+// bookkeepingExclusions are the pathspecs, relative to the project root, of the
+// files Wayfinder writes for itself rather than user changes: the .wayfinder/
+// metadata directory, the .wayfinder-cache/ gate cache and the append-only
+// WAYFINDER-HISTORY.jsonl event log. A refused start-phase appends a
 // validation.failed event to the history log, so counting that log as a user
-// change would block the corrected retry. The same names anywhere else, such
-// as a nested project's history or docs/WAYFINDER-HISTORY.jsonl, are user
-// changes.
-func isWayfinderBookkeeping(relPath string) bool {
-	if relPath == history.HistoryFilename {
-		return true
-	}
-	for _, dir := range []string{".wayfinder", wayfinderCacheDir} {
-		if strings.HasPrefix(relPath, dir+"/") {
-			return true
-		}
-	}
-	return false
+// change would block the corrected retry. The same names below the root, such
+// as a nested project's history, are user changes.
+//
+// Git matches a plain path against everything under it too. The [l] makes the
+// history log a glob, which matches that one file and not the contents of a
+// user directory with the same name.
+var bookkeepingExclusions = []string{
+	":(exclude).wayfinder/",
+	":(exclude).wayfinder-cache/",
+	":(exclude,glob)" + strings.TrimSuffix(history.HistoryFilename, "l") + "[l]",
 }
 
 // GetUncommittedFilesInProjectDir returns list of uncommitted/unstaged files
 // within the project directory, excluding Wayfinder's own bookkeeping files
-// (see isWayfinderBookkeeping). Paths are relative to the repository root,
-// unquoted.
+// (see bookkeepingExclusions). Paths are relative to the repository root and
+// unquoted, and an untracked directory is one entry ending in "/".
 //
-// Algorithm:
-//  1. Run: git rev-parse --show-prefix, to learn where the project sits in
-//     the repository
-//  2. Run: git status --porcelain -z --no-renames -- . (from projectDir).
-//     NUL-delimited records keep paths unquoted, so a project or file name
-//     that needs quoting is still classified; --no-renames reports a rename
-//     as a deletion and an addition, so a user file renamed onto a
-//     bookkeeping name is still reported as removed
-//  3. Filter out paths that are bookkeeping relative to the project root
-//     (.wayfinder/, .wayfinder-cache/, WAYFINDER-HISTORY.jsonl)
-//  4. Return remaining files
+// Everything the answer depends on is stated in the git status call:
+//   - The exclusions are pathspecs, so Git drops bookkeeping before it
+//     collapses an untracked directory. A new project holding only a history
+//     log is clean, where filtering its "?? project/" entry could not tell.
+//   - --untracked-files=normal, so a user's status.showUntrackedFiles=no
+//     cannot hide a new file.
+//   - --no-renames, so a user file renamed onto a bookkeeping name is still
+//     reported as removed.
+//   - -z, so names with spaces or non-ASCII characters arrive unquoted.
 //
 // Returns empty list if:
 //   - No git repo found (not an error)
@@ -468,49 +457,18 @@ func (g *GitIntegrator) GetUncommittedFilesInProjectDir() ([]string, error) {
 		return []string{}, nil // Not an error - return empty list
 	}
 
-	prefix, err := Probe(g.projectDir, "rev-parse", "--show-prefix")
-	if err != nil {
-		return nil, fmt.Errorf("git rev-parse --show-prefix failed: %w (output: %s)", err, prefix)
-	}
-	prefix = strings.TrimSuffix(prefix, "\n")
-
-	output, err := Probe(g.projectDir, "status", "--porcelain=v1", "-z", "--no-renames", "--", ".")
+	args := []string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal", "--", "."}
+	output, err := Probe(g.projectDir, append(args, bookkeepingExclusions...)...)
 	if err != nil {
 		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, output)
 	}
 
 	var uncommittedFiles []string
-	records := strings.Split(output, "\x00")
-	for i := 0; i < len(records); i++ {
-		record := records[i]
-		if len(record) < 4 {
-			continue // Skip the empty field after the final NUL
-		}
-		statusCode := record[0:2]
-		paths := []string{record[3:]}
-		// --no-renames should keep rename and copy records out, but if one
-		// appears, its source path is the next field. A rename's source is
-		// a removal in its own right and is classified on its own; a copy's
-		// source is unchanged.
-		if strings.ContainsAny(statusCode, "RC") && i+1 < len(records) {
-			i++
-			if strings.ContainsRune(statusCode, 'R') {
-				paths = append(paths, records[i])
-			}
-		}
-
-		// Skip ignored files
-		if statusCode == "!!" {
-			continue
-		}
-
-		for _, filePath := range paths {
-			// Skip Wayfinder's own bookkeeping, judged relative to this
-			// project's root.
-			if rel, ok := strings.CutPrefix(filePath, prefix); ok && isWayfinderBookkeeping(rel) {
-				continue
-			}
-			uncommittedFiles = append(uncommittedFiles, filePath)
+	for record := range strings.SplitSeq(output, "\x00") {
+		// Each record is a two-character status code, a space and a path; the
+		// field after the final NUL is empty.
+		if len(record) > 3 {
+			uncommittedFiles = append(uncommittedFiles, record[3:])
 		}
 	}
 

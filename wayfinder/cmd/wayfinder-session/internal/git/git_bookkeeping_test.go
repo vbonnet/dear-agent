@@ -1,6 +1,7 @@
 package git
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,36 +63,58 @@ func TestGetUncommittedFilesInProjectDirIgnoresBookkeeping(t *testing.T) {
 	}
 }
 
-func TestIsWayfinderBookkeeping(t *testing.T) {
-	tests := []struct {
-		path string
-		want bool
-	}{
-		// Paths are relative to the project root.
-		{".wayfinder/archive.json", true},
-		{".wayfinder-cache/", true},
-		{".wayfinder-cache/doc-quality-scores.json", true},
-		{".wayfinder-cache/code-verification/bead-1.json", true},
-		{history.HistoryFilename, true},
-		// Everything else is a user change and must keep blocking start-phase,
-		// including the same names below the root, such as a nested project's.
-		{"projects/p/.wayfinder/archive.json", false},
-		{"projects/p/.wayfinder-cache/code-verification/bead-1.json", false},
-		{"projects/p/" + history.HistoryFilename, false},
-		{"docs/" + history.HistoryFilename + ".bak", false},
-		{"WAYFINDER-STATUS.md", false},
-		{history.LegacyHistoryFilename, false},
-		{"CHARTER-charter.md", false},
-		{"notes.txt", false},
-		{"my-" + history.HistoryFilename, false},
-		{history.HistoryFilename + ".bak", false},
-		{".wayfinder-cache-notes.md", false},
-		{"src/wayfinder-cache/x.go", false},
+// TestGetUncommittedFilesInProjectDirNearMisses puts every bookkeeping path
+// beside names that only resemble one, in a project below the repository root.
+// Only Wayfinder's own files may drop out of the answer.
+func TestGetUncommittedFilesInProjectDirNearMisses(t *testing.T) {
+	bookkeeping := []string{
+		".wayfinder/archive.json",
+		".wayfinder-cache/doc-quality-scores.json",
+		".wayfinder-cache/code-verification/bead-1.json",
+		history.HistoryFilename,
 	}
-	for _, tt := range tests {
-		if got := isWayfinderBookkeeping(tt.path); got != tt.want {
-			t.Errorf("isWayfinderBookkeeping(%q) = %v, want %v", tt.path, got, tt.want)
-		}
+	userChanges := []string{
+		"WAYFINDER-STATUS.md",
+		history.LegacyHistoryFilename,
+		"CHARTER-charter.md",
+		"notes.txt",
+		"my-" + history.HistoryFilename,
+		history.HistoryFilename + ".bak",
+		".wayfinder-cache-notes.md",
+		// The same names below the root belong to a nested project or the user.
+		"tracked/.wayfinder/archive.json",
+		"tracked/.wayfinder-cache/scores.json",
+		"tracked/" + history.HistoryFilename,
+	}
+	for _, staged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("staged=%v", staged), func(t *testing.T) {
+			repo := setupGitRepo(t)
+			for _, dir := range []string{"", ".wayfinder/", ".wayfinder-cache/", "tracked/", "tracked/.wayfinder/", "tracked/.wayfinder-cache/"} {
+				writeRepoFile(t, repo, "projects/p/"+dir+"seed.txt", "tracked\n")
+			}
+			gittest.Run(t, repo, "add", ".")
+			gittest.Run(t, repo, "commit", "-m", "Initial")
+			want := make([]string, 0, len(userChanges))
+			for _, name := range userChanges {
+				want = append(want, "projects/p/"+name)
+			}
+			slices.Sort(want)
+			for _, name := range slices.Concat(bookkeeping, userChanges) {
+				writeRepoFile(t, repo, "projects/p/"+name, "changed\n")
+			}
+			if staged {
+				gittest.Run(t, repo, "add", ".")
+			}
+
+			got, err := New(filepath.Join(repo, "projects", "p")).GetUncommittedFilesInProjectDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("got %q\nwant %q", got, want)
+			}
+		})
 	}
 }
 
@@ -160,6 +183,42 @@ func TestGetUncommittedFilesInProjectDirPerRecord(t *testing.T) {
 			},
 			want: []string{spaced + "/docs/"},
 		},
+		{
+			name:    "new subproject that holds only bookkeeping",
+			project: "projects/New Project",
+			change: func(t *testing.T, repo string) {
+				writeRepoFile(t, repo, "projects/New Project/"+history.HistoryFilename, "{}\n")
+				writeRepoFile(t, repo, "projects/New Project/.wayfinder-cache/doc-quality-scores.json", "{}")
+			},
+			want: nil,
+		},
+		{
+			name:    "new subproject with a user file beside the bookkeeping",
+			project: "projects/New Project",
+			change: func(t *testing.T, repo string) {
+				writeRepoFile(t, repo, "projects/New Project/"+history.HistoryFilename, "{}\n")
+				writeRepoFile(t, repo, "projects/New Project/notes.txt", "user change\n")
+			},
+			want: []string{"projects/New Project/"},
+		},
+		{
+			name:    "untracked files hidden by the user's Git settings",
+			project: "projects/Plain",
+			change: func(t *testing.T, repo string) {
+				gittest.Run(t, repo, "config", "status.showUntrackedFiles", "no")
+				writeRepoFile(t, repo, "projects/Plain/"+history.HistoryFilename, "{}\n")
+				writeRepoFile(t, repo, "projects/Plain/todo.txt", "user change\n")
+			},
+			want: []string{"projects/Plain/todo.txt"},
+		},
+		{
+			name:    "user directory with the history log's name",
+			project: "projects/Plain",
+			change: func(t *testing.T, repo string) {
+				writeRepoFile(t, repo, "projects/Plain/"+history.HistoryFilename+"/todo.txt", "user change\n")
+			},
+			want: []string{"projects/Plain/" + history.HistoryFilename + "/"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := setupGitRepo(t)
@@ -169,7 +228,7 @@ func TestGetUncommittedFilesInProjectDirPerRecord(t *testing.T) {
 			gittest.Run(t, repo, "add", ".")
 			gittest.Run(t, repo, "commit", "-m", "Initial")
 			tc.change(t, repo)
-			if strings.TrimSpace(gittest.Run(t, repo, "status", "--porcelain")) == "" {
+			if strings.TrimSpace(gittest.Run(t, repo, "status", "--porcelain", "--untracked-files=all")) == "" {
 				t.Fatal("fixture left the work tree clean")
 			}
 			got, err := New(filepath.Join(repo, filepath.FromSlash(tc.project))).GetUncommittedFilesInProjectDir()
