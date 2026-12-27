@@ -5,6 +5,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
 // This file says which changed paths show that code changed. A commit that
@@ -76,4 +78,14 @@ func listPaths(files []string) string {
 		return strings.Join(files, ", ")
 	}
 	return fmt.Sprintf("%s and %d more", strings.Join(files[:maxListedPaths], ", "), len(files)-maxListedPaths)
+}
+
+// uncommittedBuildFiles keeps the uncommitted paths that would make the build
+// and tests run something other than the commit: code, and the build inputs
+// beside it. The gates run in the worktree, so an edited go.mod there builds
+// code the commit does not hold.
+func uncommittedBuildFiles(paths []string) []string {
+	return slices.DeleteFunc(paths, func(file string) bool {
+		return !isBuildInput(file) && len(checkCodeFiles("", status.PhaseV2Build, []string{file})) == 0
+	})
 }

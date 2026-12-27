@@ -59,3 +59,26 @@ func TestCodeChange_DocumentationIsNotACodeChange(t *testing.T) {
 		}
 	})
 }
+
+// The build runs in the worktree, so an uncommitted change to what the build
+// reads makes it test something the commit is not.
+func TestCodeChange_UncommittedBuildInputs(t *testing.T) {
+	repo := newCodeRepo(t)
+	session := newSessionDir(t, declareRepo(repo.dir, "main"))
+	for _, file := range []string{"go.mod", "go.sum", "go.work", "greet/package.json", "package-lock.json", "Cargo.toml", "pyproject.toml", "requirements-dev.txt", "Makefile", "build.gradle.kts"} {
+		t.Run(file, func(t *testing.T) {
+			repo.write(t, map[string]string{file: "changed\n"})
+			_, _, err := checkCodeChange(t, session, feature())
+			wantRejection(t, err, "has uncommitted code: "+file)
+			repo.run(t, "checkout", "--quiet", "--", ".")
+			repo.run(t, "clean", "-fdq")
+		})
+	}
+	t.Run("uncommitted documentation does not block", func(t *testing.T) {
+		repo.write(t, map[string]string{"README.md": "draft\n"})
+		defer repo.run(t, "clean", "-fdq")
+		if _, _, err := checkCodeChange(t, session, feature()); err != nil {
+			t.Errorf("an uncommitted README blocked BUILD: %v", err)
+		}
+	})
+}

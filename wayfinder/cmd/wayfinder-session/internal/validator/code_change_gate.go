@@ -214,7 +214,7 @@ func readFailFirstCode(projectDir string) (declaredCode, error) {
 }
 
 // inspectCodeChange requires dir to be in a Git worktree with no uncommitted
-// code and at least one committed change between the merge base of baseRef
+// code or build input and at least one committed change between the merge base of baseRef
 // and HEAD, and HEAD. Wayfinder's own documents for the session in projectDir
 // do not count as a change. where names dir for messages.
 func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where string) (codeChange, error) {
@@ -232,8 +232,8 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 	if err != nil {
 		return codeChange{}, fmt.Errorf("code change: git status in %s: %w", dir, err)
 	}
-	if uncommitted := checkCodeFiles(dir, status.PhaseV2Build, uncommittedPaths(porcelain)); len(uncommitted) > 0 {
-		return reject(fmt.Sprintf("BUILD checks committed code, and %s has uncommitted code: %s", where, strings.Join(uncommitted, ", ")),
+	if uncommitted := uncommittedBuildFiles(uncommittedPaths(porcelain)); len(uncommitted) > 0 {
+		return reject(fmt.Sprintf("BUILD checks committed code, and %s has uncommitted code: %s", where, listPaths(uncommitted)),
 			"Commit the change, then complete BUILD again")
 	}
 	if change.head, err = failFirstGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
