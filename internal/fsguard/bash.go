@@ -628,7 +628,8 @@ func (g *Guard) checkGit(args []string, currentDir string) (allowed bool, messag
 // line of prose that starts with it, and from a search pattern such as
 // 'applypatch|apply_patch'.
 var applyPatchCall = regexp.MustCompile("(?m)(?:^|[;&|(){`!])\\s*" +
-	`(?:(?:\w+=\S*|(?:\S*/)?(?:command|do|elif|else|env|exec|if|nice|nohup|sudo|then|time|timeout|until|while))\s+(?:-\S+\s+|\d\S*\s+)*)*` +
+	`(?:command(?:\s+(?:-p|--))*\s+|` + // `command -v` only looks the program up
+	`(?:\w+=\S*|(?:\S*/)?(?:do|elif|else|env|exec|if|nice|nohup|sudo|then|time|timeout|until|while))\s+(?:-\S+\s+|\d\S*\s+)*)*` +
 	`(?:\S*/)?apply_?patch(?:$|[<>;&]|\s+(?:$|\d*[<>]|["'$;&|)#\\]|` + "`))")
 
 var applyPatchName = regexp.MustCompile(`\bapply_?patch\b`)

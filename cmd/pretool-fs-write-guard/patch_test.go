@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/fsguard"
 )
 
 // TestRunApplyPatch covers Codex, which edits files with the apply_patch tool
@@ -17,7 +19,10 @@ func TestRunApplyPatch(t *testing.T) {
 	worktree := filepath.Join(home, "worktrees", "repo", "branch")
 	source := filepath.Join(home, "src", "repo")
 	t.Setenv("HOME", home)
-	t.Setenv("FSGUARD_DISABLE_LOG", "1")
+	for _, name := range []string{fsguard.EnvConfig, fsguard.EnvProtected, fsguard.EnvWritable, fsguard.EnvWorktreesDir, fsguard.EnvEnforcement} {
+		t.Setenv(name, "") // the default policy, whatever this machine sets
+	}
+	t.Setenv(fsguard.EnvDisableLog, "1")
 
 	tests := []struct {
 		name    string
