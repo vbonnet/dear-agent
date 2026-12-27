@@ -3,6 +3,7 @@ package validator
 import (
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,8 +212,8 @@ func TestCodeVerificationCacheIsBoundToKeptGoFlags(t *testing.T) {
 // project directory other than Wayfinder's own. boundedexec adds Env to the
 // environment the child inherits, so goGateEnv must set GOFLAGS and nothing
 // else: a copy of Wayfinder's whole environment would put back its PWD over
-// the one that follows the child's directory. printenv is used because a shell
-// would correct a wrong PWD by itself and hide the fault.
+// the one that follows the child's directory. The child is env, not a shell,
+// because a shell would correct a wrong PWD by itself and hide the fault.
 func TestGoGateEnvChangesOnlyGoFlags(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GOENV", "off")
@@ -222,15 +223,28 @@ func TestGoGateEnvChangesOnlyGoFlags(t *testing.T) {
 	res := boundedexec.Command{
 		Dir:      dir,
 		Label:    "gate environment",
-		Name:     "printenv",
-		Args:     []string{"PWD", "GOFLAGS", "WAYFINDER_GATE_UNRELATED"},
+		Name:     "env",
 		Timeout:  time.Minute,
 		Env:      goGateEnv(dir, "go"),
 		Progress: io.Discard,
 	}.Run()
-	if want := dir + "\n-p=2\ninherited\n"; res.Err != nil || res.Output != want {
-		t.Errorf("child saw %q (err %v); want its own directory as PWD, the kept GOFLAGS and the inherited variable: %q",
-			res.Output, res.Err, want)
+	if res.Err != nil {
+		t.Fatalf("env in the child: %v\n%s", res.Err, res.Output)
+	}
+	seen := map[string]string{}
+	for _, line := range strings.Split(res.Output, "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			seen[name] = value
+		}
+	}
+	for name, want := range map[string]string{
+		"PWD":                      dir,
+		"GOFLAGS":                  "-p=2",
+		"WAYFINDER_GATE_UNRELATED": "inherited",
+	} {
+		if got, ok := seen[name]; !ok || got != want {
+			t.Errorf("child saw %s=%q (set: %v); want %q", name, got, ok, want)
+		}
 	}
 }
 
