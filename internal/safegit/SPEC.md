@@ -16,7 +16,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 ## EARS Requirements
 
-**SAFEGIT-01** When a push contains a force flag, mirror flag or force refspec, the system shall refuse it before sending any update if the repository default or any destination is unknown, or if any destination is `main`, `master`, the remote default branch or a branch named by `safegit.protectedbranch`. A mirror push is always refused. A rewrite that targets only known, unprotected branches passes this destination check when the remote default is known. It grants no exception to other checks or to remote branch protection.
+**SAFEGIT-01** When a push contains a force flag or force refspec, the system shall refuse it before starting `git push` unless read-only local checks establish the remote default branch and every affected branch is known and unprotected. The protected set includes `main`, `master`, the remote default branch and each exact branch name listed in the repeated `safegit.protectedbranch` configuration. Evaluate explicit targets, implicit destinations and named lease refs. An unresolved destination requires refusal. The wrapper always refuses `--mirror`, `--all` and `--tags`. Passing this check does not override other checks or remote branch protection.
 
 **SAFEGIT-02** When building push arguments, the system shall clear inherited credential helpers and install the GitHub CLI helper as the only helper.
 
