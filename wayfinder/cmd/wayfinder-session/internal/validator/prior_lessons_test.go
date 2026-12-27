@@ -29,13 +29,16 @@ func writeLessonsSection(t *testing.T, section string) string {
 
 func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 	cases := map[string]string{
-		"autolinks":        "## Prior lessons\nSearched: <https://example.org/retrospectives> for locks\nFound: <https://example.org/RETRO-1.md> so set an expiry",
-		"continuation URL": "## Prior lessons\nSearched:\nhttps://example.org/retrospectives for locks\nFound: none",
-		"nothing found":    "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
-		"bold labels":      "## Prior lessons\n**Searched**: the archive for lock\n__Found__: none",
-		"bold":             "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
-		"nested list":      "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
-		"subsections":      "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
+		"autolinks":         "## Prior lessons\nSearched: <https://example.org/retrospectives> for locks\nFound: <https://example.org/RETRO-1.md> so set an expiry",
+		"continuation URL":  "## Prior lessons\nSearched:\nhttps://example.org/retrospectives for locks\nFound: none",
+		"prose with colon":  "## Prior lessons\nSearched:\nChecked two locations: RETRO-*.md and retrospectives/ for locks\nFound: none",
+		"labeled lesson":    "## Prior lessons\nSearched: archive for gates\n- **Found:**\n  - **Gate bypass:** require the hook (retrospectives/gate.md)",
+		"lesson identifier": "## Prior lessons\nSearched: archive for locks\nFound:\n  - RETRO-1: locks expire, so set a deadline",
+		"nothing found":     "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
+		"bold labels":       "## Prior lessons\n**Searched**: the archive for lock\n__Found__: none",
+		"bold":              "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
+		"nested list":       "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
+		"subsections":       "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
 	}
 	for name, section := range cases {
 		if err := validateResearchCompletion(writeLessonsSection(t, section)); err != nil {

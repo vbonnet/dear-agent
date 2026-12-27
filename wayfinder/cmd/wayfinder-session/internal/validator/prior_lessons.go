@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	// A metadata field ends a continuation. Preserve URLs and filenames
-	// such as https://example.org and RETRO-a.md: in actual answers.
-	researchFieldRe       = regexp.MustCompile(`^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?[\pL][\pL\pN _-]*(?:\*\*|__)?:(?:\*\*|__)?(?:\s|$)`)
+	// Only the research template's labels end a continuation. Prose and
+	// lesson identifiers can contain colons too.
+	researchFieldRe       = regexp.MustCompile(`(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:decision|overlap|reuse strategy|tools used|repositories searched|keywords used|what it does)(?:\*\*|__)?:`)
 	autolinkRe            = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>[:space:][:cntrl:]]+>`)
 	priorLessonsHeadingRe = regexp.MustCompile(`(?i)^(#{1,6})\s+prior lessons\b`)
 	// lessonFieldRe matches a "Searched:" or "Found:" line, with optional
