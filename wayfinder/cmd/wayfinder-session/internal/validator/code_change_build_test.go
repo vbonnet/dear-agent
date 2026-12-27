@@ -198,7 +198,7 @@ func TestGate9_CacheIsBoundToTheCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := repo.dir + "@" + repo.run(t, "rev-parse", "HEAD"); !strings.Contains(string(data), `"checkout": "`+want+`"`) {
+	if want := repo.dir + "@" + repo.run(t, "rev-parse", "HEAD") + " go"; !strings.Contains(string(data), `"checkout": "`+want+`"`) {
 		t.Errorf("the cache entry does not name the checkout %s:\n%s", want, data)
 	}
 

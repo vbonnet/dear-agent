@@ -107,14 +107,17 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 	if err != nil {
 		return codeTarget{}, err
 	}
-	if declaration.noChange != "" {
-		fmt.Fprintf(os.Stderr, "⚠️  No code change: %s\n", declaration.noChange)
-		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
-		return inDir(projectDir), nil
-	}
+	// The repository is resolved before the waiver is read, so a session
+	// that changes no code still builds and tests where its fail-first proof
+	// runs: resolveBuildCode is the one place either is chosen.
 	code, err := resolveBuildCode(projectDir, st.Repository)
 	if err != nil {
 		return codeTarget{}, err
+	}
+	if declaration.noChange != "" {
+		fmt.Fprintf(os.Stderr, "⚠️  No code change: %s\n", declaration.noChange)
+		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
+		return inDir(code.repo), nil
 	}
 	change, err := inspectCodeChange(context.Background(), code.repo, code.base, projectDir, code.where)
 	if err != nil {
@@ -126,9 +129,19 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 	if err := requireCodeInChange(change, code.where, check); err != nil {
 		return codeTarget{}, err
 	}
+	builds := buildDirs(change.root, code.repo, change.files)
+	unbuilt, err := requireBuiltCode(change, builds, code.where, check)
+	if err != nil {
+		return codeTarget{}, err
+	}
+	note := change.String()
+	if len(unbuilt) > 0 {
+		note += "; not built or tested: " + listPaths(unbuilt)
+		fmt.Fprintf(os.Stderr, "⚠️  Code change: no toolchain BUILD runs checks %s\n", listPaths(unbuilt))
+	}
 	fmt.Fprintf(os.Stderr, "✓ Code change: %s\n", change)
-	ledger.pass(GateCodeChange, change.String())
-	return codeTarget{dir: code.repo, builds: buildDirs(change.root, code.repo, change.files)}, nil
+	ledger.pass(GateCodeChange, note)
+	return codeTarget{dir: code.repo, builds: builds}, nil
 }
 
 // readCodeChangeDeclaration parses the Code change section of the BUILD
@@ -245,7 +258,9 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 		return reject(fmt.Sprintf("%s has no committed change: %s already contains HEAD (%.12s)", where, found.ref, change.head),
 			"Commit the change on a branch, or set Base to the commit it starts from")
 	}
-	listed, err := failFirstGit(ctx, dir, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", change.base, change.head, "--", ".")
+	// The pathspec keeps the change to dir; --no-relative keeps the names
+	// from the top of the worktree even where diff.relative is set.
+	listed, err := failFirstGit(ctx, dir, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-relative", change.base, change.head, "--", ".")
 	if err != nil {
 		return codeChange{}, fmt.Errorf("code change: git diff in %s: %w", dir, err)
 	}

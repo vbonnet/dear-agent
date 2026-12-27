@@ -3,6 +3,7 @@ package validator
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -280,6 +281,27 @@ func TestCodeChange_RepoThroughASymlink(t *testing.T) {
 			}
 			if dir != want {
 				t.Errorf("hands on %s, want the directory the link resolves to, %s", dir, want)
+			}
+		})
+	}
+}
+
+// The changed paths are read from the top of the worktree whatever the
+// repository's diff settings say. With diff.relative set, git diff run in a
+// Repo below the top names paths from there, and the session-document filter
+// and every check after it would read them as paths from the top.
+func TestCodeChange_PathsAreFromTheTopWhateverDiffRelativeSays(t *testing.T) {
+	repo := newCodeRepo(t)
+	greet := filepath.Join(repo.dir, "greet")
+	for _, relative := range []string{"false", "true"} {
+		t.Run("diff.relative="+relative, func(t *testing.T) {
+			repo.run(t, "config", "diff.relative", relative)
+			change, err := inspectCodeChange(t.Context(), greet, "main", t.TempDir(), greet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"greet/bye_test.go", "greet/greet.go"}; !slices.Equal(change.files, want) {
+				t.Errorf("files = %v, want %v", change.files, want)
 			}
 		})
 	}

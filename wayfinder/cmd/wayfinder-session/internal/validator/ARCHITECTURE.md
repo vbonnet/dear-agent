@@ -54,7 +54,18 @@ both. Feature, bugfix, and refactor BUILDs also need code
 those checks recognise, and a change to source, tests, or a build input such as
 `go.mod` (`code_change_paths.go`); Gate 9's `codeFileExtensions` is the one
 list of source types both use, so `.tsx` and `.jsx` count to both. A commit that touches only a README is not an
-implementation, whatever the repository holds. Infrastructure, often OpenTofu,
+implementation, whatever the repository holds. Which toolchain runs is a
+question per directory (`code_toolchain.go`): the build and tests gates and
+Gate 9 both take the one the directory's manifest names, Gate 9 falling back to
+the most common source extension, and each changed file has the language whose
+toolchain reads it (a `Makefile` has none). A feature, bugfix, or refactor
+change none of whose files is in a language those commands build where they
+run, such as a `web/app.js` beside a root `go.mod`, is rejected; when some of
+it is built, the rest is named in the `code-change` stamp, so a Go change
+beside a script or web asset still completes and the stamp says what was not
+built. C in a Go package counts as built, since cgo compiles it. Gate 9 records
+a skip for a language it has no commands for (Java, which the build and tests
+gates run Maven or Gradle for). Infrastructure, often OpenTofu,
 shell, or CI files, needs a change to something other than documentation, and
 the build and test gates record their skips. A
 `No code change:` line with a reason is the one recorded way out. Research
@@ -80,9 +91,11 @@ remain project-relative.
   fail-first proof may read another local repository, which it clones and
   never writes. BUILD's code checks run the project's own build and test
   commands in that repository, as its author would; Gate 9 keeps its cache in
-  the session folder, binds each pass to that worktree and its HEAD commit
-  (`gateCheckout`), so a commit that changes only a fixture or `go.mod` is
-  verified again, and the Git commands they run there only read.
+  the session folder, binds each pass to the directory it verified, its HEAD
+  commit and its toolchain (`gateEvidence`), so a commit that changes only a
+  fixture or `go.mod` is verified again, and caches nothing while the worktree
+  holds an uncommitted build input or when it changed while the commands ran
+  (`gateCheckout`); the Git commands they run there only read.
 - A declared `Repo` that starts with a dash and a `Base` that is not a branch or
   commit name are refused before any command runs.
 - External commands use fixed argument construction and timeouts.

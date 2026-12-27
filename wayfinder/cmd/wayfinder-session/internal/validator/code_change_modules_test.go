@@ -1,7 +1,6 @@
 package validator
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -122,12 +121,5 @@ func TestBuildDirs(t *testing.T) {
 				t.Errorf("buildDirs = %v, want %v", got, want)
 			}
 		})
-	}
-}
-
-func mustMkdir(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
 	}
 }
