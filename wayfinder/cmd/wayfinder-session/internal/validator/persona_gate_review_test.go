@@ -390,7 +390,10 @@ func TestCancellingTheGateStopsARunningCLIReview(t *testing.T) {
 	}
 	bin := t.TempDir()
 	starts := filepath.Join(bin, "starts")
-	script := "#!/bin/sh\necho started >> \"" + starts + "\"\nexec sleep 30\n"
+	// The child prints a "not signed in" result before it is killed, so a
+	// cancel that lost to the exit error would read as a missing login and
+	// skip PLAN (REVIEWPERSONA-16).
+	script := "#!/bin/sh\necho '{\"type\":\"result\",\"is_error\":true,\"result\":\"Invalid API key · Please run /login\"}'\necho started >> \"" + starts + "\"\nexec sleep 30\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -476,5 +479,21 @@ func TestIncompleteReviewKeepsAnAdvisoryNoGo(t *testing.T) {
 	e := l.Entries()
 	if len(e) != 1 || e[0].Result != ResultNotPassed || !strings.Contains(e[0].Reason, "advisory NO-GO from tech-lead") {
 		t.Fatalf("ledger lost the advisory NO-GO: %v", e)
+	}
+}
+
+// TestAdvisoryGateWithNoVotesWarns: an advisory gate whose personas all
+// failed reports CAUTION, not the blocking gate's CONDITIONAL (WFVALID-41),
+// while a blocking gate with no votes keeps CONDITIONAL.
+func TestAdvisoryGateWithNoVotesWarns(t *testing.T) {
+	g := &MultiPersonaGate{}
+	failed := []string{"tech-lead review failed: boom", "product-manager review failed: boom"}
+	advisory := &GateConfig{Tier: GateTierAdvisory, RequiredPersonas: []string{"tech-lead", "product-manager"}}
+	if r := g.aggregateVotes(nil, failed, advisory); r.Status != "CAUTION" || len(r.Blockers) != len(failed) {
+		t.Errorf("advisory gate with no votes gave %+v", r)
+	}
+	blocking := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"tech-lead", "security-engineer"}}
+	if r := g.aggregateVotes(nil, failed, blocking); r.Status != "CONDITIONAL" {
+		t.Errorf("blocking gate with no votes gave %+v", r)
 	}
 }

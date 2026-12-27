@@ -115,10 +115,17 @@ func (r Runner) generate(ctx context.Context, b Backend, system, user string) (s
 			environ = os.Environ()
 		}
 		out, err := run(ctx, cliArgs(r.Model, system), cliEnv(environ, b), user)
-		if ctxErr := ctx.Err(); ctxErr != nil && err == nil {
-			// The run finished as the caller gave up. A cut-short review
-			// never counts, so its answer is not read.
-			err = ctxErr
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// The caller gave up while the run was going or as it ended.
+			// A killed child reports an exit error rather than the
+			// context's, so the caller's error is kept on top of it: a
+			// cut-short review never counts, and its output, a "not signed
+			// in" line included, is not read (REVIEWPERSONA-16).
+			if err == nil {
+				err = ctxErr
+			} else if !errors.Is(err, ctxErr) {
+				err = fmt.Errorf("%w: %w", ctxErr, err)
+			}
 		}
 		return cliResult(out, err)
 	}

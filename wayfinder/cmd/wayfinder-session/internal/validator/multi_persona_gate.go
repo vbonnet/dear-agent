@@ -422,8 +422,10 @@ func (g *MultiPersonaGate) enforceGate(result *GateResult, config *GateConfig) e
 
 // aggregateVotes applies decision rules to collected votes
 func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, config *GateConfig) *GateResult {
-	if len(votes) == 0 {
-		// No votes collected (all personas abstained or failed)
+	if len(votes) == 0 && config.Tier != GateTierAdvisory {
+		// No votes collected (all personas abstained or failed). An
+		// advisory gate goes on to its missing-vote path, which reports
+		// CAUTION instead (WFVALID-41).
 		return &GateResult{
 			Status:   "CONDITIONAL",
 			Message:  "No persona votes collected (review failures)",

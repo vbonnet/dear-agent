@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -268,6 +269,24 @@ func TestReviewCancelledMidRunIsNotAnAnswer(t *testing.T) {
 	}}
 	if review, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc"); !errors.Is(err, context.Canceled) {
 		t.Errorf("a review cancelled mid-run gave %+v, %v", review, err)
+	}
+}
+
+// TestReviewKilledByCancelIsNotAMissingLogin: a child killed by the
+// caller's cancel reports an exit error, not the context's. Even when it had
+// already printed "not signed in", the review is a cancelled failure, never
+// ErrNoCredentials (REVIEWPERSONA-16).
+func TestReviewKilledByCancelIsNotAMissingLogin(t *testing.T) {
+	p, _ := Lookup("tech-lead")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := Runner{Backends: []Backend{BackendOAuth}, Environ: []string{}, RunCLI: func(context.Context, []string, []string, string) (string, error) {
+		cancel()
+		return notSignedIn, &exec.ExitError{}
+	}}
+	_, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc")
+	if errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrCredentials) || !errors.Is(err, context.Canceled) {
+		t.Errorf("a review killed by cancel gave %v, want context.Canceled and no credentials error", err)
 	}
 }
 
