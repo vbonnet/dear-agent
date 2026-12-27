@@ -372,6 +372,9 @@ func parsePythonTestOutput(lines []string) (testCount, failureCount int) {
 	return testCount, failureCount
 }
 
+// vitestStatus is what Vitest's summary lines can say of a number of tests.
+const vitestStatus = `(?:failed|passed|expected fail|skipped|todo)`
+
 // JavaScript runners' own summary lines. Each states a run's totals, so when a
 // package printed one it is the whole answer for that package, and a test's own
 // log line, such as a console.log of "FAILOVER" or "AUTH_FAILED", never reaches
@@ -390,14 +393,23 @@ var (
 	// "> demo@1.0.0 test", or "> demo@ test" for a package without a version.
 	// The group is the script's name.
 	npmScriptHeader = regexp.MustCompile(`^> (?:@[^\s@/]+/)?[^\s@/]+@(?:\d+\.\d+\.\d+\S*)? (\S+)`)
+	// The scripts whose per-test status marks are read as tests: "test",
+	// "test:unit", "test-e2e". A "lint" or "build" script prints marks too.
+	npmTestScript = regexp.MustCompile(`^test(?:$|[:-])`)
+	// The summary patterns below match the whole line, so that a log line that
+	// only starts like one, such as "Tests: 3 passed validation", is not read.
+	//
 	// Jest: "Tests:       1 failed, 1 skipped, 2 passed, 4 total".
 	// Vitest: "      Tests  1 failed | 3 passed (4)" and "      Tests  no tests".
-	jsTestsSummary = regexp.MustCompile(`^\s*Tests:?\s+(?:no tests|\d+ (?:passed|failed|skipped|todo|total|expected))\b`)
-	jsPassedCount  = regexp.MustCompile(`(\d+) passed`)
-	jsFailedCount  = regexp.MustCompile(`(\d+) failed`)
+	jsTestsSummary = regexp.MustCompile(`^\s*Tests(?::\s+(?:\d+ (?:failed|skipped|todo|passed), )*\d+ total|` +
+		`\s+(?:no tests|\d+ ` + vitestStatus + `(?: \| \d+ ` + vitestStatus + `)* \(\d+\)))\s*$`)
+	jsPassedCount = regexp.MustCompile(`(\d+) passed`)
+	jsFailedCount = regexp.MustCompile(`(\d+) failed`)
 	// A test file that fails to load runs no tests, so only these lines show it.
-	// Jest: "Test Suites: 1 failed, 2 total". Vitest: " Test Files  1 failed (1)".
-	jsFailedSuites = regexp.MustCompile(`^\s*Test (?:Suites:|Files)\s+(\d+) failed\b`)
+	// Jest: "Test Suites: 1 failed, 2 total", or "1 failed, 1 of 2 total" when it
+	// stopped early. Vitest: " Test Files  1 failed | 1 passed (2)".
+	jsFailedSuites = regexp.MustCompile(`^\s*Test (?:Suites:|Files)\s+(\d+) failed` +
+		`(?:(?:, \d+ (?:skipped|passed|total|of \d+ total))+|(?: \| \d+ ` + vitestStatus + `)* \(\d+\))\s*$`)
 	// Mocha: "  2 passing (8ms)" and "  1 failing".
 	mochaSummary = regexp.MustCompile(`^\s*(\d+) (passing|failing)(?: \([^)]*\))?\s*$`)
 	// node:test: "ℹ pass 2" from the spec reporter, "# pass 2" from TAP. A
@@ -411,9 +423,10 @@ var (
 // jsTally counts one package's test results, from its runner's summary and,
 // separately, from its per-test status marks.
 type jsTally struct {
-	// hook is set for a pretest or posttest script, whose marks are more likely
-	// a linter's or a build's than a test's. A runner's summary still counts.
-	hook                     bool
+	// otherScript is set when the output is from an npm script that isn't named
+	// for tests, such as "lint" or "pretest". Its status marks are not counted,
+	// but a test runner's summary is.
+	otherScript              bool
 	summary                  bool
 	tests, failures          int
 	marksPassed, marksFailed int
@@ -469,7 +482,7 @@ func (t *jsTally) counts() (tests, failures int) {
 	switch {
 	case t.summary:
 		return t.tests, t.failures + suites
-	case t.hook:
+	case t.otherScript:
 		return 0, suites
 	default:
 		return t.marksPassed + t.marksFailed, max(t.marksFailed, suites)
@@ -491,10 +504,7 @@ func parseJSTestOutput(lines []string) (testCount, failureCount int) {
 		tally := current[prefix]
 		script := npmScriptHeader.FindStringSubmatch(line)
 		if tally == nil || script != nil {
-			tally = &jsTally{}
-			if script != nil {
-				tally.hook = script[1] == "pretest" || script[1] == "posttest"
-			}
+			tally = &jsTally{otherScript: script != nil && !npmTestScript.MatchString(script[1])}
 			current[prefix] = tally
 			tallies = append(tallies, tally)
 		}
@@ -529,18 +539,21 @@ func parseRustTestOutput(lines []string) (testCount, failureCount int) {
 	return testCount, failureCount
 }
 
+// logTime matches the time that a logger can put at the start of Maven's lines.
+const logTime = `^[-\d:.,TZ ]*`
+
 // mavenTestsRun matches a Surefire count line, with the "[INFO] " or "[ERROR] "
 // that Maven 3 puts before it and the time a logger can add before that. JUnit's
 // own text runner prints only the first two counts: "Tests run: 3,  Failures: 1".
 // The whole line has to match, so that a count a test quotes in its own output,
 // such as an expected message, is not read as a result.
-var mavenTestsRun = regexp.MustCompile(`^[-\d:.,TZ ]*(?:\[(?:INFO|WARNING|ERROR)\] +)?` +
+var mavenTestsRun = regexp.MustCompile(logTime + `(?:\[(?:INFO|WARNING|ERROR)\] +)?` +
 	`Tests run: (\d+),\s+Failures: (\d+)(?:, Errors: (\d+)(?:, Skipped: (\d+))?(?:, Flakes: \d+)?)?` +
 	`(,? Time elapsed: .*)?\s*$`)
 
 // mavenModuleHeader matches the line that opens each module of a reactor build:
 // "[INFO] Building api 1.0 [2/2]".
-var mavenModuleHeader = regexp.MustCompile(`\bBuilding .+ \[\d+/\d+\]\s*$`)
+var mavenModuleHeader = regexp.MustCompile(logTime + `\[INFO\] +Building .+ \[\d+/\d+\]\s*$`)
 
 // javaCounts is a number of tests run and how many of them failed.
 type javaCounts struct{ tests, failures int }

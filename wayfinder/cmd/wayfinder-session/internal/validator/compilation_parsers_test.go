@@ -315,6 +315,26 @@ Tests run: 3, Failures: 0 was the expected text
 `,
 		},
 		{
+			name: "an application's own log line does not end a module",
+			output: `[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.02 s -- in com.example.IndexTest
+Building index [1/3]
+replayed: [INFO] Building index [2/3]
+[INFO] Results:
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+`,
+			wantTests: 2,
+		},
+		{
+			name: "a timestamped module header still ends a crashed module",
+			output: `10:15:30.123 [INFO] Building core 1.0 [1/2]
+10:15:31.123 [ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.02 s <<< FAILURE! -- in com.example.CoreTest
+10:15:32.123 [INFO] Building api 1.0 [2/2]
+10:15:33.123 [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+`,
+			wantTests:    7,
+			wantFailures: 1,
+		},
+		{
 			name: "timestamped Maven lines, and a total that reports flaky tests",
 			output: `2026-12-27 10:15:30,123 [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.1 s -- in com.example.AppTest
 2026-12-27 10:15:31,456 [ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Flakes: 1
@@ -547,6 +567,8 @@ Tests:       0 total
 			name: "log lines that only start like a summary do not replace the marks",
 			output: `2 failing requests were retried
 Tests 5 endpoints in total
+Tests: 3 passed validation
+Test Files 4 failed to upload
   ✓ retries
   ✗ gives up after three
 `,
@@ -635,6 +657,58 @@ Tests:       0 total
 
 ✗ no coverage to upload
 `,
+		},
+		{
+			name: "status marks from a script that pretest runs are not tests",
+			output: `> demo@1.0.0 pretest
+> npm run lint
+
+> demo@1.0.0 lint
+> eslint . && echo "✓ lint complete"
+
+✓ lint complete
+
+> demo@1.0.0 test
+> node --test
+
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+`,
+		},
+		{
+			name: "test scripts with a suffix keep their marks when they stop early",
+			output: `> demo@1.0.0 test
+> npm run test:unit; npm run test-e2e
+
+> demo@1.0.0 test:unit
+> mocha unit
+
+  ✓ adds
+
+> demo@1.0.0 test-e2e
+> mocha e2e
+
+  ✗ logs in
+`,
+			wantTests:    2,
+			wantFailures: 1,
+		},
+		{
+			name: "a summary counts whatever the script is called",
+			output: `> demo@1.0.0 test
+> npm run verify
+
+> demo@1.0.0 verify
+> vitest run
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 2 passed | 1 expected fail | 1 skipped (5)
+`,
+			wantTests:    3,
+			wantFailures: 1,
 		},
 		{
 			name: "tests that a pretest script runs still count",
