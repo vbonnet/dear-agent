@@ -84,7 +84,7 @@ func TestSweep_StaleKeepsWhatIsNotSafeToRemove(t *testing.T) {
 		}, ClassAwaitingInput},
 		{"its work cannot be saved", func(f *fakeSweepDeps) {
 			f.cannotPark = map[string]error{wt: errors.New("holds .env")}
-		}, ClassDirty},
+		}, ClassUnknown},
 		{"saving its work fails", func(f *fakeSweepDeps) {
 			f.parkErr = map[string]error{wt: errors.New("disk full")}
 		}, ClassStale},
@@ -119,6 +119,29 @@ func TestSweep_StaleKeepsWhatIsNotSafeToRemove(t *testing.T) {
 
 // The whole path against real git: every kind of unfinished worktree goes, and
 // everything it held can be read back from the repository.
+// A merge proves that the commits are safe and says nothing about files git
+// ignores, which it would delete with the folder.
+func TestSweep_MergedWorktreeWithUnsavableFilesStays(t *testing.T) {
+	const wt = "/wt/repo/x"
+	for _, execute := range []bool{false, true} {
+		f := mergedWorktrees("x")
+		f.cannotPark = map[string]error{wt: errors.New("holds .env")}
+		opts := executeOpts()
+		opts.Execute = execute
+
+		res, err := Sweep(opts, f, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.removed) != 0 || len(res.Removed) != 0 || len(f.delBranch) != 0 {
+			t.Errorf("execute=%v: removed %v, reported %v, branches %v", execute, f.removed, res.Removed, f.delBranch)
+		}
+		if w := res.Worktrees[0]; w.Class != ClassUnknown || w.CannotPark != "holds .env" {
+			t.Errorf("execute=%v: %s, why %q; want the report to say what holds it", execute, w.Class, w.CannotPark)
+		}
+	}
+}
+
 func TestSweep_StaleRealRepositoryLosesNothing(t *testing.T) {
 	root := t.TempDir()
 	repo, base := filepath.Join(root, "src"), filepath.Join(root, "worktrees")

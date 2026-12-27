@@ -1,9 +1,7 @@
 package git
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +15,9 @@ import (
 // read refreshes. The index is left out on purpose: `git status` rewrites it, so
 // a periodic sweep would keep every worktree it looks at looking busy.
 //
-// On any error it returns (zero, err); callers must not read that as idle.
+// On any error it returns (zero, err); callers must not read that as idle. A
+// missing reflog is one: with reflogs off, a commit on a branch changes nothing
+// that belongs to the worktree, so its last use is unknown.
 func WorktreeActivity(worktreePath string) (time.Time, error) {
 	link := filepath.Join(worktreePath, ".git")
 	content, err := os.ReadFile(link)
@@ -44,14 +44,12 @@ func WorktreeActivity(worktreePath string) (time.Time, error) {
 	if head.ModTime().After(latest) {
 		latest = head.ModTime()
 	}
-	// The reflog moves with every commit. A repository can have reflogs off,
-	// but one that is there and cannot be read may hide recent work.
+	// The reflog is the one file here that moves with every commit.
 	reflog, err := os.Stat(filepath.Join(gitDir, "logs", "HEAD")) //nolint:gosec // only stats the folder git links to
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
+	if err != nil {
 		return time.Time{}, fmt.Errorf("stat worktree reflog: %w", err)
-	case reflog.ModTime().After(latest):
+	}
+	if reflog.ModTime().After(latest) {
 		latest = reflog.ModTime()
 	}
 	return latest, nil
