@@ -27,10 +27,12 @@ func TestMergePolicyProcess(t *testing.T) {
 
 func TestMergePolicyLifecycle(t *testing.T) {
 	for _, tc := range []struct {
-		name                              string
-		badPolicy, pending, missingRunner bool
+		name                                               string
+		badPolicy, pending, missingRunner, chained, sha256 bool
 	}{
 		{name: "automatic"},
+		{name: "automatic SHA256 repository", sha256: true},
+		{name: "commit hook preserves pending resolution", pending: true, chained: true, missingRunner: true},
 		{name: "missing workflow runner blocks without resetting the index", missingRunner: true},
 		{name: "invalid policy blocks automatic merge", badPolicy: true},
 		{name: "pending merge in separate git directory", pending: true},
@@ -39,7 +41,11 @@ func TestMergePolicyLifecycle(t *testing.T) {
 			t.Setenv("SKIP_CI_GATES", "")
 			g := gittest.New(t)
 			repo := t.TempDir()
-			g.Run(t, repo, "init", "--initial-branch=main", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
+			initArgs := []string{"init", "--initial-branch=main", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata")}
+			if tc.sha256 {
+				initArgs = append(initArgs, "--object-format=sha256")
+			}
+			g.Run(t, repo, initArgs...)
 			policy := "version: v1\ndefault:\n  required_workflows: [default.yml]\n  failure_behavior: block\n  timeout_minutes: 1\nbranch_policies:\n  main:\n    required_workflows: [target.yml]\n    failure_behavior: block\n    timeout_minutes: 1\n"
 			if tc.badPolicy {
 				policy = "version: ["
@@ -63,6 +69,14 @@ func TestMergePolicyLifecycle(t *testing.T) {
 			if tc.pending {
 				g.Run(t, repo, "merge", "--no-ff", "--no-commit", "topic")
 				args = []string{"hook", "run", "pre-merge-commit"}
+				if tc.chained {
+					// Git normally uses only pre-commit here. Some installations
+					// also route an existing merge through the same policy check.
+					require.NoError(t, os.Link(hook, filepath.Join(g.HooksDir, "pre-commit")))
+					createFile(t, repo, "topic", "resolved")
+					g.Run(t, repo, "add", "topic")
+					args = []string{"commit", "--no-edit"}
+				}
 			}
 			cmd := g.Command(repo, args...)
 			cmd.Env = append(cmd.Env, "AGM_TEST_GATE_BIN="+exe, "AGM_TEST_MERGE_POLICY_PROCESS=1")
@@ -80,7 +94,11 @@ func TestMergePolicyLifecycle(t *testing.T) {
 					require.Contains(t, string(output), "Failed to load CI policy")
 				} else {
 					require.Contains(t, string(output), "CI gates failed")
-					require.Equal(t, "from topic", g.Run(t, repo, "show", ":topic"))
+					want := "from topic"
+					if tc.chained {
+						want = "resolved"
+					}
+					require.Equal(t, want, g.Run(t, repo, "show", ":topic"))
 				}
 				require.Equal(t, base, g.Run(t, repo, "rev-parse", "HEAD"))
 			} else {

@@ -137,9 +137,9 @@ func run() int {
 		// Block mode - rollback and fail
 		fmt.Fprintln(os.Stderr, "\n❌ CI gates failed - merge blocked")
 		printRemediation()
-		// During the callback Git still owns the merge and its index.
-		// Returning nonzero stops the commit. Only unwind an existing merge.
-		if !inHook {
+		// Git supplies an index to both the automatic merge hook and
+		// pre-commit hooks checking a resolved merge. Never reset that index.
+		if os.Getenv("GIT_INDEX_FILE") == "" {
 			rollback()
 		}
 		return 1
@@ -432,7 +432,7 @@ func pendingMerge() bool {
 	if err != nil {
 		return false
 	}
-	_, err = os.Stat(strings.TrimSuffix(string(path), "\n"))
+	_, err = os.Stat(strings.TrimRight(string(path), "\r\n"))
 	return err == nil
 }
 
