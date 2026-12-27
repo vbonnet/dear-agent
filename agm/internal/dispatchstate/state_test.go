@@ -376,9 +376,10 @@ func TestReadQuotaStatusReadsTheRefreshJobsFormat(t *testing.T) {
 	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
 	reset := now.Add(24 * time.Hour)
 	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
 	err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{
-		{Family: "openai", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 80, ResetAt: &reset}, {RemainingPercent: 12, ResetAt: &reset}}},
-		{Family: "anthropic", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 70, ResetAt: &reset}}},
+		{Family: "openai", SourceID: "codex", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 80, ResetAt: &reset}, {RemainingPercent: 12, ResetAt: &reset}}},
+		{Family: "anthropic", SourceID: "claude", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 70, ResetAt: &reset}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -400,9 +401,10 @@ func TestReadQuotaStatusFollowsTheRefreshJobsResets(t *testing.T) {
 	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
 	soon, later := now.Add(2*time.Minute), now.Add(2*time.Hour)
 	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
 	err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{
-		{Family: "openai", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0, ResetAt: &soon}, {RemainingPercent: 78, ResetAt: &later}}},
-		{Family: "gemini", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 5, ResetAt: &soon}}},
+		{Family: "openai", SourceID: "codex", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0, ResetAt: &soon}, {RemainingPercent: 78, ResetAt: &later}}},
+		{Family: "gemini", SourceID: "antigravity", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 5, ResetAt: &soon}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -424,12 +426,24 @@ func TestReadQuotaStatusFollowsTheRefreshJobsResets(t *testing.T) {
 	}
 }
 
-// A plan can be judged by a window that was read before the rest of it.
-func TestReadQuotaStatusDatesAPlanByItsBindingWindow(t *testing.T) {
-	home := writeQuota(t, `{"generatedAt":"2026-08-12T12:00:00Z","providers":[
-		{"family":"openai","sourceId":"codex","updatedAt":"2026-08-12T12:00:00Z","sampledAt":"2026-08-12T11:00:00Z","remainingPercent":60}]}`)
-	if got := ReadQuotaStatus(home, "codex", time.Date(2026, 8, 12, 12, 5, 0, 0, time.UTC)); !got.Stale {
-		t.Errorf("an hour-old number counts as current: %+v", got)
+// Two tools can feed one plan. Its name gets the one that binds it, and a tool's
+// own name gets that tool.
+func TestReadQuotaStatusGoesByTheBindingTool(t *testing.T) {
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	plan := func(tool string, left float64) quota.ProviderState {
+		return quota.ProviderState{Family: "gemini", SourceID: tool, UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: left}}}
+	}
+	for _, plans := range [][]quota.ProviderState{{plan("vertexai", 90), plan("antigravity", 2)}, {plan("antigravity", 2), plan("vertexai", 90)}} {
+		if err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: plans}); err != nil {
+			t.Fatal(err)
+		}
+		for provider, warning := range map[string]bool{"gemini": true, "antigravity": true, "vertexai": false} {
+			if got := ReadQuotaStatus(home, provider, now); !got.Available || got.Warning != warning {
+				t.Errorf("%s: available %t, warning %t", provider, got.Available, got.Warning)
+			}
+		}
 	}
 }
 
