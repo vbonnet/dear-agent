@@ -328,7 +328,7 @@ case "$*" in
 esac
 `)
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
@@ -340,15 +340,20 @@ esac
 	// Opening the log alone does not mean the child has written its receipt.
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
+	var startupErr error
 awaitRequest:
 	for {
 		select {
+		case <-ctx.Done():
+			startupErr = ctx.Err()
+			break awaitRequest
 		case err := <-result:
 			t.Fatalf("provider returned before cancellation: %v", err)
 		case <-tick.C:
 			data, err := os.ReadFile(callLog)
 			if err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
+				startupErr = err
+				break awaitRequest
 			}
 			if strings.HasSuffix(string(data), "\n") {
 				break awaitRequest
@@ -362,6 +367,9 @@ awaitRequest:
 	case err = <-result:
 	case <-time.After(2 * time.Second):
 		t.Fatal("RetriggerCI() did not return after caller cancellation")
+	}
+	if startupErr != nil {
+		t.Fatalf("waiting for the provider request: %v", startupErr)
 	}
 	if err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("RetriggerCI() error = %v, want caller cancellation", err)

@@ -320,17 +320,20 @@ func TestWakeInterruptedAfterSendIsNotRepeated(t *testing.T) {
 	}()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
+	var startupErr error
 awaitSend:
 	for {
 		select {
+		case <-ctx.Done():
+			startupErr = ctx.Err()
+			break awaitSend
 		case <-done:
 			t.Fatal("cycle ended before the interrupted send")
 		case <-tick.C:
 			sent, err := os.ReadFile(filepath.Join(m.home, "sent"))
 			if err != nil {
-				cancel()
-				<-done
-				t.Fatal(err)
+				startupErr = err
+				break awaitSend
 			}
 			if strings.HasSuffix(string(sent), "\n") {
 				break awaitSend
@@ -338,7 +341,14 @@ awaitSend:
 		}
 	}
 	cancel()
-	<-done
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cycle did not return after caller cancellation")
+	}
+	if startupErr != nil {
+		t.Fatalf("waiting for the first send: %v", startupErr)
+	}
 
 	// Let an incorrect retry finish immediately so it is visible in the log.
 	m.write("on-send", sendOK)
