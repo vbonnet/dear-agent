@@ -71,9 +71,9 @@ func TestMarkMergeNotRequestedKeepsMessageAndChain(t *testing.T) {
 	if !errors.Is(got, inner) || !errors.Is(got, ErrMergeNotRequested) {
 		t.Errorf("chain lost: inner=%v marker=%v", errors.Is(got, inner), errors.Is(got, ErrMergeNotRequested))
 	}
-	var marked *mergeNotRequestedError
-	if !errors.As(markMergeNotRequested(got), &marked) || errors.Is(marked.err, ErrMergeNotRequested) {
-		t.Error("marking twice must not wrap again")
+	again := markMergeNotRequested(got)
+	if again.Error() != inner.Error() || !errors.Is(again, inner) || !errors.Is(again, ErrMergeNotRequested) {
+		t.Errorf("marking twice changed the error: %q", again.Error())
 	}
 	if markMergeNotRequested(nil) != nil {
 		t.Error("nil must stay nil")
@@ -127,17 +127,76 @@ func captureStderr(t *testing.T, fn func()) string {
 	return string(out)
 }
 
-// SAFEGIT-43: a confirmation that times out after the merge command ran may
-// follow a request GitHub accepted, so its error carries no not-requested
-// mark even though it reads "pending"; mergeloop keeps the allowance for it.
-func TestPendingConfirmationAfterRequestIsNotMarkedNotRequested(t *testing.T) {
-	err := waitForMergeCompletion(t.Context(), time.Millisecond, time.Millisecond, func() error {
-		return errMergePending
-	})
-	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "pending") {
-		t.Fatalf("pending confirmation error = %v, want one that reads pending", err)
-	}
-	if errors.Is(err, ErrMergeNotRequested) {
-		t.Fatalf("post-request confirmation error marked not requested: %v", err)
+// SAFEGIT-43: once the merge command has run, a confirmation that times out
+// may follow a request GitHub accepted, so the error must carry no
+// not-requested mark even though it reads "pending", and safe-merge must not
+// say it stopped before the request. mergeloop keeps the allowance for it.
+// Both merge routes run end to end through attemptMerge: the provider accepts
+// the one merge request and the PR then stays OPEN at the gated head.
+func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *testing.T) {
+	for name, tc := range map[string]struct{ stack, mergeCall string }{
+		"ordinary route":     {stack: `null`, mergeCall: "pr merge "},
+		"asynchronous route": {stack: `{}`, mergeCall: "/merge"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			callLog := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("FAKE_CALL_LOG", callLog)
+			t.Setenv("FAKE_STACK", tc.stack)
+			t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+			installRequiredCheckFakeGH(t, `
+printf '%s\n' "$*" >> "$FAKE_CALL_LOG"
+case "$*" in
+  "pr view 7 "*"--json number,"*)
+    printf '%s\n' '{"number":7,"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"topic","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}' ;;
+  "pr view 7 "*"--json headRefOid,commits"*)
+    printf '%s\n' '{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commits":[{"committedDate":"2000-01-01T00:00:00Z"}]}' ;;
+  "pr view 7 "*"--json baseRefName,headRefOid"*)
+    printf '%s\n' '{"baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
+  "pr view 7 "*"--json baseRefName"*) printf '%s\n' '{"baseRefName":"main"}' ;;
+  "pr view 7 "*"--json mergeStateStatus"*) printf '%s\n' '{"mergeStateStatus":"CLEAN"}' ;;
+  "pr view 7 "*"--json state,headRefOid"*)
+    printf '%s\n' '{"state":"OPEN","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
+  *"rules/branches/main"*) printf '%s\n' '[[]]' ;;
+  *"branches/main/protection/required_status_checks"*) printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
+  "pr checks 7 "*) printf '%s\n' '[]' ;;
+  "api repos/owner/repo/pulls/7") printf '{"number":7,"stack":%s}\n' "$FAKE_STACK" ;;
+  "api repos/owner/repo/git/ref/heads%2Fmain")
+    printf '%s\n' '{"ref":"refs/heads/main","object":{"sha":"cccccccccccccccccccccccccccccccccccccccc","type":"commit"}}' ;;
+  "api repos/owner/repo/compare/cccccccccccccccccccccccccccccccccccccccc...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    printf '%s\n' '{"status":"ahead","base_commit":{"sha":"cccccccccccccccccccccccccccccccccccccccc"},"merge_base_commit":{"sha":"cccccccccccccccccccccccccccccccccccccccc"}}' ;;
+  *update-branch*) printf '%s\n' 'unexpected branch update' >&2; exit 9 ;;
+  "pr merge "*|*"/merge"*) printf '%s\n' '{"merged":false,"message":"queued"}' ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+			var err error
+			stderr := captureStderr(t, func() {
+				err = attemptMerge(t.Context(), MergeConfig{
+					PRNumber:        7,
+					Repo:            "owner/repo",
+					SkipReviewCheck: true,
+					WatchTimeout:    50 * time.Millisecond,
+					WatchInterval:   5 * time.Millisecond,
+					Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+				})
+			})
+			calls, readErr := os.ReadFile(callLog)
+			if readErr != nil {
+				t.Fatalf("read provider call log: %v", readErr)
+			}
+			if n := strings.Count(string(calls), tc.mergeCall); n != 1 {
+				t.Fatalf("merge requests = %d, want exactly 1:\n%s", n, calls)
+			}
+			if err == nil || !errors.Is(err, errMergePending) {
+				t.Fatalf("attemptMerge error = %v, want a pending confirmation", err)
+			}
+			if errors.Is(err, ErrMergeNotRequested) {
+				t.Fatalf("post-request confirmation error marked not requested: %v", err)
+			}
+			if strings.Contains(stderr, "stopped before the merge request") {
+				t.Errorf("stderr says the merge was never requested:\n%s", stderr)
+			}
+		})
 	}
 }
