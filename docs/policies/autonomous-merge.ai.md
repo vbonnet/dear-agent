@@ -53,6 +53,10 @@ and does nothing at all while its kill switch is on: the file
   it ready and merge it with `safe-merge --pr <number>`, via the normal gate.
   Any agent may do this for any routine PR, not only its author. An update from
   `main` that leaves the PR's own diff unchanged keeps its reviews.
+- Get both reviews while the PR is still a draft: comment `@codex review`, and
+  run Gemini yourself on the whole diff (`agy`), then post its result as a PR
+  review that starts `Reviewed head: <sha>`. `gemini-review.yml` and
+  `external-pr-reviewer` skip drafts, so don't wait for them.
 - Route every PR through Wayfinder V2 + `safe-pr`.
 - When unsure whether something is security/money/governance/control-surface,
   treat it as yes and leave the PR as a draft for a human. A product change
