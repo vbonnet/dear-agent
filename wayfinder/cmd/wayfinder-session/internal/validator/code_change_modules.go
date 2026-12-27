@@ -2,7 +2,6 @@ package validator
 
 import (
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,8 +48,8 @@ func buildDirs(root, dir string, files []string) []string {
 	if repo == ".." || strings.HasPrefix(repo, "../") {
 		return []string{dir}
 	}
-	picked := changedProjects(root, repo, files)
-	if fileExists(filepath.Join(dir, "go.mod")) && goWithoutModule(dir) == "" && !slices.Contains(picked, repo) {
+	picked, languages := changedProjects(root, repo, files)
+	if consumes(dir, languages) && !slices.Contains(picked, repo) {
 		picked = append(picked, repo)
 	}
 	if len(picked) == 0 {
@@ -72,14 +71,31 @@ func buildDirs(root, dir string, files []string) []string {
 	return dirs
 }
 
+// consumes reports whether the repository dir is a project that may use the
+// changed projects: a Go module, always, since a replace directive or the
+// workspace can reach any module, or a project with a manifest for one of the
+// languages the change picked, such as a crate with a path dependency on a
+// nested crate. Building it catches a nested API change that breaks it.
+func consumes(dir string, languages []string) bool {
+	if fileExists(filepath.Join(dir, "go.mod")) && goWithoutModule(dir) == "" {
+		return true
+	}
+	return slices.ContainsFunc(languages, func(language string) bool { return language != "go" && hasManifest(dir, language) })
+}
+
 // changedProjects returns the directories, from root, where the changed
 // files are built: each one's owning project, or repo when that project is
-// above repo, and the modules a changed go.work uses, without repeats.
-func changedProjects(root, repo string, files []string) []string {
-	var picked []string
-	pick := func(project string, languages []string) {
-		if slices.Equal(languages, []string{"go"}) && goWithoutModule(filepath.Join(root, filepath.FromSlash(project))) != "" {
+// above repo, and the modules a changed go.work uses, without repeats, and
+// the languages they are built in.
+func changedProjects(root, repo string, files []string) (picked, languages []string) {
+	pick := func(project string, checkers []string) {
+		if slices.Equal(checkers, []string{"go"}) && goWithoutModule(filepath.Join(root, filepath.FromSlash(project))) != "" {
 			return
+		}
+		for _, language := range checkers {
+			if !slices.Contains(languages, language) {
+				languages = append(languages, language)
+			}
 		}
 		if !slices.Contains(picked, project) {
 			picked = append(picked, project)
@@ -93,7 +109,7 @@ func changedProjects(root, repo string, files []string) []string {
 		owner, checkers, owned := owningProject(root, repo, file, language)
 		switch {
 		case !owned:
-		case isWorkspaceFile(file) && owner == path.Dir(file):
+		case isLiveWorkspaceFile(root, repo, file):
 			members, readable := workspaceMembers(root, repo, owner)
 			if !readable {
 				pick(repo, checkers)
@@ -107,7 +123,7 @@ func changedProjects(root, repo string, files []string) []string {
 			pick(repo, checkers)
 		}
 	}
-	return picked
+	return picked, languages
 }
 
 // workspaceMembers returns the modules, from root, that the go.work in
@@ -196,8 +212,9 @@ func goModule(dir string) string {
 func goWithoutModule(dir string) string {
 	module := goModule(dir)
 	if work := activeGoWork(dir); work != "" && module != "" {
-		uses, _ := workspaceUses(work)
-		if !slices.ContainsFunc(uses, func(use string) bool { return samePath(use, module) }) {
+		// A go.work the go command cannot parse leaves the build to run and
+		// report it, rather than reading as one that leaves the module out.
+		if uses, ok := workspaceUses(work); ok && !slices.ContainsFunc(uses, func(use string) bool { return samePath(use, module) }) {
 			module = ""
 		}
 	}

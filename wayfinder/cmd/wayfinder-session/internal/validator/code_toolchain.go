@@ -158,7 +158,7 @@ func codeLanguage(root, file string) string {
 // command reads.
 func owningProject(root, repo, file, language string) (string, []string, bool) {
 	fixture := isFixtureDir(repo, path.Dir(file))
-	if isWorkspaceFile(file) && !fixture {
+	if isLiveWorkspaceFile(root, repo, file) {
 		return path.Dir(file), []string{language}, true
 	}
 	candidates := []string{language}
@@ -186,6 +186,14 @@ func isFixtureDir(repo, dir string) bool {
 	}
 	inside, below := strings.CutPrefix(dir, repo+"/")
 	return below && isTestdata(inside)
+}
+
+// isLiveWorkspaceFile reports whether a changed path is a go.work or
+// go.work.sum that a go command reads: one outside any testdata directory
+// below repo that still exists. A deleted one belongs to the module around
+// it, whose build shows whether it builds without the workspace.
+func isLiveWorkspaceFile(root, repo, file string) bool {
+	return isWorkspaceFile(file) && !isFixtureDir(repo, path.Dir(file)) && pathExists(filepath.Join(root, filepath.FromSlash(file)))
 }
 
 // isWorkspaceFile reports whether a changed path is a go.work or its
@@ -248,7 +256,7 @@ func unbuiltCode(root, repo string, dirs, files []string) []unbuiltFile {
 		}
 		checked := owned && slices.ContainsFunc(dirs, func(dir string) bool {
 			at := worktreePath(root, dir)
-			if isWorkspaceFile(file) && owner == path.Dir(file) {
+			if isLiveWorkspaceFile(root, worktreePath(root, repo), file) {
 				// A workspace root is no module: the members its go.work
 				// uses build it, each reading the file.
 				return slices.Contains(built[dir], "go") && readsWorkspace(root, dir, file)
