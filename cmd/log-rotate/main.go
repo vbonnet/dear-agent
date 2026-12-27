@@ -181,16 +181,18 @@ func expandHome(pattern string) (string, error) {
 		return "", err
 	}
 	// filepath.Glob must interpret metacharacters only in the supplied suffix.
-	literal := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(home)
+	var literal string
 	if filepath.Separator == '\\' {
 		// Windows glob patterns use backslashes as path separators.
 		literal = strings.ReplaceAll(home, "[", "[[]")
+	} else {
+		literal = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(home)
 	}
 	return filepath.Join(literal, strings.TrimPrefix(pattern, "~")), nil
 }
 
-// Restrict automatic selection to the two original log locations. A
-// directory link below HOME is not a new destination for unattended work.
+// defaultPaths restricts automatic rotation to the two original log locations.
+// A directory link below HOME is not a new destination for unattended work.
 func defaultPaths(home string) ([]string, error) {
 	var paths []string
 	var failures []error

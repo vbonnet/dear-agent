@@ -4,5 +4,6 @@ package main
 
 import "os"
 
-// Default selection requires proof of a single link. Explicit paths remain available.
+// singleLogFile declines default selection without proof of a single link.
+// Explicit paths remain available.
 func singleLogFile(string, os.FileInfo) bool { return false }

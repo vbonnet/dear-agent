@@ -72,8 +72,12 @@ func TestSelectedRetentionLimitsEachLiveName(t *testing.T) {
 			t.Error(err)
 		}
 		_, err := os.Stat(filepath.Join(dir, name+old))
-		if name == "untouched.log" && err != nil || name != "untouched.log" && !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("unexpected retention for %s: %v", name, err)
+		if name == "untouched.log" {
+			if err != nil {
+				t.Errorf("unselected history should be retained: %v", err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("old history for %s should be pruned: %v", name, err)
 		}
 	}
 }
