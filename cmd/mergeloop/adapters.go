@@ -296,9 +296,9 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
 }
 
 // classifyMergeError maps a safe-merge failure onto the driver's sentinels.
-// Only a failure safe-merge marks ErrMergeNotRequested (it stopped before the
-// provider merge command) can give the merge allowance back: a soft gate
-// among those is ErrNotReady, and any other is ErrMergeNotStarted. An
+// ErrMergeNotRequested and ErrBranchUpdateRequested both establish that
+// no merge command ran. A soft gate among those becomes ErrNotReady.
+// Other failures carrying either marker become ErrMergeNotStarted. An
 // unmarked failure keeps the allowance spent whatever its wording, since a
 // confirmation that times out with "merge is pending" follows a request
 // GitHub may still carry out (MLC-23).
