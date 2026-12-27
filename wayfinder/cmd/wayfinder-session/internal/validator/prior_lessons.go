@@ -1,8 +1,8 @@
 package validator
 
 import (
-	"bytes"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,19 +11,14 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
-
-	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 )
 
 var (
 	// Only the research template's labels end a continuation. Prose and
 	// lesson identifiers can contain colons too.
-	researchFieldRe       = regexp.MustCompile(`(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:decision|overlap|reuse strategy|tools used|repositories searched|keywords used|what it does)(?:\*\*|__)?:`)
-	autolinkRe            = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>[:space:][:cntrl:]]+>`)
+	researchFieldRe       = regexp.MustCompile(`(?i)^[ \t]*(?:decision|overlap|reuse strategy|tools used|repositories searched|keywords used|what it does):`)
 	priorLessonsHeadingRe = regexp.MustCompile(`(?i)^prior lessons\b`)
-	// lessonFieldRe matches a "Searched:" or "Found:" line, with optional
-	// Markdown bold or a list marker in front.
-	lessonFieldRe = regexp.MustCompile(`(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(searched|found)(?:\*\*|__)?:(?:\*\*|__)?[ \t]*(.*)$`)
+	lessonFieldRe         = regexp.MustCompile(`(?i)^[ \t]*(searched|found):[ \t]*(.*)$`)
 )
 
 // validatePriorLessons requires RESEARCH to say which past lessons it looked
@@ -62,22 +57,8 @@ func validatePriorLessons(projectDir, op string) error {
 // priorLessonSections collects prose from the Prior lessons section and its
 // subsections. A field cannot borrow its answer from the next subsection.
 // The AST distinguishes actual headings and paragraphs from source that
-// produces no prose, such as a link reference definition. The visibility
-// reader masks inline comments without changing the AST's byte offsets.
+// produces no prose, such as a link reference definition.
 func priorLessonSections(data []byte) [][]string {
-	var visible bytes.Buffer
-	for i, line := range markdownvisible.Lines(data) {
-		if i > 0 {
-			visible.WriteByte('\n')
-		}
-		visible.WriteString(line.Text)
-	}
-
-	if visible.Len() != len(data) {
-		// Never apply source offsets to a differently sized buffer.
-		return nil
-	}
-
 	var sections [][]string
 	level := 0
 	doc := goldmark.DefaultParser().Parse(text.NewReader(data))
@@ -90,8 +71,8 @@ func priorLessonSections(data []byte) [][]string {
 			return ast.WalkSkipChildren, nil
 		case *ast.Heading:
 			if level == 0 {
-				title := bytes.TrimSpace(node.Lines().Value(visible.Bytes()))
-				if !priorLessonsHeadingRe.Match(title) {
+				title := strings.TrimSpace(lessonProse(node, data))
+				if !priorLessonsHeadingRe.MatchString(title) {
 					return ast.WalkContinue, nil
 				}
 				level = node.Level
@@ -101,7 +82,7 @@ func priorLessonSections(data []byte) [][]string {
 			sections = append(sections, nil)
 		case *ast.Paragraph, *ast.TextBlock:
 			if level > 0 {
-				lines := strings.Split(string(node.Lines().Value(visible.Bytes())), "\n")
+				lines := strings.Split(lessonProse(node, data), "\n")
 				last := len(sections) - 1
 				sections[last] = append(sections[last], lines...)
 			}
@@ -109,6 +90,38 @@ func priorLessonSections(data []byte) [][]string {
 		return ast.WalkContinue, nil
 	})
 	return sections
+}
+
+// lessonProse keeps visible link labels, not their destinations, and
+// preserves the line boundaries that separate fields. A literal example in
+// a code span can answer a field, but must not introduce one.
+func lessonProse(block ast.Node, source []byte) string {
+	var out strings.Builder
+	_ = ast.Walk(block, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if _, ok := n.(*ast.CodeSpan); ok {
+			out.WriteByte('`')
+		}
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch inline := n.(type) {
+		case *ast.Text:
+			if _, literal := inline.Parent().(*ast.CodeSpan); literal {
+				out.Write(inline.Value(source))
+			} else {
+				out.WriteString(html.UnescapeString(string(inline.Value(source))))
+			}
+			if inline.SoftLineBreak() || inline.HardLineBreak() {
+				out.WriteByte('\n')
+			}
+		case *ast.AutoLink:
+			out.Write(inline.Label(source))
+		case *ast.Image:
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return out.String()
 }
 
 // lessonFieldAnswered reports whether a field says something, on its own line
@@ -126,7 +139,7 @@ func lessonFieldAnswered(value string, following []string) bool {
 		}
 	}
 	text := strings.Trim(strings.TrimSpace(value), " \t*_`")
-	return text != "" && (!strings.HasPrefix(text, "<") || autolinkRe.MatchString(text))
+	return text != "" && !strings.HasPrefix(text, "<")
 }
 
 func priorLessonsError(op, problem string) error {

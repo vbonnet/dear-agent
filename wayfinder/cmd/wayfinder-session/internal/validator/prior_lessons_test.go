@@ -29,19 +29,22 @@ func writeLessonsSection(t *testing.T, section string) string {
 
 func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 	cases := map[string]string{
-		"indented section":  "   ## Prior lessons\nSearched: archive for locks\nFound: none",
-		"reference link":    "## Prior lessons\nSearched: archive for locks\nFound:\n\n[retro]: https://example.org/RETRO-1.md\n\n[RETRO-1][retro] calls for timeouts",
-		"inline link":       "## Prior lessons\nSearched: archive for locks\nFound:\n\n[the lock retro](https://example.org/RETRO-1.md) suggests timeouts",
-		"autolinks":         "## Prior lessons\nSearched: <https://example.org/retrospectives> for locks\nFound: <https://example.org/RETRO-1.md> so set an expiry",
-		"continuation URL":  "## Prior lessons\nSearched:\nhttps://example.org/retrospectives for locks\nFound: none",
-		"prose with colon":  "## Prior lessons\nSearched:\nChecked two locations: RETRO-*.md and retrospectives/ for locks\nFound: none",
-		"labeled lesson":    "## Prior lessons\nSearched: archive for gates\n- **Found:**\n  - **Gate bypass:** require the hook (retrospectives/gate.md)",
-		"lesson identifier": "## Prior lessons\nSearched: archive for locks\nFound:\n  - RETRO-1: locks expire, so set a deadline",
-		"nothing found":     "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
-		"bold labels":       "## Prior lessons\n**Searched**: the archive for lock\n__Found__: none",
-		"bold":              "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
-		"nested list":       "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
-		"subsections":       "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
+		"link alone":          "## Prior lessons\nSearched: archive for locks\nFound: [RETRO-1](https://example.org/RETRO-1.md)",
+		"autolink alone":      "## Prior lessons\nSearched: archive for locks  \nFound: <https://example.org/RETRO-1.md>",
+		"labeled after empty": "## Prior lessons\nSearched: archive for locks\nFound: [](https://example.org) adopt timeouts",
+		"indented section":    "   ## Prior lessons\nSearched: archive for locks\nFound: none",
+		"reference link":      "## Prior lessons\nSearched: archive for locks\nFound:\n\n[retro]: https://example.org/RETRO-1.md\n\n[RETRO-1][retro] calls for timeouts",
+		"inline link":         "## Prior lessons\nSearched: archive for locks\nFound:\n\n[the lock retro](https://example.org/RETRO-1.md) suggests timeouts",
+		"autolinks":           "## Prior lessons\nSearched: <https://example.org/retrospectives> for locks\nFound: <https://example.org/RETRO-1.md> so set an expiry",
+		"continuation URL":    "## Prior lessons\nSearched:\nhttps://example.org/retrospectives for locks\nFound: none",
+		"prose with colon":    "## Prior lessons\nSearched:\nChecked two locations: RETRO-*.md and retrospectives/ for locks\nFound: none",
+		"labeled lesson":      "## Prior lessons\nSearched: archive for gates\n- **Found:**\n  - **Gate bypass:** require the hook (retrospectives/gate.md)",
+		"lesson identifier":   "## Prior lessons\nSearched: archive for locks\nFound:\n  - RETRO-1: locks expire, so set a deadline",
+		"nothing found":       "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
+		"bold labels":         "## Prior lessons\n**Searched**: the archive for lock\n__Found__: none",
+		"bold":                "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
+		"nested list":         "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
+		"subsections":         "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
 	}
 	for name, section := range cases {
 		if err := validateResearchCompletion(writeLessonsSection(t, section)); err != nil {
@@ -71,6 +74,13 @@ func TestPriorLessonsAtEndOfDocument(t *testing.T) {
 func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
 	const noSection, noSearch, noFinding = "no Prior lessons section", "after 'Searched:'", "after 'Found:'"
 	cases := map[string]struct{ section, want string }{
+		"empty link":                    {"## Prior lessons\nSearched: archive for locks\nFound: [](https://example.org/RETRO-1.md)", noFinding},
+		"empty continuation link":       {"## Prior lessons\nSearched: archive for locks\nFound:\n\n[ ](https://example.org \"retro\")", noFinding},
+		"empty reference link":          {"## Prior lessons\nSearched: [][retro]\nFound: none\n\n[retro]: https://example.org/archive", noSearch},
+		"nonbreaking space":             {"## Prior lessons\nSearched: archive for locks\nFound: [&nbsp;](https://example.org)", noFinding},
+		"empty markup":                  {"## Prior lessons\nSearched: archive for locks\nFound: <span></span>", noFinding},
+		"comment only link":             {"## Prior lessons\nSearched: archive for locks\nFound: [<!-- source -->](https://example.org)", noFinding},
+		"inline example":                {"## Prior lessons\nSearched: archive for locks\n`Found: none`", noFinding},
 		"quoted section":                {"> ## Prior lessons\n> Searched: archive for locks\n> Found: none", noSection},
 		"quoted fields":                 {"## Prior lessons\n> Searched: archive for locks\n> Found: none", noSearch},
 		"indented sibling heading":      {"## Prior lessons\nSearched: archive for locks\n  ## Other\nFound: none", noFinding},
