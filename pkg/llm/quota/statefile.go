@@ -171,7 +171,7 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			Family:            p.Family,
 			SourceID:          p.SourceID,
 			Plan:              p.Plan,
-			Readable:          p.Availability.Known(),
+			Readable:          decision.Known(),
 			Availability:      string(p.Availability),
 			RoutingClass:      string(decision.Class),
 			BreakerState:      string(verdict.State),
@@ -179,6 +179,11 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			ConstrainedWindow: decision.ConstrainedWindow,
 			Overspending:      p.Pace.Overspending(),
 			Reason:            verdict.Reason,
+		}
+		if p.Availability.Known() && !decision.Known() {
+			// Windows arrived, but they are stale or already reset. That is
+			// no usable reading, and a consumer must not see it as one.
+			entry.Availability = string(AvailabilityUnavailable)
 		}
 		if p.Pace != nil {
 			entry.PaceSummary = p.Pace.Summary

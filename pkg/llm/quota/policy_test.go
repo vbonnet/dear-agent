@@ -289,3 +289,29 @@ func TestBandHonoursTunedThresholdsOverQuartiles(t *testing.T) {
 		t.Errorf("Band = %d, want 3", got)
 	}
 }
+
+// CodexBar keeps a provider's last windows when its refresh fails. The
+// published file must not offer those as a reading: the spawn gate looks at
+// Readable, and would report a stale plan as checked.
+func TestBuildStateMarksACarriedOverReadingUnreadable(t *testing.T) {
+	now := time.Now()
+	stale := readable("anthropic", quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 60, UsedPercent: 40})
+	stale.UpdatedAt = now.Add(-time.Hour)
+	fresh := readable("openai", quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 60, UsedPercent: 40})
+	fresh.UpdatedAt = now
+	snap := snapshotAt(now, stale, fresh)
+	meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+	if _, err := meter.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state := quota.BuildState(snap, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+	for family, want := range map[string]bool{"anthropic": false, "openai": true} {
+		p, ok := state.Provider(family)
+		if !ok || p.Readable != want {
+			t.Errorf("%s: found %t, readable %t, want readable %t (%s)", family, ok, p.Readable, want, p.Reason)
+		}
+	}
+	if p, _ := state.Provider("anthropic"); p.Availability != string(quota.AvailabilityUnavailable) {
+		t.Errorf("stale plan published as %q", p.Availability)
+	}
+}

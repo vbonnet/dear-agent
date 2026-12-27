@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -21,24 +22,7 @@ func newQuotaMeterCommand() *cobra.Command {
 		Use: "quota-meter", Short: "Read the latest quota state or refresh it from CodexBar", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
-			target := path
-			if target == "" {
-				var err error
-				target, err = quota.DefaultStateFilePath()
-				if err != nil {
-					return err
-				}
-			}
-			var state *quota.State
-			var err error
-			if refresh {
-				state, err = refreshQuotaMeter(cmd, target, command)
-			} else {
-				state, err = quota.ReadStateFile(target)
-			}
-			if errors.Is(err, quota.ErrNoStateFile) {
-				return fmt.Errorf("missing quota reading at %s, run agm quota-meter --refresh", target)
-			}
+			state, err := loadQuotaReading(cmd, path, command, refresh)
 			if err != nil {
 				return err
 			}
@@ -47,29 +31,19 @@ func newQuotaMeterCommand() *cobra.Command {
 			}
 			if family != "" {
 				p, ok := state.Provider(family)
-				if !ok || !p.Readable {
+				if !ok {
 					return fmt.Errorf("missing quota reading for %s", family)
+				}
+				if !p.Readable {
+					return fmt.Errorf("missing quota reading for %s: %s", family, p.Reason)
 				}
 				state.Providers = []quota.ProviderState{p}
 			}
-			out := cmd.OutOrStdout()
-			if asJSON {
-				if err := json.NewEncoder(out).Encode(state); err != nil {
-					return err
-				}
-			} else {
-				for _, p := range state.Providers {
-					if p.Readable {
-						fmt.Fprintf(out, "%s: %.1f%% left (%s)\n", p.Family, p.RemainingPercent, p.BreakerState)
-					}
-				}
+			if err := printQuotaReading(cmd.OutOrStdout(), state, asJSON); err != nil {
+				return err
 			}
 			if check {
-				for _, p := range state.Providers {
-					if p.BreakerState == string(quota.BreakerOpen) {
-						return &exitError{code: ExitStateConflict, msg: fmt.Sprintf("%s quota exhausted: %s", p.Family, p.Reason)}
-					}
-				}
+				return exhaustedPlan(state)
 			}
 			return nil
 		},
@@ -81,6 +55,47 @@ func newQuotaMeterCommand() *cobra.Command {
 	cmd.Flags().StringVar(&path, "state-file", "", "override the published quota file")
 	cmd.Flags().StringVar(&command, "command", quota.DefaultCodexBarCommand, "CodexBar executable")
 	return cmd
+}
+
+func loadQuotaReading(cmd *cobra.Command, path, command string, refresh bool) (*quota.State, error) {
+	if path == "" {
+		var err error
+		if path, err = quota.DefaultStateFilePath(); err != nil {
+			return nil, err
+		}
+	}
+	if refresh {
+		return refreshQuotaMeter(cmd, path, command)
+	}
+	state, err := quota.ReadStateFile(path)
+	if errors.Is(err, quota.ErrNoStateFile) {
+		return nil, fmt.Errorf("missing quota reading at %s, run agm quota-meter --refresh", path)
+	}
+	return state, err
+}
+
+func printQuotaReading(out io.Writer, state *quota.State, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(state)
+	}
+	for _, p := range state.Providers {
+		switch {
+		case p.Readable:
+			fmt.Fprintf(out, "%s: %.1f%% left (%s)\n", p.Family, p.RemainingPercent, p.BreakerState)
+		case p.Availability != string(quota.AvailabilityDisabled):
+			fmt.Fprintf(out, "%s: no reading (%s)\n", p.Family, p.Reason)
+		}
+	}
+	return nil
+}
+
+func exhaustedPlan(state *quota.State) error {
+	for _, p := range state.Providers {
+		if p.BreakerState == string(quota.BreakerOpen) {
+			return &exitError{code: ExitStateConflict, msg: fmt.Sprintf("%s quota exhausted: %s", p.Family, p.Reason)}
+		}
+	}
+	return nil
 }
 
 func refreshQuotaMeter(cmd *cobra.Command, path, command string) (*quota.State, error) {
@@ -101,6 +116,10 @@ func refreshQuotaMeter(cmd *cobra.Command, path, command string) (*quota.State, 
 	return state, nil
 }
 
+// validateReading accepts a reading as soon as one plan in it is usable. The
+// others stay in the file marked unreadable, which every consumer treats as
+// unknown. Refusing the whole reading instead would let one signed-out plan
+// switch the guardrail off for the plans that do have a number.
 func validateReading(s *quota.State, now time.Time) error {
 	if s.GeneratedAt.IsZero() || len(s.Providers) == 0 {
 		return errors.New("missing quota reading or generation time")
@@ -111,24 +130,31 @@ func validateReading(s *quota.State, now time.Time) error {
 	if s.Age(now) > quota.DefaultMaxSnapshotAge {
 		return fmt.Errorf("stale quota reading from %s", s.GeneratedAt)
 	}
-	usable := false
+	first := errors.New("missing usable quota readings")
+	found := false
 	for _, p := range s.Providers {
 		if p.Availability == string(quota.AvailabilityDisabled) {
 			continue
 		}
-		if !p.UpdatedAt.IsZero() && now.Sub(p.UpdatedAt) > quota.DefaultMaxSnapshotAge {
-			return fmt.Errorf("stale quota reading for %s", p.Family)
+		err := validateProvider(p, now)
+		if err == nil {
+			return nil
 		}
-		if p.UpdatedAt.After(now) {
-			return fmt.Errorf("quota reading for %s is dated in the future", p.Family)
+		if !found {
+			first, found = err, true
 		}
-		if !p.Readable || p.RoutingClass == "" || p.RoutingClass == string(quota.ClassUnknown) {
-			return fmt.Errorf("missing usable quota reading for %s: %s", p.Family, p.Reason)
-		}
-		usable = true
 	}
-	if !usable {
-		return errors.New("missing usable quota readings")
+	return first
+}
+
+func validateProvider(p quota.ProviderState, now time.Time) error {
+	switch {
+	case !p.UpdatedAt.IsZero() && now.Sub(p.UpdatedAt) > quota.DefaultMaxSnapshotAge:
+		return fmt.Errorf("stale quota reading for %s", p.Family)
+	case p.UpdatedAt.After(now):
+		return fmt.Errorf("quota reading for %s is dated in the future", p.Family)
+	case !p.Readable || p.RoutingClass == "" || p.RoutingClass == string(quota.ClassUnknown):
+		return fmt.Errorf("missing usable quota reading for %s: %s", p.Family, p.Reason)
 	}
 	return nil
 }
@@ -147,30 +173,39 @@ func publishQuotaReading(path string, next *quota.State) error {
 	if err := validateReading(next, time.Now()); err != nil {
 		return err
 	}
-	prev, err := quota.ReadStateFile(path)
-	if err != nil && !errors.Is(err, quota.ErrNoStateFile) {
-		return err
-	}
-	if prev != nil {
-		if next.GeneratedAt.Before(prev.GeneratedAt) {
-			return errors.New("refusing to publish an older quota reading")
-		}
-		for _, old := range prev.Providers {
-			p, ok := next.Provider(old.Family)
-			if !ok || !p.Readable {
-				if old.Readable && prev.Age(time.Now()) <= quota.DefaultMaxSnapshotAge {
-					return fmt.Errorf("missing quota reading for %s", old.Family)
-				}
-				continue
-			}
-			if p.UpdatedAt.Before(old.UpdatedAt) {
-				return fmt.Errorf("older quota reading for %s", p.Family)
-			}
-			sameSample := next.GeneratedAt.Equal(prev.GeneratedAt) || (!old.UpdatedAt.IsZero() && p.UpdatedAt.Equal(old.UpdatedAt))
-			if sameSample && old.BreakerState == string(quota.BreakerOpen) && p.BreakerState != old.BreakerState {
-				return fmt.Errorf("cannot clear %s exhaustion without a newer reading", old.Family)
-			}
+	// A file this build can't parse holds nothing worth protecting. Refusing to
+	// replace it would leave the guardrail off until someone deleted it by hand.
+	if prev, err := quota.ReadStateFile(path); err == nil {
+		if err := checkSuccession(prev, next, time.Now()); err != nil {
+			return err
 		}
 	}
 	return quota.WriteStateFile(path, next)
+}
+
+// checkSuccession reports why next may not replace prev, or nil when it may.
+func checkSuccession(prev, next *quota.State, now time.Time) error {
+	if next.GeneratedAt.Before(prev.GeneratedAt) {
+		return errors.New("refusing to publish an older quota reading")
+	}
+	for _, old := range prev.Providers {
+		exhausted := old.BreakerState == string(quota.BreakerOpen)
+		p, ok := next.Provider(old.Family)
+		if !ok || !p.Readable {
+			// A failed read must not lift a fresh exhaustion. A plan that
+			// had room only turns unknown, which admits work either way.
+			if exhausted && prev.Age(now) <= quota.DefaultMaxSnapshotAge {
+				return fmt.Errorf("missing quota reading for %s", old.Family)
+			}
+			continue
+		}
+		if p.UpdatedAt.Before(old.UpdatedAt) {
+			return fmt.Errorf("older quota reading for %s", p.Family)
+		}
+		sameSample := next.GeneratedAt.Equal(prev.GeneratedAt) || (!old.UpdatedAt.IsZero() && p.UpdatedAt.Equal(old.UpdatedAt))
+		if sameSample && exhausted && p.BreakerState != old.BreakerState {
+			return fmt.Errorf("cannot clear %s exhaustion without a newer reading", old.Family)
+		}
+	}
+	return nil
 }
