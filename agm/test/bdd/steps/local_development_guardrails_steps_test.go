@@ -208,18 +208,22 @@ func TestFullPreflightDiscoversEveryRaceSuppressedSLAPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	slices.Sort(state.raceSkippedSLAs)
-	want := []string{
-		"./agm/test/performance",
-		"./internal/telemetry/enrichment",
-		"./pkg/validation/scope",
-		"./pkg/workflow",
+	if err := agmValidatesRaceSkippedWallClockSLACoverage(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(state.raceSkippedSLAs, want) {
-		t.Fatalf("race-skipped SLA packages = %v, want %v", state.raceSkippedSLAs, want)
+	if err := everyRaceSkippedSLAPackageShouldRunWithoutRaceInstrumentation(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if !state.ordinarySLASanitized {
-		t.Fatal("ordinary SLA gate does not clear inherited GOFLAGS and force ordinary test modes")
+
+	// A newly covered package needs no edit here. Removing any actual
+	// package from the ordinary run must identify that specific omission.
+	covered := state.ordinarySLAPackages
+	for i, pkg := range covered {
+		state.ordinarySLAPackages = slices.Delete(slices.Clone(covered), i, i+1)
+		err := everyRaceSkippedSLAPackageShouldRunWithoutRaceInstrumentation(ctx)
+		if err == nil || !strings.Contains(err.Error(), pkg) {
+			t.Errorf("omitting %s from the ordinary run: got %v", pkg, err)
+		}
 	}
 }
 

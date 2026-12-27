@@ -167,6 +167,18 @@ jobs:
           # Skip tmux-dependent tests on macOS CI
           CI_SKIP_TMUX: ${{ matrix.os == 'macos-latest' && 'true' || 'false' }}
 
+      # The macOS suite already runs without -race. Require an actual
+      # non-instrumented Linux measurement, including a named pass receipt.
+      - name: Check SQLite search latency on 10,000 documents
+        if: env.RUN_BUILD == 'true' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOFLAGS='' go test -race=false -short=false -count=1 -timeout=5m -json \
+            -run '^TestAdapter_Perf_Fetch10K$' ./pkg/source/sqlite | tee "$RUNNER_TEMP/sqlite-fetch.json"
+          jq -se 'any(.[]; .Test == "TestAdapter_Perf_Fetch10K" and .Action == "pass")' \
+            "$RUNNER_TEMP/sqlite-fetch.json"
+
       - name: Lint
         if: env.RUN_BUILD == 'true'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9

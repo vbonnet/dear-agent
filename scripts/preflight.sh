@@ -362,6 +362,7 @@ if [[ "$MODE" == "full" ]]; then
   preflight_run_go_tests "ordinary performance SLA tests failed" "$SLA_LOG" \
     env GOFLAGS='' CI='' go test -race=false -short=false -p=1 -count=1 -timeout="${TEST_TIMEOUT}" \
     ./pkg/workflow \
+    ./pkg/source/sqlite \
     ./agm/test/performance \
     ./internal/telemetry/enrichment \
     ./pkg/validation/scope ||

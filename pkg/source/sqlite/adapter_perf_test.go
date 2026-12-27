@@ -3,7 +3,6 @@ package sqlite_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"testing"
@@ -16,13 +15,15 @@ import (
 // TestAdapter_Perf_Fetch10K validates the BACKLOG ship criterion:
 // Fetch P95 < 50 ms on a 10K-row corpus. The test seeds 10K rows with
 // distinct content, runs 50 sample queries, and asserts on the 95th
-// percentile latency. Skipped under -short.
+// percentile latency. Run this wall-clock check without race instrumentation.
 func TestAdapter_Perf_Fetch10K(t *testing.T) {
 	if testing.Short() {
 		t.Skip("perf test skipped under -short")
 	}
-	if os.Getenv("CI") != "" {
-		t.Skip("perf test skipped in CI: 10K-row seed exceeds the 10m default timeout on shared runners")
+	if raceEnabled {
+		// SLA-RACE-SKIP: full preflight and CI run this check without
+		// race instrumentation. The public Add path seeds the whole index.
+		t.Skip("measure Fetch latency in the ordinary performance gate")
 	}
 	dir := t.TempDir()
 	a, err := sqliteadapter.Open(filepath.Join(dir, "sources.db"))
@@ -36,7 +37,7 @@ func TestAdapter_Perf_Fetch10K(t *testing.T) {
 	// can exercise the FTS index, plus a shared token "corpus" so a
 	// broad query also returns results.
 	const N = 10000
-	for i := 0; i < N; i++ {
+	for i := range N {
 		_, err := a.Add(ctx, source.Source{
 			URI:       fmt.Sprintf("doc-%05d", i),
 			Title:     fmt.Sprintf("Document %d", i),
@@ -52,7 +53,7 @@ func TestAdapter_Perf_Fetch10K(t *testing.T) {
 
 	const samples = 50
 	latencies := make([]time.Duration, 0, samples)
-	for i := 0; i < samples; i++ {
+	for i := range samples {
 		q := fmt.Sprintf("tok_%d", (i*173)%N)
 		start := time.Now()
 		got, err := a.Fetch(ctx, source.FetchQuery{Query: q, K: 10})
@@ -60,15 +61,15 @@ func TestAdapter_Perf_Fetch10K(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Fetch %s: %v", q, err)
 		}
-		if len(got) == 0 {
-			t.Fatalf("Fetch %s returned 0", q)
+		if want := fmt.Sprintf("doc-%05d", (i*173)%N); len(got) != 1 || got[0].URI != want {
+			t.Fatalf("Fetch %s returned %v, want only %s", q, uris(got), want)
 		}
 		latencies = append(latencies, dur)
 	}
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	p95 := latencies[(len(latencies)*95)/100]
 	t.Logf("Fetch 10K p95=%s p50=%s", p95, latencies[len(latencies)/2])
-	if p95 > 50*time.Millisecond {
+	if p95 >= 50*time.Millisecond {
 		t.Fatalf("Fetch p95 = %s, want < 50ms", p95)
 	}
 }
