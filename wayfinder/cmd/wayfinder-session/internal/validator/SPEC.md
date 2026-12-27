@@ -81,7 +81,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-38** The system shall provide no command, flag, environment variable, or file that leaves a gate out of a session.
 
-## Traceability
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
