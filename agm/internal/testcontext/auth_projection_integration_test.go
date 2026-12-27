@@ -71,18 +71,31 @@ func TestForwardAuthRoutesSelectedHomeMutations(t *testing.T) {
 }
 
 func TestForwardAuthProjectionIgnoresClaudeNamespace(t *testing.T) {
-	// A dangling directory link makes accidental discovery observable without
-	// creating a sign-in file or invoking a provider.
-	host, selected := t.TempDir(), t.TempDir()
-	require.NoError(t, os.Chmod(host, 0700))
-	require.NoError(t, os.Chmod(selected, 0700))
-	require.NoError(t, os.Symlink(filepath.Join(host, "absent"), filepath.Join(host, ".claude")))
+	// Neither link has a real target. A lookup that ignores missing paths
+	// still observes a distinct error on the loop.
+	for _, tc := range []struct {
+		name, target string
+		want         error
+	}{
+		{"missing target", "absent", os.ErrNotExist},
+		{"unresolvable link", ".claude", syscall.ELOOP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, selected := t.TempDir(), t.TempDir()
+			require.NoError(t, os.Chmod(host, 0700))
+			require.NoError(t, os.Chmod(selected, 0700))
+			link := filepath.Join(host, ".claude")
+			require.NoError(t, os.Symlink(filepath.Join(host, tc.target), link))
+			_, err := os.Stat(link)
+			require.ErrorIs(t, err, tc.want)
 
-	tc := &testcontext.TestContext{HomeDir: selected}
-	require.NoError(t, tc.ForwardAuth(host, testcontext.AuthModeInherit))
-	entries, err := os.ReadDir(selected)
-	require.NoError(t, err)
-	require.Empty(t, entries)
+			ctx := &testcontext.TestContext{HomeDir: selected}
+			require.NoError(t, ctx.ForwardAuth(host, testcontext.AuthModeInherit))
+			entries, err := os.ReadDir(selected)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		})
+	}
 }
 
 func TestSyntheticProviderOnboardingProcess(t *testing.T) {
