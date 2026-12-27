@@ -229,7 +229,7 @@ func TestRebuild_InterruptedSetupLeavesNoDirectory(t *testing.T) {
 	}
 	ready := filepath.Join(t.TempDir(), "adding")
 	stub := t.TempDir()
-	script := "#!/bin/sh\ncase \" $* \" in *\" worktree add \"*) : > '" + ready + "'; sleep 60 ;; esac\nexec '" + realGit + "' \"$@\"\n"
+	script := "#!/bin/sh\ncase \" $* \" in *\" worktree add \"*) : > '" + ready + "'; exec sleep 60 ;; esac\nexec '" + realGit + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(stub, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestRebuild_InterruptedBeforeItsDirectoryLeavesOthersAlone(t *testing.T) {
 	other := filepath.Join(tmpDir, "build")
 	git(t, local, "worktree", "add", "--quiet", "--detach", other)
 	ready := filepath.Join(t.TempDir(), "making")
-	stub := stubMkdir(t, ": > '"+ready+"'; sleep 60")
+	stub := stubMkdir(t, ": > '"+ready+"'; exec sleep 60")
 
 	cmd, output, _ := startRebuild(t, local, tmpDir, stub)
 	waitForFile(t, ready, 30*time.Second, "the hook never made its directory", output)
