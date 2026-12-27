@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -65,16 +66,39 @@ func hasExited(err error) bool {
 }
 
 // startedByThisUser reports whether a process whose directory is hidden runs like
-// any other program of this user. The kernel gives root the entries of programs
-// with privileges of their own, such as login helpers, ssh-agent and a browser's
-// sandbox. Every desktop has some, and no harness runs that way.
+// any other program of this user. The kernel also hides programs with privileges
+// of their own from the user who runs them, such as the desktop's session manager,
+// ssh-agent and a browser's sandbox. Every desktop has some, and no harness runs
+// that way.
 func startedByThisUser(process string) bool {
 	info, err := os.Stat(process)
 	if err != nil {
 		return !hasExited(err)
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return !ok || stat.Uid != 0 && int(stat.Uid) == os.Geteuid()
+	// Root owns the entry of a program that gained privileges when it started.
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
+		return false
+	}
+	own, err := capabilities("/proc/self", "CapEff")
+	if err != nil {
+		return true
+	}
+	held, err := capabilities(process, "CapPrm")
+	return err != nil || held&^own == 0
+}
+
+// capabilities reads one of the capability sets in a process's status file.
+func capabilities(process, set string) (uint64, error) {
+	status, err := os.ReadFile(filepath.Join(process, "status"))
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(status)) {
+		if value, found := strings.CutPrefix(line, set+":"); found {
+			return strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+		}
+	}
+	return 0, fmt.Errorf("%s has no %s", process, set)
 }
 
 // processDirsFromLsof tolerates a non-zero exit with output, which lsof uses
