@@ -55,7 +55,10 @@ func pullRequestRefs(ctx context.Context, dir string, ghArgs []string) (base, he
 	if target.base == "" {
 		prefix := "refs/remotes/" + baseRemote + "/"
 		defaultRef := gitSetting(ctx, dir, "symbolic-ref", "--quiet", prefix+"HEAD")
-		target.base = cmp.Or(strings.TrimPrefix(defaultRef, prefix), "main")
+		if defaultRef == "" {
+			return "", "", fmt.Errorf("the default branch of %s isn't known here; pass --base, or run git remote set-head %s --auto", baseRemote, baseRemote)
+		}
+		target.base = strings.TrimPrefix(defaultRef, prefix)
 	}
 	return "refs/remotes/" + baseRemote + "/" + target.base, head, nil
 }

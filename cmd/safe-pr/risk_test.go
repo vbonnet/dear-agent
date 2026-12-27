@@ -96,6 +96,7 @@ func renameRepo(t *testing.T) (dir string, want []string) {
 	gittest.Run(t, dir, "checkout", "-q", "main")
 	commitFile("docs/later.md", "later\n")
 	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/main", "main")
+	gittest.Run(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/topic", "topic")
 	gittest.Run(t, dir, "checkout", "-q", "topic")
 	return dir, []string{"auth/token.go", "plain name.go"}
@@ -144,6 +145,7 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		"default elsewhere": {setup: append(trunk("work"), []string{"remote", "add", "work", "ssh://git@ssh.github.com:443/Other/Fork.git"}, []string{"config", "remote.origin.gh-resolved", "other/fork"}), args: []string{"-Btrunk"}},
 		"only remote":       {setup: [][]string{{"remote", "rename", "origin", "work"}}},
 		"no clear remote":   {setup: [][]string{{"remote", "rename", "origin", "work"}, {"remote", "add", "home", "https://github.com/other/fork"}}, wantErr: "gh repo set-default"},
+		"unknown default":   {setup: [][]string{{"symbolic-ref", "-d", "refs/remotes/origin/HEAD"}}, wantErr: "git remote set-head origin --auto"},
 		"missing base":      {args: []string{"-B", "absent"}, wantErr: "origin/absent"},
 		"unknown repo":      {args: []string{"--repo", "other/fork"}, wantErr: "no Git remote here points at other/fork"},
 		"unknown flag":      {args: []string{"--surprise"}, wantErr: "--surprise"},
