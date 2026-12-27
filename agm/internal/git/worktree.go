@@ -121,7 +121,7 @@ func parseWorktreeOutput(output string) []Worktree {
 // On any error determining status it returns (true, err): the caller must
 // treat "unknown" as "dirty" so a status failure can never cause data loss.
 func HasUncommittedChanges(worktreePath string) (bool, error) {
-	cmd := exec.Command("git", "-C", worktreePath, "status", "--porcelain")
+	cmd := exec.Command("git", "--no-optional-locks", "-C", worktreePath, "status", "--porcelain")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return true, fmt.Errorf("failed to get status for %s: %w\nOutput: %s", worktreePath, err, string(output))
