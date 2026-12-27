@@ -40,8 +40,11 @@ else the session folder, with symbolic links followed so the checks run in the
 directory a link names. `resolveBuildCode` makes that choice once for the
 code-change check and the fail-first proof alike, and rejects BUILD evidence
 whose two sections name different repositories or bases, so the proof cannot
-be about another change than the one BUILD builds. It requires no uncommitted code or build input there,
-because the checks run on the worktree, and a committed change between HEAD and
+be about another change than the one BUILD builds. It requires nothing uncommitted in that worktree, from
+its top and not only in the `Repo:` directory, but prose and the session's own
+Wayfinder files, because the checks run on the worktree and its build reads an
+ancestor `go.mod` or `go.work`, sibling packages, fixtures and assets; and a
+committed change between HEAD and
 its merge base with `Base:` or origin's default branch, without counting the
 session's own Wayfinder documents, and then runs the build, test, and Gate 9
 checks in that repository. Feature, bugfix, and refactor BUILDs also need code

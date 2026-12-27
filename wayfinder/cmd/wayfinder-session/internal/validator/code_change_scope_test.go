@@ -72,7 +72,7 @@ func TestCodeChange_UncommittedBuildInputs(t *testing.T) {
 		t.Run(file, func(t *testing.T) {
 			repo.write(t, map[string]string{file: "changed\n"})
 			_, _, err := checkCodeChange(t, session, feature())
-			wantRejection(t, err, "has uncommitted code: "+file)
+			wantRejection(t, err, "has uncommitted changes: "+file)
 			repo.run(t, "checkout", "--quiet", "--", ".")
 			repo.run(t, "clean", "-fdq")
 		})
@@ -185,4 +185,65 @@ func TestCodeChange_ReactComponentsAreCode(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The build reads more than the Repo directory: an ancestor go.mod or
+// go.work, sibling packages, test fixtures, embedded assets. So the check
+// looks at the whole worktree, from its top, and lets through only prose and
+// the session's own Wayfinder files.
+func TestCodeChange_UncommittedChangesAnywhereInTheWorktree(t *testing.T) {
+	repo := newCodeRepo(t)
+	repo.commit(t, "a sibling package", map[string]string{"shout/shout.go": "package shout\n"})
+	session := filepath.Join(repo.dir, "sessions", "add-bye")
+	repo.commit(t, "BUILD documents", map[string]string{"sessions/add-bye/BUILD-evidence.md": buildEvidence(declareRepo("../../greet", "main"))})
+	st := feature()
+	st.Repository = repo.dir
+	clean := func(t *testing.T) {
+		t.Helper()
+		repo.run(t, "checkout", "--quiet", "--", ".")
+		repo.run(t, "clean", "-fdq")
+	}
+	if _, _, err := checkCodeChange(t, session, st); err != nil {
+		t.Fatalf("a clean worktree was rejected: %v", err)
+	}
+	for _, file := range []string{
+		"go.mod",                           // the module the Repo directory is in
+		"go.work",                          // a workspace above it
+		"shout/shout.go",                   // a sibling package it may import
+		"greet/testdata/golden.txt",        // a test fixture, whatever its type
+		"greet/assets/logo.svg",            // an embedded asset
+		"deploy/main.tf",                   // infrastructure
+		"sessions/add-bye/fixture.json",    // a non-Wayfinder file beside the session
+		"sessions/add-bye/greet/helper.go", // code inside the session folder
+	} {
+		t.Run(file, func(t *testing.T) {
+			defer clean(t)
+			repo.write(t, map[string]string{file: "changed\n"})
+			_, _, err := checkCodeChange(t, session, st)
+			wantRejection(t, err, "has uncommitted changes: "+file)
+		})
+	}
+	t.Run("prose and the session's own files do not block", func(t *testing.T) {
+		defer clean(t)
+		repo.write(t, map[string]string{
+			"README.md":                                   "draft\n",
+			"greet/NOTES.txt":                             "draft\n",
+			"sessions/add-bye/BUILD-evidence.md":          buildEvidence(declareRepo("../../greet", "main")) + "more\n",
+			"sessions/add-bye/WAYFINDER-HISTORY.jsonl":    "{}\n",
+			"sessions/add-bye/.wayfinder-cache/gate.json": "{}\n",
+			"sessions/add-bye/.wayfinder/state":           "state\n",
+		})
+		if _, _, err := checkCodeChange(t, session, st); err != nil {
+			t.Errorf("rejected: %v", err)
+		}
+	})
+	t.Run("ignored files do not block", func(t *testing.T) {
+		defer clean(t)
+		repo.commit(t, "ignore build output", map[string]string{".gitignore": "/bin/\n"})
+		defer repo.run(t, "reset", "--quiet", "--hard", "HEAD~1")
+		repo.write(t, map[string]string{"bin/greet": "binary\n"})
+		if _, _, err := checkCodeChange(t, session, st); err != nil {
+			t.Errorf("rejected: %v", err)
+		}
+	})
 }

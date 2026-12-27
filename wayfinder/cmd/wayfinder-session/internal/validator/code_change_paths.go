@@ -5,8 +5,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-
-	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
 // This file says which changed paths show that code changed. A commit that
@@ -80,12 +78,18 @@ func listPaths(files []string) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(files[:maxListedPaths], ", "), len(files)-maxListedPaths)
 }
 
-// uncommittedBuildFiles keeps the uncommitted paths that would make the build
-// and tests run something other than the commit: code, and the build inputs
-// beside it. The gates run in the worktree, so an edited go.mod there builds
-// code the commit does not hold.
-func uncommittedBuildFiles(paths []string) []string {
+// uncommittedBuildInputs keeps the uncommitted paths, from the top of the
+// worktree, that could make the build and tests run something other than the
+// commit. That is every path but two kinds. The session's own Wayfinder files
+// change while BUILD is completed and no build reads them. Prose is let
+// through so that a note being written does not hold BUILD up; a Markdown or
+// text file a build embeds is the one input this misses, which is why a file
+// under testdata is never prose. Everything else counts, because which files
+// a build reads is not knowable from a name: an ancestor go.mod, a sibling
+// package, a fixture, an embedded asset or a deployment file can each change
+// what the build and tests do.
+func uncommittedBuildInputs(paths []string, isSessionDocument func(string) bool) []string {
 	return slices.DeleteFunc(paths, func(file string) bool {
-		return !isBuildInput(file) && len(checkCodeFiles("", status.PhaseV2Build, []string{file})) == 0
+		return isSessionDocument(file) || (isDocumentation(file) && !isTestdata(file))
 	})
 }

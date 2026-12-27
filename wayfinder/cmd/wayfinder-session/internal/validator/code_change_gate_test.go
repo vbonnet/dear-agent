@@ -80,7 +80,7 @@ func TestCodeChange_RequiresACommittedChange(t *testing.T) {
 
 	repo.write(t, map[string]string{"greet/extra.go": "package greet\n"})
 	_, _, err := checkCodeChange(t, section, feature())
-	wantRejection(t, err, "has uncommitted code: greet/extra.go")
+	wantRejection(t, err, "has uncommitted changes: greet/extra.go")
 	repo.run(t, "clean", "-fdq")
 
 	// Once origin/main holds the change, nothing separates the two sides.

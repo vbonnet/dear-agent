@@ -195,10 +195,11 @@ func readFailFirstCode(projectDir string) (declaredCode, error) {
 	return code, nil
 }
 
-// inspectCodeChange requires dir to be in a Git worktree with no uncommitted
-// code or build input and at least one committed change between the merge base of baseRef
-// and HEAD, and HEAD. Wayfinder's own documents for the session in projectDir
-// do not count as a change. where names dir for messages.
+// inspectCodeChange requires dir to be in a Git worktree with nothing
+// uncommitted that a build could read, and at least one committed change in
+// dir between the merge base of baseRef and HEAD, and HEAD. Wayfinder's own
+// documents for the session in projectDir count as neither. where names dir
+// for messages.
 func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where string) (codeChange, error) {
 	change := codeChange{dir: dir}
 	reject := func(reason, fix string) (codeChange, error) {
@@ -209,14 +210,18 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 		return reject(fmt.Sprintf("BUILD checks the committed code change, and %s is not in a Git worktree: %v", where, err),
 			"Set Repo to the local worktree that holds the change")
 	}
-	// Without optional locks, git status leaves the user's index as it is.
-	porcelain, err := failFirstGit(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".")
+	isSessionDocument := sessionDocuments(root, projectDir)
+	// The whole worktree, not only dir: the build in dir reads an ancestor
+	// go.mod or go.work, sibling packages, fixtures and assets, so a change
+	// anywhere can make it build something the commit does not hold. Without
+	// optional locks, git status leaves the user's index as it is.
+	porcelain, err := failFirstGit(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
-		return codeChange{}, fmt.Errorf("code change: git status in %s: %w", dir, err)
+		return codeChange{}, fmt.Errorf("code change: git status in %s: %w", root, err)
 	}
-	if uncommitted := uncommittedBuildFiles(uncommittedPaths(porcelain)); len(uncommitted) > 0 {
-		return reject(fmt.Sprintf("BUILD checks committed code, and %s has uncommitted code: %s", where, listPaths(uncommitted)),
-			"Commit the change, then complete BUILD again")
+	if uncommitted := uncommittedBuildInputs(uncommittedPaths(porcelain), isSessionDocument); len(uncommitted) > 0 {
+		return reject(fmt.Sprintf("BUILD checks committed code, and the worktree %s has uncommitted changes: %s", root, listPaths(uncommitted)),
+			"Commit the change, or remove what the build should not read, then complete BUILD again")
 	}
 	if change.head, err = failFirstGit(ctx, root, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
 		return reject(fmt.Sprintf("BUILD checks the committed code change, and %s has no commit: %v", where, err),
@@ -240,7 +245,6 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 	if err != nil {
 		return codeChange{}, fmt.Errorf("code change: git diff in %s: %w", dir, err)
 	}
-	isSessionDocument := sessionDocuments(root, projectDir)
 	for file := range strings.SplitSeq(listed, "\x00") {
 		if file != "" && !isSessionDocument(file) {
 			change.files = append(change.files, file)

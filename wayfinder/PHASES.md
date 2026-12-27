@@ -36,9 +36,11 @@ section:
 - `Base:` the branch or commit the change starts from (default: origin's
   default branch; with no `origin`, name it).
 
-Completing BUILD requires that worktree to have no uncommitted code or build
-input (such as `go.mod`, a lock file or a `Makefile`), since the checks run on
-the worktree and must build what was committed, and at least one committed
+Completing BUILD requires that worktree, from its top, to have nothing
+uncommitted or untracked but documentation and the session's own Wayfinder
+files, since the checks run on the worktree and must build what was committed
+(an ancestor `go.mod`, a sibling package or a test fixture changes the build as
+much as the `Repo:` directory does), and at least one committed
 change between HEAD and its merge base with `Base:`; this
 session's own Wayfinder documents do not count. The build, test and Gate 9
 checks then run there, and the `code-change` entry of the verification stamp
