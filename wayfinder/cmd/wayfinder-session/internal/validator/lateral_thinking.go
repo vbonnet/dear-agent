@@ -124,14 +124,16 @@ func approachName(prose string, heading documentHeading) string {
 	if heading.level != 2 && heading.level != 3 {
 		return ""
 	}
-	match := approachHeadingRe.FindStringSubmatch(strings.TrimSpace(prose[heading.textStart:heading.textEnd]))
+	// An underlined heading can wrap over several lines; it renders as one.
+	rendered := strings.Join(strings.Fields(prose[heading.textStart:heading.textEnd]), " ")
+	match := approachHeadingRe.FindStringSubmatch(rendered)
 	if match == nil {
 		return ""
 	}
 	if match[2] == "" {
 		return match[1]
 	}
-	return strings.TrimSpace(match[2])
+	return match[2]
 }
 
 // visibleProse returns source with everything that is not visible Markdown

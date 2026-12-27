@@ -215,6 +215,8 @@ func TestLateralThinking_HeadingForms(t *testing.T) {
 		{"heading without a name", "## " + strings.Replace(thirdApproach, "Approach C: Search index", "Approach C", 1), ""},
 		{"closing hashes", "## " + strings.Replace(thirdApproach, "index\n", "index ##\n", 1), ""},
 		{"Setext approach heading", strings.Replace(thirdApproach, "index\n", "index\n--------\n", 1), ""},
+		{"Setext approach heading wrapped over two lines", "Notes on the options.\n\n" + strings.Replace(thirdApproach, "Search index\n", "Search\nindex\n-----\n", 1), ""},
+		{"wrapped name in the message", strings.Replace(noTradeoffs, "Search index\n", "Search\nindex\n-----\n", 1), missing},
 		{"Setext heading ends the approach", "## " + noTradeoffs + "Chosen design\n-------------" + borrowed, missing},
 		{"indented heading ends the approach", "## " + noTradeoffs + "   ## Chosen design" + borrowed, missing},
 		{"tradeoffs only in a comment", "## " + noTradeoffs + "<!--" + borrowed + "-->\n", missing},
