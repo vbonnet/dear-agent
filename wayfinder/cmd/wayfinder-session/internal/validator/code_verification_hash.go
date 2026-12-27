@@ -20,6 +20,15 @@ import (
 // format can never match a new hash and gives one miss instead of a stale hit.
 const codeVerificationHashVersion = "wayfinder-gate9-inputs-v2\x00"
 
+// appendRegular appends path to inputs when it is a regular file, following a
+// link to the file the build tool would read.
+func appendRegular(inputs []string, path string) []string {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		return append(inputs, path)
+	}
+	return inputs
+}
+
 // buildInputPatterns name the files other than source code that decide what the
 // build and tests run and against what: dependency manifests, lock files,
 // workspace definitions and build configuration. They count at any depth,
@@ -54,6 +63,11 @@ func findBuildInputs(root string) ([]string, error) {
 		}
 		if entry.IsDir() {
 			if path != root && skipsCodeDir(entry.Name()) {
+				// The vendor tree is skipped, but its modules.txt is what
+				// the go command checks it and go.mod against.
+				if entry.Name() == "vendor" {
+					inputs = appendRegular(inputs, filepath.Join(path, "modules.txt"))
+				}
 				return filepath.SkipDir
 			}
 			return nil

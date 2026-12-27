@@ -33,6 +33,9 @@ func fileLanguage(file string) string {
 	if isRequirementsFile(file) {
 		return "python"
 	}
+	if isVendorManifest(file) {
+		return "go"
+	}
 	return buildInputNames[path.Base(file)]
 }
 
@@ -157,18 +160,25 @@ func codeLanguage(root, file string) string {
 // go.work.sum belongs to the directory that holds it, the workspace its go
 // command reads.
 func owningProject(root, repo, file, language string) (string, []string, bool) {
-	fixture := isFixtureDir(repo, path.Dir(file))
 	if isLiveWorkspaceFile(root, repo, file) {
 		return path.Dir(file), []string{language}, true
 	}
+	return nearestProject(repo, file, language, func(dir, l string) bool {
+		return hasManifest(filepath.Join(root, filepath.FromSlash(dir)), l)
+	})
+}
+
+// nearestProject is owningProject's walk up from file, with has saying
+// whether a slash-separated directory holds a manifest for a language, so
+// that the same rule can be asked of the worktree or of the base commit.
+func nearestProject(repo, file, language string, has func(dir, language string) bool) (string, []string, bool) {
 	candidates := []string{language}
-	if fixture {
+	if isFixtureDir(repo, path.Dir(file)) {
 		candidates = slices.Sorted(maps.Keys(projectManifests))
 	}
 	for dir := path.Dir(file); ; dir = path.Dir(dir) {
 		if !isFixtureDir(repo, dir) {
-			at := filepath.Join(root, filepath.FromSlash(dir))
-			if found := slices.DeleteFunc(slices.Clone(candidates), func(l string) bool { return !hasManifest(at, l) }); len(found) > 0 {
+			if found := slices.DeleteFunc(slices.Clone(candidates), func(l string) bool { return !has(dir, l) }); len(found) > 0 {
 				return dir, found, true
 			}
 		}
@@ -215,19 +225,25 @@ func isWorkspaceFile(file string) bool {
 // dot or an underscore, and ./... matches no package under a vendor
 // directory: a vendored package is built only through an import, which
 // vendor/modules.txt records by listing it, and the names the go command
-// ignores stay ignored inside a listed package. A testdata fixture is read by
-// the tests, not built, and is not skipped this way.
+// ignores stay ignored inside a listed package. vendor/modules.txt itself is
+// read by every build of the module. A testdata fixture is read by the tests,
+// not built, so it is not skipped this way, but only when the go command
+// reaches it: the path above the testdata directory is checked first, so a
+// fixture under an ignored or unlisted directory stays skipped.
 func goIgnores(root, at, file string) bool {
 	below := file
 	if at != "." {
 		below = strings.TrimPrefix(file, at+"/")
 	}
-	if isTestdata(path.Dir(below)) {
+	if below == "vendor/modules.txt" {
 		return false
 	}
 	names := strings.Split(below, "/")
 	vendored := false
 	for i, name := range names {
+		if i < len(names)-1 && name == "testdata" {
+			return false
+		}
 		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 			return true
 		}
@@ -265,40 +281,58 @@ func (u unbuiltFile) String() string { return fmt.Sprintf("%s (%s)", u.file, u.l
 
 // unbuiltCode returns the changed files, from the top of the worktree at root,
 // that no build of their language in dirs checks, by the rule above. repo is
-// the declared Repo, which decides what counts as a testdata fixture. A
-// deleted file that no project holds any more, as when its module was
-// removed, leaves nothing to build.
-func unbuiltCode(root, repo string, dirs, files []string) []unbuiltFile {
+// the declared Repo, which decides what counts as a testdata fixture, and
+// base is the commit the change starts from, which says who held a deleted
+// file.
+func unbuiltCode(root, repo, base string, dirs, files []string) []unbuiltFile {
 	built := make(map[string][]string, len(dirs))
 	for _, dir := range dirs {
 		built[dir] = builtLanguages(dir)
 	}
+	repoPath := worktreePath(root, repo)
+	var baseFiles baseTree
 	var unbuilt []unbuiltFile
 	for _, file := range files {
-		language := codeLanguage(root, file)
-		if language == "" {
-			continue
-		}
-		owner, checkers, owned := owningProject(root, worktreePath(root, repo), file, language)
-		if !owned && !pathExists(filepath.Join(root, filepath.FromSlash(file))) {
-			continue
-		}
-		checked := owned && slices.ContainsFunc(dirs, func(dir string) bool {
-			at := worktreePath(root, dir)
-			if isLiveWorkspaceFile(root, worktreePath(root, repo), file) {
-				// A workspace root is no module: the members its go.work
-				// uses build it, each reading the file.
-				return slices.Contains(built[dir], "go") && readsWorkspace(root, dir, file)
+		if !isLiveWorkspaceFile(root, repoPath, file) && !pathExists(filepath.Join(root, filepath.FromSlash(file))) {
+			if baseFiles == nil {
+				baseFiles = readBaseTree(root, base)
 			}
-			return within(owner, at) && within(at, file) && slices.ContainsFunc(checkers, func(checker string) bool {
-				return slices.Contains(built[dir], checker) && (checker != "go" || !goIgnores(root, at, file))
-			})
-		})
-		if !checked {
-			unbuilt = append(unbuilt, unbuiltFile{file: file, language: language, owner: owner})
+			if u, ok := unbuiltRemoval(root, repoPath, baseFiles, built, dirs, file); !ok {
+				unbuilt = append(unbuilt, u)
+			}
+			continue
+		}
+		if u, ok := unbuiltPresent(root, repoPath, built, dirs, file); !ok {
+			unbuilt = append(unbuilt, u)
 		}
 	}
 	return unbuilt
+}
+
+// unbuiltPresent judges a changed file the worktree still holds, or a live
+// workspace file, by the rule above against the builds in dirs, whose
+// languages are built, and reports whether it counts as built.
+func unbuiltPresent(root, repo string, built map[string][]string, dirs []string, file string) (unbuiltFile, bool) {
+	language := codeLanguage(root, file)
+	if language == "" {
+		return unbuiltFile{}, true
+	}
+	owner, checkers, owned := owningProject(root, repo, file, language)
+	if !owned && !pathExists(filepath.Join(root, filepath.FromSlash(file))) {
+		return unbuiltFile{}, true
+	}
+	checked := owned && slices.ContainsFunc(dirs, func(dir string) bool {
+		at := worktreePath(root, dir)
+		if isLiveWorkspaceFile(root, repo, file) {
+			// A workspace root is no module: the members its go.work
+			// uses build it, each reading the file.
+			return slices.Contains(built[dir], "go") && readsWorkspace(root, dir, file)
+		}
+		return within(owner, at) && within(at, file) && slices.ContainsFunc(checkers, func(checker string) bool {
+			return slices.Contains(built[dir], checker) && (checker != "go" || !goIgnores(root, at, file))
+		})
+	})
+	return unbuiltFile{file: file, language: language, owner: owner}, checked
 }
 
 // pathExists reports whether anything, a link included, is at path.
@@ -342,7 +376,7 @@ func holdsGo(dir string) bool {
 // refactor change while there is any: a build that never read a file says
 // nothing about it. An infrastructure change only names them.
 func requireBuiltCode(change codeChange, dirs []string, where string, check codeCheck) ([]string, error) {
-	unbuilt := unbuiltCode(change.root, change.dir, dirs, change.files)
+	unbuilt := unbuiltCode(change.root, change.dir, change.base, dirs, change.files)
 	names := make([]string, 0, len(unbuilt))
 	var languages, details []string
 	for _, u := range unbuilt {

@@ -96,7 +96,14 @@ files, in any language, belong to the project around it; the file is checked onl
 in that directory, or in a directory below it that holds the file, as `Repo`
 inside a module is, and a Go build never checks a file under a name beginning
 with `.` or `_`, or in a vendored package `vendor/modules.txt` does not list,
-which `./...` skips. A feature, bugfix, or refactor change with any unchecked
+which `./...` skips, even inside a `testdata` directory below such a name
+(`goIgnores`). `vendor/modules.txt` is itself a Go build input, in the change,
+the clean-worktree check and Gate 9's input hash. A deleted file is judged by
+the project that held it in the base commit (`code_change_removed.go`): it
+counts as built when that project, or, if it is gone, the nearest surviving
+one around it, is built, since that build shows the rest works without it; the
+worktree alone would call a removed cgo file C++ and a removed vendored
+package unlisted. A feature, bugfix, or refactor change with any unchecked
 code file is rejected, naming each file, its project, and the builds that did
 run; infrastructure names them in the `code-change` stamp. Judging every file
 this way replaces the earlier special cases (nested Go modules, cgo, testdata

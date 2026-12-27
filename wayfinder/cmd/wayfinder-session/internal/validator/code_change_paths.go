@@ -35,10 +35,18 @@ var documentationExtensions = []string{".md", ".markdown", ".mdx", ".rst", ".txt
 const maxListedPaths = 10
 
 // isBuildInput reports whether a slash-separated path names a file that a
-// build reads besides its source, such as go.mod or a requirements file.
+// build reads besides its source, such as go.mod, vendor/modules.txt or a
+// requirements file.
 func isBuildInput(file string) bool {
 	_, known := buildInputNames[path.Base(file)]
-	return known || isRequirementsFile(file)
+	return known || isRequirementsFile(file) || isVendorManifest(file)
+}
+
+// isVendorManifest reports whether a path names a vendor/modules.txt, which
+// the go command checks the vendor tree and go.mod against in every build of
+// the module around it.
+func isVendorManifest(file string) bool {
+	return path.Base(file) == "modules.txt" && path.Base(path.Dir(file)) == "vendor"
 }
 
 // isRequirementsFile reports whether a path names a pip requirements file,
