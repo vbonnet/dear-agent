@@ -19,9 +19,10 @@ func TestRoleModelsChargeCachedTokens(t *testing.T) {
 		"gpt-6-luna":        0.0187,
 		"6-luna":            0.0187,
 		"openai/gpt-6-luna": 0.0187,
-		"gemini-4-carbon":   0.4640, // no charge for writing the cache
-		"gemini-4-neon":     0.5430,
-		"gemini-4-hydrogen": 0.2715,
+		// Google doesn't charge for the cache writes before 2027-01-12.
+		"gemini-4-carbon":   0.4640,
+		"gemini-4-neon":     0.3480,
+		"gemini-4-hydrogen": 0.1740,
 	} {
 		price, ok := GetPricing(model)
 		if !ok {
