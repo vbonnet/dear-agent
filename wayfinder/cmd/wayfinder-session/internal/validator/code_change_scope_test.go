@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
@@ -156,4 +157,32 @@ func TestBuildCode_SectionsNameOneRepository(t *testing.T) {
 			t.Errorf("rejected one repository named two ways: %v; %v", changeErr, fixErr)
 		}
 	})
+}
+
+// Gate 9 and the code-change check share one set of source types, so a
+// React change to .tsx or .jsx files is code to both.
+func TestCodeChange_ReactComponentsAreCode(t *testing.T) {
+	for _, component := range []string{"src/App.tsx", "src/List.jsx"} {
+		t.Run(component, func(t *testing.T) {
+			repo := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
+			repo.run(t, "init", "--quiet")
+			repo.git.HardenRepo(t, repo.dir)
+			repo.commit(t, "start", map[string]string{
+				"package.json": `{"name": "web", "scripts": {"build": "tsc", "test": "jest"}}` + "\n",
+				component:      "export const View = () => null;\n",
+			})
+			repo.run(t, "update-ref", "refs/remotes/origin/main", "HEAD")
+			repo.commit(t, "change the component", map[string]string{component: "export const View = () => 'changed';\n"})
+			if _, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "")), feature()); err != nil || !strings.HasSuffix(stamp, ", 1 file)") {
+				t.Errorf("got %q, %v; want %s counted as the change", stamp, err, component)
+			}
+			files, err := findCodeFiles(repo.dir)
+			if err != nil || len(files) != 1 {
+				t.Fatalf("Gate 9 found %v, %v; want the component", files, err)
+			}
+			if language, err := detectLanguage(files); err != nil || language != "javascript" {
+				t.Errorf("Gate 9 reads %s as %q, %v; want javascript", component, language, err)
+			}
+		})
+	}
 }

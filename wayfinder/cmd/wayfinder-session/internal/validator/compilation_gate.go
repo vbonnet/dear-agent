@@ -146,9 +146,9 @@ func detectProjectLanguage(projectDir string) (string, error) {
 			langCounts["go"]++
 		case ".py":
 			langCounts["python"]++
-		case ".ts":
+		case ".ts", ".tsx":
 			langCounts["typescript"]++
-		case ".js":
+		case ".js", ".jsx":
 			langCounts["javascript"]++
 		case ".rs":
 			langCounts["rust"]++

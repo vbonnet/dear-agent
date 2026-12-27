@@ -136,12 +136,15 @@ func phaseRunsCodeVerification(phaseName string) bool {
 }
 
 // codeFileExtensions are the source extensions Gate 9 recognises, from the
-// canonical SPEC contract. The code-change check counts the same files.
+// canonical SPEC contract. The code-change check counts the same files as a
+// change, so the two cannot disagree about what code is.
 var codeFileExtensions = map[string]bool{
 	".go":   true,
 	".py":   true,
 	".js":   true,
+	".jsx":  true,
 	".ts":   true,
+	".tsx":  true,
 	".rs":   true,
 	".c":    true,
 	".cpp":  true,
@@ -281,7 +284,7 @@ func detectLanguage(filePaths []string) (string, error) {
 			langCounts["go"]++
 		case ".py":
 			langCounts["python"]++
-		case ".js", ".ts":
+		case ".js", ".jsx", ".ts", ".tsx":
 			langCounts["javascript"]++
 		case ".rs":
 			langCounts["rust"]++
