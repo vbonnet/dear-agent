@@ -143,6 +143,26 @@ func run() int {
 	return 0
 }
 
+// The scheduler and the result map use paths, while the policy names workflows
+// relative to .github/workflows. Use one representation for both ends of an edge.
+func workflowPath(name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(".github", "workflows", name)
+}
+
+func workflowDependencies(dependencies map[string][]string) map[string][]string {
+	paths := make(map[string][]string, len(dependencies))
+	for name, prereqs := range dependencies {
+		path := workflowPath(name)
+		for _, prereq := range prereqs {
+			paths[path] = append(paths[path], workflowPath(prereq))
+		}
+	}
+	return paths
+}
+
 // executeWorkflows runs all required and optional workflows.
 func executeWorkflows(policy *ci.GatePolicy, workingDir string, verbose bool) int {
 	executor := act.NewActExecutor()
@@ -166,13 +186,9 @@ func executeWorkflows(policy *ci.GatePolicy, workingDir string, verbose bool) in
 	}
 
 	// Resolve workflow paths
-	var workflowPaths []string
+	workflowPaths := make([]string, 0, len(allWorkflows))
 	for _, workflow := range allWorkflows {
-		// If workflow is not absolute, assume it's in .github/workflows/
-		if !filepath.IsAbs(workflow) {
-			workflow = filepath.Join(".github", "workflows", workflow)
-		}
-		workflowPaths = append(workflowPaths, workflow)
+		workflowPaths = append(workflowPaths, workflowPath(workflow))
 	}
 
 	// Create base request
@@ -199,7 +215,7 @@ func executeWorkflows(policy *ci.GatePolicy, workingDir string, verbose bool) in
 			ctx,
 			req,
 			workflowPaths,
-			policy.WorkflowDependencies,
+			workflowDependencies(policy.WorkflowDependencies),
 		)
 	} else {
 		// Execute sequentially or in parallel
@@ -238,13 +254,7 @@ func reportResults(result *act.MultiWorkflowResult, policy *ci.GatePolicy, verbo
 	optionalFailed := 0
 
 	for _, workflow := range policy.RequiredWorkflows {
-		// Resolve path
-		workflowPath := workflow
-		if !filepath.IsAbs(workflowPath) {
-			workflowPath = filepath.Join(".github", "workflows", workflowPath)
-		}
-
-		wfResult, exists := result.Results[workflowPath]
+		wfResult, exists := result.Results[workflowPath(workflow)]
 		if !exists {
 			fmt.Printf("  ❓ %s - not executed\n", workflow)
 			requiredFailed++
@@ -288,12 +298,7 @@ func reportResults(result *act.MultiWorkflowResult, policy *ci.GatePolicy, verbo
 	if len(policy.OptionalWorkflows) > 0 {
 		fmt.Println("\nOptional workflows:")
 		for _, workflow := range policy.OptionalWorkflows {
-			workflowPath := workflow
-			if !filepath.IsAbs(workflowPath) {
-				workflowPath = filepath.Join(".github", "workflows", workflowPath)
-			}
-
-			wfResult, exists := result.Results[workflowPath]
+			wfResult, exists := result.Results[workflowPath(workflow)]
 			if !exists {
 				fmt.Printf("  ❓ %s - not executed\n", workflow)
 				continue
