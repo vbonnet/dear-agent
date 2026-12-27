@@ -90,8 +90,14 @@ func validateCodeDeliverables(phaseName, projectDir string, code codeTarget, led
 	// covers codeDir's code and build inputs; the cache lives in projectDir.
 	run := startGate9Run(projectDir, codeDir, targets, codeFiles)
 	if run.cached {
+		// The pass is bound to these directories and toolchains, so their
+		// outcomes are the ones the cached run recorded.
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
-		ledger.pass(GateCodeVerification, "cached")
+		note := "cached"
+		if where := notes.note(single); where != "" {
+			note += "; " + where
+		}
+		ledger.pass(GateCodeVerification, note)
 		return nil
 	}
 

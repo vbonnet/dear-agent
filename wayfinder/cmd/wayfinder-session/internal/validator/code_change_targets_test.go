@@ -265,6 +265,35 @@ func TestGate9_CacheIsBoundToTheBuildDirectories(t *testing.T) {
 	wantRejection(t, verify("b"), "Test Hygiene")
 }
 
+// A cached pass repeats where Gate 9 ran and why it skipped a directory, as
+// the run it stands for recorded them.
+func TestGate9_CachedPassNamesItsDirectories(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in a temporary module")
+	}
+	t.Setenv("GOWORK", "off")
+	repo := newFixtureRepo(t, map[string]string{"a": "hello"})
+	repo.commit(t, "docs", map[string]string{"docs/README.md": "# docs\n"})
+	session := newSessionDir(t, "")
+	a, docs := filepath.Join(repo.dir, "a"), filepath.Join(repo.dir, "docs")
+	code := codeTarget{dir: repo.dir, builds: []string{a, docs}}
+	var stamps []string
+	for range 2 {
+		ledger := &GateLedger{}
+		if err := validateCodeDeliverables(status.PhaseV2Build, session, code, ledger); err != nil {
+			t.Fatal(err)
+		}
+		stamps = append(stamps, ledger.Stamp())
+	}
+	want := a + "; " + docs + " skipped: no code files"
+	if !strings.Contains(stamps[0], "code-verification=passed ("+want+")") {
+		t.Errorf("first stamp = %q, want it to name %s", stamps[0], want)
+	}
+	if !strings.Contains(stamps[1], "code-verification=passed (cached; "+want+")") {
+		t.Errorf("cached stamp = %q, want it to repeat %s", stamps[1], want)
+	}
+}
+
 // Each build directory's result is recorded on its own, so a directory whose
 // tests did not run, or that has none, is not hidden behind a sibling's pass.
 func TestValidateCompilation_RecordsEachDirectory(t *testing.T) {
