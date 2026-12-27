@@ -30,6 +30,7 @@ type workflowFile struct {
 	Jobs map[string]struct {
 		Steps []struct {
 			Name string `yaml:"name"`
+			ID   string `yaml:"id"`
 			If   string `yaml:"if"`
 			Run  string `yaml:"run"`
 		} `yaml:"steps"`
