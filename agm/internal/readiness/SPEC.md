@@ -21,6 +21,8 @@ signals so session creation cannot hang indefinitely.
 
 **READY-05** When a ready file reports crashed status, the system shall remove the file and return a startup crash error.
 
+**READY-06** When launching Claude, the system shall apply `AGM_READY_TIMEOUT_SECONDS` to the composer wait within 5 to 600 seconds and to the association wait within 5 to 120 seconds. Missing or invalid overrides shall keep their respective 90-second and 15-second defaults.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/harness_parity.feature`

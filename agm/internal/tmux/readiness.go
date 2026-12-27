@@ -763,6 +763,11 @@ func hasTailOwnedClaudeComposer(content string) bool {
 // claudeStatusCwdPattern matches the status-footer cwd anchor "user@host:/path".
 var claudeStatusCwdPattern = regexp.MustCompile(`^\S+@\S+:`)
 
+// An authenticated Claude session adds a standalone remote-control link.
+// Reject ordinary hyperlinks, bare /rc output and links embedded in progress.
+var claudeRemoteControlLink = regexp.MustCompile(
+	`^\x1b\]8;(?:id=[A-Za-z0-9_-]+)?;https://claude\.ai/code/session_[A-Za-z0-9_-]+(?:\?from=cli)?\x1b\\/rc\x1b\]8;;\x1b\\$`)
+
 // isClaudeComposerFooterChrome reports whether a line rendered below the ❯ input
 // line is part of the composer's idle box/status footer rather than active
 // output. Claude Code's status footer (cwd@host, mode, auth, effort, hints)
@@ -770,6 +775,9 @@ var claudeStatusCwdPattern = regexp.MustCompile(`^\S+@\S+:`)
 // composer is not mistaken for a running turn (ce-wn4qe), while a spinner or any
 // dynamic tool output below the composer still fails closed.
 func isClaudeComposerFooterChrome(line string) bool {
+	if claudeRemoteControlLink.MatchString(strings.TrimSpace(line)) {
+		return true
+	}
 	plain := strings.TrimSpace(stripANSI(line))
 	if plain == "" {
 		return true
