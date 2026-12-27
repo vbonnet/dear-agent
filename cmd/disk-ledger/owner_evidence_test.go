@@ -125,6 +125,27 @@ func TestHeartbeatCannotReplaceTheLedger(t *testing.T) {
 	}
 }
 
+func TestHeartbeatCreatesPhysicalParents(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Chdir(root)
+	if err := os.MkdirAll("real/child", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real/child", "alias"); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	code, err := run([]string{"--ledger", "runs", "--heartbeat", "alias/../reports/status"}, &out, &stderr)
+	if data, readErr := os.ReadFile("real/reports/status"); code != 0 || err != nil || readErr != nil || !json.Valid(data) {
+		t.Errorf("physical heartbeat: exit=%d error=%v read=%v stderr=%s", code, err, readErr, stderr.String())
+	}
+	if _, err := os.Stat("reports"); !os.IsNotExist(err) {
+		t.Errorf("created unrelated report directory, stat error=%v", err)
+	}
+}
+
 func TestHeartbeatThroughSymlinkAndParent(t *testing.T) {
 	for _, tc := range []struct {
 		name, ledger string

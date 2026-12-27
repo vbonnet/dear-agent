@@ -8,6 +8,41 @@ import (
 	"testing"
 )
 
+func TestRunAndLedgerThroughParent(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(home)
+	if err := os.MkdirAll("real/child", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real/child", "alias"); err != nil {
+		t.Fatal(err)
+	}
+	const history = "alias/../logs/runs"
+	w, err := New(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, "real/run/initial", 32768)
+	if err := w.Open(Run{RunID: "linked", Path: "alias/../run"}); err != nil {
+		t.Fatal(err)
+	}
+	if records, err := ReadRecords(history); err != nil || len(records) != 1 || records[0].Usage.ApparentBytes != 32768 {
+		t.Errorf("reader and writer disagree: records=%+v err=%v", records, err)
+	}
+	if _, err := os.Stat("logs"); !os.IsNotExist(err) {
+		t.Errorf("created unrelated logs directory, stat error=%v", err)
+	}
+	writeFile(t, "real/run/growth", 32768)
+	t.Chdir(t.TempDir())
+	if err := w.Close("linked"); err != nil {
+		t.Fatal(err)
+	}
+	records := readRecords(t, filepath.Join(home, "real/logs/runs"))
+	if len(records) != 2 || records[1].LeakedBytes <= 0 {
+		t.Errorf("missed growth after changing directory: %+v", records)
+	}
+}
+
 func TestRunSurvivesWorkingDirectoryChange(t *testing.T) {
 	home := t.TempDir()
 	t.Chdir(home)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -88,6 +89,25 @@ type Ledger struct {
 	syncFile func(*os.File) error
 }
 
+// ResolvePath makes a ledger, run or report path absolute. Resolve through
+// the last ".." before cleaning, since a parent may be a symlink. Leave the
+// final name alone so a missing output or a symlink at the leaf stays intact.
+func ResolvePath(path string) (string, error) {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	for i, part := range slices.Backward(parts) {
+		if part != ".." {
+			continue
+		}
+		parent, err := filepath.EvalSymlinks(filepath.FromSlash(strings.Join(parts[:i+1], "/")))
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(parent, filepath.FromSlash(strings.Join(parts[i+1:], "/")))
+		break
+	}
+	return filepath.Abs(path)
+}
+
 // DefaultPath returns ~/.agm/logs/diskledger.jsonl.
 func DefaultPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -102,7 +122,7 @@ func New(path string) (*Ledger, error) {
 	if path == "" {
 		return nil, fmt.Errorf("diskledger: ledger path is required")
 	}
-	path, err := filepath.Abs(path)
+	path, err := ResolvePath(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve ledger path: %w", err)
 	}
@@ -132,7 +152,7 @@ func (l *Ledger) Open(run Run) error {
 	if run.Path == "" {
 		return fmt.Errorf("diskledger: run path is required")
 	}
-	path, err := filepath.Abs(run.Path)
+	path, err := ResolvePath(run.Path)
 	if err != nil {
 		return fmt.Errorf("resolve run path: %w", err)
 	}

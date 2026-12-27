@@ -353,6 +353,10 @@ func reclaimEvidence(budgets []diskledger.RootBudget, name string, n int64) (map
 }
 
 func writeHeartbeat(path string, rep report) error {
+	path, err := diskledger.ResolvePath(path)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
