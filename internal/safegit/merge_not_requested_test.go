@@ -2,6 +2,7 @@ package safegit
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,12 +36,18 @@ case "$*" in
 esac
 `)
 
-	err := attemptMerge(t.Context(), MergeConfig{
-		PRNumber:        7,
-		Repo:            "owner/repo",
-		SkipReviewCheck: true,
-		Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+	var err error
+	stderr := captureStderr(t, func() {
+		err = attemptMerge(t.Context(), MergeConfig{
+			PRNumber:        7,
+			Repo:            "owner/repo",
+			SkipReviewCheck: true,
+			Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+		})
 	})
+	if !strings.Contains(stderr, "safe-merge: ✗ PR #7 stopped before the merge request: selecting merge transport") {
+		t.Errorf("stderr does not name the PR and why it stopped:\n%s", stderr)
+	}
 	if err == nil || !strings.Contains(err.Error(), "selecting merge transport") {
 		t.Fatalf("attemptMerge error = %v, want the merge-transport failure", err)
 	}
@@ -71,4 +78,51 @@ func TestMarkMergeNotRequestedKeepsMessageAndChain(t *testing.T) {
 	if markMergeNotRequested(nil) != nil {
 		t.Error("nil must stay nil")
 	}
+}
+
+// SAFEGIT-43 holds for a dry run too: a dry run never reaches the merge
+// command, so a gate failure in one is just as surely not requested.
+func TestAttemptMergeDryRunGateFailureIsMarkedNotRequested(t *testing.T) {
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	installRequiredCheckFakeGH(t, `
+case "$*" in
+  "pr view 7 --repo owner/repo --json number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
+    printf '%s\n' '{"number":7,"state":"MERGED","isDraft":false,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","baseRefName":"main","headRefName":"topic","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}' ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+	var err error
+	stderr := captureStderr(t, func() {
+		err = attemptMerge(t.Context(), MergeConfig{PRNumber: 7, Repo: "owner/repo", DryRun: true})
+	})
+	if err == nil || !errors.Is(err, ErrMergeNotRequested) {
+		t.Fatalf("dry-run gate failure = %v, want ErrMergeNotRequested", err)
+	}
+	if !strings.Contains(stderr, "stopped before the merge request") {
+		t.Errorf("dry-run stderr does not say why it stopped:\n%s", stderr)
+	}
+}
+
+// captureStderr runs fn with os.Stderr redirected and returns what it wrote.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create stderr capture: %v", err)
+	}
+	done := make(chan []byte)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- b
+	}()
+	original := os.Stderr
+	os.Stderr = w
+	func() {
+		defer func() { os.Stderr = original }()
+		fn()
+	}()
+	_ = w.Close()
+	out := <-done
+	_ = r.Close()
+	return string(out)
 }

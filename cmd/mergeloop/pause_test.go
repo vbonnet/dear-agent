@@ -106,6 +106,12 @@ func TestClassifyMergeError(t *testing.T) {
 	if got := classifyMergeError(notRequested); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("stopped before the merge request: got %v, want ErrMergeNotStarted only", got)
 	}
+	// safe-merge now marks soft gates as not requested too; the soft wait
+	// must still win, so the driver defers rather than counting an error.
+	softMarked := fmt.Errorf("soak gate: review bot has not posted: %w", safegit.ErrMergeNotRequested)
+	if got := classifyMergeError(softMarked); !errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("marked soft gate: got %v, want ErrNotReady", got)
+	}
 	if got := classifyMergeError(errors.New("soak window not elapsed")); !errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("soft gate: got %v, want ErrNotReady", got)
 	}

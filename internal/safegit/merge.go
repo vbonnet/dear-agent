@@ -272,7 +272,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	// stopped instead of falling silent after the last gate that passed.
 	mergeRequested := false
 	defer func() {
-		if retErr != nil && !mergeRequested && !cfg.DryRun {
+		if retErr != nil && !mergeRequested {
 			retErr = markMergeNotRequested(retErr)
 			fmt.Fprintf(os.Stderr, "safe-merge: ✗ PR #%d stopped before the merge request: %v\n", cfg.PRNumber, retErr)
 		}
