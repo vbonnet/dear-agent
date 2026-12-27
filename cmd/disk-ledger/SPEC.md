@@ -2,8 +2,14 @@
 
 <!-- Last audited at: 2026-12-08 -->
 
-Reports which agent runs leaked disk and whether the reclaim path is
-reclaiming anything, on the repository health-binary exit contract.
+This on-demand command checks root budgets, observed reclaim and recorded
+run growth. Run attribution requires a ledger written by an allocation
+owner. An absent ledger provides no run evidence. Only an explicit
+measurement for the named root and window can prove zero reclaim.
+
+The heartbeat example is a test fixture. Scheduling and registration
+depend on deployment, real run and reclaim producers, and retained history.
+No scheduled job or default pulse is installed by this change.
 
 It exists because disk-watchdog reported "build caches: 14 found, 0 reaped,
 0.0 GiB" and "Status: OK (all metrics within limits)" at the same moment the
@@ -44,7 +50,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-16** If arguments include a positional value, a negative grace period, a nonpositive window or a reclaim value below the default sentinel of -1, then the system shall exit 3 before writing a report or heartbeat.
 
-**CMD-DISK-LEDGER-17** If the latest scheduled report is missing, unhealthy or older than one hour, then the registered absence alarm shall report a missing or undetermined health signal.
+**CMD-DISK-LEDGER-17** When the heartbeat is evaluated by the absence alarm, a missing, unhealthy or more than one hour old report shall produce a missing or undetermined health signal.
 
 **CMD-DISK-LEDGER-18** If a caller supplies a reclaim observation without both a known root name and its nonnegative byte count for the selected window, then the system shall reject the invocation with exit 3.
 
@@ -54,5 +60,4 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 - Test consequence: the feature enforces that both disk-ledger packages keep co-located SPEC coverage; a package that drops its SPEC fails the scenario.
 - Command tests: `cmd/disk-ledger/main_test.go`, `cmd/disk-ledger/owner_evidence_test.go`, `cmd/disk-ledger/heartbeat_contract_test.go`
 - Library spec: `pkg/diskledger/SPEC.md`
-- Schedule: `deploy/launchd/com.dear-agent.disk-ledger.plist`
-- Heartbeat pulse: `disk-ledger-heartbeat` in `deploy/absence-alarm/pulses.json`
+- Heartbeat consumer fixture: `cmd/disk-ledger/testdata/absence-alarm.json`

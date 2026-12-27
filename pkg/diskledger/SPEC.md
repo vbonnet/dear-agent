@@ -93,5 +93,5 @@ had roughly 70 GiB free.
 
 - Feature: `agm/test/bdd/features/disk_ledger_guardrails.feature`
 - Test consequence: the feature enforces that both disk-ledger packages keep co-located SPEC coverage; a package that drops its SPEC fails the scenario.
-- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `ledger_recovery_test.go`, `budget_test.go`, `attribution_test.go`, `root_evidence_test.go`, `devkey_linux_test.go`
+- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `ledger_recovery_test.go`, `writer_contract_test.go`, `budget_test.go`, `attribution_test.go`, `root_evidence_test.go`, `devkey_linux_test.go`
 - Command tests: `cmd/disk-ledger/main_test.go`

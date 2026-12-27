@@ -9,10 +9,10 @@ import (
 	"github.com/vbonnet/dear-agent/pkg/diskledger"
 )
 
-func TestScheduledPulseRequiresSuccessfulVerdict(t *testing.T) {
+func TestHeartbeatConsumerRequiresSuccessfulVerdict(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	pulses, err := absencealarm.LoadPulseConfig("../../deploy/absence-alarm/pulses.json")
+	pulses, err := absencealarm.LoadPulseConfig("testdata/absence-alarm.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +23,10 @@ func TestScheduledPulseRequiresSuccessfulVerdict(t *testing.T) {
 		}
 		if pulse.Path != path {
 			t.Fatalf("unexpected heartbeat path %q", pulse.Path)
+		}
+		missing := absencealarm.EvaluatePulse(t.Context(), pulse, absencealarm.DefaultProbes(), "", nil)
+		if missing.Status == absencealarm.StatusPresent {
+			t.Fatal("a missing heartbeat was accepted")
 		}
 		for _, tc := range []struct {
 			name   string
@@ -54,5 +58,5 @@ func TestScheduledPulseRequiresSuccessfulVerdict(t *testing.T) {
 		}
 		return
 	}
-	t.Fatal("no scheduled verdict consumer")
+	t.Fatal("missing disk-ledger pulse in the consumer fixture")
 }
