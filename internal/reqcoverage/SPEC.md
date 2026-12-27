@@ -46,6 +46,8 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-14** When an Examples block of a tagged scenario has no rows, the system shall not count that block's tags as coverage, and when no Examples block of the scenario has rows, the system shall report an empty-scenario finding.
 
+**RQC-18** When a tagged scenario has no Examples block and is declared as a Scenario Outline or Scenario Template, the system shall report an empty-scenario finding and shall not count it as coverage.
+
 **RQC-15** When a requirement identifier has no hyphen before its number, the system shall match scenario tags to that identifier exactly as it matches hyphenated identifiers.
 
 **RQC-16** When a project directory has a `.bddcoverage.yaml` instead of a `.bddcoverage.yml`, or its `.bddcoverage.yml` is a link to a missing file, the system shall return an error instead of reporting that coverage is not configured.

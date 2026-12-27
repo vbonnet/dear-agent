@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/cucumber/godog"
 
@@ -24,6 +26,12 @@ type requirementCoverageState struct {
 	report  reqcoverage.Report
 	err     error
 	checked bool
+
+	// startPhaseOutput and startPhaseErr hold the run of Wayfinder's own
+	// start-phase command tests, which drive real BUILD transitions.
+	startPhaseOutput string
+	startPhaseErr    error
+	startPhaseRan    bool
 }
 
 // RegisterRequirementCoverageGateSteps registers the per-requirement BDD
@@ -52,6 +60,8 @@ func RegisterRequirementCoverageGateSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^requirement coverage reports a "([^"]*)" finding$`, requirementCoverageReportsFinding)
 	ctx.Step(`^requirement coverage reports (\d+) findings?$`, requirementCoverageReportsCount)
 	ctx.Step(`^the requirement coverage check fails with "([^"]*)"$`, requirementCoverageFailsWith)
+	ctx.Step(`^Wayfinder's start-phase command runs the BUILD coverage gate cases$`, runStartPhaseCoverageCases)
+	ctx.Step(`^the start-phase case "([^"]*)" passes$`, startPhaseCoverageCasePasses)
 }
 
 func requirementCoverage(ctx context.Context) (*requirementCoverageState, error) {
@@ -216,6 +226,46 @@ func requirementCoverageFailsWith(ctx context.Context, text string) error {
 	}
 	if !strings.Contains(state.err.Error(), text) {
 		return fmt.Errorf("expected error containing %q, got %w", text, state.err)
+	}
+	return nil
+}
+
+// startPhaseCoverageTest is the Wayfinder command test that starts BUILD
+// through the real start-phase command for each coverage gate case. The
+// validator lives in an internal package this suite cannot import, so the
+// scenario runs that test and checks each named case.
+const startPhaseCoverageTest = "TestStartBuildCoverageGate"
+
+func runStartPhaseCoverageCases(ctx context.Context) error {
+	state, ok := ctx.Value(requirementCoverageStateKey{}).(*requirementCoverageState)
+	if !ok {
+		return errors.New("requirement coverage state missing")
+	}
+	// Allow for a cold build of the command package on a busy runner.
+	testCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(testCtx, "go", "test", "./wayfinder/cmd/wayfinder-session/commands",
+		"-run", "^"+startPhaseCoverageTest+"$", "-count=1", "-v")
+	cmd.Dir = packageSpecBDDRepoRoot()
+	output, err := cmd.CombinedOutput()
+	if testCtx.Err() != nil {
+		return fmt.Errorf("start-phase coverage cases timed out: %w", testCtx.Err())
+	}
+	state.startPhaseOutput, state.startPhaseErr, state.startPhaseRan = string(output), err, true
+	return nil
+}
+
+func startPhaseCoverageCasePasses(ctx context.Context, name string) error {
+	state, ok := ctx.Value(requirementCoverageStateKey{}).(*requirementCoverageState)
+	if !ok || !state.startPhaseRan {
+		return errors.New("the start-phase coverage cases have not run")
+	}
+	if state.startPhaseErr != nil {
+		return fmt.Errorf("start-phase coverage cases failed: %w\n%s", state.startPhaseErr, state.startPhaseOutput)
+	}
+	want := "--- PASS: " + startPhaseCoverageTest + "/" + strings.ReplaceAll(name, " ", "_") + " "
+	if !strings.Contains(state.startPhaseOutput, want) {
+		return fmt.Errorf("start-phase case %q did not pass; output:\n%s", name, state.startPhaseOutput)
 	}
 	return nil
 }

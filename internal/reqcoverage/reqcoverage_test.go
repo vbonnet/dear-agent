@@ -413,3 +413,33 @@ func TestLoadConfigRejectsTrailingDocuments(t *testing.T) {
 		t.Fatal("expected a second YAML document to be rejected")
 	}
 }
+
+func TestCheckRejectsOutlineWithoutExamplesBlock(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  @DEMO-01
+  Scenario Outline: Save
+    When a user saves <n>
+    Then the record is persisted
+
+  @DEMO-02
+  Scenario Template: Delete
+    When a user deletes <n>
+    Then the record is removed
+
+  @DEMO-01
+  Scenario: Literal brackets
+    Then the output shows <html>
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Covered["DEMO-02"]) != 0 || len(r.Covered["DEMO-01"]) != 1 {
+		t.Fatalf("expected only the plain scenario to count, got %v", r.Covered)
+	}
+	if k := kinds(r); k[KindEmptyScenario] != 2 || k[KindUncovered] != 1 || len(r.Findings) != 3 {
+		t.Fatalf("expected two empty-scenario findings and DEMO-02 uncovered, got %v", r.Findings)
+	}
+}

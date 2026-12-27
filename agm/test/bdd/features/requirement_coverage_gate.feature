@@ -57,6 +57,15 @@ Feature: Requirement coverage gate
     When requirement coverage is checked
     Then requirement coverage is not configured
 
+  @WAY-20
+  Scenario: The start-phase command applies the gate to real BUILD transitions
+    When Wayfinder's start-phase command runs the BUILD coverage gate cases
+    Then the start-phase case "full coverage" passes
+    And the start-phase case "uncovered requirement" passes
+    And the start-phase case "invalid YAML" passes
+    And the start-phase case "no config" passes
+    And the start-phase case "SPEC skipped by profile" passes
+
   @RQC-05
   Scenario: Feature and Rule tags do not count as coverage
     Given the coverage project has feature "demo.feature":
@@ -111,6 +120,27 @@ Feature: Requirement coverage gate
 
           Examples:
             | n |
+      """
+    And the coverage config lists "demo.feature"
+    When requirement coverage is checked
+    Then requirement coverage reports a "empty-scenario" finding for "DEMO-02"
+    And requirement coverage reports a "uncovered-requirement" finding for "DEMO-02"
+    And requirement coverage reports 2 findings
+
+  @RQC-18
+  Scenario: An outline without Examples does not count
+    Given the coverage project has feature "demo.feature":
+      """
+      Feature: Demo
+        @DEMO-01
+        Scenario: Save
+          When a user saves
+          Then the record is persisted
+
+        @DEMO-02
+        Scenario Outline: Delete
+          When a user deletes <n>
+          Then the record is removed
       """
     And the coverage config lists "demo.feature"
     When requirement coverage is checked

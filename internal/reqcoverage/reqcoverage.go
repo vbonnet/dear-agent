@@ -204,7 +204,9 @@ func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.R
 	// contributes no runnable coverage.
 	runnable := requirementTags(path, sc.Tags, known, prefixes, report)
 	named := slices.Clone(runnable)
-	producesInstances := len(sc.Examples) == 0
+	// Without Examples, Gherkin runs a scenario once with its <placeholders>
+	// left literal, so an outline with no example data is not real coverage.
+	producesInstances := len(sc.Examples) == 0 && !isUnfilledOutline(sc)
 	for _, ex := range sc.Examples {
 		blockIDs := requirementTags(path, ex.Tags, known, prefixes, report)
 		named = append(named, blockIDs...)
@@ -226,9 +228,12 @@ func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.R
 		return
 	}
 	if !producesInstances {
+		msg := fmt.Sprintf("scenario outline %q names a requirement but no Examples block has rows", sc.Name)
+		if len(sc.Examples) == 0 {
+			msg = fmt.Sprintf("scenario outline %q names a requirement but has no Examples", sc.Name)
+		}
 		report.Findings = append(report.Findings, Finding{
-			Kind: KindEmptyScenario, ID: strings.Join(named, ","), File: path, Line: line,
-			Message: fmt.Sprintf("scenario outline %q names a requirement but no Examples block has rows", sc.Name),
+			Kind: KindEmptyScenario, ID: strings.Join(named, ","), File: path, Line: line, Message: msg,
 		})
 		return
 	}
@@ -238,6 +243,15 @@ func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.R
 			report.Covered[id] = append(report.Covered[id], loc)
 		}
 	}
+}
+
+// isUnfilledOutline reports whether a scenario without Examples was declared
+// as an outline (Scenario Outline or Scenario Template). Gherkin still runs
+// it once, with its <placeholders> left literal. A plain Scenario is left
+// alone, since angle brackets in its text can be meant literally.
+func isUnfilledOutline(sc *messages.Scenario) bool {
+	kw := strings.ToLower(sc.Keyword)
+	return strings.Contains(kw, "outline") || strings.Contains(kw, "template")
 }
 
 // requirementTags returns the SPEC requirement IDs that tags name, and
