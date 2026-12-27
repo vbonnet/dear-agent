@@ -120,7 +120,7 @@ error: 1 target failed:
 		{
 			name: "coloured result lines, as with CARGO_TERM_COLOR=always",
 			output: "test result: \x1b[31mFAILED\x1b[0m. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n" +
-				"test result: \x1b[32mok\x1b[0m. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+				"test result: \x1b[32mok\x1b(B\x1b[m. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
 			wantTests:    6,
 			wantFailures: 1,
 		},
@@ -243,6 +243,13 @@ Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
 `,
 			wantTests:    7,
 			wantFailures: 1,
+		},
+		{
+			name: "a class skipped as a whole does not subtract from the count",
+			output: `[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0 s -- in com.example.SlowTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.01 s -- in com.example.AppTest
+[WARNING] Tests run: 0, Failures: 0, Errors: 0, Skipped: 1
+`,
 		},
 	})
 }
@@ -434,6 +441,43 @@ Tests:       2 passed, 2 total
 ℹ pass 1
 ℹ fail 0
 ℹ cancelled 1
+`,
+			wantTests:    2,
+			wantFailures: 1,
+		},
+		{
+			name: "jest suite that failed to load is a failure but not a test",
+			output: `FAIL src/db.test.js
+  ● Test suite failed to run
+
+    Cannot find module './db' from 'src/db.test.js'
+
+Test Suites: 1 failed, 1 total
+Tests:       0 total
+`,
+			wantFailures: 1,
+		},
+		{
+			name: "vitest file that failed to load beside one that passed",
+			output: ` Test Files  1 failed | 1 passed (2)
+      Tests  2 passed (2)
+`,
+			wantTests:    2,
+			wantFailures: 1,
+		},
+		{
+			name: "vitest run in which no file loaded",
+			output: ` Test Files  1 failed (1)
+      Tests  no tests
+`,
+			wantFailures: 1,
+		},
+		{
+			name: "log lines that only start like a summary do not replace the marks",
+			output: `2 failing requests were retried
+Tests 5 endpoints in total
+  ✓ retries
+  ✗ gives up after three
 `,
 			wantTests:    2,
 			wantFailures: 1,

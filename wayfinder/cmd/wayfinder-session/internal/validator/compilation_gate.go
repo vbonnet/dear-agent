@@ -378,7 +378,9 @@ func parsePythonTestOutput(lines []string) (testCount, failureCount int) {
 // the count. They also sit at the end of the log, which bounded output always
 // keeps.
 var (
-	ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	// Colour codes, with the forms terminfo gives the reset: "\x1b[0m" and, as
+	// cargo's test harness prints it, "\x1b(B\x1b[m".
+	ansiEscape = regexp.MustCompile(`\x1b(?:\[[0-9;]*m|\(B)|\x0f`)
 	// What a monorepo runner puts before each line of a package's own output:
 	// "web:test: " from Turborepo, "packages/web test: " from pnpm -r. It names
 	// the test script, so a test's own log line rarely looks like one.
@@ -388,12 +390,15 @@ var (
 	// "> demo@1.0.0 test".
 	npmScriptHeader = regexp.MustCompile(`^> \S+@\S* \S+`)
 	// Jest: "Tests:       1 failed, 1 skipped, 2 passed, 4 total".
-	// Vitest: "      Tests  1 failed | 3 passed (4)".
-	jsTestsSummary = regexp.MustCompile(`^\s*Tests:?\s+\d+ `)
+	// Vitest: "      Tests  1 failed | 3 passed (4)" and "      Tests  no tests".
+	jsTestsSummary = regexp.MustCompile(`^\s*Tests:?\s+(?:no tests|\d+ (?:passed|failed|skipped|todo|total|expected))\b`)
 	jsPassedCount  = regexp.MustCompile(`(\d+) passed`)
 	jsFailedCount  = regexp.MustCompile(`(\d+) failed`)
+	// A test file that fails to load runs no tests, so only these lines show it.
+	// Jest: "Test Suites: 1 failed, 2 total". Vitest: " Test Files  1 failed (1)".
+	jsFailedSuites = regexp.MustCompile(`^\s*Test (?:Suites:|Files)\s+(\d+) failed\b`)
 	// Mocha: "  2 passing (8ms)" and "  1 failing".
-	mochaSummary = regexp.MustCompile(`^\s*(\d+) (passing|failing)\b`)
+	mochaSummary = regexp.MustCompile(`^\s*(\d+) (passing|failing)(?: \([^)]*\))?\s*$`)
 	// node:test: "ℹ pass 2" from the spec reporter, "# pass 2" from TAP. A
 	// cancelled test did not finish, and node exits non-zero for it.
 	nodeTestSummary = regexp.MustCompile(`^(?:ℹ|#) (pass|fail|cancelled) (\d+)$`)
@@ -408,11 +413,14 @@ type jsTally struct {
 	summary                  bool
 	passed, failed           int
 	marksPassed, marksFailed int
+	suitesFailed             int
 }
 
 // add counts one line of the package's output, without its workspace prefix.
 func (t *jsTally) add(line string) {
 	switch {
+	case jsFailedSuites.MatchString(line):
+		t.suitesFailed += firstCount(jsFailedSuites, line)
 	case jsTestsSummary.MatchString(line):
 		t.addSummary(firstCount(jsPassedCount, line), firstCount(jsFailedCount, line))
 	case mochaSummary.MatchString(line):
@@ -442,6 +450,15 @@ func (t *jsTally) addSummary(passed, failed int) {
 	t.failed += failed
 }
 
+// counts returns the tests the package ran and its failures. A failed suite is
+// at least one failure even when none of its tests ran, but adds no test.
+func (t *jsTally) counts() (tests, failures int) {
+	if !t.summary {
+		return t.marksPassed + t.marksFailed, max(t.marksFailed, t.suitesFailed)
+	}
+	return t.passed + t.failed, max(t.failed, t.suitesFailed)
+}
+
 // parseJSTestOutput parses Jest, Vitest, Mocha and node:test output. It reads
 // each package's summary lines, and falls back to per-test status marks at the
 // start of a line for a package that printed none, such as one that crashed
@@ -463,12 +480,9 @@ func parseJSTestOutput(lines []string) (testCount, failureCount int) {
 		tally.add(line)
 	}
 	for _, t := range tallies {
-		passed, failed := t.passed, t.failed
-		if !t.summary {
-			passed, failed = t.marksPassed, t.marksFailed
-		}
-		testCount += passed + failed
-		failureCount += failed
+		tests, failures := t.counts()
+		testCount += tests
+		failureCount += failures
 	}
 	return testCount, failureCount
 }
@@ -527,7 +541,8 @@ func parseJavaTestOutput(lines []string) (testCount, failureCount int) {
 		if m == nil {
 			continue
 		}
-		run := parseCount(m[1]) - parseCount(m[4])
+		// A class skipped as a whole can read "Tests run: 0, ... Skipped: 1".
+		run := max(0, parseCount(m[1])-parseCount(m[4]))
 		failed := parseCount(m[2]) + parseCount(m[3])
 		if strings.Contains(line, "Time elapsed") {
 			classTests += run
