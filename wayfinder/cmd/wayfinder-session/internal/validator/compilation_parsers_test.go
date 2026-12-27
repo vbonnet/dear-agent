@@ -117,6 +117,13 @@ error: 1 target failed:
 			wantTests:    5,
 			wantFailures: 1,
 		},
+		{
+			name: "coloured result lines, as with CARGO_TERM_COLOR=always",
+			output: "test result: \x1b[31mFAILED\x1b[0m. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n" +
+				"test result: \x1b[32mok\x1b[0m. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+			wantTests:    6,
+			wantFailures: 1,
+		},
 	})
 }
 
@@ -346,6 +353,28 @@ FAILOVER to replica db-2
   AUTH_FAILED logged by the client
 `,
 			wantTests:    2,
+			wantFailures: 1,
+		},
+		{
+			name: "turborepo prefixes every line and each package has a summary",
+			output: `web:test: PASS src/a.test.js
+web:test: Tests:       5 passed, 5 total
+api:test: FAIL src/b.test.js
+api:test: Tests:       1 failed, 2 passed, 3 total
+`,
+			wantTests:    8,
+			wantFailures: 1,
+		},
+		{
+			name: "pnpm -r prefixes every line, with a different runner per package",
+			output: `packages/web test: AUTH_FAILED logged by the client
+packages/web test:       Tests  3 passed (3)
+packages/api test:   2 passing (8ms)
+packages/api test:   1 failing
+packages/cli test: ℹ pass 4
+packages/cli test: ℹ fail 0
+`,
+			wantTests:    10,
 			wantFailures: 1,
 		},
 	})

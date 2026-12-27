@@ -372,24 +372,30 @@ func parsePythonTestOutput(lines []string) (testCount, failureCount int) {
 	return testCount, failureCount
 }
 
+// workspacePrefix is what a monorepo runner puts before each line of a package's
+// own output: "web:test: " from Turborepo, "packages/web test: " from pnpm -r.
+// It names the test script, so a test's own log line rarely looks like one.
+const workspacePrefix = `^(?:\S+[: ]test[\w:-]*: ?)?`
+
 // JavaScript runners' own summary lines. Each states the run's totals, so when
 // any is present it is the whole answer, and a test's own log line, such as a
 // console.log of "FAILOVER" or "AUTH_FAILED", never reaches the count. They
-// also sit at the end of the log, which bounded output always keeps.
+// also sit at the end of the log, which bounded output always keeps. In a
+// monorepo each package prints one, and they are summed.
 var (
 	ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 	// Jest: "Tests:       1 failed, 1 skipped, 2 passed, 4 total".
 	// Vitest: "      Tests  1 failed | 3 passed (4)".
-	jsTestsSummary = regexp.MustCompile(`^\s*Tests:?\s+\d+ `)
+	jsTestsSummary = regexp.MustCompile(workspacePrefix + `\s*Tests:?\s+\d+ `)
 	jsPassedCount  = regexp.MustCompile(`(\d+) passed`)
 	jsFailedCount  = regexp.MustCompile(`(\d+) failed`)
 	// Mocha: "  2 passing (8ms)" and "  1 failing".
-	mochaSummary = regexp.MustCompile(`^\s*(\d+) (passing|failing)\b`)
+	mochaSummary = regexp.MustCompile(workspacePrefix + `\s*(\d+) (passing|failing)\b`)
 	// node:test: "ℹ pass 2" from the spec reporter, "# pass 2" from TAP.
-	nodeTestSummary = regexp.MustCompile(`^(?:ℹ|#) (pass|fail) (\d+)$`)
+	nodeTestSummary = regexp.MustCompile(workspacePrefix + `(?:ℹ|#) (pass|fail) (\d+)$`)
 	// Per-test status marks, used only when no summary was printed.
-	jsPassMark = regexp.MustCompile(`^\s*[✓✔√] `)
-	jsFailMark = regexp.MustCompile(`^\s*[✕✗✖×] `)
+	jsPassMark = regexp.MustCompile(workspacePrefix + `\s*[✓✔√] `)
+	jsFailMark = regexp.MustCompile(workspacePrefix + `\s*[✕✗✖×] `)
 )
 
 // parseJSTestOutput parses Jest, Vitest, Mocha and node:test output. It reads
@@ -438,10 +444,12 @@ func parseJSTestOutput(lines []string) (testCount, failureCount int) {
 var rustTestResult = regexp.MustCompile(`^\s*test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;`)
 
 // parseRustTestOutput parses Cargo test output, summing passed and failed
-// tests across every "test result:" line. Ignored tests are not counted.
+// tests across every "test result:" line. Ignored tests are not counted. The
+// harness colours "ok" and "FAILED" when CARGO_TERM_COLOR is "always", so colour
+// codes are stripped first.
 func parseRustTestOutput(lines []string) (testCount, failureCount int) {
 	for _, line := range lines {
-		m := rustTestResult.FindStringSubmatch(line)
+		m := rustTestResult.FindStringSubmatch(ansiEscape.ReplaceAllString(line, ""))
 		if m == nil {
 			continue
 		}
