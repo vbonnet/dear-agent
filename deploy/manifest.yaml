@@ -151,16 +151,6 @@ artifacts:
     optional: true
     remediation: make build-write-guards
 
-  # --- git hooks -------------------------------------------------------------
-  # Git runs the copy in the user's hooks folder (core.hooksPath), so a fix to
-  # the hook reaches a host only when that copy is replaced. The hook runs this
-  # sync itself after a merge. That is safe while it runs: the new file is
-  # renamed over the old one, which the running shell keeps open.
-  - name: post-merge-hook
-    source: scripts/git-hooks/post-merge
-    deployed: ~/.config/git/hooks/post-merge
-    mode: "0755"
-
   # --- Go binaries (version-stamp drift, not byte compare) -------------------
   # kind: binary entries are status-only. Their source of truth is the repo's
   # current commit, not a file in the tree: `dear-deploy status` reads the

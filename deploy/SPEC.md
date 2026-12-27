@@ -8,8 +8,6 @@
 
 **DECL-DEPLOY-02** If a required artifact or target is invalid, the system shall fail before reporting deployment success.
 
-**DECL-DEPLOY-03** When host artifacts are synced, the system shall replace the user's installed post-merge hook with the repository's, so that a merged fix to the hook reaches the host.
-
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/declarative_runtime_guardrails.feature`

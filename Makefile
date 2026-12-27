@@ -853,8 +853,13 @@ install-dear-deploy: build-dear-deploy
 # Deploy every artifact in deploy/manifest.yaml to the host. The write-guard
 # hooks are compiled first (their source is the built binary under bin/), then
 # dear-deploy atomically syncs anything that has drifted. Idempotent.
+#
+# The post-merge hook is not in the manifest, because where git looks for it and
+# whether the installed one may be replaced depend on the host. Its installer
+# knows both. The hook runs this target after a merge, so it keeps itself current.
 dear-deploy-sync: build-dear-deploy build-write-guards
 	./bin/dear-deploy sync
+	go run ./cmd/install-post-merge-hook --refresh
 
 # Install the kernel FD-ceiling LaunchDaemon (ce-710r.4, R.5 from gopls retro).
 # Requires sudo — raises kern.maxfiles from 184320 to 524288 at boot so a
