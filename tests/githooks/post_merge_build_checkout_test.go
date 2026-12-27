@@ -14,6 +14,40 @@ import (
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
+// runRebuildRecord runs the hook with a stub `go` (and no agm) and returns the
+// path to the record file capturing every `go install` invocation (pkg + the
+// HEAD of the directory it built in).
+func runRebuildRecord(t *testing.T, repo string, extraEnv ...string) string {
+	t.Helper()
+	record, _ := runRebuildOutput(t, repo, extraEnv...)
+	return record
+}
+
+// runRebuildOutput is runRebuildRecord that also returns what the hook printed.
+func runRebuildOutput(t *testing.T, repo string, extraEnv ...string) (record, output string) {
+	t.Helper()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	home := t.TempDir()
+	record = filepath.Join(t.TempDir(), "installed")
+	goDir := stubGo(t, record)
+	cmd := exec.Command("bash", hookPath(t))
+	cmd.Dir = repo
+	cmd.Env = append(gittest.Env(t),
+		"HOME="+home,
+		"PATH="+goDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DEAR_AGENT_MANAGED_REPO_ROOTS="+repo, // scope the hook to this temp repo
+		"AGM_POST_MERGE_SWEEP=0",              // isolate Stage 1: no sweep
+	)
+	cmd.Env = append(cmd.Env, extraEnv...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hook must exit 0, got %v\n%s", err, out)
+	}
+	return record, string(out)
+}
+
 // startRebuild starts the hook, in a process group of its own, on a clone whose
 // merge needs a rebuild. The stub build of vroom-dispatch blocks once it has
 // created the returned file, and never ends by itself.
