@@ -146,20 +146,28 @@ worse failure than one spawn too many.
 
 ### The published state file
 
-Reading the meter takes seconds, so no consumer may do it inline. One
-scheduled job (`agm admin install-quota-schedule`, every 30 minutes) publishes
-`~/.local/state/dear-agent/quota/latest.json` atomically; the guardrail,
-`agm quota`, and the orchestrator all read that file in O(1).
+Reading the meter takes seconds, so no consumer may do it inline.
+`agm quota-meter --refresh` publishes
+`~/.local/state/dear-agent/quota/latest.json` atomically; the guardrail and
+`agm quota-meter` read that file in O(1). Nothing runs the refresh on a
+schedule yet.
 
 The file is versioned and carries the verdicts, not just raw percentages, so
 consumers do not each re-derive policy. It records `readable` separately from
 `remainingPercent` so a consumer cannot mistake an unreadable provider for an
 exhausted one.
 
-The interval is half the 90-minute gating age, so one missed run still leaves
-a usable reading. If the job dies, readings go stale and the guardrail stops
-halting spawns — safe, but it means a dead job silently removes the guardrail.
-`agm quota` prints STALE so the condition is visible rather than silent.
+A reading counts for 15 minutes, the same limit routing uses, and it runs out
+plan by plan: CodexBar can hand over a fresh dashboard with an older sample for
+one provider. A verdict also ends when the window behind it resets, and the
+plan is then judged by its windows that are still running. An expired plan is
+unknown, so its spawns go ahead with a warning on stderr. Whatever keeps the
+file current has to run well inside those 15 minutes, or healthy operation
+would switch the guardrail off between runs.
+
+Plans are published independently. One that cannot be read does not hold back
+the others, and its last fresh exhaustion is carried over with its original
+sample time, so a failed read can neither lift it nor prolong it.
 
 ## Alternatives
 

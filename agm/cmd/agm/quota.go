@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,6 +27,7 @@ func newQuotaMeterCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			state = state.At(time.Now(), quota.DefaultMaxSnapshotAge)
 			if err := validateReading(state, time.Now()); err != nil {
 				return err
 			}
@@ -176,36 +178,49 @@ func publishQuotaReading(path string, next *quota.State) error {
 	// A file this build can't parse holds nothing worth protecting. Refusing to
 	// replace it would leave the guardrail off until someone deleted it by hand.
 	if prev, err := quota.ReadStateFile(path); err == nil {
-		if err := checkSuccession(prev, next, time.Now()); err != nil {
-			return err
+		if next.GeneratedAt.Before(prev.GeneratedAt) {
+			return errors.New("refusing to publish an older quota reading")
 		}
+		keepEarlierPlans(prev, next, time.Now())
 	}
 	return quota.WriteStateFile(path, next)
 }
 
-// checkSuccession reports why next may not replace prev, or nil when it may.
-func checkSuccession(prev, next *quota.State, now time.Time) error {
-	if next.GeneratedAt.Before(prev.GeneratedAt) {
-		return errors.New("refusing to publish an older quota reading")
-	}
-	for _, old := range prev.Providers {
-		exhausted := old.BreakerState == string(quota.BreakerOpen)
-		p, ok := next.Provider(old.Family)
-		if !ok || !p.Readable {
-			// A failed read must not lift a fresh exhaustion. A plan that
-			// had room only turns unknown, which admits work either way.
-			if exhausted && prev.Age(now) <= quota.DefaultMaxSnapshotAge {
-				return fmt.Errorf("missing quota reading for %s", old.Family)
-			}
+// keepEarlierPlans carries a plan's published entry over into next when the new
+// one says less about that plan. Each plan is settled on its own, so one that
+// can't be read never holds back a newer reading of the others. A carried entry
+// keeps its sample time and runs out when that sample would have.
+func keepEarlierPlans(prev, next *quota.State, now time.Time) {
+	sameDashboard := next.GeneratedAt.Equal(prev.GeneratedAt)
+	for _, old := range prev.At(now, quota.DefaultMaxSnapshotAge).Providers {
+		i := slices.IndexFunc(next.Providers, func(p quota.ProviderState) bool { return p.Family == old.Family })
+		if !old.Readable || i >= 0 && !earlierStands(old, next.Providers[i], sameDashboard) {
 			continue
 		}
-		if p.UpdatedAt.Before(old.UpdatedAt) {
-			return fmt.Errorf("older quota reading for %s", p.Family)
+		if old.UpdatedAt.IsZero() {
+			old.UpdatedAt = prev.GeneratedAt
 		}
-		sameSample := next.GeneratedAt.Equal(prev.GeneratedAt) || (!old.UpdatedAt.IsZero() && p.UpdatedAt.Equal(old.UpdatedAt))
-		if sameSample && exhausted && p.BreakerState != old.BreakerState {
-			return fmt.Errorf("cannot clear %s exhaustion without a newer reading", old.Family)
+		switch {
+		case i >= 0:
+			next.Providers[i] = old
+		case old.BreakerState == string(quota.BreakerOpen):
+			next.Providers = append(next.Providers, old)
 		}
 	}
-	return nil
+}
+
+// earlierStands reports whether a readable published entry outranks a new one
+// for the same plan.
+func earlierStands(old, p quota.ProviderState, sameDashboard bool) bool {
+	exhausted := old.BreakerState == string(quota.BreakerOpen)
+	if !p.Readable {
+		// A failed read must not lift a fresh exhaustion. A plan that had room
+		// only turns unknown, which admits work either way.
+		return exhausted
+	}
+	if p.UpdatedAt.Before(old.UpdatedAt) {
+		return true
+	}
+	sameSample := sameDashboard || !old.UpdatedAt.IsZero() && p.UpdatedAt.Equal(old.UpdatedAt)
+	return sameSample && exhausted && p.BreakerState != old.BreakerState
 }

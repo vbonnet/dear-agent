@@ -94,6 +94,14 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-39** When a spawn is allowed because the guardrail could not evaluate it, the system shall announce the cause on an operator-visible channel.
 
+**LLM-QUOTA-40** When a published reading is consulted, the system shall treat a provider whose own sample is past the gating age as unreadable, whatever the age of the reading around it.
+
+**LLM-QUOTA-41** When the window behind a published verdict has reset, the system shall judge the provider by its windows that are still running, and shall treat it as unreadable when there are none.
+
+**LLM-QUOTA-42** When two sources report usable readings for one provider family, the system shall keep the unexpired windows of both and the older of their sample times.
+
+**LLM-QUOTA-43** When a new reading has no usable sample for a provider whose published guardrail is open, the system shall carry that provider's entry over with its original sample time and shall publish the other providers' new readings.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/llm_runtime_guardrails.feature`

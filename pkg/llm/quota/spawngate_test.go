@@ -370,3 +370,78 @@ func TestSpawnGateMarksMeasuredVerdictsEvaluated(t *testing.T) {
 		t.Error("a healthy measured pass must report Evaluated")
 	}
 }
+
+// One file carries several plans, and each was sampled at its own time. A plan
+// whose sample has run out must not go on halting or passing launches on the
+// strength of the dashboard around it.
+func TestSpawnGateExpiresEachPlanOnItsOwnClock(t *testing.T) {
+	sampled := time.Now()
+	anthropic, openai := provider("anthropic", 0, nil), provider("openai", 0, nil)
+	anthropic.UpdatedAt, openai.UpdatedAt = sampled.Add(-14*time.Minute), sampled
+	path := publish(t, sampled, anthropic, openai)
+
+	for _, tc := range []struct {
+		after     time.Duration
+		model     string
+		allowed   bool
+		evaluated bool
+	}{
+		{0, "claude-opus", false, true},
+		{2 * time.Minute, "claude-opus", true, false},
+		{2 * time.Minute, "gpt-6", false, true},
+	} {
+		var warned string
+		gate := &quota.SpawnGate{
+			Path: path,
+			Now:  func() time.Time { return sampled.Add(tc.after) },
+			Warn: func(msg string) { warned = msg },
+		}
+		got := gate.AllowSpawn(tc.model)
+		if got.Allowed != tc.allowed || got.Evaluated != tc.evaluated {
+			t.Errorf("%s after %s: allowed %t, evaluated %t (%s)", tc.model, tc.after, got.Allowed, got.Evaluated, got.Reason)
+		}
+		if !tc.evaluated && !strings.Contains(warned, "16m0s old") {
+			t.Errorf("%s after %s passed unchecked without saying why: %q", tc.model, tc.after, warned)
+		}
+	}
+}
+
+// A refusal lasts until the window behind it resets. From then on the plan is
+// judged by the windows that are still running, or not at all.
+func TestSpawnGateRejudgesAPlanWhenItsWindowResets(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	session := quota.Window{ID: "session", Label: "Session", RemainingPercent: 0, UsedPercent: 100, ResetAt: now.Add(time.Minute)}
+	weekly := func(remaining float64) quota.Window {
+		return quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: remaining, UsedPercent: 100 - remaining, ResetAt: now.Add(72 * time.Hour)}
+	}
+	for _, tc := range []struct {
+		name               string
+		windows            []quota.Window
+		pace               *quota.Pace
+		allowed, evaluated bool
+	}{
+		{"nothing else to go by", []quota.Window{session}, nil, true, false},
+		{"week has room", []quota.Window{session, weekly(60)}, nil, true, true},
+		{"week is used up too", []quota.Window{session, weekly(1)}, nil, false, true},
+		{"burn rate of the old window", []quota.Window{session, weekly(18)}, overspending(), true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := publish(t, now, quota.ProviderQuota{
+				Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, Windows: tc.windows, Pace: tc.pace,
+			})
+			at := now
+			gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return at }, Warn: func(string) {}}
+			if got := gate.AllowSpawn("gpt-6"); got.Allowed {
+				t.Fatalf("an empty session window was let through: %s", got.Reason)
+			}
+			at = now.Add(2 * time.Minute)
+			got := gate.AllowSpawn("gpt-6")
+			if got.Allowed != tc.allowed || got.Evaluated != tc.evaluated {
+				t.Fatalf("allowed %t, evaluated %t (%s)", got.Allowed, got.Evaluated, got.Reason)
+			}
+			if !got.Allowed && !got.ResetsAt.Equal(now.Add(72*time.Hour)) {
+				t.Errorf("refusal points at %s, not at the week's reset", got.ResetsAt)
+			}
+		})
+	}
+}

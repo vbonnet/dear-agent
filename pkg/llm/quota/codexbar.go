@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -381,42 +382,68 @@ func classifyAuthFailure(message string) bool {
 }
 
 // mergeFamily folds a second source id into a family that already has a
-// reading. A readable entry always beats an unreadable one, so Gemini
-// resolves to whichever of gemini/antigravity is actually signed in. When
-// both are readable the more constrained one wins, because both budgets
-// bind the same family. now excludes each source's expired windows from
-// that comparison — an aliased source's stale exhausted window must not
-// beat the other source's active reading, or this silently discards the
-// actually-binding source and leaves the guardrail closed (codex review
-// on #1218, fourth pass).
+// reading. A usable source always beats an unusable one, so Gemini resolves to
+// whichever of gemini/antigravity is actually signed in and up to date. When
+// both are usable, both budgets bind the family, so the result keeps the
+// windows of both. Keeping only the tighter source would forget the other one's
+// limits, and they are what counts once the tight window resets.
+//
+// now excludes each source's expired windows — an aliased source's stale
+// exhausted window must not beat the other source's active reading, or this
+// silently discards the actually-binding source and leaves the guardrail
+// closed (codex review on #1218, fourth pass).
 func mergeFamily(existing, incoming ProviderQuota, now time.Time) ProviderQuota {
-	switch {
-	case existing.Availability.Known() && !incoming.Availability.Known():
+	switch existingOK, incomingOK := usableSource(existing, now), usableSource(incoming, now); {
+	case existingOK && incomingOK:
+		return joinSources(existing, incoming, now)
+	case existingOK:
 		return existing
-	case !existing.Availability.Known() && incoming.Availability.Known():
-		return incoming
-	case !existing.Availability.Known() && !incoming.Availability.Known():
-		// Neither is usable: keep the more actionable classification.
-		if existing.Availability == AvailabilityAuthRequired {
-			return existing
-		}
+	case incomingOK:
 		return incoming
 	}
 
-	existingWorst, existingOK := existing.MostConstrainedActive(now)
-	incomingWorst, incomingOK := incoming.MostConstrainedActive(now)
+	// Neither is usable: keep the more actionable classification.
 	switch {
-	case existingOK && !incomingOK:
+	case existing.Availability.Known(), existing.Availability == AvailabilityAuthRequired && !incoming.Availability.Known():
 		return existing
-	case !existingOK && incomingOK:
-		return incoming
-	case !existingOK && !incomingOK:
-		return existing
-	}
-	if incomingWorst.RemainingPercent < existingWorst.RemainingPercent {
+	default:
 		return incoming
 	}
-	return existing
+}
+
+// usableSource reports whether a source has a number that still binds its
+// family: signed in, sampled recently, and with a window that hasn't reset.
+func usableSource(q ProviderQuota, now time.Time) bool {
+	if !q.Availability.Known() || !q.UpdatedAt.IsZero() && now.Sub(q.UpdatedAt) > DefaultMaxSnapshotAge {
+		return false
+	}
+	_, active := q.MostConstrainedActive(now)
+	return active
+}
+
+// joinSources combines two usable sources of one family. The tighter one gives
+// the entry its identity, and the older sample its age, so that neither
+// source's numbers are trusted past their own limit.
+func joinSources(a, b ProviderQuota, now time.Time) ProviderQuota {
+	tight, loose := a, b
+	worstA, _ := a.MostConstrainedActive(now)
+	worstB, _ := b.MostConstrainedActive(now)
+	if worstB.RemainingPercent < worstA.RemainingPercent {
+		tight, loose = b, a
+	}
+	windows := slices.Clone(tight.Windows)
+	for _, w := range loose.Windows {
+		if !w.ResetAt.IsZero() && !now.Before(w.ResetAt) {
+			continue
+		}
+		w.Label = loose.SourceID + " " + windowName(w)
+		windows = append(windows, w)
+	}
+	tight.Windows = windows
+	if !loose.UpdatedAt.IsZero() && (tight.UpdatedAt.IsZero() || loose.UpdatedAt.Before(tight.UpdatedAt)) {
+		tight.UpdatedAt = loose.UpdatedAt
+	}
+	return tight
 }
 
 // parseTime accepts RFC3339 and returns the zero time for anything else,

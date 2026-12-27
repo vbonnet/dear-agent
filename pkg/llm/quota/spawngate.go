@@ -11,7 +11,7 @@ import (
 // DefaultSpawnGateMaxAge is how stale a published reading may be and
 // still gate a spawn. Past this, the gate reports unknown and allows the
 // spawn: an old reading is not evidence of a problem now.
-const DefaultSpawnGateMaxAge = 90 * time.Minute
+const DefaultSpawnGateMaxAge = DefaultMaxSnapshotAge
 
 // SpawnGateOverrideEnvVar switches the guardrail off for one process.
 // It exists because a guardrail with no escape hatch is one an operator
@@ -227,6 +227,10 @@ func (g *SpawnGate) AllowSpawn(model string) SpawnDecision {
 	if !provider.Readable {
 		return failOpen("unreadable", fmt.Sprintf("quota for %s is unreadable, not exhausted (%s)",
 			family, provider.Availability), family)
+	}
+	// The verdict was fixed when the file was written. Judge it again now.
+	if provider = provider.at(g.now(), state.GeneratedAt, g.maxAge()); !provider.Readable {
+		return failOpen("expired-reading", provider.Reason, family)
 	}
 	if BreakerState(provider.BreakerState) != BreakerOpen {
 		return SpawnDecision{

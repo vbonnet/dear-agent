@@ -302,6 +302,51 @@ func TestParseCodexBarDashboardMergeExcludesExpiredWindows(t *testing.T) {
 	}
 }
 
+// Both sources bind the family, so when the tighter one's window resets the
+// other one's limit is what counts (codex review on #1720).
+func TestParseCodexBarDashboardKeepsTheOtherSourcesLimits(t *testing.T) {
+	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","providers":[
+	  {"id":"gemini","enabled":true,"updatedAt":"2026-01-01T00:00:00Z","windows":[
+	    {"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100,"resetAt":"2026-01-01T00:01:00Z"},
+	    {"kind":"weekly","label":"Gemini weekly","remainingPercent":80,"usedPercent":20,"resetAt":"2026-01-08T00:00:00Z"}
+	  ]},
+	  {"id":"antigravity","enabled":true,"updatedAt":"2025-12-31T23:58:00Z","windows":[
+	    {"kind":"weekly","label":"weekly","remainingPercent":10,"usedPercent":90,"resetAt":"2026-01-08T00:00:00Z"}
+	  ]}
+	]}`
+	snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	gemini, _ := snapshot.Provider("gemini")
+	if worst, _ := gemini.MostConstrainedActive(snapshot.GeneratedAt); worst.RemainingPercent != 0 {
+		t.Errorf("before the reset: %.1f%% left, want 0", worst.RemainingPercent)
+	}
+	worst, ok := gemini.MostConstrainedActive(snapshot.GeneratedAt.Add(2 * time.Minute))
+	if !ok || worst.RemainingPercent != 10 || worst.Label != "antigravity weekly" {
+		t.Errorf("after the reset: %+v, want antigravity's 10%%", worst)
+	}
+	if want := snapshot.GeneratedAt.Add(-2 * time.Minute); !gemini.UpdatedAt.Equal(want) {
+		t.Errorf("UpdatedAt = %s, want the older sample's %s", gemini.UpdatedAt, want)
+	}
+}
+
+// A source CodexBar failed to refresh keeps its last windows. Its old 0% must
+// not stand in for the source that did answer.
+func TestParseCodexBarDashboardPrefersTheSourceThatIsUpToDate(t *testing.T) {
+	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[
+	  {"id":"gemini","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100}]},
+	  {"id":"antigravity","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":40,"usedPercent":60}]}
+	]}`
+	snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{}); !d.Known() || d.RemainingPercent != 40 {
+		t.Errorf("%+v, want antigravity's 40%%", d)
+	}
+}
+
 func TestParseCodexBarDashboardKeepsUnmappedProviderUnderItsOwnID(t *testing.T) {
 	payload := `{"schemaVersion":1,"providers":[{"id":"NewVendor","enabled":true,"windows":[{"kind":"weekly","remainingPercent":40,"usedPercent":60}]}]}`
 	snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)

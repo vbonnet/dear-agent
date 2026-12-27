@@ -48,7 +48,8 @@ type State struct {
 
 // ProviderState is the published reading for one provider family.
 type ProviderState struct {
-	// UpdatedAt distinguishes a carried-over provider sample from a fresh dashboard.
+	// UpdatedAt is when this plan was sampled. It can be earlier than the
+	// dashboard, and each plan expires on its own clock.
 	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 
 	// Family is the dear-agent provider family, the key callers join on.
@@ -135,6 +136,74 @@ func (s *State) Provider(family string) (ProviderState, bool) {
 	return ProviderState{}, false
 }
 
+// At returns the reading as it stands now. The file fixes each verdict when it
+// is written, but the evidence behind a verdict runs out on its own clock: one
+// plan's sample can pass maxAge while the others are fresh, and the window that
+// bound a plan can reset before the next refresh. A plan with no evidence left
+// comes back unreadable. A maxAge of zero or less accepts any age.
+func (s *State) At(now time.Time, maxAge time.Duration) *State {
+	if s == nil {
+		return nil
+	}
+	current := *s
+	current.Providers = make([]ProviderState, 0, len(s.Providers))
+	for _, p := range s.Providers {
+		current.Providers = append(current.Providers, p.at(now, s.GeneratedAt, maxAge))
+	}
+	return &current
+}
+
+func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) ProviderState {
+	if !p.Readable {
+		return p
+	}
+	sampled := p.UpdatedAt
+	if sampled.IsZero() {
+		sampled = generatedAt
+	}
+	if age := now.Sub(sampled); maxAge > 0 && !sampled.IsZero() && age > maxAge {
+		return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
+	}
+	if p.ResetsAt == nil || now.Before(*p.ResetsAt) {
+		return p
+	}
+	return p.afterReset(now)
+}
+
+// afterReset judges a plan by the windows that are still running once the one
+// behind its verdict has reset. The burn rate belonged to that window, so it
+// goes too.
+func (p ProviderState) afterReset(now time.Time) ProviderState {
+	q := ProviderQuota{Family: p.Family, Availability: AvailabilityOK}
+	for _, w := range p.Windows {
+		window := Window{ID: w.ID, Label: w.Label, RemainingPercent: w.RemainingPercent, UsedPercent: w.UsedPercent}
+		if w.ResetAt != nil {
+			window.ResetAt = *w.ResetAt
+		}
+		q.Windows = append(q.Windows, window)
+	}
+	worst, ok := q.MostConstrainedActive(now)
+	if !ok {
+		return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
+	}
+	decision := Evaluate(&Snapshot{Providers: []ProviderQuota{q}}, p.Family, now, Policy{MaxSnapshotAge: -1})
+	verdict := (&Breaker{}).verdictFor(decision, nil)
+	p.RoutingClass, p.BreakerState, p.Reason = string(decision.Class), string(verdict.State), verdict.Reason
+	p.RemainingPercent, p.ConstrainedWindow = decision.RemainingPercent, decision.ConstrainedWindow
+	p.Overspending, p.PaceSummary, p.ResetsAt = false, "", nil
+	if !worst.ResetAt.IsZero() {
+		p.ResetsAt = &worst.ResetAt
+	}
+	return p
+}
+
+func (p ProviderState) unreadable(reason string) ProviderState {
+	p.Readable, p.Availability = false, string(AvailabilityUnavailable)
+	p.RoutingClass, p.BreakerState, p.Reason = string(ClassUnknown), string(BreakerClosed), reason
+	p.Overspending, p.PaceSummary, p.ResetsAt = false, "", nil
+	return p
+}
+
 // DefaultStateFilePath resolves the published state file's location,
 // honouring XDG_STATE_HOME and falling back to ~/.local/state.
 func DefaultStateFilePath() (string, error) {
@@ -179,6 +248,10 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			ConstrainedWindow: decision.ConstrainedWindow,
 			Overspending:      p.Pace.Overspending(),
 			Reason:            verdict.Reason,
+		}
+		if entry.UpdatedAt.IsZero() {
+			// An undated plan is as old as the dashboard that carried it.
+			entry.UpdatedAt = snapshot.GeneratedAt
 		}
 		if p.Availability.Known() && !decision.Known() {
 			// Windows arrived, but they are stale or already reset. That is

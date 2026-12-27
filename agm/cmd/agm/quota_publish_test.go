@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -123,16 +124,31 @@ func TestQuotaProviderCannotRegressInsideNewDashboard(t *testing.T) {
 			}},
 		})
 	}
+	breaker := func() string {
+		t.Helper()
+		s, err := quota.ReadStateFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := s.Provider("anthropic")
+		return p.BreakerState
+	}
 	if err := write(now, now, "open"); err != nil {
 		t.Fatal(err)
 	}
 	for _, older := range []time.Time{now.Add(-time.Minute), {}, now} {
-		if err := write(now.Add(time.Second), older, "closed"); err == nil {
-			t.Fatalf("accepted older or unconfirmed recovery %v", older)
+		if err := write(now.Add(time.Second), older, "closed"); err != nil {
+			t.Fatal(err)
+		}
+		if got := breaker(); got != "open" {
+			t.Fatalf("an older or unconfirmed recovery (%v) left the breaker %s", older, got)
 		}
 	}
-	if err := write(now.Add(time.Second), now.Add(time.Second), "closed"); err != nil {
+	if err := write(now.Add(2*time.Second), now.Add(time.Second), "closed"); err != nil {
 		t.Fatal(err)
+	}
+	if got := breaker(); got != "closed" {
+		t.Fatalf("a newer sample left the breaker %s", got)
 	}
 }
 
@@ -192,30 +208,80 @@ func TestQuotaPublicationSurvivesOneSignedOutPlan(t *testing.T) {
 }
 
 // A failed read turns a plan unknown, and unknown admits work. So it may
-// replace a reading that had room, but never a fresh exhaustion.
-func TestFailedReadCannotLiftExhaustion(t *testing.T) {
+// replace a reading that had room, but never a fresh exhaustion. Either way the
+// other plans' new readings go out: here Codex has just run out as well.
+func TestFailedReadCannotLiftExhaustionOrHoldBackOtherPlans(t *testing.T) {
 	now := time.Now().UTC().Add(-time.Minute)
-	codex := quota.ProviderState{Family: "openai", Readable: true, RoutingClass: "healthy", BreakerState: "closed"}
-	for _, tc := range []struct{ name, before, want string }{
-		{"room left", "closed", ""},
-		{"exhausted", "open", "missing quota reading for anthropic"},
+	reset := now.Add(24 * time.Hour)
+	plan := func(family, breaker string) quota.ProviderState {
+		return quota.ProviderState{Family: family, Readable: true, RoutingClass: "healthy", BreakerState: breaker, ResetsAt: &reset}
+	}
+	signedOut := quota.ProviderState{Family: "anthropic", RoutingClass: "unknown", BreakerState: "closed", Availability: "auth_required"}
+	for _, tc := range []struct {
+		name, before, want string
+		sampled            time.Duration
+		next               []quota.ProviderState
+	}{
+		{"room left", "closed", "closed", 0, []quota.ProviderState{signedOut}},
+		{"exhausted, then signed out", "open", "open", 0, []quota.ProviderState{signedOut}},
+		{"exhausted, then missing", "open", "open", 0, nil},
+		{"exhausted too long ago", "open", "closed", -20 * time.Minute, []quota.ProviderState{signedOut}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "quota.json")
-			publish := func(at time.Time, claude quota.ProviderState) error {
-				return publishQuotaReading(path, &quota.State{
-					Version: quota.StateFileVersion, GeneratedAt: at,
-					Providers: []quota.ProviderState{claude, codex},
-				})
-			}
-			if err := publish(now, quota.ProviderState{Family: "anthropic", Readable: true, RoutingClass: "avoid", BreakerState: tc.before}); err != nil {
+			claude := plan("anthropic", tc.before)
+			claude.UpdatedAt = now.Add(tc.sampled)
+			first := &quota.State{Version: quota.StateFileVersion, GeneratedAt: now, Providers: []quota.ProviderState{claude, plan("openai", "closed")}}
+			if err := publishQuotaReading(path, first); err != nil {
 				t.Fatal(err)
 			}
-			err := publish(now.Add(time.Second), quota.ProviderState{Family: "anthropic", RoutingClass: "unknown", BreakerState: "closed", Availability: "auth_required"})
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-				t.Fatalf("want error containing %q, got %v", tc.want, err)
+			second := &quota.State{Version: quota.StateFileVersion, GeneratedAt: now.Add(time.Second), Providers: append([]quota.ProviderState{plan("openai", "open")}, tc.next...)}
+			if err := publishQuotaReading(path, second); err != nil {
+				t.Fatal(err)
+			}
+			s, err := quota.ReadStateFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p, _ := s.Provider("openai"); p.BreakerState != "open" {
+				t.Errorf("openai ran out and is published as %s", p.BreakerState)
+			}
+			p, ok := s.Provider("anthropic")
+			if !ok || p.BreakerState != tc.want {
+				t.Errorf("anthropic is published %t as %q, want %q", ok, p.BreakerState, tc.want)
+			}
+			if tc.want == "open" && !p.UpdatedAt.Equal(claude.UpdatedAt) {
+				t.Errorf("a carried reading was redated from %s to %s", claude.UpdatedAt, p.UpdatedAt)
 			}
 		})
+	}
+}
+
+// The file is fresh, but Claude's own sample in it has run out.
+func TestQuotaCheckSkipsAPlanWhoseSampleHasRunOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quota.json")
+	now := time.Now().UTC()
+	err := quota.WriteStateFile(path, &quota.State{Version: quota.StateFileVersion, GeneratedAt: now.Add(-2 * time.Minute), Providers: []quota.ProviderState{
+		{Family: "anthropic", UpdatedAt: now.Add(-16 * time.Minute), Readable: true, RoutingClass: "avoid", BreakerState: "open"},
+		{Family: "openai", UpdatedAt: now.Add(-2 * time.Minute), Readable: true, RoutingClass: "healthy", BreakerState: "closed", RemainingPercent: 70},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) error {
+		cmd := newQuotaMeterCommand()
+		cmd.SetContext(t.Context())
+		cmd.SetOut(io.Discard)
+		if err := cmd.ParseFlags(append(args, "--state-file", path)); err != nil {
+			t.Fatal(err)
+		}
+		return cmd.RunE(cmd, nil)
+	}
+	if err := run("--check", "--family", "anthropic"); err == nil || !strings.Contains(err.Error(), "old, past the") {
+		t.Errorf("a 16-minute-old sample still answered: %v", err)
+	}
+	if err := run("--check"); err != nil {
+		t.Errorf("openai has room: %v", err)
 	}
 }
 
