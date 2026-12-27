@@ -55,16 +55,19 @@ implementation, whatever the repository holds. Which toolchain runs is a
 question per directory (`code_toolchain.go`): the build and tests gates and
 Gate 9 both take the one the directory's manifest names, Gate 9 falling back to
 the most common source extension, and each changed file has the language whose
-toolchain reads it (a `Makefile` has none). A feature, bugfix, or refactor
-change none of whose files is in a language those commands build where they
-run, such as a `web/app.js` beside a root `go.mod`, is rejected; when some of
-it is built, the rest is named in the `code-change` stamp, so a Go change
-beside a script or web asset still completes and the stamp says what was not
-built. C in a Go package counts as built, since cgo compiles it. A Go file in a
-nested module, a directory below `Repo` with its own `go.mod` outside
-`testdata`, does not: `go build ./...` and `go test ./...` stop at that
-`go.mod`, so a change confined to it is rejected with that reason, and one
-beside built code names it in the stamp. Gate 9 records
+toolchain reads it (a `Makefile` has none; C in a directory with Go source is
+Go's, since cgo compiles it). One rule then decides whether a changed file was
+checked: its owning project is the nearest directory at or above it, up to the
+worktree's top, with a manifest for its language (`owningProject`), a
+directory under a `testdata` element below `Repo` being a fixture of the
+project around it; the file is checked only when a build of its language ran
+in that directory, or in a directory below it that holds the file, as `Repo`
+inside a module is. A feature, bugfix, or refactor change with any unchecked
+code file is rejected, naming each file, its project, and the builds that did
+run; infrastructure names them in the `code-change` stamp. Judging every file
+this way replaces the earlier special cases (nested Go modules, cgo, testdata
+fixtures, "partly built passes"): a nested module or crate is a project of its
+own, and a change beside a built one no longer passes unbuilt. Gate 9 records
 a skip for a language it has no commands for (Java, which the build and tests
 gates run Maven or Gradle for). Infrastructure, often OpenTofu,
 shell, or CI files, needs a change to something other than documentation, and

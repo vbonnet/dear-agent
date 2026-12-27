@@ -59,15 +59,11 @@ func TestCodeChange_CodeNoToolchainChecks(t *testing.T) {
 			t.Errorf("stamp = %q, want the JavaScript named as not built", stamp)
 		}
 	})
-	t.Run("beside Go that is built, the rest is named", func(t *testing.T) {
-		_, section := changeBeside(t, map[string]string{"greet/greet.go": greetAfter, "web/app.js": "const invalid = ;\n"})
-		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), feature())
-		if err != nil {
-			t.Fatalf("rejected: %v", err)
-		}
-		if !strings.Contains(stamp, "not built or tested: web/app.js (javascript)") {
-			t.Errorf("stamp = %q, want the JavaScript named as not built", stamp)
-		}
+	t.Run("beside Go that is built, it still blocks", func(t *testing.T) {
+		repo, section := changeBeside(t, map[string]string{"greet/greet.go": greetAfter, "web/app.js": "const invalid = ;\n"})
+		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
+		wantRejection(t, err, "web/app.js (javascript), whose project is "+filepath.Join(repo.dir, "web"))
+		wantRejection(t, err, "BUILD builds and tests go in "+repo.dir)
 	})
 	t.Run("C in a Go package is built by cgo", func(t *testing.T) {
 		_, section := changeBeside(t, map[string]string{"greet/greet.c": "int greet(void) { return 1; }\n"})
@@ -170,23 +166,17 @@ func TestCodeChange_NestedGoModuleIsNotBuiltByTheOuterOne(t *testing.T) {
 	t.Run("a change only in the nested module", func(t *testing.T) {
 		_, _, err := checkCodeChange(t, newSessionDir(t, changeInNestedModule(t, broken)), feature())
 		wantRejection(t, err, "BUILD can't verify the go changes")
-		wantRejection(t, err, "sub/item.go (go)")
-		wantRejection(t, err, "stop at a nested go.mod")
+		wantRejection(t, err, "sub/item.go (go), whose project is ")
 	})
 	t.Run("its go.mod is the nested module's too", func(t *testing.T) {
 		section := changeInNestedModule(t, map[string]string{"sub/go.mod": "module example.com/sub\n\ngo 1.25\n"})
 		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
 		wantRejection(t, err, "sub/go.mod (go)")
 	})
-	t.Run("beside a built change, it is named", func(t *testing.T) {
+	t.Run("beside a built change, it still blocks", func(t *testing.T) {
 		section := changeInNestedModule(t, map[string]string{"greet/greet.go": greetAfter, "sub/item.go": "package sub\n\nconst Value =\n"})
-		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), feature())
-		if err != nil {
-			t.Fatalf("rejected: %v", err)
-		}
-		if !strings.Contains(stamp, "not built or tested: sub/item.go (go)") {
-			t.Errorf("stamp = %q, want the nested module's file named as not built", stamp)
-		}
+		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
+		wantRejection(t, err, "sub/item.go (go), whose project is ")
 	})
 	t.Run("a fixture under the nested module's testdata is the nested module's", func(t *testing.T) {
 		section := changeInNestedModule(t, map[string]string{"sub/testdata/case.go": "package fixture\n"})

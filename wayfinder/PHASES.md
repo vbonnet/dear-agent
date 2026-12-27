@@ -47,13 +47,19 @@ checks then run there, and the `code-change` entry of the verification stamp
 names the worktree and the commit range. A feature, bugfix or refactor change
 must also be in a project those checks recognise (Go, JavaScript, TypeScript
 including `.jsx` and `.tsx`, Python, Rust or Java) and touch its source, tests or a build file such as
-`go.mod` or a lock file; documentation alone is not a code change. The checks
-build a file only where they run a toolchain for its language, the one the
-directory's `go.mod`, `package.json`, `Cargo.toml`, `requirements.txt`,
-`setup.py`, `pom.xml` or `build.gradle` names: a change none of whose code is
-built that way, such as only `web/app.js` in a Go module, is rejected (point
-`Repo:` at the directory whose manifest builds it), and files beside a built
-change that are not built are named in the stamp.
+`go.mod` or a lock file; documentation alone is not a code change. Each
+changed code file belongs to its owning project: the nearest directory at or
+above it with a manifest for its language (`go.mod`, `package.json`,
+`Cargo.toml`, `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`,
+`pom.xml` or `build.gradle`, a `Makefile` or `CMakeLists.txt`; C beside Go
+source is Go's, and a file under a `testdata` directory below `Repo:` belongs
+to the project around that directory). A file counts as built only when the
+checks ran a build of its language in that directory, or in `Repo:` when
+`Repo:` is inside it. While any changed code file is not built, such as
+`web/app.js` beside a root `go.mod` or a file in a nested module or crate, a
+feature, bugfix or refactor BUILD is rejected with the file and its project
+named: point `Repo:` at that project, or split the change into one session
+per project. An infrastructure BUILD names those files in the stamp instead.
 Infrastructure needs a change to something other than documentation. When a
 project of these types changes no code, a `No code change: <reason>` line of at
 least eight words replaces the others and is recorded as a skip. Research

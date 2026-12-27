@@ -86,61 +86,137 @@ func compilationRuns(dir, language string) bool {
 	}
 }
 
+// This is the one rule that says whether a changed code file was checked.
+// Each changed file has an owning project: the nearest directory at or above
+// it, up to the top of the worktree, that holds a manifest for its language.
+// The file is checked only when a build of its language ran in that directory,
+// or in a directory below it that holds the file, as a build in a package of a
+// Go module does. Everything else is unbuilt, and a code project's BUILD is
+// rejected while any of it is. Judging each file on its own is what keeps a
+// broken package from passing beside a built one.
+
+// projectManifests are the files that make a directory a project of a
+// language: the directory its toolchain builds and tests from. A Python
+// requirements file, such as requirements-dev.txt, counts too.
+var projectManifests = map[string][]string{
+	"go":         {"go.mod"},
+	"javascript": {"package.json"},
+	"rust":       {"Cargo.toml"},
+	"python":     {"pyproject.toml", "setup.py", "setup.cfg"},
+	"java":       {"pom.xml", "build.gradle", "build.gradle.kts"},
+	"c++":        {"Makefile", "GNUmakefile", "makefile", "CMakeLists.txt"},
+}
+
+// hasManifest reports whether dir holds a project manifest for language.
+func hasManifest(dir, language string) bool {
+	if slices.ContainsFunc(projectManifests[language], func(name string) bool { return fileExists(filepath.Join(dir, name)) }) {
+		return true
+	}
+	if language != "python" {
+		return false
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "requirements*.txt"))
+	return err == nil && len(matches) > 0
+}
+
+// codeLanguage is the language whose toolchain builds a changed path, from the
+// top of the worktree at root: fileLanguage's, except that C and C++ in a
+// directory that holds Go source are Go's, because cgo compiles them with that
+// package.
+func codeLanguage(root, file string) string {
+	language := fileLanguage(file)
+	if language == "c++" && holdsGo(filepath.Join(root, filepath.FromSlash(path.Dir(file)))) {
+		return "go"
+	}
+	return language
+}
+
+// owningProject is the owning project directory of a changed file in
+// language, all slash-separated from the top of the worktree at root, and
+// whether there is one. A directory below repo with a testdata element on its
+// path below repo is a fixture: its files belong to the project around the
+// testdata directory, whatever manifest it holds. repo itself may sit under a
+// testdata directory and is then an ordinary project. A go.work or go.work.sum
+// belongs to the directory that holds it, the workspace its go command reads.
+func owningProject(root, repo, file, language string) (string, bool) {
+	if isWorkspaceFile(file) && !isFixtureDir(repo, path.Dir(file)) {
+		return path.Dir(file), true
+	}
+	for dir := path.Dir(file); ; dir = path.Dir(dir) {
+		if !isFixtureDir(repo, dir) && hasManifest(filepath.Join(root, filepath.FromSlash(dir)), language) {
+			return dir, true
+		}
+		if dir == "." {
+			return "", false
+		}
+	}
+}
+
+// isFixtureDir reports whether dir, from the top of the worktree, is at or
+// below a testdata directory that is itself below repo.
+func isFixtureDir(repo, dir string) bool {
+	if repo == "." {
+		return isTestdata(dir)
+	}
+	inside, below := strings.CutPrefix(dir, repo+"/")
+	return below && isTestdata(inside)
+}
+
+// isWorkspaceFile reports whether a changed path is a go.work or its
+// go.work.sum.
+func isWorkspaceFile(file string) bool {
+	name := path.Base(file)
+	return name == "go.work" || name == "go.work.sum"
+}
+
+// within reports whether the slash-separated path p is parent or below it.
+func within(parent, p string) bool {
+	return parent == "." || p == parent || strings.HasPrefix(p, parent+"/")
+}
+
+// unbuiltFile is a changed code file that no build BUILD ran checks.
+type unbuiltFile struct {
+	file, language string
+	owner          string // its owning project, or "" when none holds it
+}
+
+func (u unbuiltFile) String() string { return fmt.Sprintf("%s (%s)", u.file, u.language) }
+
 // unbuiltCode returns the changed files, from the top of the worktree at root,
-// that no toolchain BUILD runs in dirs checks, each followed by its language,
-// and how many changed files have a language at all. A file is checked when
-// one of dirs holds it and builds its language there. C and C++ in a Go
-// package count as Go's: cgo compiles them with the package. Go's commands
-// stop at a module boundary, so a Go file inside a nested module, one below
-// dir with its own go.mod, is not checked by dir's Go toolchain.
-func unbuiltCode(root string, dirs, files []string) (unbuilt []string, owned int) {
+// that no build of their language in dirs checks, by the rule above. repo is
+// the declared Repo, which decides what counts as a testdata fixture. A
+// deleted file that no project holds any more, as when its module was
+// removed, leaves nothing to build.
+func unbuiltCode(root, repo string, dirs, files []string) []unbuiltFile {
 	built := make(map[string][]string, len(dirs))
 	for _, dir := range dirs {
 		built[dir] = builtLanguages(dir)
 	}
+	var unbuilt []unbuiltFile
 	for _, file := range files {
-		language := fileLanguage(file)
+		language := codeLanguage(root, file)
 		if language == "" {
 			continue
 		}
-		owned++
-		abs := filepath.Join(root, filepath.FromSlash(file))
-		checked := slices.ContainsFunc(dirs, func(dir string) bool {
-			if !holds(dir, abs) {
-				return false
-			}
-			languages := built[dir]
-			if language == "go" || (language == "c++" && slices.Contains(languages, "go") && holdsGo(filepath.Dir(abs))) {
-				return slices.Contains(languages, "go") && nestedGoModule(root, worktreePath(root, dir), file) == ""
-			}
-			return slices.Contains(languages, language)
-		})
-		if !checked {
-			unbuilt = append(unbuilt, fmt.Sprintf("%s (%s)", file, language))
-		}
-	}
-	return unbuilt, owned
-}
-
-// nestedGoModule is the directory, from root, of the nearest Go module
-// strictly below within that holds file, all three slash-separated and from
-// the top of the worktree at root, or "" when file's module is within's own.
-// go build ./... and go test ./... in within stop at that module's go.mod. A
-// directory at or below a testdata element is never that module: the go
-// command ignores it, so a module there is a fixture of the module around it.
-func nestedGoModule(root, within, file string) string {
-	for dir := path.Dir(file); dir != within && dir != "."; dir = path.Dir(dir) {
-		if within != "." && !strings.HasPrefix(dir, within+"/") {
-			return ""
-		}
-		if isTestdata(dir) {
+		owner, owned := owningProject(root, worktreePath(root, repo), file, language)
+		if !owned && !pathExists(filepath.Join(root, filepath.FromSlash(file))) {
 			continue
 		}
-		if fileExists(filepath.Join(root, filepath.FromSlash(dir), "go.mod")) {
-			return dir
+		checked := owned && slices.ContainsFunc(dirs, func(dir string) bool {
+			at := worktreePath(root, dir)
+			return slices.Contains(built[dir], language) && within(owner, at) && within(at, file)
+		})
+		if !checked {
+			unbuilt = append(unbuilt, unbuiltFile{file: file, language: language, owner: owner})
 		}
 	}
-	return ""
+	return unbuilt
+}
+
+// pathExists reports whether anything, a link included, is at path.
+func pathExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // worktreePath is dir, an absolute path in the worktree at root, as a
@@ -151,12 +227,6 @@ func worktreePath(root, dir string) string {
 		return dir
 	}
 	return filepath.ToSlash(relative)
-}
-
-// holds reports whether the absolute path file is dir or below it.
-func holds(dir, file string) bool {
-	relative, err := filepath.Rel(dir, file)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 // holdsGo reports whether dir holds a Go source file, so that it is a package
@@ -171,40 +241,46 @@ func holdsGo(dir string) bool {
 	})
 }
 
-// unbuiltLanguages names the languages of unbuiltCode's entries, sorted, for
-// a message.
-func unbuiltLanguages(unbuilt []string) string {
-	var languages []string
-	for _, entry := range unbuilt {
-		open := strings.LastIndex(entry, " (")
-		if language := strings.TrimSuffix(entry[open+2:], ")"); !slices.Contains(languages, language) {
-			languages = append(languages, language)
+// requireBuiltCode returns the changed code files that no build in dirs
+// checks, for the verification stamp, and rejects a feature, bugfix or
+// refactor change while there is any: a build that never read a file says
+// nothing about it. An infrastructure change only names them.
+func requireBuiltCode(change codeChange, dirs []string, where string, check codeCheck) ([]string, error) {
+	unbuilt := unbuiltCode(change.root, change.dir, dirs, change.files)
+	names := make([]string, 0, len(unbuilt))
+	var languages, details []string
+	for _, u := range unbuilt {
+		names = append(names, u.String())
+		if !slices.Contains(languages, u.language) {
+			languages = append(languages, u.language)
+		}
+		if u.owner == "" {
+			details = append(details, fmt.Sprintf("%s, which no %s project holds", u, u.language))
+		} else {
+			details = append(details, fmt.Sprintf("%s, whose project is %s", u, filepath.Join(change.root, filepath.FromSlash(u.owner))))
 		}
 	}
+	if len(unbuilt) == 0 || check != codeBuilt {
+		return names, nil
+	}
 	slices.Sort(languages)
-	return strings.Join(languages, " and ")
+	reason := fmt.Sprintf("BUILD can't verify the %s changes in %s: %s. %s",
+		strings.Join(languages, " and "), where, listPaths(details), ranBuilds(dirs))
+	return nil, NewValidationError(codeChangeAction, reason,
+		"Set Repo to the project directory named for each file, or split the change into one session per project, so that each file's own project is built and tested. A file no project holds needs its language's manifest, such as go.mod, package.json, Cargo.toml, pyproject.toml, requirements.txt, pom.xml, build.gradle or a Makefile, at or above it. If this project changes no code BUILD must build, say why on a No code change line\n\n"+codeChangeFormat)
 }
 
-// requireBuiltCode rejects a code project's change when none of its code is in
-// a language BUILD's gates build where they run, and returns the files that
-// are not built for the verification stamp otherwise. A change that is partly
-// built passes with the rest named, so that a Go change beside a script or a
-// web asset can complete; one with nothing built would pass every gate on
-// commands that never read it.
-func requireBuiltCode(change codeChange, dirs []string, where string, check codeCheck) ([]string, error) {
-	unbuilt, owned := unbuiltCode(change.root, dirs, change.files)
-	if len(unbuilt) == 0 || check != codeBuilt || len(unbuilt) < owned {
-		return unbuilt, nil
+// ranBuilds says which builds BUILD runs in dirs, for a rejection, so that it
+// describes only commands that ran.
+func ranBuilds(dirs []string) string {
+	var ran []string
+	for _, dir := range dirs {
+		if languages := builtLanguages(dir); len(languages) > 0 {
+			ran = append(ran, strings.Join(languages, " and ")+" in "+dir)
+		}
 	}
-	reason := fmt.Sprintf("BUILD can't verify the %s changes in %s yet: %s. The build and test gates run no toolchain there that checks them",
-		unbuiltLanguages(unbuilt), where, listPaths(unbuilt))
-	if slices.ContainsFunc(change.files, func(file string) bool {
-		return fileLanguage(file) == "go" && slices.ContainsFunc(dirs, func(dir string) bool {
-			return nestedGoModule(change.root, worktreePath(change.root, dir), file) != ""
-		})
-	}) {
-		reason += "; go build ./... and go test ./... stop at a nested go.mod"
+	if len(ran) == 0 {
+		return "BUILD runs no build there"
 	}
-	return nil, NewValidationError(codeChangeAction, reason,
-		"Set Repo to the directory whose go.mod, package.json, Cargo.toml, requirements.txt, setup.py, pom.xml or build.gradle builds and tests them, or, if this project changes no code BUILD must build, say why on a No code change line\n\n"+codeChangeFormat)
+	return "BUILD builds and tests " + strings.Join(ran, "; ")
 }
