@@ -102,6 +102,9 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 			return exitUsage, err
 		}
 	}
+	if *heartbeat != "" && sameFile(*heartbeat, ledgerPath) {
+		return exitUsage, fmt.Errorf("--heartbeat names the ledger %s and would replace it", ledgerPath)
+	}
 	recs, err := diskledger.ReadRecords(ledgerPath)
 	if err != nil {
 		return exitUsage, fmt.Errorf("read ledger: %w", err)
@@ -148,6 +151,18 @@ func buildReport(roots []diskledger.RootVerdict, health diskledger.ReclaimHealth
 		rep.Exit = max(rep.Exit, exitDegraded)
 	}
 	return rep
+}
+
+// sameFile reports whether two paths lead to one file, however each is spelled.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	if aerr == nil && berr == nil {
+		return os.SameFile(ai, bi)
+	}
+	a, aerr = filepath.Abs(a)
+	b, berr = filepath.Abs(b)
+	return aerr == nil && berr == nil && a == b
 }
 
 func validArguments(extra int, grace, window time.Duration, reclaimed int64) bool {

@@ -101,3 +101,26 @@ func TestInvalidArgumentsLeaveNoReportOrHeartbeat(t *testing.T) {
 		}
 	}
 }
+
+// Publishing the heartbeat replaces the file it names. Pointed at the ledger, it
+// would leave a verdict where the run history was.
+func TestHeartbeatCannotReplaceTheLedger(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Chdir(dir)
+	const history = `{"run_id":"r1"}` + "\n"
+	if err := os.WriteFile("runs", []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{"runs", "./runs"}, {filepath.Join(dir, "runs"), "runs"}, {"absent", "./absent"}} {
+		var out, stderr bytes.Buffer
+		exit, err := run([]string{"--ledger", pair[0], "--heartbeat", pair[1]}, &out, &stderr)
+		if exit != exitUsage || err == nil || out.Len() != 0 {
+			t.Errorf("ledger %q, heartbeat %q: exit=%d err=%v report length %d", pair[0], pair[1], exit, err, out.Len())
+		}
+	}
+	if got, err := os.ReadFile("runs"); err != nil || string(got) != history {
+		t.Errorf("ledger = %q, %v, want it untouched", got, err)
+	}
+}
