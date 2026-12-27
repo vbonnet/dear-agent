@@ -58,7 +58,8 @@ manage, and identity redaction stays explicit at the call site.
 
 - `Reader` produces a `Snapshot`. `CodexBarReader` shells out to
   `codexbar dashboard --identity redacted`, folds CodexBar's provider ids onto
-  dear-agent provider families through a configurable alias table, and
+  dear-agent provider families through a configurable alias table, keeps the
+  budget Antigravity gives its Claude and GPT models as a plan of its own, and
   classifies every provider as `ok`, `disabled`, `auth_required`, or
   `unavailable`.
 - `Evaluate` reduces a snapshot to a per-family `Decision` — healthy,

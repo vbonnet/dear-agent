@@ -106,6 +106,8 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-46** When a provider has no usable reading, the system shall publish its windows for diagnosis and no burn-rate warning or reset time for it.
 
+**LLM-QUOTA-47** When a source reports a separate budget for the Claude and GPT models that Antigravity offers, the system shall publish it as a plan of its own, and shall not count it for or against the Gemini one.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/llm_runtime_guardrails.feature`

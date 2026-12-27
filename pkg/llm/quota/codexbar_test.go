@@ -47,8 +47,9 @@ func TestParseCodexBarDashboardLiveCapture(t *testing.T) {
 	if want := 180 * time.Second; snapshot.StaleAfter != want {
 		t.Errorf("StaleAfter = %v, want %v", snapshot.StaleAfter, want)
 	}
-	if len(snapshot.Providers) != 3 {
-		t.Fatalf("got %d providers, want 3", len(snapshot.Providers))
+	// Three sources, one of which reports two budgets.
+	if len(snapshot.Providers) != 4 {
+		t.Fatalf("got %d providers, want 4", len(snapshot.Providers))
 	}
 }
 
@@ -105,6 +106,42 @@ func TestParseCodexBarDashboardExcludesForeignWindowsFromGeminiFamily(t *testing
 	}
 	if strings.Contains(strings.ToLower(worst.Label), "claude") || strings.Contains(strings.ToLower(worst.Label), "gpt") {
 		t.Errorf("MostConstrained picked a foreign window: %+v", worst)
+	}
+}
+
+// Antigravity's Claude and GPT models draw on a budget of their own, so it is a
+// plan of its own. Either one can be empty while the other has room.
+func TestParseCodexBarDashboardKeepsThePartnerBudgetApart(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct{ gemini, partner float64 }{{0, 70}, {70, 0}} {
+		dashboard := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%[1]q,"host":{"codexBarVersion":"0.45.2"},"providers":[
+			{"id":"antigravity","enabled":true,"updatedAt":%[1]q,"windows":[
+				{"kind":"session","label":"Gemini Models","remainingPercent":%[2]v},{"kind":"weekly","label":"Claude/GPT weekly","remainingPercent":%[3]v}]}]}`,
+			now.Format(time.RFC3339), tc.gemini, tc.partner)
+		usage := `[{"provider":"antigravity","pace":{"primary":{"deltaPercent":40}}}]`
+		reader := quota.CodexBarReader{Runner: &fakeRunner{out: []byte(dashboard), paceOut: []byte(usage)}}
+		snapshot, err := reader.Read(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for family, want := range map[string]float64{"gemini": tc.gemini, quota.PartnerFamily: tc.partner} {
+			p, ok := snapshot.Provider(family)
+			if !ok || len(p.Windows) != 1 || p.Windows[0].RemainingPercent != want || p.SourceID != "antigravity" || !p.UpdatedAt.Equal(now) {
+				t.Errorf("%s: want one window at %v%%, got %+v", family, want, p)
+			}
+			// CodexBar doesn't say whose burn rate it is, and the windows it
+			// measures are the plan's main ones.
+			if (p.Pace != nil) != (family == "gemini") {
+				t.Errorf("%s: burn rate %+v", family, p.Pace)
+			}
+		}
+	}
+	snapshot, err := quota.ParseCodexBarDashboard(liveFixture(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := snapshot.Provider(quota.PartnerFamily); len(p.Windows) != 3 {
+		t.Errorf("live capture: %+v", p)
 	}
 }
 

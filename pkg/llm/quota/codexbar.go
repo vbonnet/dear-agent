@@ -242,15 +242,21 @@ func ParseCodexBarDashboard(data []byte, aliases map[string]string) (*Snapshot, 
 
 	byFamily := make(map[string]ProviderQuota, len(payload.Providers))
 	order := make([]string, 0, len(payload.Providers))
-	for _, p := range payload.Providers {
-		quota := convertProvider(p, aliases)
+	add := func(quota ProviderQuota) {
 		existing, seen := byFamily[quota.Family]
 		if !seen {
 			order = append(order, quota.Family)
 			byFamily[quota.Family] = quota
-			continue
+			return
 		}
 		byFamily[quota.Family] = mergeFamily(existing, quota, snapshot.GeneratedAt)
+	}
+	for _, p := range payload.Providers {
+		quota := convertProvider(p, aliases)
+		add(quota)
+		if partner := partnerBudget(p, quota); len(partner.Windows) > 0 {
+			add(partner)
+		}
 	}
 
 	snapshot.Providers = make([]ProviderQuota, 0, len(order))
@@ -261,6 +267,41 @@ func ParseCodexBarDashboard(data []byte, aliases map[string]string) (*Snapshot, 
 		return snapshot.Providers[i].Family < snapshot.Providers[j].Family
 	})
 	return snapshot, nil
+}
+
+// PartnerFamily is the budget Antigravity gives its Claude and GPT models. It
+// is part of the Google plan but counted apart from the Gemini one, so either
+// can be empty while the other has room.
+const PartnerFamily = "gemini-partner"
+
+// partnerBudget reads the windows that convertProvider leaves out of p's own
+// family. It has none unless p is a Google source that reports them.
+func partnerBudget(p codexBarProvider, own ProviderQuota) ProviderQuota {
+	partner := own
+	partner.Family, partner.Availability = PartnerFamily, AvailabilityOK
+	partner.Windows = p.windows(func(label string) bool { return windowForeignToFamily(label, own.Family) })
+	return partner
+}
+
+// windows converts the windows whose label is wanted.
+func (p codexBarProvider) windows(want func(label string) bool) []Window {
+	var windows []Window
+	for _, w := range p.Windows {
+		// A window without an explicit remainingPercent unmarshals the field as
+		// 0, which is indistinguishable from genuine exhaustion. Drop it instead
+		// of letting a provider pass as AvailabilityOK on a phantom empty window.
+		if w.RemainingPercent == nil || !want(w.Label) {
+			continue
+		}
+		windows = append(windows, Window{
+			ID:               w.Kind,
+			Label:            w.Label,
+			RemainingPercent: *w.RemainingPercent,
+			UsedPercent:      w.UsedPercent,
+			ResetAt:          parseTime(w.ResetAt),
+		})
+	}
+	return windows
 }
 
 // windowForeignToFamily reports whether a CodexBar window's label
@@ -295,25 +336,7 @@ func convertProvider(p codexBarProvider, aliases map[string]string) ProviderQuot
 		quota.Account = p.Identity.AccountEmail
 		quota.Plan = p.Identity.Plan
 	}
-	for _, w := range p.Windows {
-		if w.RemainingPercent == nil {
-			// A window without an explicit remainingPercent unmarshals the
-			// field as 0, which is indistinguishable from genuine
-			// exhaustion. Drop it instead of letting convertProvider treat
-			// the provider as AvailabilityOK on a phantom empty window.
-			continue
-		}
-		if windowForeignToFamily(w.Label, family) {
-			continue
-		}
-		quota.Windows = append(quota.Windows, Window{
-			ID:               w.Kind,
-			Label:            w.Label,
-			RemainingPercent: *w.RemainingPercent,
-			UsedPercent:      w.UsedPercent,
-			ResetAt:          parseTime(w.ResetAt),
-		})
-	}
+	quota.Windows = p.windows(func(label string) bool { return !windowForeignToFamily(label, family) })
 
 	var message string
 	if p.Error != nil {

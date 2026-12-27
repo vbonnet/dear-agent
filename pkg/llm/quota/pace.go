@@ -35,6 +35,10 @@ func (r CodexBarReader) readPace(ctx context.Context, snapshot *Snapshot, comman
 		return
 	}
 	for i := range snapshot.Providers {
+		// The rates are for a provider's main windows, not a partner budget's.
+		if snapshot.Providers[i].Family == PartnerFamily {
+			continue
+		}
 		if pace, ok := byID[strings.ToLower(snapshot.Providers[i].SourceID)]; ok {
 			snapshot.Providers[i].Pace = pace
 		}
