@@ -294,7 +294,12 @@ func localQuotaState() *quota.State {
 	if err != nil {
 		return nil
 	}
-	state, _ := quota.ReadStateFile(path)
+	state, err := quota.ReadStateFile(path)
+	if since, scheduled := quota.ScheduledSince(path); err != nil && scheduled {
+		// The job is installed and has published nothing readable, so what is
+		// overdue counts from the install.
+		return &quota.State{Scheduled: true, GeneratedAt: since}
+	}
 	return state
 }
 

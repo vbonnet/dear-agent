@@ -36,7 +36,7 @@ func newQuotaScheduleCommand(platform string, remove bool) *cobra.Command {
 	cmd := skipRootInit(&cobra.Command{
 		Use: action + "-quota-schedule", Short: verb + " the per-user five-minute CodexBar refresh job",
 		Args: cobra.NoArgs,
-		Long: "Manage the current user's launchd agent or systemd timer. Installation requires codexbar on PATH. Readings use percentages and reset times only. Uninstall also removes the last scheduled reading.",
+		Long: "Manage the current user's launchd agent or systemd timer. Installation requires codexbar on PATH. Readings use percentages and reset times only. The last one stays after an uninstall and expires within 15 minutes.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
 			return manageQuotaSchedule(cmd, platform, remove, dry)
@@ -53,7 +53,7 @@ type quotaFile struct{ path, body string }
 type quotaSchedule struct {
 	cmd         *cobra.Command
 	dry         bool
-	files       []quotaFile
+	files       []quotaFile // the job's own, then the marker
 	stop, start [][]string
 	reload      [][]string        // after files are removed, where the manager caches them
 	stopOnFail  bool              // a failed start can still leave the job enabled
@@ -69,6 +69,11 @@ func manageQuotaSchedule(cmd *cobra.Command, platform string, remove, dry bool) 
 	if err != nil {
 		return err
 	}
+	state, err := quota.DefaultStateFilePath()
+	if err != nil {
+		return err
+	}
+	q.files = append(q.files, quotaFile{quota.ScheduleMarkerPath(state), "# " + quotaOwner + "\n"})
 	q.cmd, q.dry = cmd, dry
 	if !remove {
 		if err := renderQuotaSchedule(q.files, platform, home); err != nil {
@@ -79,11 +84,11 @@ func manageQuotaSchedule(cmd *cobra.Command, platform string, remove, dry bool) 
 	if err := q.readInstalled(); err != nil {
 		return err
 	}
-	if len(q.previous) > 0 {
+	if q.hasJob() {
 		if err := q.run(q.stop); err != nil {
 			return err
 		}
-	} else if remove {
+	} else if remove && len(q.previous) == 0 {
 		return nil
 	}
 	if remove {
@@ -149,6 +154,17 @@ func (q *quotaSchedule) readInstalled() error {
 		q.previous[f.path] = current
 	}
 	return nil
+}
+
+// hasJob reports whether any of the scheduler's own files was installed, and so
+// whether there is a job to stop.
+func (q *quotaSchedule) hasJob() bool {
+	for _, f := range q.files[:len(q.files)-1] {
+		if _, ok := q.previous[f.path]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (q *quotaSchedule) run(actions [][]string) error {
@@ -220,28 +236,7 @@ func (q *quotaSchedule) uninstall() error {
 			return err
 		}
 	}
-	if err := removeScheduledReading(q.cmd, q.dry); err != nil {
-		return err
-	}
 	return q.run(q.reload)
-}
-
-// A reading with no job behind it would show as stale from then on. A manual
-// one in the same place is left alone.
-func removeScheduledReading(cmd *cobra.Command, dry bool) error {
-	path, err := quota.DefaultStateFilePath()
-	if err != nil {
-		return err
-	}
-	state, err := quota.ReadStateFile(path)
-	if err != nil || !state.Scheduled {
-		return nil //nolint:nilerr // no readable scheduled reading, nothing to remove
-	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "remove", path)
-	if dry {
-		return nil
-	}
-	return os.Remove(path)
 }
 
 // Resolve both binaries and the interactive XDG state path once. Neither

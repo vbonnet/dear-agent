@@ -180,6 +180,14 @@ func ReadQuotaStatus(homeDir, provider string, now time.Time) QuotaStatus {
 		result.Reason = "parse quota state: " + err.Error()
 		return result
 	}
+	if payload["version"] == float64(quota.ScheduledStateVersion) {
+		// The refresh job's compact format has no verdicts or provider totals.
+		// The shared reader works them out.
+		if payload, err = readCompactQuota(path); err != nil {
+			result.Reason = "parse quota state: " + err.Error()
+			return result
+		}
+	}
 	selected, found := selectProvider(payload, provider)
 	if !found {
 		result.Reason = fmt.Sprintf("provider %q not found in quota state", provider)
@@ -213,6 +221,22 @@ func ReadQuotaStatus(homeDir, provider string, now time.Time) QuotaStatus {
 	return result
 }
 
+func readCompactQuota(path string) (map[string]any, error) {
+	state, err := quota.ReadStateFile(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
 // updatedAtKeys are the capture-time field spellings emitted across the
 // meters that write this snapshot.
 var updatedAtKeys = []string{
@@ -234,18 +258,11 @@ func selectProvider(payload map[string]any, provider string) (map[string]any, bo
 		return nested, true
 	}
 	if providers, ok := payload["providers"].([]any); ok {
-		for _, item := range providers {
-			candidate, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			for _, key := range []string{"provider", "source_id", "sourceId", "family"} {
-				if strings.EqualFold(firstString(candidate, key), provider) {
-					return candidate, true
-				}
-			}
+		if record, found := findProvider(providers, provider, "provider", "source_id", "sourceId", "family"); found {
+			return record, true
 		}
-		return nil, false
+		// The compact format names the family only, so "codex" is "openai".
+		return findProvider(providers, quota.DefaultFamilyAliases()[provider], "family")
 	}
 	if providers, ok := payload["providers"].(map[string]any); ok {
 		if nested, found := caseInsensitiveMap(providers, provider); found {
@@ -256,6 +273,25 @@ func selectProvider(payload map[string]any, provider string) (map[string]any, bo
 	// A flat, single-provider snapshot: no provider structure to
 	// contradict the request, so the payload is that provider's data.
 	return payload, true
+}
+
+// findProvider returns the first record that has name under one of keys.
+func findProvider(providers []any, name string, keys ...string) (map[string]any, bool) {
+	if name == "" {
+		return nil, false
+	}
+	for _, item := range providers {
+		candidate, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, key := range keys {
+			if strings.EqualFold(firstString(candidate, key), name) {
+				return candidate, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // caseInsensitiveMap looks up key in m ignoring case, so a snapshot keyed

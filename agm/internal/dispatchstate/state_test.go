@@ -370,6 +370,30 @@ func writeQuota(t *testing.T, payload string) string {
 	return home
 }
 
+// The refresh job writes only families, windows and times. Dispatch asks for
+// "codex" and paces on the plan's total, so both have to come back out.
+func TestReadQuotaStatusReadsTheRefreshJobsFormat(t *testing.T) {
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(24 * time.Hour)
+	home := t.TempDir()
+	err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{
+		{Family: "openai", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 80, ResetAt: &reset}, {RemainingPercent: 12, ResetAt: &reset}}},
+		{Family: "anthropic", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 70, ResetAt: &reset}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		provider           string
+		available, warning bool
+	}{{"codex", true, true}, {"openai", true, true}, {"Claude", true, false}, {"antigravity", false, false}} {
+		got := ReadQuotaStatus(home, tc.provider, now.Add(5*time.Minute))
+		if got.Available != tc.available || got.Warning != tc.warning || got.Stale {
+			t.Errorf("%s: available %t, warning %t, stale %t (%s)", tc.provider, got.Available, got.Warning, got.Stale, got.Reason)
+		}
+	}
+}
+
 // The meter and this reader have to agree on the file, or a used-up plan shows
 // as unknown on a machine that sets XDG_STATE_HOME.
 func TestQuotaPathIsWhereTheMeterWrites(t *testing.T) {

@@ -14,8 +14,11 @@ func TestScheduledReadings(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	path := filepath.Join(t.TempDir(), "latest.json")
 	s := &quota.State{GeneratedAt: now, Providers: []quota.ProviderState{{Family: "openai", Readable: true, UpdatedAt: now.Add(-10 * time.Minute), Windows: []quota.WindowState{
-		{RemainingPercent: 72}, {RemainingPercent: 0},
+		{RemainingPercent: 72}, {RemainingPercent: 0, UpdatedAt: now.Add(-14 * time.Minute)},
 	}}}}
+	if err := os.WriteFile(quota.ScheduleMarkerPath(path), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := quota.WriteScheduledState(path, s); err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +29,9 @@ func TestScheduledReadings(t *testing.T) {
 	p, ok := got.Provider("openai")
 	if !ok || !p.UpdatedAt.Equal(s.Providers[0].UpdatedAt) || len(p.Windows) != 2 || p.BreakerState != "open" || got.RefreshWarning(now) == "" {
 		t.Fatalf("lost window or provider clock: %+v", got)
+	}
+	if later, _ := got.At(now.Add(2*time.Minute), quota.DefaultMaxSnapshotAge).Provider("openai"); later.BreakerState != "closed" || later.RemainingPercent != 72 {
+		t.Fatalf("the empty window outlived its own sample: %+v", later)
 	}
 	fi, err := os.Stat(path)
 	if err != nil || fi.Mode().Perm() != 0600 {

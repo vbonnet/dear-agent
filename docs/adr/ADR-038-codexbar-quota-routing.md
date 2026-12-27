@@ -152,7 +152,9 @@ scheduled job (`agm admin install-quota-schedule`, every five minutes) publishes
 `~/.local/state/dear-agent/quota/latest.json` atomically; the guardrail and
 `agm quota-meter` read that file in O(1). Installing the job is always the
 operator's own command. `--dry-run` prints what it would write, and
-`agm admin uninstall-quota-schedule` removes the job and its last reading.
+`agm admin uninstall-quota-schedule` removes the job. A small marker beside the
+state file says that a job is installed, so the warnings below don't depend on
+who wrote the last reading.
 
 The file is versioned. A manual `agm quota-meter --refresh` writes version 1,
 which carries the verdicts as well as the percentages and records `readable`

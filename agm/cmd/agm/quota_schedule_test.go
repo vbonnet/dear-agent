@@ -23,6 +23,18 @@ func TestQuotaScheduleOptIn(t *testing.T) {
 	}
 }
 
+// installSchedule leaves the marker that an installed job keeps beside its file.
+func installSchedule(t *testing.T, path string) {
+	t.Helper()
+	marker := quota.ScheduleMarkerPath(path)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQuotaSchedulePrivacyAndWarning(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "latest.json")
@@ -50,6 +62,7 @@ func TestQuotaSchedulePrivacyAndWarning(t *testing.T) {
 		}
 		return c.RunE(c, nil)
 	}
+	installSchedule(t, path)
 	at := now.Add(-11 * time.Minute)
 	fixture(at, 0, "claude")
 	if err := run("--refresh", "--scheduled"); err != nil {
@@ -150,6 +163,7 @@ func TestQuotaScheduleLifecycle(t *testing.T) {
 				want = []string{"OnUnitActiveSec=300s", "OnActiveSec=", "50%%", "Type=oneshot", "timers.target"}
 				actions = []string{"--user daemon-reload", "--user enable --now", "--user disable --now", "--user stop"}
 			}
+			files = append(files, filepath.Join(home, "state/dear-agent/quota/refresh-schedule"))
 			if err := run(false, true); err != nil {
 				t.Fatal(err)
 			}
@@ -230,6 +244,7 @@ func TestQuotaScheduleStatusLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	installSchedule(t, path)
 	initial := statusLineFormat
 	statusLineFormat = "session"
 	t.Cleanup(func() { statusLineFormat = initial })
@@ -363,16 +378,56 @@ func TestQuotaWarningsNeedASchedule(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	schedule(false, true)
+	if got := warning(); got != "" {
+		t.Errorf("a dry run counted as an install: %q", got)
+	}
 	schedule(false, false)
-	if err := quota.WriteScheduledState(path, old); err != nil {
+	// Whoever wrote the last reading, an old one means that the job stopped.
+	for name, write := range map[string]func(string, *quota.State) error{"job": quota.WriteScheduledState, "manual refresh": quota.WriteStateFile} {
+		if err := write(path, old); err != nil {
+			t.Fatal(err)
+		}
+		if got := warning(); !strings.Contains(got, "quota stale") {
+			t.Errorf("a stopped job is not reported after a reading by the %s: %q", name, got)
+		}
+	}
+	// So does no reading at all, counted from the install.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := warning(); got != "" {
+		t.Errorf("a job installed just now is already overdue: %q", got)
+	}
+	installed := time.Now().Add(-11 * time.Minute)
+	if err := os.Chtimes(quota.ScheduleMarkerPath(path), installed, installed); err != nil {
+		t.Fatal(err)
+	}
+	if got := warning(); !strings.Contains(got, "overdue") {
+		t.Errorf("a job that never published is not reported: %q", got)
+	}
+
+	if err := quota.WriteStateFile(path, old); err != nil {
 		t.Fatal(err)
 	}
 	schedule(true, true)
 	if got := warning(); !strings.Contains(got, "quota stale") {
-		t.Errorf("a stopped job is not reported: %q", got)
+		t.Errorf("a dry uninstall switched the warning off: %q", got)
 	}
 	schedule(true, false)
 	if got := warning(); got != "" {
 		t.Errorf("uninstalling left a lasting warning: %q", got)
 	}
+	if _, err := quota.ReadStateFile(path); err != nil {
+		t.Errorf("uninstalling took someone's manual reading: %v", err)
+	}
+	// A marker whose job is gone must not send the scheduler after it.
+	installSchedule(t, path)
+	if err := os.WriteFile(quota.ScheduleMarkerPath(path), []byte("# "+quotaOwner+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != disable ]\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	schedule(false, false)
 }

@@ -4,11 +4,29 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 )
 
 // RefreshPeriod leaves room to notice a missed run before the reading expires.
 const RefreshPeriod = DefaultMaxSnapshotAge / 3
+
+// ScheduleMarkerPath is the file that says a refresh job keeps the state file at
+// path current. Installing the job writes it and uninstalling removes it, so
+// who wrote the last reading doesn't matter.
+func ScheduleMarkerPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "refresh-schedule")
+}
+
+// ScheduledSince reports when that job was installed, if one is.
+func ScheduledSince(path string) (time.Time, bool) {
+	info, err := os.Stat(ScheduleMarkerPath(path))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
+}
 
 // RefreshWarning gives one interval of notice without changing the gate's
 // verdict. A new dashboard may carry forward an older provider sample.
@@ -21,7 +39,7 @@ func (s *State) RefreshWarning(now time.Time) string {
 }
 
 // RefreshStatus is the short operator-facing label for the tmux status line.
-// It stays empty for a manual reading, which nobody promised to renew.
+// It stays empty with no job installed, when nobody promised to renew a reading.
 func (s *State) RefreshStatus(now time.Time) string {
 	if !s.Scheduled {
 		return ""
@@ -42,10 +60,10 @@ func (s *State) RefreshStatus(now time.Time) string {
 	return "quota refresh overdue"
 }
 
-// Version 2 is a separate, minimal wire format. Keep only fixed family keys,
+// ScheduledStateVersion is a separate, minimal wire format. Keep only fixed family keys,
 // freshness clocks, percentages and reset times. Never marshal a raw State
 // here: even window labels and breaker explanations can contain user data.
-const scheduledVersion = 2
+const ScheduledStateVersion = 2
 
 type scheduledReading struct {
 	Version     int                 `json:"version"`
@@ -60,6 +78,7 @@ type scheduledProvider struct {
 type scheduledWindow struct {
 	Remaining *float64   `json:"remainingPercent"`
 	Reset     *time.Time `json:"resetAt,omitempty"`
+	UpdatedAt time.Time  `json:"updatedAt,omitzero"`
 }
 
 // WriteScheduledState uses the same atomic replacement as manual publication.
@@ -67,7 +86,7 @@ func WriteScheduledState(path string, s *State) error {
 	if s == nil {
 		return errors.New("missing scheduled quota reading")
 	}
-	r := scheduledReading{Version: scheduledVersion, GeneratedAt: s.GeneratedAt}
+	r := scheduledReading{Version: ScheduledStateVersion, GeneratedAt: s.GeneratedAt}
 	known := scheduledFamilies()
 	for _, p := range s.Providers {
 		// CodexBar meters tools this package has no family for. Their names
@@ -82,7 +101,7 @@ func WriteScheduledState(path string, s *State) error {
 			if w.ResetAt != nil && !s.WrittenAt.Before(*w.ResetAt) {
 				continue
 			}
-			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt})
+			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt, w.UpdatedAt})
 		}
 		r.Providers = append(r.Providers, row)
 	}
@@ -114,7 +133,7 @@ func (r scheduledReading) state() (*State, error) {
 	if r.GeneratedAt.IsZero() || len(r.Providers) == 0 {
 		return nil, errors.New("missing scheduled quota reading")
 	}
-	s := &State{Version: StateFileVersion, GeneratedAt: r.GeneratedAt, Scheduled: true}
+	s := &State{Version: StateFileVersion, GeneratedAt: r.GeneratedAt}
 	known := scheduledFamilies()
 	for _, p := range r.Providers {
 		if !known[p.Family] || len(p.Windows) == 0 {
@@ -127,12 +146,12 @@ func (r scheduledReading) state() (*State, error) {
 			if w.Remaining == nil || *w.Remaining < 0 || *w.Remaining > 100 {
 				return nil, errors.New("invalid scheduled percentage")
 			}
-			window := Window{Label: fmt.Sprintf("window %d", i+1), RemainingPercent: *w.Remaining}
+			window := Window{Label: fmt.Sprintf("window %d", i+1), RemainingPercent: *w.Remaining, UpdatedAt: w.UpdatedAt}
 			if w.Reset != nil {
 				window.ResetAt = *w.Reset
 			}
 			q.Windows = append(q.Windows, window)
-			row.Windows = append(row.Windows, WindowState{RemainingPercent: *w.Remaining, UsedPercent: 100 - *w.Remaining, ResetAt: w.Reset})
+			row.Windows = append(row.Windows, WindowState{RemainingPercent: *w.Remaining, UsedPercent: 100 - *w.Remaining, ResetAt: w.Reset, UpdatedAt: w.UpdatedAt})
 		}
 		snap := &Snapshot{GeneratedAt: r.GeneratedAt, Providers: []ProviderQuota{q}}
 		d := Evaluate(snap, p.Family, r.GeneratedAt, Policy{})
@@ -142,9 +161,11 @@ func (r scheduledReading) state() (*State, error) {
 		v := (&Breaker{}).verdictFor(d, nil)
 		row.RemainingPercent, row.RoutingClass, row.ConstrainedWindow = d.RemainingPercent, string(d.Class), d.ConstrainedWindow
 		row.BreakerState, row.Reason = string(v.State), v.Reason
-		worst, _ := q.MostConstrainedActive(r.GeneratedAt)
-		if !worst.ResetAt.IsZero() {
-			row.ResetsAt = &worst.ResetAt
+		if !d.ResetsAt.IsZero() {
+			row.ResetsAt = &d.ResetsAt
+		}
+		if !d.SampledAt.Equal(firstTime(p.UpdatedAt, r.GeneratedAt)) {
+			row.SampledAt = d.SampledAt
 		}
 		s.Providers = append(s.Providers, row)
 	}

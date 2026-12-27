@@ -52,8 +52,8 @@ type State struct {
 	// one that binds it is written first, for readers that take the first match.
 	Providers []ProviderState `json:"providers"`
 
-	// Scheduled is true for a reading the refresh job wrote. Only then does an
-	// old reading mean that something has stopped.
+	// Scheduled is true while a refresh job is installed for this file. Only
+	// then does an old reading mean that something has stopped.
 	Scheduled bool `json:"-"`
 }
 
@@ -456,12 +456,18 @@ func ReadStateFile(path string) (*State, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, fmt.Errorf("quota: parse state file %s: %w", path, err)
 	}
-	if state.Version == scheduledVersion {
-		return readScheduledState(data)
+	if state.Version == ScheduledStateVersion {
+		compact, err := readScheduledState(data)
+		if err != nil {
+			return nil, fmt.Errorf("quota: read scheduled state file %s: %w", path, err)
+		}
+		_, compact.Scheduled = ScheduledSince(path)
+		return compact, nil
 	}
 	if state.Version != StateFileVersion {
 		return nil, fmt.Errorf("quota: state file %s has version %d, this build reads %d",
 			path, state.Version, StateFileVersion)
 	}
+	_, state.Scheduled = ScheduledSince(path)
 	return &state, nil
 }
