@@ -73,71 +73,81 @@ func run(args []string, stdout, stderr *os.File) int {
 	hookDst := filepath.Join(hooksDir, "post-merge")
 	fmt.Fprintf(stdout, "Target: %s\n        (%s)\n\n", hookDst, sourceNote)
 	if *refresh {
-		if reason := whyNotRefreshable(hookDst); reason != "" {
+		if reason := whyNotRefreshable(); reason != "" {
 			fmt.Fprintln(stdout, reason)
 			return 0
 		}
 	}
 
-	existing, err := os.ReadFile(hookDst)
-	switch {
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		fmt.Fprintf(stderr, "Error: cannot read %s: %v\n", hookDst, err)
+	existing, installed, err := installedHook(hookDst)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: cannot inspect %s: %v\n", hookDst, err)
 		return 1
-	case err == nil && bytes.Equal(existing, srcBytes):
+	}
+	if !installed && *refresh {
+		fmt.Fprintln(stdout, "No post-merge hook is installed — nothing to refresh.")
+		return 0
+	}
+	if existing != nil && bytes.Equal(existing, srcBytes) {
 		fmt.Fprintln(stdout, "Already installed and up to date — nothing to do.")
 		return 0
 	}
-
-	installed := err == nil
-	if installed && isOwnCopy(hookDst, existing, home) {
-		return install(repoRoot, hookDst, stdout, stderr)
-	}
-	code := refuse(stderr, installed, hookSrc, hookDst, home)
-	switch {
-	case *refresh:
-		return 0
-	case code != 0:
+	if code := refuse(stderr, installed, existing, hookSrc, hookDst, home); code != 0 {
+		if *refresh {
+			return 0
+		}
 		return code
 	}
 	return install(repoRoot, hookDst, stdout, stderr)
 }
 
-// whyNotRefreshable returns why there is no installed hook for a deploy to look
-// at, and nothing when there is one.
-func whyNotRefreshable(hookDst string) string {
+// installedHook only reads regular files. A link, even one whose target is
+// absent, occupies the path and must never be mistaken for a first install.
+func installedHook(path string) (content []byte, installed bool, err error) {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case !info.Mode().IsRegular():
+		return nil, true, nil
+	default:
+		content, err = os.ReadFile(path)
+		return content, true, err
+	}
+}
+
+// whyNotRefreshable explains when deploy cannot identify the original checkout.
+func whyNotRefreshable() string {
 	if relative := relativeHooksPath(); relative != "" {
 		return "core.hooksPath = " + relative + " is a folder in each checkout, so a deploy cannot tell which one to refresh.\n" +
 			"Run `make install-post-merge-hook` in the checkout that uses the hook."
 	}
-	if _, err := os.Lstat(hookDst); errors.Is(err, fs.ErrNotExist) {
-		return "No post-merge hook is installed — nothing to refresh."
-	}
 	return ""
 }
 
-// refuse explains why the hook cannot be written, and returns the exit code for
-// that. It returns 0 when nothing stands in the way.
-func refuse(stderr *os.File, installed bool, hookSrc, hookDst, home string) int {
+// refuse explains why the hook cannot be written, returning zero only when
+// the path is free or the existing copy is ours to update.
+func refuse(stderr *os.File, installed bool, existing []byte, hookSrc, hookDst, home string) int {
+	managed, known := chezmoiManaged()
+	if !known {
+		fmt.Fprintln(stderr, "Cannot determine what chezmoi manages. Leaving the hook path unchanged.")
+		return 1
+	}
+	if existing != nil && !chezmoiLists(managed, hookDst, home) && isShippedCopy(hookDst, existing) {
+		return 0
+	}
 	hooksDir := filepath.Dir(hookDst)
-	if managed, _ := chezmoiManaged(); isChezmoiManaged(managed, hooksDir, home) {
-		// chezmoi owns the canonical copy and would revert a direct write.
+	if isChezmoiManaged(managed, hooksDir, home) {
 		fmt.Fprint(stderr, chezmoiGuidance(hooksDir, hookSrc, hookDst))
 		return 3
 	}
 	if installed {
-		// Never silently overwrite a foreign hook.
 		fmt.Fprint(stderr, conflictGuidance(hookDst, hookSrc))
 		return 1
 	}
 	return 0
-}
-
-// isOwnCopy reports whether the installed hook is one that nobody but this
-// installer looks after: a version this repository shipped, unknown to chezmoi.
-func isOwnCopy(path string, content []byte, home string) bool {
-	managed, known := chezmoiManaged()
-	return known && !chezmoiLists(managed, path, home) && isShippedCopy(path, content)
 }
 
 // isShippedCopy reports whether the installed hook is a plain file with exactly
