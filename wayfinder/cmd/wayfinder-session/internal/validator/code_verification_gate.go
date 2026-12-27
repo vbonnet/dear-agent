@@ -73,54 +73,95 @@ func validateCodeDeliverables(phaseName, projectDir string, code codeTarget, led
 		return nil
 	}
 
-	// The toolchain the directory's manifest names, as the build and tests
-	// gates pick it, else the most common source extension.
-	language, err := gateLanguage(codeDir, codeFiles)
-	if err != nil {
-		// Unsupported language - graceful degradation
-		fmt.Fprintf(os.Stderr, "⚠️  %v - skipping Gate 9 verification\n", err)
-		ledger.skip(GateCodeVerification, "unsupported language")
-		return nil
+	// Each build directory runs the toolchain its manifest names, as the
+	// build and tests gates pick it, else its most common source extension.
+	targets := gate9Targets(code, codeFiles)
+	var notes dirNotes
+	for _, target := range targets {
+		notes.add(target.dir, target.skip, "")
 	}
-	if _, supported := buildCommandFor(language); !supported {
-		// Recorded as a skip: no Gate 9 command reads this language's code.
-		fmt.Fprintf(os.Stderr, "⚠️  Gate 9 has no build or test commands for %s - skipping Gate 9 verification\n", language)
-		ledger.skip(GateCodeVerification, "no Gate 9 commands for "+language)
+	single := code.note() == ""
+	if !notes.ran {
+		ledger.skip(GateCodeVerification, notes.skipNote(single))
 		return nil
 	}
 
 	// Check cache (skip validation if files and checkout unchanged). The hash
 	// covers codeDir's code and build inputs; the cache lives in projectDir.
-	run := startGate9Run(projectDir, codeDir, language, codeFiles)
+	run := startGate9Run(projectDir, codeDir, targets, codeFiles)
 	if run.cached {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
 		ledger.pass(GateCodeVerification, "cached")
 		return nil
 	}
 
-	if err := verifyBuilds(code, language); err != nil {
+	if err := verifyBuilds(targets); err != nil {
 		return err
 	}
 
 	run.storePass()
 
 	fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed\n")
-	ledger.pass(GateCodeVerification, code.note())
+	ledger.pass(GateCodeVerification, notes.note(single))
 	return nil
 }
 
-// verifyBuilds runs the build and test commands (test hygiene gate) and
-// verifies the artifacts in each directory of the target that covers the
-// change.
-func verifyBuilds(code codeTarget, language string) error {
+// gate9Target is one build directory and the toolchain Gate 9 runs there, or
+// why it runs none.
+type gate9Target struct {
+	dir, language, skip string
+}
+
+// gate9Targets picks the toolchain for each of the target's build directories
+// on its own, so a JavaScript application at the root does not send npm into
+// a nested Go module. codeFiles are the code files of code.dir.
+func gate9Targets(code codeTarget, codeFiles []string) []gate9Target {
+	targets := make([]gate9Target, 0, len(code.builds))
 	for _, dir := range code.builds {
-		if err := runBuildCommand(dir, language); err != nil {
+		target := gate9Target{dir: dir}
+		files := codeFiles
+		if dir != code.dir {
+			var err error
+			if files, err = findCodeFiles(dir); err != nil {
+				target.skip = fmt.Sprintf("failed to find code files: %v", err)
+				targets = append(targets, target)
+				continue
+			}
+		}
+		language, err := gateLanguage(dir, files)
+		switch _, supported := buildCommandFor(language); {
+		case len(files) == 0:
+			target.skip = "no code files"
+		case err != nil:
+			// Unsupported language - graceful degradation
+			fmt.Fprintf(os.Stderr, "⚠️  %v in %s - skipping Gate 9 verification there\n", err, dir)
+			target.skip = "unsupported language"
+		case !supported:
+			// Recorded as a skip: no Gate 9 command reads this language's code.
+			fmt.Fprintf(os.Stderr, "⚠️  Gate 9 has no build or test commands for %s - skipping Gate 9 verification in %s\n", language, dir)
+			target.skip = "no Gate 9 commands for " + language
+		default:
+			target.language = language
+		}
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+// verifyBuilds runs the build and test commands (test hygiene gate) and
+// verifies the artifacts in each target directory with a toolchain.
+func verifyBuilds(targets []gate9Target) error {
+	for _, target := range targets {
+		if target.skip != "" {
+			continue
+		}
+		if err := runBuildCommand(target.dir, target.language); err != nil {
 			return err
 		}
-		if err := runTestCommand(dir, language); err != nil {
+		if err := runTestCommand(target.dir, target.language); err != nil {
 			return err
 		}
-		if err := validateArtifactsExist(dir, language); err != nil {
+		if err := validateArtifactsExist(target.dir, target.language); err != nil {
 			return err
 		}
 	}
@@ -137,11 +178,21 @@ type gate9Run struct {
 	cacheable, cached   bool
 }
 
-// startGate9Run reads the checkout and the cache before the commands run.
-func startGate9Run(projectDir, codeDir, language string, codeFiles []string) gate9Run {
+// startGate9Run reads the checkout and the cache before the commands run. The
+// evidence names every target directory and its toolchain, so a change that
+// selects other modules on the same commit is verified again.
+func startGate9Run(projectDir, codeDir string, targets []gate9Target, codeFiles []string) gate9Run {
 	run := gate9Run{projectDir: projectDir, codeDir: codeDir}
 	run.head, run.cacheable = gateCheckout(codeDir, projectDir)
-	run.evidence = gateEvidence(codeDir, run.head, language)
+	evidence := make([]string, 0, len(targets))
+	for _, target := range targets {
+		language := target.language
+		if target.skip != "" {
+			language = "-"
+		}
+		evidence = append(evidence, gateEvidence(target.dir, run.head, language))
+	}
+	run.evidence = strings.Join(evidence, ", ")
 	cache, inputHash, hit := checkCodeVerificationCache(projectDir, codeDir, codeFiles)
 	run.inputHash = inputHash
 	run.cached = run.cacheable && hit && cache.Checkout == run.evidence && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed

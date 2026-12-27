@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -69,6 +70,42 @@ func skipWithoutNPM(t *testing.T) {
 	}
 }
 
+// Gate 9 runs each directory's own toolchain: a JavaScript application at the
+// root does not send npm into a nested Go module, and unrelated C files at the
+// root do not send make there.
+func TestCanCompletePhase_EachBuildDirectoryRunsItsOwnToolchain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	sub := map[string]string{"sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest}
+	t.Run("javascript at the root", func(t *testing.T) {
+		base := map[string]string{"package.json": appPackage, ".gitignore": appGitignore}
+		for _, name := range []string{"a.js", "b.js", "c.js", "d.js", "e.js"} {
+			base[name] = appJS
+		}
+		maps.Copy(base, sub)
+		repo := repoWithChange(t, base, map[string]string{"sub/sub.go": subWorking + "\n// changed\n"})
+		stamp, err := buildChange(t, repo, "off")
+		if err != nil {
+			t.Fatalf("a working change to the Go module was rejected: %v", err)
+		}
+		wantGates(t, stamp, "code-verification=passed")
+	})
+	t.Run("C files in the root module", func(t *testing.T) {
+		base := map[string]string{"go.mod": "module example.com/root\n\ngo 1.26\n", "root.go": "package root\n"}
+		for _, name := range []string{"a.c", "b.c", "c.c", "d.c", "e.c", "f.c"} {
+			base["native/"+name] = cFile
+		}
+		maps.Copy(base, sub)
+		repo := repoWithChange(t, base, map[string]string{"sub/sub.go": subWorking + "\n// changed\n"})
+		stamp, err := buildChange(t, repo, "off")
+		if err != nil {
+			t.Fatalf("a working change to the Go module was rejected: %v", err)
+		}
+		wantGates(t, stamp, "code-verification=passed")
+	})
+}
+
 // A root package.json beside a go.work that lists nested modules is still a
 // JavaScript application: a change to it builds with npm, not Go.
 func TestCanCompletePhase_RootApplicationBesideAGoWorkspace(t *testing.T) {
@@ -86,6 +123,24 @@ func TestCanCompletePhase_RootApplicationBesideAGoWorkspace(t *testing.T) {
 		t.Fatalf("a working JavaScript change was rejected: %v", err)
 	}
 	wantGates(t, stamp, "build=passed", "tests=passed", "code-verification=passed")
+}
+
+// A cached pass stands for the directories it built: the same commit with a
+// change that selects other modules, as another Base can, is verified again.
+func TestGate9_CacheIsBoundToTheBuildDirectories(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in a temporary module")
+	}
+	t.Setenv("GOWORK", "off")
+	repo := newFixtureRepo(t, map[string]string{"a": "hello", "b": "howdy"})
+	session := newSessionDir(t, "")
+	verify := func(pkg string) error {
+		return validateCodeDeliverables(status.PhaseV2Build, session, codeTarget{dir: repo.dir, builds: []string{filepath.Join(repo.dir, pkg)}}, &GateLedger{})
+	}
+	if err := verify("a"); err != nil {
+		t.Fatalf("a: %v", err)
+	}
+	wantRejection(t, verify("b"), "Test Hygiene")
 }
 
 // Each build directory's result is recorded on its own, so a directory whose
