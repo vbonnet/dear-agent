@@ -56,6 +56,9 @@ func TestStackMembership_MalformedOrMismatchedReplyBlocks(t *testing.T) {
 		"stack false":      `{"number":1510,"stack":false}`,
 		"stack string":     `{"number":1510,"stack":"yes"}`,
 		"number as string": `{"number":"1510"}`,
+		"not json":         `not json`,
+		"stack array":      `{"number":1510,"stack":[]}`,
+		"stack number":     `{"number":1510,"stack":0}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if stacked, err := parseStackMembership([]byte(payload), 1510); err == nil {
