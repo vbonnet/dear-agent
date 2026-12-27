@@ -2,7 +2,6 @@
 package git
 
 import (
-	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -16,14 +15,6 @@ type Worktree struct {
 	IsMain     bool
 	Locked     bool
 	LockReason string
-}
-
-// CleanupResult represents the result of cleaning up one worktree
-type CleanupResult struct {
-	Branch  string
-	Path    string
-	Removed bool
-	Err     error
 }
 
 // ListWorktrees lists all git worktrees for the repository at repoPath.
@@ -334,85 +325,4 @@ func IsExplicitPreserve(reason string) bool {
 		}
 	}
 	return false
-}
-
-// RemoveMergedWorktrees removes worktrees whose branches have been merged
-// into baseBranch. Returns nil (not an error) if repoPath is not a git repo.
-// Per-worktree errors are captured in CleanupResult.Err rather than failing
-// the entire operation.
-func RemoveMergedWorktrees(repoPath, baseBranch string) ([]CleanupResult, error) {
-	worktrees, err := ListWorktrees(repoPath)
-	if err != nil {
-		return nil, err
-	}
-	if worktrees == nil {
-		// Not a git repo
-		return nil, nil
-	}
-
-	gitRoot, err := findGitRoot(repoPath)
-	if err != nil {
-		return nil, nil //nolint:nilerr // intentional: caller signals via separate bool/optional
-	}
-
-	var results []CleanupResult
-
-	for _, wt := range worktrees {
-		// Skip the main worktree
-		if wt.IsMain {
-			continue
-		}
-		// Skip worktrees without a branch (detached HEAD)
-		if wt.Branch == "" {
-			continue
-		}
-
-		result := CleanupResult{
-			Branch: wt.Branch,
-			Path:   wt.Path,
-		}
-
-		// Check if branch is merged into baseBranch using merge-base --is-ancestor
-		// If wt.Branch is an ancestor of baseBranch, it has been merged.
-		checkCmd := exec.Command("git", "-C", gitRoot, "merge-base", "--is-ancestor", wt.Branch, baseBranch)
-		if err := checkCmd.Run(); err != nil {
-			// Exit code 1 means not an ancestor (not merged) - this is expected
-			// Any other error is a real error
-			exitErr := &exec.ExitError{}
-			if errors.As(err, &exitErr) {
-				// Not merged, skip removal
-				results = append(results, result)
-				continue
-			}
-			// Real error
-			result.Err = fmt.Errorf("failed to check merge status: %w", err)
-			results = append(results, result)
-			continue
-		}
-
-		// Branch is merged - remove the worktree.
-		// If locked, check if explicitly preserved; otherwise unlock before removing.
-		if wt.Locked {
-			if IsExplicitPreserve(wt.LockReason) {
-				continue
-			}
-			if err := UnlockWorktree(gitRoot, wt.Path); err != nil {
-				result.Err = fmt.Errorf("failed to unlock worktree before removal: %w", err)
-				results = append(results, result)
-				continue
-			}
-		}
-
-		removeCmd := exec.Command("git", "-C", gitRoot, "worktree", "remove", wt.Path)
-		if output, err := removeCmd.CombinedOutput(); err != nil {
-			result.Err = fmt.Errorf("failed to remove worktree: %w\nOutput: %s", err, string(output))
-			results = append(results, result)
-			continue
-		}
-
-		result.Removed = true
-		results = append(results, result)
-	}
-
-	return results, nil
 }

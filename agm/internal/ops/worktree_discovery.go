@@ -58,6 +58,7 @@ func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktr
 					Locked:     wt.Locked,
 					LockReason: wt.LockReason,
 					Outside:    !coveredBy(where, wt.Path, mainCheckout),
+					MainRepo:   mainCheckout,
 				})
 			}
 		}

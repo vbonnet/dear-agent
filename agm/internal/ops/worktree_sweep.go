@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,6 +72,7 @@ type DiscoveredWorktree struct {
 	Locked     bool   // git worktree lock state
 	LockReason string // lock reason, if locked
 	Outside    bool   // registered, but in none of the folders the sweep cleans
+	MainRepo   string // main checkout of the repository it belongs to
 }
 
 // WorktreeStatus is the fully-classified record for one worktree — the row
@@ -165,6 +167,9 @@ var _ wtpolicy.GitProbe = (SweepDeps)(nil)
 type SweepOptions struct {
 	// Where lists the folders to clean.
 	Where agent.WorktreeLocations
+	// Repository, when set, is the main checkout of the only repository to
+	// clean.
+	Repository string
 	// Execute removes ClassMerged worktrees. False (the zero value) is
 	// dry-run: classify and report, mutate nothing.
 	Execute bool
@@ -269,6 +274,12 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 	discovered, err := deps.Discover(opts.Where)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Repository != "" {
+		only := canonicalPath(opts.Repository)
+		discovered = slices.DeleteFunc(discovered, func(dw DiscoveredWorktree) bool {
+			return canonicalPath(dw.MainRepo) != only
+		})
 	}
 	use, err := gatherUse(deps, discovered)
 	if err != nil {

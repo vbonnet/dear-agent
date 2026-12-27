@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
+	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 )
 
@@ -113,6 +114,7 @@ var (
 	sweepMinIdle      time.Duration
 	sweepMaxDuration  time.Duration
 	sweepStaleAfter   time.Duration
+	sweepRepository   string
 )
 
 const (
@@ -131,6 +133,8 @@ func init() {
 		"Actually remove provably-merged worktrees (default: dry-run only)")
 	worktreeSweepCmd.Flags().StringArrayVar(&sweepWorktreesDir, "worktrees-dir", nil,
 		"Clean only this directory of worktrees; repeatable (default: where every harness puts them)")
+	worktreeSweepCmd.Flags().StringVar(&sweepRepository, "repo", "",
+		"Clean only the repository that this checkout or worktree belongs to")
 	worktreeSweepCmd.Flags().BoolVar(&sweepNoPRCheck, "no-pr-check", false,
 		"Disable the gh PR-state oracle; squash-merged husks kept conservatively")
 	worktreeSweepCmd.Flags().BoolVar(&sweepOrphanOnly, "orphan-only", false,
@@ -160,6 +164,14 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("locate the home directory: %w", err)
 		}
 		where = agent.AllWorktreeLocations(home)
+	}
+
+	repository := ""
+	if sweepRepository != "" {
+		var err error
+		if repository, err = gitpkg.MainWorktreePath(sweepRepository); err != nil {
+			return fmt.Errorf("resolve --repo: %w", err)
+		}
 	}
 
 	// Active-session set: dry-run reporting may fall back to tmux, but --execute
@@ -196,6 +208,7 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 
 	opts := ops.SweepOptions{
 		Where:               where,
+		Repository:          repository,
 		Execute:             sweepExecute,
 		CheckPR:             !sweepNoPRCheck,
 		ActiveSessions:      active,

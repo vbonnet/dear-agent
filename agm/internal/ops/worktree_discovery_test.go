@@ -74,3 +74,37 @@ func TestSweep_CleansWhereEveryHarnessLeavesWorktrees(t *testing.T) {
 		}
 	}
 }
+
+func TestSweep_CanBeLimitedToOneRepository(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(root, "worktrees")
+	worktree := map[string]string{}
+	for _, name := range []string{"archived", "other"} {
+		repo := filepath.Join(root, "src", name)
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		git(t, repo, "init", "-b", "main")
+		git(t, repo, "commit", "--allow-empty", "-m", "init")
+		worktree[name] = filepath.Join(base, name, "done")
+		git(t, repo, "worktree", "add", "-b", "done", worktree[name])
+	}
+
+	res, err := Sweep(SweepOptions{
+		Where:      agent.WorktreeLocations{Folders: []string{base}},
+		Repository: filepath.Join(root, "src", "archived"),
+		Execute:    true, ActiveSessionsKnown: true,
+	}, NewRealSweepDeps(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Removed) != 1 || res.Removed[0] != worktree["archived"] || len(res.Worktrees) != 1 {
+		t.Errorf("removed %v of %+v, want only the one repository looked at", res.Removed, res.Worktrees)
+	}
+	if _, err := os.Stat(worktree["other"]); err != nil {
+		t.Errorf("the other repository's worktree is gone: %v", err)
+	}
+}

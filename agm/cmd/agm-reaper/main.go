@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/logging"
@@ -31,6 +34,7 @@ func run() error {
 	keepSandbox := flag.Bool("keep-sandbox", false, "Preserve the session sandbox")
 	allowSupervisorReap := flag.Bool("allow-supervisor-reap", false, "Allow typed supervisor recovery archive without --force")
 	outcome := flag.String("outcome", "", "Archive outcome: completed, crashed, killed, or gc-stale")
+	sweepRepo := flag.String("sweep-repo", "", "Main checkout whose finished worktrees to clean up after archiving")
 	expectedRevision := flag.String("expected-revision", "", "Expected AGM VCS revision for detached archive execution")
 	checkRevision := flag.String("check-revision", "", "Verify this binary revision and exit")
 	startupFD := flag.Int("startup-fd", -1, "File descriptor for detached startup acknowledgement")
@@ -90,8 +94,38 @@ func run() error {
 		return fmt.Errorf("reaper failed: %w", err)
 	}
 
+	if *sweepRepo != "" {
+		// The archive stands whatever happens here, and the periodic sweep
+		// covers the same worktrees, so a failure is logged and not returned.
+		if err := sweepRepository(*sweepRepo); err != nil {
+			logger.Warn("Worktree cleanup after archive failed", "repo", *sweepRepo, "error", err)
+		}
+	}
+
 	logger.Info("Reaper completed successfully")
 	return nil
+}
+
+// sweepTimeout is longer than the sweep's own limit, so that it ends by itself.
+const sweepTimeout = 10 * time.Minute
+
+// executablePath is replaced in tests, whose binary has no agm beside it.
+var executablePath = os.Executable
+
+// sweepRepository runs the installed agm's worktree sweep for one repository. It
+// uses the agm next to this binary, whose revision the caller already matched.
+func sweepRepository(repo string) error {
+	self, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("locate agm-reaper: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sweepTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(self), "agm"),
+		"worktree", "sweep", "--execute", "--repo", repo)
+	out, err := cmd.CombinedOutput()
+	logger.Info("Worktree cleanup after archive", "repo", repo, "output", string(out))
+	return err
 }
 
 func parseReaperOutcome(value string) (manifest.SessionOutcome, error) {

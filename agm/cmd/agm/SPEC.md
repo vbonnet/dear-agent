@@ -138,6 +138,8 @@ Provide a production-ready CLI that:
 
 **CLI-76** When `agm worktree sweep` runs without `--worktrees-dir`, the system shall clean `~/worktrees` and every location the harness registry declares, for active and deprecated harnesses alike.
 
+**CLI-77** When `agm session archive --cleanup-worktrees` archives a session, synchronously or through the detached reaper, the system shall run the worktree sweep for that session's repository after the archive, with the same checks as the periodic sweep, and shall not fail the archive when that cleanup fails.
+
 **CLI-48** When destructive worktree maintenance scans repositories across the shared worktree base, the system shall aggregate active lifecycle records from every enabled configured workspace store and shall refuse execution if any configured store cannot be queried.
 
 **CLI-49** When any production CLI entry resumes a session, the CLI shall resolve human-facing identifiers and prompt-file input, invoke `internal/ops.ResumeSession` exactly once with the stable session ID, render only returned lifecycle facts, and perform optional interactive attachment only after the operation returns; it shall not own health, tmux creation, harness dispatch, readiness, rollback, canonical-name persistence, permission restoration, prompt submission, or activity ordering.

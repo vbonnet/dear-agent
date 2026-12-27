@@ -28,7 +28,7 @@ const revisionCheckTimeout = 5 * time.Second
 // answer.
 const maxStartupAckBytes = 1024
 
-func spawnReaper(sessionID, tmuxSession, harness string, outcome manifest.SessionOutcome, allowSupervisorReap bool) error {
+func spawnReaper(sessionID, tmuxSession, harness string, outcome manifest.SessionOutcome, allowSupervisorReap bool, sweepRepo string) error {
 	// Find agm-reaper binary (should be in same directory as agm)
 	agmPath, err := os.Executable()
 	if err != nil {
@@ -88,7 +88,7 @@ func spawnReaper(sessionID, tmuxSession, harness string, outcome manifest.Sessio
 	}
 
 	// Build command with detachment
-	reaperArgs := buildReaperArgs(sessionID, tmuxSession, logFile, sessionsDir, expectedRevision, forceArchive, keepSandbox, allowSupervisorReap, outcome)
+	reaperArgs := buildReaperArgs(sessionID, tmuxSession, logFile, sessionsDir, expectedRevision, forceArchive, keepSandbox, allowSupervisorReap, outcome, sweepRepo)
 	cmd := exec.Command(reaperPath, reaperArgs...)
 
 	// Detach process from parent using setsid
@@ -166,7 +166,7 @@ func reaperLogPath(tmuxSession string) string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("agm-reaper-%s.log", filepath.Base(sanitized)))
 }
 
-func buildReaperArgs(sessionID, tmuxSession, logFile, sessionsDir, expectedRevision string, force, keepSandbox, allowSupervisorReap bool, outcome manifest.SessionOutcome) []string {
+func buildReaperArgs(sessionID, tmuxSession, logFile, sessionsDir, expectedRevision string, force, keepSandbox, allowSupervisorReap bool, outcome manifest.SessionOutcome, sweepRepo string) []string {
 	args := []string{"--session-id", sessionID, "--session", tmuxSession, "--log-file", logFile, "--sessions-dir", sessionsDir, "--expected-revision", expectedRevision, "--startup-fd", "3"}
 	if force {
 		args = append(args, "--force")
@@ -179,6 +179,9 @@ func buildReaperArgs(sessionID, tmuxSession, logFile, sessionsDir, expectedRevis
 	}
 	if outcome != manifest.OutcomeUnknown {
 		args = append(args, "--outcome", string(outcome))
+	}
+	if sweepRepo != "" {
+		args = append(args, "--sweep-repo", sweepRepo)
 	}
 	return args
 }

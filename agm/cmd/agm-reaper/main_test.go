@@ -174,3 +174,26 @@ func TestAcknowledgeStartupAllowsDisabledChannel(t *testing.T) {
 		t.Fatalf("acknowledgeStartup(-1) error = %v", err)
 	}
 }
+
+func TestSweepRepository_RunsTheAGMInstalledBesideTheReaper(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "args")
+	stub := "#!/bin/sh\necho \"$*\" > '" + record + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, "agm"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := executablePath
+	executablePath = func() (string, error) { return filepath.Join(dir, "agm-reaper"), nil }
+	t.Cleanup(func() { executablePath = old })
+
+	if err := sweepRepository("/src/project"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "worktree sweep --execute --repo /src/project\n"; string(got) != want {
+		t.Errorf("agm ran with %q, want %q", got, want)
+	}
+}
