@@ -420,15 +420,16 @@ func mergeFamily(existing, incoming ProviderQuota, now time.Time) ProviderQuota 
 
 // joinSources adds the looser source's windows to the tighter source's entry.
 // Each window keeps its own sample time, because only the policy that reads the
-// snapshot knows how old is too old.
+// snapshot knows how old is too old. With three sources, an entry can be joined
+// already, and its UpdatedAt is then the newest of its windows' times.
 func joinSources(tight, loose ProviderQuota) ProviderQuota {
 	windows := make([]Window, 0, len(tight.Windows)+len(loose.Windows))
 	for _, w := range tight.Windows {
-		w.UpdatedAt = tight.UpdatedAt
+		w.UpdatedAt = firstTime(w.UpdatedAt, tight.UpdatedAt)
 		windows = append(windows, w)
 	}
 	for _, w := range loose.Windows {
-		w.UpdatedAt = loose.UpdatedAt
+		w.UpdatedAt = firstTime(w.UpdatedAt, loose.UpdatedAt)
 		w.ID, w.Label = loose.SourceID+"-"+w.ID, loose.SourceID+" "+windowName(w)
 		windows = append(windows, w)
 	}

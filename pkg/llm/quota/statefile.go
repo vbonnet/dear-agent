@@ -172,7 +172,8 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) Prov
 	age := now.Sub(sampled)
 	dated := maxAge > 0 && !sampled.IsZero()
 	tooOld, future := dated && age > maxAge, dated && age < 0
-	if !tooOld && !future && (p.ResetsAt == nil || now.Before(*p.ResetsAt)) {
+	reset := p.ResetsAt != nil && !now.Before(*p.ResetsAt)
+	if !tooOld && !future && !reset && !p.paceExpired(now, firstTime(p.UpdatedAt, generatedAt), maxAge) {
 		return p
 	}
 	if current, ok := p.rejudge(now, firstTime(p.UpdatedAt, generatedAt), maxAge); ok {
@@ -183,8 +184,30 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) Prov
 		return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
 	case future:
 		return p.unreadable(p.Family + " reading is dated in the future")
+	case reset:
+		return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
 	}
-	return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
+	return p.unreadable(p.Family + " has no window still running")
+}
+
+// paceExpired reports whether the burn rate behind a verdict was measured on a
+// window that has reset or whose sample has run out. That window needn't be the
+// one with the least left, so it can end while the verdict's own still runs. A
+// burn rate that names no published window lasts as long as the verdict.
+func (p ProviderState) paceExpired(now, sampled time.Time, maxAge time.Duration) bool {
+	if !p.Overspending || p.PaceWindow == "" {
+		return false
+	}
+	i := slices.IndexFunc(p.Windows, func(w WindowState) bool { return w.ID == p.PaceWindow })
+	if i < 0 {
+		return false
+	}
+	w := p.Windows[i]
+	if w.ResetAt != nil && !now.Before(*w.ResetAt) {
+		return true
+	}
+	sampled = firstTime(w.UpdatedAt, sampled)
+	return maxAge > 0 && !sampled.IsZero() && (now.Sub(sampled) > maxAge || sampled.After(now))
 }
 
 // rejudge replaces a verdict whose own window has run out, going by the windows

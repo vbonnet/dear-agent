@@ -449,6 +449,40 @@ func TestSpawnGateRejudgesAPlanWhenItsWindowResets(t *testing.T) {
 	}
 }
 
+// A burn rate can end before the window that has the least left. A refusal that
+// rests on it ends with it.
+func TestSpawnGateForgetsABurnRateWithItsWindow(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for name, tc := range map[string]struct {
+		session quota.Window
+		pace    string
+		allowed bool
+	}{
+		"its window resets":        {quota.Window{ResetAt: now.Add(time.Minute)}, "session", true},
+		"its sample runs out":      {quota.Window{ResetAt: now.Add(time.Hour), UpdatedAt: now.Add(-14 * time.Minute)}, "session", true},
+		"its window still runs":    {quota.Window{ResetAt: now.Add(time.Hour)}, "session", false},
+		"it was the week's":        {quota.Window{ResetAt: now.Add(time.Minute)}, "weekly", false},
+		"nobody said whose it was": {quota.Window{ResetAt: now.Add(time.Minute)}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.session.ID, tc.session.Label, tc.session.RemainingPercent, tc.session.UsedPercent = "session", "Session", 60, 40
+			path := publish(t, now, quota.ProviderQuota{
+				Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, UpdatedAt: now, Pace: burning(tc.pace),
+				Windows: []quota.Window{tc.session, {ID: "weekly", Label: "Weekly", RemainingPercent: 18, UsedPercent: 82, ResetAt: now.Add(72 * time.Hour)}},
+			})
+			at := now
+			gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return at }, Warn: func(string) {}}
+			if got := gate.AllowSpawn("gpt-6"); got.Allowed {
+				t.Fatalf("18%% left and burning fast was let through: %s", got.Reason)
+			}
+			at = now.Add(2 * time.Minute)
+			if got := gate.AllowSpawn("gpt-6"); got.Allowed != tc.allowed || !got.Evaluated {
+				t.Errorf("allowed %t, evaluated %t (%s)", got.Allowed, got.Evaluated, got.Reason)
+			}
+		})
+	}
+}
+
 func burning(window string) *quota.Pace {
 	pace := overspending()
 	pace.Window = window

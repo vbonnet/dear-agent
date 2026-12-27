@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -346,6 +347,29 @@ func TestParseCodexBarDashboardPrefersTheSourceThatIsUpToDate(t *testing.T) {
 	for maxAge, want := range map[time.Duration]float64{0: 40, 4 * time.Hour: 0, -1: 0} {
 		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{MaxSnapshotAge: maxAge}); !d.Known() || d.RemainingPercent != want {
 			t.Errorf("max age %s: %+v, want %.0f%%", maxAge, d, want)
+		}
+	}
+}
+
+// Vertex AI makes three sources for one family. Folding in the last one must not
+// make an old window look new, whatever order CodexBar lists them in.
+func TestParseCodexBarDashboardKeepsSampleTimesAcrossThreeSources(t *testing.T) {
+	sources := []string{
+		`{"id":"gemini","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100}]}`,
+		`{"id":"antigravity","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":40,"usedPercent":60}]}`,
+		`{"id":"vertexai","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":80,"usedPercent":20}]}`,
+	}
+	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		payload := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[%s,%s,%s]}`, sources[order[0]], sources[order[1]], sources[order[2]])
+		snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{}); !d.Known() || d.RemainingPercent != 40 {
+			t.Errorf("order %v: %+v, want antigravity's 40%%", order, d)
+		}
+		if p, _ := snapshot.Provider("gemini"); len(p.Windows) != 3 {
+			t.Errorf("order %v: %d windows, want all three", order, len(p.Windows))
 		}
 	}
 }
