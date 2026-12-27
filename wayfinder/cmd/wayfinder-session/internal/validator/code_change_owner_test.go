@@ -20,7 +20,9 @@ import (
 func changeIn(t *testing.T, base, change map[string]string) (fixRepo, string) {
 	t.Helper()
 	repo := onMain(t)
-	repo.commit(t, "base", base)
+	if len(base) > 0 {
+		repo.commit(t, "base", base)
+	}
 	commit := repo.run(t, "rev-parse", "HEAD")
 	repo.commit(t, "change", change)
 	return repo, commit
@@ -123,4 +125,40 @@ func newCrateRepo(t *testing.T, root, inner string, change map[string]string) fi
 		"inner/Cargo.toml": inner,
 		"inner/src/lib.rs": "pub fn inner() -> i32 { 1 }\n",
 	}, change)
+}
+
+// A fixture under testdata belongs to the project around the testdata
+// directory, whatever its language: a Go module's tests read a JavaScript
+// input file, and nothing builds it with npm.
+func TestCodeChange_ForeignFixtureBelongsToTheProjectAroundIt(t *testing.T) {
+	repo, commit := changeIn(t, map[string]string{"greet/testdata/input.js": "const input = 1;\n"},
+		map[string]string{"greet/greet.go": greetAfter, "greet/testdata/input.js": "const input = 2;\n"})
+	if _, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, commit)), feature()); err != nil || strings.Contains(stamp, "not built") {
+		t.Errorf("got %q, %v; want the fixture counted as the Go module's", stamp, err)
+	}
+}
+
+// go build ./... and go test ./... ignore directories whose names begin with
+// a dot or an underscore, so a Go file there is never built.
+func TestCodeChange_GoIgnoredDirectoriesAreNotBuilt(t *testing.T) {
+	for _, dir := range []string{"_tools", ".hidden", "greet/_old"} {
+		t.Run(dir, func(t *testing.T) {
+			repo, commit := changeIn(t, nil, map[string]string{dir + "/broken.go": "package broken\n\nconst Broken =\n"})
+			_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, commit)), feature())
+			wantRejection(t, err, dir+"/broken.go (go)")
+		})
+	}
+}
+
+// cgo compiles .cc and .cxx files with their Go package, as it does .c and
+// .cpp ones, so a change to one alone is a code change built with Go.
+func TestCodeChange_CgoCPlusPlusSourcesAreCode(t *testing.T) {
+	for _, name := range []string{"greet/native.cc", "greet/native.cxx"} {
+		t.Run(name, func(t *testing.T) {
+			repo, commit := changeIn(t, nil, map[string]string{name: "int native() { return 1; }\n"})
+			if _, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, commit)), feature()); err != nil || strings.Contains(stamp, "not built") {
+				t.Errorf("got %q, %v; want %s counted as built with its Go package", stamp, err, name)
+			}
+		})
+	}
 }

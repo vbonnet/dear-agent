@@ -59,10 +59,11 @@ toolchain reads it (a `Makefile` has none; C in a directory with Go source is
 Go's, since cgo compiles it). One rule then decides whether a changed file was
 checked: its owning project is the nearest directory at or above it, up to the
 worktree's top, with a manifest for its language (`owningProject`), a
-directory under a `testdata` element below `Repo` being a fixture of the
-project around it; the file is checked only when a build of its language ran
+directory under a `testdata` element below `Repo` being a fixture whose
+files, in any language, belong to the project around it; the file is checked only when a build of its language ran
 in that directory, or in a directory below it that holds the file, as `Repo`
-inside a module is. A feature, bugfix, or refactor change with any unchecked
+inside a module is, and a Go build never checks a file under a name beginning
+with `.` or `_`, which `./...` skips. A feature, bugfix, or refactor change with any unchecked
 code file is rejected, naming each file, its project, and the builds that did
 run; infrastructure names them in the `code-change` stamp. Judging every file
 this way replaces the earlier special cases (nested Go modules, cgo, testdata
