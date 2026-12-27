@@ -94,8 +94,8 @@ func TestEvalCasesAreComplete(t *testing.T) {
 // it puts every file there that the prompt names.
 func checkInputFiles(t *testing.T, dir, prompt, script string) {
 	t.Helper()
-	m := inputFilesRe.FindStringSubmatch(prompt)
-	if m == nil {
+	matches := inputFilesRe.FindAllStringSubmatch(prompt, -1)
+	if len(matches) == 0 {
 		return
 	}
 	path, err := filepath.Abs(filepath.Join(dir, script))
@@ -108,7 +108,11 @@ func checkInputFiles(t *testing.T, dir, prompt, script string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", script, err, out)
 	}
-	for file := range strings.SplitSeq(m[1], ",") {
+	var files []string
+	for _, m := range matches {
+		files = append(files, strings.Split(m[1], ",")...)
+	}
+	for _, file := range files {
 		file = strings.TrimSpace(file)
 		if !filepath.IsLocal(file) {
 			t.Errorf("input %q must be inside the case workspace", file)
