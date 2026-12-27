@@ -14,6 +14,11 @@ import (
 
 func emptyPlan(t *testing.T, family string) {
 	t.Helper()
+	savedPlans(t, time.Now(), quota.ProviderState{Family: family, Readable: true, BreakerState: "open", Reason: "empty"})
+}
+
+func savedPlans(t *testing.T, at time.Time, plans ...quota.ProviderState) {
+	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv(quota.SpawnGateOverrideEnvVar, "")
 	t.Setenv("CODEX_HOME", t.TempDir())
@@ -21,8 +26,7 @@ func emptyPlan(t *testing.T, family string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = quota.WriteStateFile(path, &quota.State{Version: quota.StateFileVersion, GeneratedAt: time.Now(), Providers: []quota.ProviderState{{Family: family, Readable: true, BreakerState: "open", Reason: "empty"}}})
-	if err != nil {
+	if err := quota.WriteStateFile(path, &quota.State{Version: quota.StateFileVersion, GeneratedAt: at, Providers: plans}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -90,28 +94,24 @@ func TestMissingPlanWarnsAndAllows(t *testing.T) {
 }
 
 // An empty plan stops counting when its own sample is too old or its window has
-// reset, even in a file that was written just now. The launch goes ahead, and
-// says that nobody checked.
+// reset, even in a file that was written just now, and when nothing says how old
+// it is. The launch goes ahead, and says that nobody checked.
 func TestExpiredEmptyPlanWarnsAndAllows(t *testing.T) {
 	now := time.Now()
 	reset := now.Add(-time.Minute)
 	for name, tc := range map[string]struct {
-		plan quota.ProviderState
-		want string
+		written time.Time
+		plan    quota.ProviderState
+		want    string
 	}{
-		"old sample":   {quota.ProviderState{UpdatedAt: now.Add(-16 * time.Minute)}, "past the 15m0s limit"},
-		"window reset": {quota.ProviderState{UpdatedAt: now, ResetsAt: &reset}, "since its window reset"},
+		"old sample":    {now, quota.ProviderState{UpdatedAt: now.Add(-16 * time.Minute)}, "past the 15m0s limit"},
+		"window reset":  {now, quota.ProviderState{UpdatedAt: now, ResetsAt: &reset}, "since its window reset"},
+		"undated":       {time.Time{}, quota.ProviderState{}, "no generation time"},
+		"future sample": {now, quota.ProviderState{UpdatedAt: now.Add(time.Hour)}, "dated in the future"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			emptyPlan(t, "openai")
-			path, err := quota.DefaultStateFilePath()
-			if err != nil {
-				t.Fatal(err)
-			}
 			tc.plan.Family, tc.plan.Readable, tc.plan.BreakerState = "openai", true, "open"
-			if err := quota.WriteStateFile(path, &quota.State{Version: quota.StateFileVersion, GeneratedAt: now, Providers: []quota.ProviderState{tc.plan}}); err != nil {
-				t.Fatal(err)
-			}
+			savedPlans(t, tc.written, tc.plan)
 			var out strings.Builder
 			if err := checkPlanQuota("codex-cli", "", &out); err != nil {
 				t.Fatal(err)
@@ -120,6 +120,36 @@ func TestExpiredEmptyPlanWarnsAndAllows(t *testing.T) {
 				t.Errorf("warning %q doesn't mention %q", out.String(), tc.want)
 			}
 		})
+	}
+}
+
+// Pi and OpenCode can run on an API key, so no empty subscription stops them.
+func TestEmptyPlansDoNotStopHarnessesWithoutOne(t *testing.T) {
+	var empty []quota.ProviderState
+	for _, family := range []string{"anthropic", "openai", "gemini"} {
+		empty = append(empty, quota.ProviderState{Family: family, Readable: true, BreakerState: "open", Reason: "empty"})
+	}
+	savedPlans(t, time.Now(), empty...)
+	for harness, model := range map[string]string{"pi-cli": "sonnet", "opencode-cli": "glm-5.2"} {
+		if err := CheckPlanQuota(harness, model); err != nil {
+			t.Errorf("%s: %v", harness, err)
+		}
+	}
+	wantRefusal(t, CheckPlanQuota("claude-code", "sonnet"))
+}
+
+// Antigravity runs Claude models on the Google plan, so an empty Claude plan is
+// no reason to stop it.
+func TestPartnerModelIgnoresTheModelMakersEmptyPlan(t *testing.T) {
+	savedPlans(t, time.Now(),
+		quota.ProviderState{Family: "anthropic", Readable: true, BreakerState: "open", Reason: "empty"},
+		quota.ProviderState{Family: "gemini", Readable: true, BreakerState: "closed", RemainingPercent: 80})
+	var out strings.Builder
+	if err := checkPlanQuota("agy", "claude-opus-4.6-thinking", &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("the Google plan was there to check: %s", out.String())
 	}
 }
 
