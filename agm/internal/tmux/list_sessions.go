@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // ListSessionsWithInfoStrict lists sessions without collapsing a tmux exec
@@ -55,7 +56,7 @@ func SessionMayRun(ctx context.Context, name string) (bool, error) {
 		return false, nil
 	}
 	name = NormalizeTmuxSessionName(name)
-	output, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", socketPath, "has-session", "-t", FormatSessionTarget(name))
+	output, err := askUntilAnswered(ctx, "tmux", "-S", socketPath, "has-session", "-t", FormatSessionTarget(name))
 	switch {
 	case err == nil:
 		return true, nil
@@ -64,6 +65,36 @@ func SessionMayRun(ctx context.Context, name string) (bool, error) {
 	default:
 		return true, tmuxCommandError("check session", name, output, err)
 	}
+}
+
+const (
+	serverEndingRetries = 10
+	serverEndingPause   = 50 * time.Millisecond
+)
+
+// askUntilAnswered runs a tmux query, and runs it again when the server ended
+// while it was being asked. A server ends with its last session, so that is what
+// the first question after a session stopped can meet. Whether a server is left,
+// only the next answer tells.
+func askUntilAnswered(ctx context.Context, name string, args ...string) ([]byte, error) {
+	for retry := 0; ; retry++ {
+		output, err := RunWithTimeout(ctx, GetTimeout(), name, args...)
+		if err == nil || retry == serverEndingRetries || !isServerEndingOutput(output) {
+			return output, err
+		}
+		select {
+		case <-ctx.Done():
+			return output, err
+		case <-time.After(serverEndingPause):
+		}
+	}
+}
+
+// isServerEndingOutput recognizes the client's words for a connection that the
+// server accepted and then closed because it was ending.
+func isServerEndingOutput(output []byte) bool {
+	msg := strings.ToLower(string(output))
+	return strings.Contains(msg, "server exited") || strings.Contains(msg, "lost server")
 }
 
 // isEmptyServerOutput reports whether tmux's own message describes a server
