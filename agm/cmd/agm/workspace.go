@@ -341,81 +341,86 @@ Examples:
   agm workspace del old-project  # Remove old-project workspace from config`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		workspaceName := args[0]
-
-		// Load workspace config
-		workspaceConfigPath, err := getWorkspaceConfigPath()
-		if err != nil {
-			return err
-		}
-
-		wsConfig, err := workspace.LoadConfig(workspaceConfigPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("workspace config not found at %s\n  Run 'agm workspace init' to create configuration", workspaceConfigPath)
-			}
-			return fmt.Errorf("failed to load workspace config: %w", err)
-		}
-
-		// Find workspace
-		workspaceIndex := -1
-		var ws *workspace.Workspace
-		for i := range wsConfig.Workspaces {
-			if wsConfig.Workspaces[i].Name == workspaceName {
-				workspaceIndex = i
-				ws = &wsConfig.Workspaces[i]
-				break
-			}
-		}
-
-		if ws == nil {
-			return fmt.Errorf("workspace '%s' not found\n  Available workspaces: %s",
-				workspaceName, listWorkspaceNames(wsConfig))
-		}
-
-		// Count sessions for informational message
-		sessionsDir := filepath.Join(ws.Root, ".agm", "sessions")
-		sessionCount := workspaceSessionCount(workspaceName)
-
-		// Show confirmation prompt
-		confirmed, err := confirmWorkspaceDeletion(workspaceName, ws.Root, sessionCount)
-		if err != nil {
-			return err
-		}
-
-		if !confirmed {
-			fmt.Println("Cancelled.")
-			return nil
-		}
-
-		// Remove workspace from config
-		wsConfig.Workspaces = append(wsConfig.Workspaces[:workspaceIndex], wsConfig.Workspaces[workspaceIndex+1:]...)
-
-		// If this was the default workspace, clear the default
-		if wsConfig.DefaultWorkspace == workspaceName {
-			wsConfig.DefaultWorkspace = ""
-			ui.PrintWarning(fmt.Sprintf("Removed default workspace '%s'. Set a new default with 'agm workspace set-default'", workspaceName))
-		}
-
-		// Save updated config
-		if err := workspace.SaveConfig(workspaceConfigPath, wsConfig); err != nil {
-			return fmt.Errorf("failed to save workspace config: %w", err)
-		}
-
-		fmt.Printf("\n")
-		ui.PrintSuccess(fmt.Sprintf("Removed workspace '%s' from configuration", workspaceName))
-		fmt.Printf("\n")
-		if sessionCount == nil {
-			fmt.Println("Session count unknown. Removing the configuration leaves session data intact.")
-		} else if *sessionCount > 0 {
-			fmt.Printf("Note: %d session(s) remain in %s\n", *sessionCount, sessionsDir)
-			fmt.Printf("      Sessions are not deleted, only removed from workspace config.\n")
-			fmt.Printf("      To access them, use: agm --sessions-dir %s\n", sessionsDir)
-		}
-		fmt.Printf("\n")
-
-		return nil
+		return removeWorkspace(args[0], confirmWorkspaceDeletion)
 	},
+}
+
+func removeWorkspace(workspaceName string, confirm func(string, string, *int) (bool, error)) error {
+
+	// Load workspace config
+	workspaceConfigPath, err := getWorkspaceConfigPath()
+	if err != nil {
+		return err
+	}
+
+	wsConfig, err := workspace.LoadConfig(workspaceConfigPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("workspace config not found at %s\n  Run 'agm workspace init' to create configuration", workspaceConfigPath)
+		}
+		return fmt.Errorf("failed to load workspace config: %w", err)
+	}
+
+	// Find workspace
+	workspaceIndex := -1
+	var ws *workspace.Workspace
+	for i := range wsConfig.Workspaces {
+		if wsConfig.Workspaces[i].Name == workspaceName {
+			workspaceIndex = i
+			ws = &wsConfig.Workspaces[i]
+			break
+		}
+	}
+
+	if ws == nil {
+		return fmt.Errorf("workspace '%s' not found\n  Available workspaces: %s",
+			workspaceName, listWorkspaceNames(wsConfig))
+	}
+
+	// Count sessions for informational message
+	sessionsDir := filepath.Join(ws.Root, ".agm", "sessions")
+	sessionCount := workspaceSessionCount(workspaceName)
+
+	// Show confirmation prompt
+	confirmed, err := confirm(workspaceName, ws.Root, sessionCount)
+	if err != nil {
+		return err
+	}
+
+	if !confirmed {
+		fmt.Println("Cancelled.")
+		return nil
+	}
+
+	// Remove workspace from config
+	wsConfig.Workspaces = append(wsConfig.Workspaces[:workspaceIndex], wsConfig.Workspaces[workspaceIndex+1:]...)
+
+	// If this was the default workspace, clear the default
+	if wsConfig.DefaultWorkspace == workspaceName {
+		wsConfig.DefaultWorkspace = ""
+		ui.PrintWarning(fmt.Sprintf("Removed default workspace '%s'. Set a new default with 'agm workspace set-default'", workspaceName))
+	}
+
+	// Save updated config
+	if err := workspace.SaveConfig(workspaceConfigPath, wsConfig); err != nil {
+		return fmt.Errorf("failed to save workspace config: %w", err)
+	}
+
+	fmt.Printf("\n")
+	ui.PrintSuccess(fmt.Sprintf("Removed workspace '%s' from configuration", workspaceName))
+	fmt.Printf("\n")
+	if sessionCount == nil {
+		fmt.Printf("Session count unknown. Any session files in %s remain intact.\n", sessionsDir)
+	} else if *sessionCount > 0 {
+		fmt.Printf("Note: %d session(s) remain in %s\n", *sessionCount, sessionsDir)
+		fmt.Printf("      Sessions are not deleted, only removed from workspace config.\n")
+	}
+	if sessionCount == nil || *sessionCount > 0 {
+		fmt.Printf("Session files can be accessed with agm --sessions-dir %q\n", sessionsDir)
+	}
+	fmt.Printf("\n")
+
+	return nil
 }
 
 func runWorkspaceNew(cmd *cobra.Command, args []string) error {
