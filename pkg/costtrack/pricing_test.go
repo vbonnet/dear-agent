@@ -2,6 +2,7 @@ package costtrack
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -263,5 +264,32 @@ func TestAdvertisedAstraAliasesPrice(t *testing.T) {
 			assert.InDelta(t, full.Input, byDefault.Input, 0.000000001,
 				"GetPricingOrDefault(%q) fell back to a default instead of Astra's rate", alias)
 		})
+	}
+}
+
+func TestGemini38FlashOfferBoundary(t *testing.T) {
+	cutover := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, name := range []string{"gemini-3.8-flash", "google/gemini-3.8-flash", "gemini-flash-3.8", "Gemini 3.8 Flash (Medium)"} {
+		before, ok := GetPricingAt(name, cutover.Add(-time.Nanosecond))
+		if !ok || before != (Pricing{Input: 0.75, Output: 3.75, CacheRead: 0.075}).ConvertToPerToken() {
+			t.Errorf("%s before expiry: %+v", name, before)
+		}
+		after, ok := GetPricingAt(name, cutover)
+		if !ok || after != (Pricing{Input: 1.50, Output: 7.50, CacheRead: 0.15}).ConvertToPerToken() {
+			t.Errorf("%s at expiry: %+v", name, after)
+		}
+	}
+}
+
+func TestHistoricalVendorRates(t *testing.T) {
+	at := time.Date(2026, time.December, 26, 0, 0, 0, 0, time.UTC)
+	for id, want := range map[string]Pricing{
+		"openrouter/google/gemini-3.8-flash":    {Input: 0.825, Output: 4.125, CacheRead: 0.0825, CacheWrite: 0.0416666666666667},
+		"openrouter/anthropic/claude-fable-5.1": {Input: 10, Output: 50, CacheRead: 0.25, CacheWrite: 12.5},
+		"fable5.1":                              {Input: 10, Output: 50, CacheRead: 0.25, CacheWrite: 12.5},
+	} {
+		if got, ok := GetPricingAt(id, at); !ok || got != want.ConvertToPerToken() {
+			t.Errorf("GetPricingAt(%q) = %+v, %t", id, got, ok)
+		}
 	}
 }

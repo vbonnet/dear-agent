@@ -13,7 +13,7 @@ func TestPiModelContextWindow_NewModels2026_09(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 	tests := map[string]int{
 		"anthropic/claude-fable-5-1":            1000000,
-		"openrouter/anthropic/claude-fable-5-1": 1000000,
+		"openrouter/anthropic/claude-fable-5.1": 1000000,
 		"google/gemini-3.8-flash":               1048576,
 		"openrouter/google/gemini-3.8-flash":    1048576,
 	}

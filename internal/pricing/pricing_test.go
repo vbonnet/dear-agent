@@ -1,6 +1,21 @@
 package pricing
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+func TestGemini38FlashOfferBoundary(t *testing.T) {
+	cutover := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, route := range []string{"gemini-3.8-flash", "google/gemini-3.8-flash", "gemini-flash-3.8", "Gemini 3.8 Flash (Medium)"} {
+		before := LookupAt(route, cutover.Add(-time.Nanosecond))
+		after := LookupAt(route, cutover)
+		if before.InputPerMillion != 0.75 || before.OutputPerMillion != 3.75 ||
+			after.InputPerMillion != 1.50 || after.OutputPerMillion != 7.50 {
+			t.Errorf("%s across expiry: %+v then %+v", route, before, after)
+		}
+	}
+}
 
 func TestLookup_Alias(t *testing.T) {
 	cases := []struct {
@@ -134,10 +149,11 @@ func TestLookup_NewModels2026_09(t *testing.T) {
 	}{
 		{"claude-fable-5-1", 10.00, 50.00},
 		{"3.8-flash", 0.75, 3.75},
+		{"openrouter/google/gemini-3.8-flash", 0.825, 4.125},
 		{"gemini-3.8-flash", 0.75, 3.75},
 	}
 	for _, c := range cases {
-		p := Lookup(c.model)
+		p := LookupAt(c.model, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 		if p.InputPerMillion != c.in || p.OutputPerMillion != c.out {
 			t.Errorf("Lookup(%q) = {%f, %f}, want {%f, %f}",
 				c.model, p.InputPerMillion, p.OutputPerMillion, c.in, c.out)
@@ -157,10 +173,10 @@ func TestGemini38FlashDoesNotShadowOlderFlashRates(t *testing.T) {
 	}
 }
 
-// TestNewModelRatesAreSourced enforces PRICING-07's auditability rule for the
+// TestNewModelRatesAreSourced enforces PRICING-10's auditability rule for the
 // entries added in 2026-09: a published rate card and an as-of date.
 func TestNewModelRatesAreSourced(t *testing.T) {
-	for _, model := range []string{"claude-fable-5-1", "3.8-flash"} {
+	for _, model := range []string{"claude-fable-5-1", "3.8-flash", "openrouter/google/gemini-3.8-flash", "fable"} {
 		p := Lookup(model)
 		if p.Source == "" || p.AsOf == "" {
 			t.Errorf("Lookup(%q) = %+v, want a non-empty Source and AsOf", model, p)
@@ -204,7 +220,7 @@ func TestLookup_AGYDisplayLabels(t *testing.T) {
 		"Gemini 3.8 Flash (Medium)",
 		"Gemini 3.8 Flash (High)",
 	} {
-		p := Lookup(label)
+		p := LookupAt(label, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 		if p.InputPerMillion != 0.75 || p.OutputPerMillion != 3.75 {
 			t.Errorf("Lookup(%q) = %+v, want the 3.8 Flash rate 0.75/3.75", label, p)
 		}

@@ -333,11 +333,7 @@ func TestOpenRouterProvidesRequestedOpenModelFamilies(t *testing.T) {
 	}
 }
 
-// TestResolveModelFullName_NewModels2026_09 pins the two model launches wired
-// in 2026-09: Gemini 3.8 Flash on AGY and Claude Fable 5.1 on Claude Code and
-// Pi. AGY resolution must yield the exact public catalog label (AGP-20); the
-// Anthropic surfaces must yield the API model id verified through
-// GET /v1/models.
+// Direct-provider routes use the IDs exposed by the Pi and OpenCode catalogs.
 func TestResolveModelFullName_NewModels2026_09(t *testing.T) {
 	tests := []struct {
 		harness  string
@@ -352,14 +348,9 @@ func TestResolveModelFullName_NewModels2026_09(t *testing.T) {
 		{"claude-code", "fable", "claude-fable-5"},
 		{"pi-cli", "fable", "anthropic/claude-fable-5"},
 
-		// Gemini 3.8 Flash: labels verified live via `agy models`.
-		{"agy", "3.8-flash", "Gemini 3.8 Flash (Medium)"},
-		{"agy", "3.8-flash-medium", "Gemini 3.8 Flash (Medium)"},
-		{"agy", "3.8-flash-high", "Gemini 3.8 Flash (High)"},
-		{"agy", "3.8-flash-low", "Gemini 3.8 Flash (Low)"},
-		// Exact public labels pass through unchanged (AGP-20).
-		{"agy", "Gemini 3.8 Flash (High)", "Gemini 3.8 Flash (High)"},
+		{"opencode-cli", "fable5.1", "anthropic/claude-fable-5-1"},
 		{"pi-cli", "gemini-flash-3.8", "google/gemini-3.8-flash"},
+		{"opencode-cli", "gemini-flash-3.8", "google/gemini-3.8-flash"},
 		// The incumbent Flash alias is unchanged.
 		{"agy", "3.5-flash", "Gemini 3.5 Flash (Medium)"},
 	}
@@ -387,11 +378,13 @@ func TestCodexResolvesAstra(t *testing.T) {
 	}
 }
 
-// TestCrossHarnessAliases_Gemini38 keeps the new Gemini alias translatable to a
-// Claude tier so a cross-harness spawn does not fall through as a literal.
-func TestCrossHarnessAliases_Gemini38(t *testing.T) {
-	if got := ResolveModelFullName("claude-code", "3.8-flash"); got != "claude-haiku-4-5" {
-		t.Errorf("cross-harness 3.8-flash = %q, want claude-haiku-4-5", got)
+func TestGemini38CatalogRoutes(t *testing.T) {
+	for _, harness := range []string{"agy", "opencode-cli"} {
+		for _, m := range GetModelsForHarness(harness) {
+			if strings.HasPrefix(m.FullName, "Gemini 3.8 Flash (") {
+				t.Errorf("%s advertises a retired AGY display label via %q", harness, m.Alias)
+			}
+		}
 	}
 }
 
@@ -422,12 +415,12 @@ func TestAstraCrossHarnessMapsToClaudeFrontier(t *testing.T) {
 	}
 }
 
-// TestCrossHarnessAliases_Fable51 keeps the new Fable alias translatable on
-// every harness that already maps the Fable tier, so a cross-harness spawn
-// carrying "fable5.1" lands on that harness's frontier model instead of being
-// passed through as a literal the target CLI rejects.
 func TestCrossHarnessAliases_Fable51(t *testing.T) {
-	for _, harness := range []string{"gemini-cli", "codex-cli", "agy"} {
+	// The old AGY Opus 4.6 target is absent from the live catalog.
+	if got := ResolveModelFullName("agy", "fable5.1"); strings.Contains(got, "Opus 4.6") {
+		t.Errorf("Fable 5.1 falls back to a retired AGY model: %q", got)
+	}
+	for _, harness := range []string{"gemini-cli", "codex-cli"} {
 		want := ResolveModelFullName(harness, "fable")
 		if got := ResolveModelFullName(harness, "fable5.1"); got != want {
 			t.Errorf("ResolveModelFullName(%q, fable5.1) = %q, want %q (same as fable)", harness, got, want)

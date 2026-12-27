@@ -80,6 +80,7 @@ type sessionCostRow struct {
 	Duration      time.Duration
 	EstimatedCost float64
 	CostIsKnown   bool
+	Rate          pricing.ModelPrice
 	Commits       int
 	CostPerCommit float64
 }
@@ -101,13 +102,24 @@ func buildCostRow(m *manifest.Manifest) sessionCostRow {
 		Model: sessionModel(m),
 	}
 
+	// Manifests carry aggregate tokens, so use the recorded start as the
+	// pricing instant for a session spanning multiple rate periods.
+	at := m.CreatedAt
 	if m.CostTracking != nil {
+		if !m.CostTracking.StartTime.IsZero() {
+			at = m.CostTracking.StartTime
+		}
 		row.TokensIn = m.CostTracking.TokensIn
 		row.TokensOut = m.CostTracking.TokensOut
 		if !m.CostTracking.StartTime.IsZero() && !m.CostTracking.EndTime.IsZero() {
 			row.Duration = m.CostTracking.EndTime.Sub(m.CostTracking.StartTime)
 		}
 	}
+
+	if at.IsZero() {
+		at = time.Now()
+	}
+	row.Rate = pricing.LookupAt(row.Model, at)
 
 	// Cost resolution:
 	//   1. If tokens are present, price them per-model via the shared table.
@@ -116,8 +128,8 @@ func buildCostRow(m *manifest.Manifest) sessionCostRow {
 	// gets Sonnet pricing, a Haiku session gets Haiku pricing, etc.
 	switch {
 	case row.TokensIn > 0 || row.TokensOut > 0:
-		row.EstimatedCost = estimateCost(row.Model, row.TokensIn, row.TokensOut)
-		row.CostIsKnown = pricing.IsKnown(row.Model)
+		row.EstimatedCost = row.Rate.Estimate(row.TokensIn, row.TokensOut)
+		row.CostIsKnown = row.Rate != pricing.UnknownModel
 	case m.LastKnownCost > 0:
 		row.EstimatedCost = m.LastKnownCost
 		row.CostIsKnown = true
@@ -128,12 +140,6 @@ func buildCostRow(m *manifest.Manifest) sessionCostRow {
 	}
 
 	return row
-}
-
-// estimateCost prices a token pair using the shared pricing table.
-// Unknown models return 0 (surfaced as "?" in the report).
-func estimateCost(model string, tokensIn, tokensOut int64) float64 {
-	return pricing.Estimate(model, tokensIn, tokensOut)
 }
 
 func costFormatDuration(d time.Duration) string {
@@ -244,20 +250,20 @@ func printCostReport(cmd *cobra.Command, manifests []*manifest.Manifest) float64
 	)
 
 	// Per-model price reference — only list models that actually appeared.
-	shownPrices := map[string]bool{}
+	shownPrices := map[pricing.ModelPrice]bool{}
 	_, _ = fmt.Fprintln(out)
 	for _, r := range rows {
 		key := formatModelCell(r.Model)
-		if shownPrices[key] || key == "?" {
+		if shownPrices[r.Rate] || key == "?" {
 			continue
 		}
-		p := pricing.Lookup(r.Model)
+		p := r.Rate
 		if p == pricing.UnknownModel {
 			continue
 		}
 		_, _ = fmt.Fprintf(out, "Pricing: %-8s $%.2f/M input, $%.2f/M output\n",
 			key, p.InputPerMillion, p.OutputPerMillion)
-		shownPrices[key] = true
+		shownPrices[r.Rate] = true
 	}
 	if unpricedSessions > 0 {
 		_, _ = fmt.Fprintf(out, "\nNote: %d session(s) had tokens but no known model — costs shown as $0.00\n",

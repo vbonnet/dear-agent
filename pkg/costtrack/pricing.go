@@ -1,5 +1,11 @@
 package costtrack
 
+import (
+	"time"
+
+	"github.com/vbonnet/dear-agent/internal/pricing"
+)
+
 // Pricing defines token pricing for a model (per million tokens)
 type Pricing struct {
 	Input      float64 // Input tokens price ($ per 1M tokens)
@@ -109,7 +115,7 @@ var (
 
 	// Claude Fable 5.1 (2026-08-28) has the same base and cache-write rates as
 	// Fable 5. The one difference is cache reads: Fable 5.1 and Mythos 5.1
-	// price a cache hit at 0.025x input, where every other model uses 0.1x.
+	// price a cache hit at 0.025x input, compared to 0.1x for Fable 5.
 	// Source: platform.claude.com/docs/en/about-claude/pricing (2026-09-02).
 	ClaudeFable5_1 = Pricing{
 		Input:      10.00, // $10 per 1M tokens
@@ -118,15 +124,8 @@ var (
 		CacheRead:  0.25,  // $0.25 per 1M tokens (0.025x input, not the usual 0.1x)
 	}
 
-	// Gemini 3.8 Flash carries introductory pricing through 2026-12-31, doubling to
-	// $1.50 / $7.50 on 2027-01-01. Revisit this entry then.
-	// Source: ai.google.dev/gemini-api/docs/pricing (2026-09-02).
-	Gemini38Flash = Pricing{
-		Input:      0.75, // $0.75 per 1M tokens
-		Output:     3.75, // $3.75 per 1M tokens
-		CacheWrite: 0.00, // Context caching priced separately; sink not yet tracking it
-		CacheRead:  0.00, // Not tracked; see CacheWrite
-	}
+	// Keep the legacy table's snapshot consistent with the current offer.
+	Gemini38Flash = gemini38Rate(time.Now())
 
 	// Gemini 3.5 Flash (GA 2026-05-19 at I/O 2026)
 	// Source: cloud.google.com/vertex-ai/generative-ai/pricing
@@ -155,9 +154,16 @@ var (
 
 // ModelAliases maps short aliases to canonical model IDs.
 var ModelAliases = map[string]string{
-	"opus":   "claude-opus-4-8",
-	"sonnet": "claude-sonnet-4-5@20250929",
-	"haiku":  "claude-3-5-haiku-20241022",
+	// Historical AGY labels. These are not new routing aliases.
+	"Gemini 3.8 Flash (Low)":    "gemini-3.8-flash",
+	"Gemini 3.8 Flash (Medium)": "gemini-3.8-flash",
+	"Gemini 3.8 Flash (High)":   "gemini-3.8-flash",
+
+	"gemini-flash-3.8": "gemini-3.8-flash",
+	"fable5.1":         "claude-fable-5-1",
+	"opus":             "claude-opus-4-8",
+	"sonnet":           "claude-sonnet-4-5@20250929",
+	"haiku":            "claude-3-5-haiku-20241022",
 	// agm/internal/agent/models.go advertises both of these as public
 	// spellings of gpt-6-astra. Without them here a caller that kept the
 	// alias missed the rate row entirely and was billed at zero, which is
@@ -183,12 +189,21 @@ var PricingTable = map[string]Pricing{
 	"gemini-1.5-pro":             Gemini15Pro,
 	"claude-fable-5":             ClaudeFable5,
 	"claude-fable-5-1":           ClaudeFable5_1,
-	"anthropic/claude-fable-5":   ClaudeFable5,   // OpenRouter and Pi provider-qualified naming
-	"anthropic/claude-fable-5-1": ClaudeFable5_1, // OpenRouter and Pi provider-qualified naming
-	"gemini-3.5-flash":           Gemini35Flash,
-	"gemini-3.8-flash":           Gemini38Flash,
-	"google/gemini-3.8-flash":    Gemini38Flash, // Pi provider-qualified naming
-	"local-jaccard-v1":           {},            // Local provider is free
+	"anthropic/claude-fable-5":   ClaudeFable5, // OpenRouter and Pi provider-qualified naming
+	"anthropic/claude-fable-5-1": ClaudeFable5_1,
+
+	// Historical vendor routes do not add selectable intermediary models.
+	"anthropic/claude-fable-5.1":            ClaudeFable5_1,
+	"openrouter/anthropic/claude-fable-5.1": ClaudeFable5_1,
+
+	// https://openrouter.ai/api/v1/models, 2026-12-26. Google’s offer
+	// applies only to the direct provider.
+	"openrouter/google/gemini-3.8-flash": {Input: 0.825, Output: 4.125, CacheRead: 0.0825, CacheWrite: 0.0416666666666667},
+
+	"gemini-3.5-flash":        Gemini35Flash,
+	"gemini-3.8-flash":        Gemini38Flash,
+	"google/gemini-3.8-flash": Gemini38Flash, // Pi provider-qualified naming
+	"local-jaccard-v1":        {},            // Local provider is free
 }
 
 // ResolveModelAlias resolves a short alias to its canonical model ID.
@@ -202,7 +217,22 @@ func ResolveModelAlias(model string) string {
 
 // GetPricing returns pricing for a model, resolving aliases first.
 func GetPricing(model string) (Pricing, bool) {
+	return GetPricingAt(model, time.Now())
+}
+
+func gemini38Rate(at time.Time) Pricing {
+	rate := pricing.LookupAt("gemini-3.8-flash", at)
+	// Both published bands charge 10% of input for cache reads. Storage is
+	// billed by duration and cannot be represented by a per-token write fee.
+	return Pricing{Input: rate.InputPerMillion, Output: rate.OutputPerMillion, CacheRead: rate.InputPerMillion / 10}
+}
+
+// GetPricingAt returns a per-token rate for a particular usage time.
+func GetPricingAt(model string, at time.Time) (Pricing, bool) {
 	model = ResolveModelAlias(model)
+	if model == "gemini-3.8-flash" || model == "google/gemini-3.8-flash" {
+		return gemini38Rate(at).ConvertToPerToken(), true
+	}
 	pricing, ok := PricingTable[model]
 	if !ok {
 		return Pricing{}, false

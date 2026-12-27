@@ -838,6 +838,14 @@ func TestGenerateResponse_ZeroValues(t *testing.T) {
 
 // --- OpenRouterProvider.calculateUsage (pure function) ---
 
+func TestOpenRouterGeminiUsageUsesVendorRate(t *testing.T) {
+	p := &OpenRouterProvider{}
+	got := p.calculateUsage("google/gemini-3.8-flash", openRouterUsage{PromptTokens: 1_000_000, CompletionTokens: 1_000_000})
+	if got.CostUSD < 4.949999 || got.CostUSD > 4.950001 {
+		t.Errorf("OpenRouter usage cost = $%f, want $4.95", got.CostUSD)
+	}
+}
+
 func TestOpenRouterProvider_calculateUsage(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "sk-or-test-key-123")
 

@@ -64,7 +64,10 @@ func TestEstimateCost(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := estimateCost(tt.model, tt.tokensIn, tt.tokensOut)
+			got := buildCostRow(&manifest.Manifest{
+				Model:        tt.model,
+				CostTracking: &manifest.CostTracking{TokensIn: tt.tokensIn, TokensOut: tt.tokensOut},
+			}).EstimatedCost
 			if got < tt.wantMin || got > tt.wantMax {
 				t.Errorf("estimateCost(%q, %d, %d) = %f, want between %f and %f",
 					tt.model, tt.tokensIn, tt.tokensOut, got, tt.wantMin, tt.wantMax)
@@ -271,6 +274,20 @@ func TestFormatModelCell(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("formatModelCell(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+func TestPrintCostReport_PreservesHistoricalGeminiRates(t *testing.T) {
+	cutover := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	rows := []*manifest.Manifest{
+		{Model: "gemini-3.8-flash", CostTracking: &manifest.CostTracking{StartTime: cutover.Add(-time.Minute), TokensIn: 1_000_000}},
+		{Model: "gemini-3.8-flash", CostTracking: &manifest.CostTracking{StartTime: cutover, TokensIn: 1_000_000}},
+	}
+	if got := printCostReport(cmd, rows); got != 2.25 || !strings.Contains(out.String(), "$0.75/M") || !strings.Contains(out.String(), "$1.50/M") {
+		t.Errorf("mixed-period cost = %f, want $2.25 and both rates:\n%s", got, out.String())
 	}
 }
 

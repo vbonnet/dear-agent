@@ -6,7 +6,10 @@
 // is truthful relative cost for budgeting, not invoice-accurate accounting.
 package pricing
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // ModelPrice is per-million-token pricing for a single model.
 type ModelPrice struct {
@@ -39,8 +42,8 @@ var table = []ModelPrice{
 	// 2026-06-23, so list price is the truthful rate for budgeting.
 	// The 5.1 entry is listed first so an exact "claude-fable-5-1" lookup is
 	// unambiguous even though the "fable" entry would also match it.
-	{Model: "claude-fable-5-1", InputPerMillion: 10.00, OutputPerMillion: 50.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-02"},
-	{Model: "fable", InputPerMillion: 10.00, OutputPerMillion: 50.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-02"},
+	{Model: "claude-fable-5-1", InputPerMillion: 10.00, OutputPerMillion: 50.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-12-26"},
+	{Model: "fable", InputPerMillion: 10.00, OutputPerMillion: 50.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-12-26"},
 
 	// OpenAI — GPT-6 Astra. Standard service tier, short-context band
 	// (<= 272k, the model's default context window). The long-context band
@@ -56,10 +59,12 @@ var table = []ModelPrice{
 	{Model: "sonnet", InputPerMillion: 3.00, OutputPerMillion: 15.00},
 	{Model: "haiku", InputPerMillion: 1.00, OutputPerMillion: 5.00},
 
+	// OpenRouter bills a separate rate. Only this nested ID is unambiguous.
+	{Model: "openrouter/google/gemini-3.8-flash", InputPerMillion: 0.825, OutputPerMillion: 4.125, Source: "https://openrouter.ai/google/gemini-3.8-flash", AsOf: "2026-12-26"},
+
 	// Google — Gemini (best-effort; flash pricing dominated by input for our workload)
-	// Gemini 3.8 Flash carries introductory pricing through 2026-12-31; it
-	// doubles to $1.50/$7.50 on 2027-01-01. Revisit this entry then.
-	{Model: "3.8-flash", InputPerMillion: 0.75, OutputPerMillion: 3.75, Source: "https://ai.google.dev/gemini-api/docs/pricing", AsOf: "2026-09-02"},
+	// The introductory rate ends on 2026-12-31. LookupAt handles the cutover.
+	{Model: "3.8-flash", InputPerMillion: 0.75, OutputPerMillion: 3.75, Source: "https://aistudio.google.com/docs/pricing#gemini-3.8-flash", AsOf: "2026-12-26"},
 	{Model: "2.5-pro", InputPerMillion: 1.25, OutputPerMillion: 10.00},
 	{Model: "3.1-pro", InputPerMillion: 1.25, OutputPerMillion: 10.00},
 	{Model: "3-flash", InputPerMillion: 0.30, OutputPerMillion: 2.50},
@@ -90,6 +95,24 @@ var table = []ModelPrice{
 //  2. The full model string contains the alias (handles
 //     "claude-opus-4-6[1m]" → opus, "claude-sonnet-4-6" → sonnet, etc.).
 func Lookup(model string) ModelPrice {
+	return LookupAt(model, time.Now())
+}
+
+// LookupAt applies published rate changes at the usage time. Times before the
+// cutover retain the introductory price even when a report is rebuilt later.
+func LookupAt(model string, at time.Time) ModelPrice {
+	if strings.EqualFold(model, "gemini-flash-3.8") {
+		model = "3.8-flash"
+	}
+	p := lookupBase(model)
+	if p.Model == "3.8-flash" && !at.Before(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)) {
+		p.InputPerMillion = 1.50
+		p.OutputPerMillion = 7.50
+	}
+	return p
+}
+
+func lookupBase(model string) ModelPrice {
 	if model == "" {
 		return UnknownModel
 	}
@@ -140,7 +163,11 @@ func agyLabelSlug(q string) (string, bool) {
 // Returns 0 when the model is unknown — callers that care about the
 // unknown case should check Lookup directly.
 func Estimate(model string, tokensIn, tokensOut int64) float64 {
-	p := Lookup(model)
+	return Lookup(model).Estimate(tokensIn, tokensOut)
+}
+
+// Estimate multiplies the tokens by the rates selected for a usage period.
+func (p ModelPrice) Estimate(tokensIn, tokensOut int64) float64 {
 	return float64(tokensIn)/1_000_000*p.InputPerMillion +
 		float64(tokensOut)/1_000_000*p.OutputPerMillion
 }

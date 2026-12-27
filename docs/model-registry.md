@@ -1,7 +1,7 @@
 # Model registry
 
 - **Status:** authoritative
-- **Last updated:** 2026-09-09
+- **Last updated:** 2026-12-26
 
 Where a model identifier has to be registered before the fleet can select it,
 and how to verify an identifier before wiring it. Adding a model to one of
@@ -119,7 +119,7 @@ unless a more specific entry precedes the generic one.
 | Claude Opus 5 | `claude-opus-5` | 1M | $5 in, $25 out |
 | Claude Fable 5.1 | `claude-fable-5-1` | 1M in / 128K out | $10 in, $50 out, $0.25 cache read |
 | Claude Fable 5 | `claude-fable-5` | 1M in / 128K out | $10 in, $50 out, $1.00 cache read |
-| Gemini 3.8 Flash | `gemini-3.8-flash`, labels `Gemini 3.8 Flash (Low\|Medium\|High)` | 1M in / 65K out | $0.75 in, $3.75 out through 2026-12-31 |
+| Gemini 3.8 Flash | Google ID `gemini-3.8-flash`, Pi and OpenCode alias `gemini-flash-3.8` | 1M in / 65K out | $0.75 in, $3.75 out through 2026-12-31 |
 
 These are wired in the sense that `internal/pricing.Lookup` and
 `pkg/costtrack.GetPricingOrDefault` both return a rate for them. The GPT-5.6
@@ -127,9 +127,17 @@ identifiers below are deliberately not in that table, so they are listed
 separately rather than here: claiming cost coverage the tables do not provide
 is what makes a zero-valued cost report look like a cheap run.
 
-Gemini 3.8 Flash introductory pricing ends 2026-12-31 and doubles to
-$1.50 / $7.50 on 2027-01-01. The rate rows in `pkg/costtrack/pricing.go` and
-`internal/pricing/pricing.go` carry that reminder.
+[Google's standard Gemini API rates](https://aistudio.google.com/docs/pricing#gemini-3.8-flash)
+increase to $1.50 in, $7.50 out and $0.15 per million tokens read from
+cache on 2027-01-01. Use `LookupAt` or `GetPricingAt` for historical usage.
+The tables use UTC for the change of date. Old AGY labels are historical
+identifiers. Only offer a model through AGY when its live catalog lists it.
+Keep the existing default routes. The `gemini-flash-3.8` alias on Pi
+and OpenCode resolves to `google/gemini-3.8-flash` for direct Google access. For historical usage,
+`openrouter/google/gemini-3.8-flash` identifies a separate
+[OpenRouter rate](https://openrouter.ai/google/gemini-3.8-flash)
+of $0.825 in and $4.125 out per million tokens as of 2026-12-26.
+Do not apply Google's offer to the intermediary.
 
 ## Published but not wired
 

@@ -14,13 +14,16 @@ func TestNewModels2026_09_HarnessForms(t *testing.T) {
 		t.Fatalf("load registry: %v", err)
 	}
 	cases := map[string]int{
-		"claude-fable-5-1":           1000000,
-		"anthropic/claude-fable-5-1": 1000000,
-		"gemini-3.8-flash":           1048576,
-		"google/gemini-3.8-flash":    1048576,
-		"Gemini 3.8 Flash (Low)":     1048576,
-		"Gemini 3.8 Flash (Medium)":  1048576,
-		"Gemini 3.8 Flash (High)":    1048576,
+		"claude-fable-5-1":                      1000000,
+		"anthropic/claude-fable-5-1":            1000000,
+		"anthropic/claude-fable-5.1":            1000000,
+		"openrouter/anthropic/claude-fable-5.1": 1000000,
+		"openrouter/google/gemini-3.8-flash":    1048576,
+		"gemini-3.8-flash":                      1048576,
+		"google/gemini-3.8-flash":               1048576,
+		"Gemini 3.8 Flash (Low)":                1048576,
+		"Gemini 3.8 Flash (Medium)":             1048576,
+		"Gemini 3.8 Flash (High)":               1048576,
 	}
 	for id, want := range cases {
 		m := registry.GetModel(id)

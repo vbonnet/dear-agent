@@ -216,6 +216,14 @@ func (p *OpenRouterProvider) Capabilities() Capabilities {
 	}
 }
 
+// Prefer the vendor's rate when another provider shares the raw model ID.
+func openRouterPricing(model string) costtrack.Pricing {
+	if rate, ok := costtrack.GetPricing("openrouter/" + model); ok {
+		return rate
+	}
+	return costtrack.GetPricingOrDefault(model)
+}
+
 // calculateUsage extracts usage information from API response and calculates cost.
 func (p *OpenRouterProvider) calculateUsage(model string, usage openRouterUsage) Usage {
 	inputTokens := usage.PromptTokens
@@ -223,7 +231,7 @@ func (p *OpenRouterProvider) calculateUsage(model string, usage openRouterUsage)
 	totalTokens := usage.TotalTokens
 
 	// Get pricing for model
-	pricing := costtrack.GetPricingOrDefault(model)
+	pricing := openRouterPricing(model)
 
 	// Calculate cost
 	tokens := costtrack.Tokens{
@@ -249,7 +257,7 @@ func (p *OpenRouterProvider) recordCost(ctx context.Context, model string, resp 
 	}
 
 	// Get pricing for model
-	pricing := costtrack.GetPricingOrDefault(model)
+	pricing := openRouterPricing(model)
 
 	// Calculate costs
 	cost := costtrack.CalculateCost(tokens, pricing)

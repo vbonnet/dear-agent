@@ -484,7 +484,7 @@ func piKnownDirectModelContextWindow(model string) (int, bool) {
 // be collapsed into direct-provider defaults.
 func piKnownOpenRouterModelContextWindow(route string) (int, bool) {
 	switch route {
-	case "anthropic/claude-fable-5", "anthropic/claude-fable-5-1", "anthropic/claude-opus-5":
+	case "anthropic/claude-fable-5", "anthropic/claude-fable-5.1", "anthropic/claude-opus-5":
 		return extendedContextWindowTokens, true
 	case "openai/gpt-5.3-codex", "openai/gpt-5.4-mini", "openai/gpt-5.4-nano":
 		return 400000, true
