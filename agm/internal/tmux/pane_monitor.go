@@ -179,9 +179,8 @@ func KillSessionWithError(sessionName string) error {
 	return nil
 }
 
-// KillSessionChecked kills a tmux session and reports backend failures. A
-// confirmed missing target is treated as
-// idempotent success; socket, timeout, permission, and other command failures
+// KillSessionChecked kills a tmux session. A confirmed missing target is
+// already stopped. Socket, timeout, permission and other command failures
 // remain observable.
 func KillSessionChecked(sessionName string) error {
 	return KillSessionCheckedContext(context.Background(), sessionName)

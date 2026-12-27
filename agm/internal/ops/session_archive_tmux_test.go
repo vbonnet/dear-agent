@@ -255,8 +255,21 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(string(data), `"tmux_stop_error":"`); got == tc.stoppable {
-				t.Errorf("tmux_stop_error in the result = %v: %s", got, data)
+			var report struct {
+				PostCleanup struct {
+					StopError *string `json:"tmux_stop_error"`
+				} `json:"post_cleanup"`
+			}
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			warning := report.PostCleanup.StopError
+			if tc.stoppable {
+				if warning != nil {
+					t.Errorf("unexpected post_cleanup.tmux_stop_error: %q", *warning)
+				}
+			} else if warning == nil || *warning == "" || result.PostCleanup == nil || *warning != result.PostCleanup.TmuxStopError {
+				t.Errorf("missing or incorrect post_cleanup.tmux_stop_error in %s", data)
 			}
 			branches, err := exec.Command("git", "-C", repo, "branch", "--list", "work").Output()
 			if err != nil {
@@ -266,7 +279,7 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 				t.Errorf("branch removed = %v, want %v", removed, tc.stoppable)
 			}
 			for _, dir := range []string{sandbox, worktree} {
-				if _, err := os.Stat(dir); (tc.stoppable && !os.IsNotExist(err)) || (!tc.stoppable && err != nil) {
+				if _, err := os.Stat(dir); (tc.stoppable && !errors.Is(err, os.ErrNotExist)) || (!tc.stoppable && err != nil) {
 					t.Errorf("after archive of stoppable=%v, stat %s: %v, cleanup: %+v", tc.stoppable, dir, err, result.PostCleanup)
 				}
 			}
