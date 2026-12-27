@@ -43,7 +43,8 @@ files, since the checks run on the worktree and must build what was committed
 much as the `Repo:` directory does), and at least one committed
 change between HEAD and its merge base with `Base:`; this
 session's own Wayfinder documents do not count. The build, test and Gate 9
-checks then run there, and the `code-change` entry of the verification stamp
+checks then run there, and in each Go module nested below it that the change
+touches, and the `code-change` entry of the verification stamp
 names the worktree and the commit range. A feature, bugfix or refactor change
 must also be in a project those checks recognise (Go, JavaScript, TypeScript
 including `.jsx` and `.tsx`, Python, Rust or Java) and touch its source, tests or a build file such as

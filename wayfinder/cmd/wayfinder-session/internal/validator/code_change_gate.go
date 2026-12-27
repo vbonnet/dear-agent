@@ -76,6 +76,7 @@ type codeChangeDeclaration struct {
 // codeChange is the committed change BUILD's code checks looked at.
 type codeChange struct {
 	dir   string // where the build and tests run
+	root  string // the top of dir's worktree
 	base  string // the merge base the change starts from
 	head  string
 	files []string // changed paths, from the top of the worktree
@@ -90,44 +91,44 @@ func (c codeChange) String() string {
 }
 
 // validateCodeChange finds the repository that holds a code project's BUILD
-// and requires a committed change there, and returns the directory the build,
-// test and code-verification gates should run in. Phase documents usually
+// and requires a committed change there, and returns where the build, test
+// and code-verification gates should run. Phase documents usually
 // live in a research repository while the code lives in another, so checking
 // the session folder alone let a Markdown file pass for an implementation.
-func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) (string, error) {
+func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) (codeTarget, error) {
 	if phaseName != status.PhaseV2Build || st == nil {
-		return projectDir, nil
+		return inDir(projectDir), nil
 	}
 	check := codeCheckFor(st.ProjectType)
 	if check == codeNotChecked {
-		return projectDir, nil
+		return inDir(projectDir), nil
 	}
 	declaration, err := readCodeChangeDeclaration(projectDir)
 	if err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	if declaration.noChange != "" {
 		fmt.Fprintf(os.Stderr, "⚠️  No code change: %s\n", declaration.noChange)
 		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
-		return projectDir, nil
+		return inDir(projectDir), nil
 	}
 	code, err := resolveBuildCode(projectDir, st.Repository)
 	if err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	change, err := inspectCodeChange(context.Background(), code.repo, code.base, projectDir, code.where)
 	if err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	if err := requireRecognisedCode(code.repo, code.where, check); err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	if err := requireCodeInChange(change, code.where, check); err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	fmt.Fprintf(os.Stderr, "✓ Code change: %s\n", change)
 	ledger.pass(GateCodeChange, change.String())
-	return code.repo, nil
+	return codeTarget{dir: code.repo, builds: buildDirs(change.root, code.repo, change.files)}, nil
 }
 
 // readCodeChangeDeclaration parses the Code change section of the BUILD
@@ -209,6 +210,9 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 	if err != nil {
 		return reject(fmt.Sprintf("BUILD checks the committed code change, and %s is not in a Git worktree: %v", where, err),
 			"Set Repo to the local worktree that holds the change")
+	}
+	if change.root, err = canonicalPath(root); err != nil {
+		return codeChange{}, fmt.Errorf("code change: locate %s: %w", root, err)
 	}
 	isSessionDocument := sessionDocuments(root, projectDir)
 	// The whole worktree, not only dir: the build in dir reads an ancestor
@@ -318,5 +322,5 @@ func requireRecognisedCode(dir, where string, check codeCheck) error {
 	}
 	return NewValidationError(codeChangeAction,
 		fmt.Sprintf("BUILD builds and tests the change, and %s has no code it recognises", where),
-		"Set Repo to the directory that holds the project's go.mod, package.json, Cargo.toml, pom.xml, build.gradle, requirements.txt or setup.py\n\n"+codeChangeFormat)
+		"Set Repo to the directory that holds the project's go.mod, go.work, package.json, Cargo.toml, pom.xml, build.gradle, requirements.txt or setup.py\n\n"+codeChangeFormat)
 }

@@ -28,66 +28,45 @@ type CompilationResult struct {
 	SkipReason string
 }
 
-// validateCompilation runs language-specific build and test commands
-// Returns ValidationError if code doesn't compile or tests fail
-func validateCompilation(projectDir, phaseName string, ledger *GateLedger) error {
+// validateCompilation runs language-specific build and test commands in each
+// of the target's build directories. Returns ValidationError if code doesn't
+// compile or tests fail in any of them. A gate passes when it ran in at least
+// one directory, and is skipped, with the first directory's reason, when it
+// ran in none.
+func validateCompilation(code codeTarget, phaseName string, ledger *GateLedger) error {
 	// Only validate compilation for BUILD (Implementation) phase
 	if phaseName != "BUILD" {
 		return nil
 	}
-
-	// Detect project language
-	lang, err := detectProjectLanguage(projectDir)
-	if err != nil {
-		// If we can't detect language, skip compilation validation
-		// (allows for non-code projects like documentation)
-		ledger.skip(GateBuild, "no recognized project language")
-		ledger.skip(GateTests, "no recognized project language")
-		return nil //nolint:nilerr // intentional: the skip is recorded in the ledger
+	var buildSkip, testSkip string
+	built, tested, testCount := false, false, 0
+	for _, dir := range code.builds {
+		result, err := compileIn(dir)
+		if err != nil {
+			return err
+		}
+		built = built || result.buildSkip == ""
+		tested = tested || result.testSkip == ""
+		testCount += result.testCount
+		if buildSkip == "" {
+			buildSkip = result.buildSkip
+		}
+		if testSkip == "" {
+			testSkip = result.testSkip
+		}
 	}
-
-	// Run build verification
-	buildResult := runBuild(projectDir, lang)
-
-	if !buildResult.Success {
-		return NewValidationError(
-			"complete BUILD",
-			fmt.Sprintf("build failed with %d compilation errors", buildResult.ExitCode),
-			fmt.Sprintf("Fix compilation errors:\n%s\n\nThen re-run: wayfinder session complete-phase BUILD", buildResult.Output),
-		)
-	}
-
-	if buildResult.Skipped {
-		ledger.skip(GateBuild, buildResult.SkipReason)
+	if built {
+		ledger.pass(GateBuild, code.note())
 	} else {
-		ledger.pass(GateBuild, "")
+		ledger.skip(GateBuild, buildSkip)
 	}
-
-	// Run test verification
-	testResult, err := runTests(projectDir, lang)
-	if err != nil {
-		return NewValidationError(
-			"complete BUILD",
-			fmt.Sprintf("failed to run test command: %v", err),
-			"Check test framework installation and try again",
-		)
-	}
-
-	if !testResult.Success {
-		return NewValidationError(
-			"complete BUILD",
-			fmt.Sprintf("tests failed with %d failures", testResult.FailureCount),
-			fmt.Sprintf("Fix failing tests:\n%s\n\nThen re-run: wayfinder session complete-phase BUILD", testResult.Output),
-		)
-	}
-
-	if testResult.Skipped {
-		ledger.skip(GateTests, testResult.SkipReason)
+	if !tested {
+		ledger.skip(GateTests, testSkip)
 		return nil
 	}
 
 	// Verify test count > 0
-	if testResult.TestCount == 0 {
+	if testCount == 0 {
 		return NewValidationError(
 			"complete BUILD",
 			"no tests found (test count = 0)",
@@ -96,12 +75,68 @@ func validateCompilation(projectDir, phaseName string, ledger *GateLedger) error
 	}
 
 	// Warn if test count < 3 for new features (non-blocking)
-	if testResult.TestCount < 3 {
-		fmt.Fprintf(os.Stderr, "⚠️  Warning: Only %d test(s) found. For new features, aim for ≥3 tests.\n", testResult.TestCount)
+	if testCount < 3 {
+		fmt.Fprintf(os.Stderr, "⚠️  Warning: Only %d test(s) found. For new features, aim for ≥3 tests.\n", testCount)
 	}
 
-	ledger.pass(GateTests, "")
+	ledger.pass(GateTests, code.note())
 	return nil
+}
+
+// compiled is what building and testing one directory found: why the build
+// or the tests did not run there, if they did not, and how many tests ran.
+type compiled struct {
+	buildSkip, testSkip string
+	testCount           int
+}
+
+// compileIn builds and tests one directory with its project's toolchain.
+func compileIn(projectDir string) (compiled, error) {
+	// Detect project language
+	lang, err := detectProjectLanguage(projectDir)
+	if err != nil {
+		// If we can't detect language, skip compilation validation
+		// (allows for non-code projects like documentation)
+		return compiled{buildSkip: "no recognized project language", testSkip: "no recognized project language"}, nil //nolint:nilerr // intentional: the caller records the skip
+	}
+
+	// Run build verification
+	buildResult := runBuild(projectDir, lang)
+
+	if !buildResult.Success {
+		return compiled{}, NewValidationError(
+			"complete BUILD",
+			fmt.Sprintf("build failed with %d compilation errors", buildResult.ExitCode),
+			fmt.Sprintf("Fix compilation errors:\n%s\n\nThen re-run: wayfinder session complete-phase BUILD", buildResult.Output),
+		)
+	}
+	var result compiled
+	if buildResult.Skipped {
+		result.buildSkip = buildResult.SkipReason
+	}
+
+	// Run test verification
+	testResult, err := runTests(projectDir, lang)
+	if err != nil {
+		return compiled{}, NewValidationError(
+			"complete BUILD",
+			fmt.Sprintf("failed to run test command: %v", err),
+			"Check test framework installation and try again",
+		)
+	}
+
+	if !testResult.Success {
+		return compiled{}, NewValidationError(
+			"complete BUILD",
+			fmt.Sprintf("tests failed with %d failures", testResult.FailureCount),
+			fmt.Sprintf("Fix failing tests:\n%s\n\nThen re-run: wayfinder session complete-phase BUILD", testResult.Output),
+		)
+	}
+	if testResult.Skipped {
+		result.testSkip = testResult.SkipReason
+	}
+	result.testCount = testResult.TestCount
+	return result, nil
 }
 
 // detectProjectLanguage detects the primary language of the project
@@ -113,6 +148,7 @@ func detectProjectLanguage(projectDir string) (string, error) {
 	}{
 		{"go.mod", "go"},
 		{"go.sum", "go"},
+		{"go.work", "go"}, // a workspace of modules below it
 		{"package.json", "javascript"},
 		{"tsconfig.json", "typescript"},
 		{"requirements.txt", "python"},

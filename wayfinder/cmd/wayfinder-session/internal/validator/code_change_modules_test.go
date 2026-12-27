@@ -1,0 +1,133 @@
+package validator
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
+)
+
+// These tests cover which directories the build and test gates run in. A Go
+// build from a module's root does not build a module nested inside it, with
+// or without a go.work, so a change there was never built.
+
+const (
+	subBroken  = "package sub\n\nfunc Sub() int { return 1 }\n\nthis is not go\n"
+	subWorking = "package sub\n\nfunc Sub() int { return 1 }\n"
+	subTest    = "package sub\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tif Sub() != 1 {\n\t\tt.Fatal(Sub())\n\t}\n}\n"
+)
+
+// layout is how a repository holds the module example.com/sub under sub/.
+type layout int
+
+const (
+	nested        layout = iota // inside the root module example.com/root
+	workspace                   // and a go.work at the root lists both
+	workspaceOnly               // the root is a go.work and no module
+)
+
+// newNestedModules is a repository that holds the module example.com/sub
+// under sub/, laid out as given. The change branch commits sub.go as given.
+func newNestedModules(t *testing.T, how layout, sub string) fixRepo {
+	t.Helper()
+	r := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
+	r.run(t, "init", "--quiet")
+	r.git.HardenRepo(t, r.dir)
+	files := map[string]string{
+		"go.mod":          "module example.com/root\n\ngo 1.26\n",
+		"root.go":         "package root\n\nfunc Root() int { return 0 }\n",
+		"root_test.go":    "package root\n\nimport \"testing\"\n\nfunc TestRoot(t *testing.T) {\n\tif Root() != 0 {\n\t\tt.Fatal(Root())\n\t}\n}\n",
+		"sub/go.mod":      "module example.com/sub\n\ngo 1.26\n",
+		"sub/sub.go":      subWorking,
+		"sub/sub_test.go": subTest,
+	}
+	switch how {
+	case workspace:
+		files["go.work"] = "go 1.26\n\nuse (\n\t.\n\t./sub\n)\n"
+	case workspaceOnly:
+		files["go.work"] = "go 1.26\n\nuse ./sub\n"
+		for _, name := range []string{"go.mod", "root.go", "root_test.go"} {
+			delete(files, name)
+		}
+	}
+	r.commit(t, "start", files)
+	r.run(t, "update-ref", "refs/remotes/origin/main", "HEAD")
+	r.run(t, "checkout", "--quiet", "-b", "change")
+	r.commit(t, "change sub", map[string]string{"sub/sub.go": sub + "\n// changed\n"})
+	return r
+}
+
+func TestCanCompletePhase_BuildsTheNestedModuleThatChanged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	for name, how := range map[string]layout{"nested module": nested, "go.work above it": workspace, "go.work and no root module": workspaceOnly} {
+		t.Run(name, func(t *testing.T) {
+			gowork := "off"
+			if how != nested {
+				gowork = "" // the go command finds the repository's go.work
+			}
+			t.Setenv("GOWORK", gowork)
+			broken := newNestedModules(t, how, subBroken)
+			_, err := completeBuildInGoEnv(t, status.ProjectTypeFeature, "", newSessionDir(t, declareRepo(broken.dir, "")))
+			wantRejection(t, err, "build failed")
+
+			working := newNestedModules(t, how, subWorking)
+			stamp, err := completeBuildInGoEnv(t, status.ProjectTypeFeature, "", newSessionDir(t, declareRepo(working.dir, "")))
+			if err != nil {
+				t.Fatalf("a working change to the nested module was rejected: %v", err)
+			}
+			for _, gate := range []string{"build=passed (" + filepath.Join(working.dir, "sub") + ")", "tests=passed (" + filepath.Join(working.dir, "sub") + ")", "code-verification=passed"} {
+				if !strings.Contains(stamp, gate) {
+					t.Errorf("stamp %q lacks %s", stamp, gate)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildDirs(t *testing.T) {
+	root := canonicalTempDir(t)
+	for _, dir := range []string{"a/inner", "b", "tools/gen"} {
+		mustMkdir(t, filepath.Join(root, dir))
+	}
+	for _, mod := range []string{"go.mod", "b/go.mod", "tools/gen/go.mod"} {
+		mustWrite(t, filepath.Join(root, mod), "module x\n")
+	}
+	tests := []struct {
+		name  string
+		dir   string // the Repo, relative to root
+		files []string
+		want  []string // relative to root
+	}{
+		{name: "the root module", dir: ".", files: []string{"a/inner/x.go"}, want: []string{"."}},
+		{name: "a nested module", dir: ".", files: []string{"b/x.go"}, want: []string{"b"}},
+		{name: "both, deduplicated", dir: ".", files: []string{"b/x.go", "b/y_test.go", "a/inner/x.go", "tools/gen/go.sum"}, want: []string{".", "b", "tools/gen"}},
+		{name: "non-Go code builds in the Repo", dir: ".", files: []string{"b/x.go", "web/app.ts"}, want: []string{".", "b"}},
+		{name: "documentation adds nothing", dir: ".", files: []string{"b/x.go", "b/README.md"}, want: []string{"b"}},
+		{name: "a module above the Repo stays the Repo", dir: "a", files: []string{"a/inner/x.go"}, want: []string{"a"}},
+		{name: "no code", dir: ".", files: []string{"README.md"}, want: []string{"."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var want []string
+			for _, dir := range tt.want {
+				want = append(want, filepath.Join(root, dir))
+			}
+			if got := buildDirs(root, filepath.Join(root, tt.dir), tt.files); !slices.Equal(got, want) {
+				t.Errorf("buildDirs = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func mustMkdir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}

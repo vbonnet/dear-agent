@@ -38,10 +38,12 @@ type CodeVerificationCache struct {
 
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
 // Returns ValidationError if any verification check fails.
-// This is Gate 9: Working Code Verification. It builds and tests codeDir, the
-// repository that holds the change, and keeps its cache in projectDir, so a
-// check never leaves files in the code repository.
-func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *GateLedger) error {
+// This is Gate 9: Working Code Verification. It builds and tests the code
+// target, the repository that holds the change and the build directories in
+// it that cover the change, and keeps its cache in projectDir, so a check
+// never leaves files in the code repository.
+func validateCodeDeliverables(phaseName, projectDir string, code codeTarget, ledger *GateLedger) error {
+	codeDir := code.dir
 	// ADR-001 scopes the build and test commands to BUILD completion: they are
 	// evidence that an implementation works. Every other phase delivers prose,
 	// so running the project's whole toolchain there verifies nothing about the
@@ -89,18 +91,7 @@ func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *Gat
 		return nil
 	}
 
-	// Run build command
-	if err := runBuildCommand(codeDir, language); err != nil {
-		return err
-	}
-
-	// Run test command (test hygiene gate)
-	if err := runTestCommand(codeDir, language); err != nil {
-		return err
-	}
-
-	// Verify artifacts exist
-	if err := validateArtifactsExist(codeDir, language); err != nil {
+	if err := verifyBuilds(code, language); err != nil {
 		return err
 	}
 
@@ -129,7 +120,25 @@ func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *Gat
 	}
 
 	fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed\n")
-	ledger.pass(GateCodeVerification, "")
+	ledger.pass(GateCodeVerification, code.note())
+	return nil
+}
+
+// verifyBuilds runs the build and test commands (test hygiene gate) and
+// verifies the artifacts in each directory of the target that covers the
+// change.
+func verifyBuilds(code codeTarget, language string) error {
+	for _, dir := range code.builds {
+		if err := runBuildCommand(dir, language); err != nil {
+			return err
+		}
+		if err := runTestCommand(dir, language); err != nil {
+			return err
+		}
+		if err := validateArtifactsExist(dir, language); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -58,7 +58,7 @@ func TestCompilationSkipIsRecordedNotPassed(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := &GateLedger{}
-	if err := validateCompilation(dir, "BUILD", l); err != nil {
+	if err := validateCompilation(inDir(dir), "BUILD", l); err != nil {
 		t.Fatalf("validateCompilation: %v", err)
 	}
 	want := "none; build=skipped (no recognized project language); tests=skipped (no recognized project language)"
