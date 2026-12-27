@@ -23,10 +23,16 @@ const DefaultAPIModel = anthropic.ModelClaudeOpus4_8
 
 const apiMaxTokens = 4096
 
-// CLIRunner runs the Claude Code CLI with the given arguments and environment
-// and returns what it printed. Callers that bound external commands inject
-// their own; ExecCLI is the plain default.
-type CLIRunner func(ctx context.Context, args, env []string) (string, error)
+// messagesAPIBaseURL is the public Anthropic API, the API backend's only
+// endpoint.
+const messagesAPIBaseURL = "https://api.anthropic.com/"
+
+// CLIRunner runs the Claude Code CLI with the given arguments, environment
+// and standard input, and returns what it printed. The prompt travels on
+// standard input because Linux caps one argument at 128 KiB, below
+// MaxArtifactBytes. Callers that bound external commands inject their own;
+// ExecCLI is the plain default.
+type CLIRunner func(ctx context.Context, args, env []string, stdin string) (string, error)
 
 // APICaller sends one system and user message to the Messages API.
 type APICaller func(ctx context.Context, model, system, user string) (string, error)
@@ -34,6 +40,10 @@ type APICaller func(ctx context.Context, model, system, user string) (string, er
 // Runner asks a model to review an artifact as a persona.
 type Runner struct {
 	Backends []Backend
+	// Explicit marks backends the user named (Selection.Explicit). Only
+	// then may a refusal move on to the next backend, and only then is a
+	// refusal by every backend a configured failure.
+	Explicit bool
 	RunCLI   CLIRunner
 	CallAPI  APICaller
 	// Environ is the environment the CLI starts from; nil means os.Environ().
@@ -42,10 +52,10 @@ type Runner struct {
 	Model string
 }
 
-// Review runs one persona review. It tries each backend in order and moves
-// to the next only when a backend turns down its credentials. Any other
+// Review runs one persona review. It moves to the next backend only when a
+// backend turns down its credentials and the user named the order. Any other
 // failure is returned at once: a review that broke is never replaced by a
-// pass, and it is not quietly retried on a backend that costs more.
+// pass, and it is not retried on a backend that bills differently.
 func (r Runner) Review(ctx context.Context, p Persona, phase, artifactName, content string) (Review, error) {
 	if len(content) > MaxArtifactBytes {
 		return Review{}, fmt.Errorf("artifact %s is %d bytes; review limit is %d", artifactName, len(content), MaxArtifactBytes)
@@ -53,9 +63,16 @@ func (r Runner) Review(ctx context.Context, p Persona, phase, artifactName, cont
 	if len(r.Backends) == 0 {
 		return Review{}, ErrNoCredentials
 	}
+	backends := r.Backends
+	if !r.Explicit {
+		backends = backends[:1]
+	}
 	system, user := systemPrompt(p, phase), userPrompt(artifactName, content)
 	var refused []string
-	for _, b := range r.Backends {
+	for _, b := range backends {
+		if err := ctx.Err(); err != nil {
+			return Review{}, fmt.Errorf("%s review: %w", p.ID, err)
+		}
 		text, err := r.generate(ctx, b, system, user)
 		if errors.Is(err, ErrCredentials) {
 			refused = append(refused, fmt.Sprintf("%s: %v", b, err))
@@ -70,6 +87,9 @@ func (r Runner) Review(ctx context.Context, p Persona, phase, artifactName, cont
 		}
 		review.Persona, review.Backend = p.ID, b
 		return review, nil
+	}
+	if r.Explicit {
+		return Review{}, fmt.Errorf("%w (%s)", ErrConfiguredBackendRefused, strings.Join(refused, "; "))
 	}
 	return Review{}, fmt.Errorf("%w (%s)", ErrNoCredentials, strings.Join(refused, "; "))
 }
@@ -95,17 +115,17 @@ func (r Runner) generate(ctx context.Context, b Backend, system, user string) (s
 		if environ == nil {
 			environ = os.Environ()
 		}
-		out, err := run(ctx, cliArgs(r.Model, system, user), cliEnv(environ, b))
+		out, err := run(ctx, cliArgs(r.Model, system), cliEnv(environ, b), user)
 		return cliResult(out, err)
 	}
 	return "", fmt.Errorf("unknown review backend %q", b)
 }
 
 // cliArgs runs one print-mode turn with every tool and MCP server off, so the
-// reviewer can only read what it is given.
-func cliArgs(model, system, user string) []string {
+// reviewer can only read what it is given. The prompt comes on standard input.
+func cliArgs(model, system string) []string {
 	args := []string{
-		"-p", user,
+		"-p",
 		"--output-format", "json",
 		"--system-prompt", system,
 		"--tools", "",
@@ -118,20 +138,30 @@ func cliArgs(model, system, user string) []string {
 	return args
 }
 
-// cliEnv drops what would send the CLI down the wrong billing path or make it
-// refuse to start inside another Claude Code session. On the OAuth backend an
-// API key would take precedence over the subscription login, so it goes, and
-// so do the Vertex and Bedrock switches.
+// cliEnv keeps each CLI backend on its own billing path and endpoint. Both
+// drop the API key, a bearer token and a base URL override, any of which
+// would send the call somewhere other than the backend chosen, and the
+// nested-session markers that make the CLI refuse to start inside another
+// Claude Code session. OAuth also drops the cloud-provider switches; Vertex
+// drops the subscription token.
 func cliEnv(environ []string, b Backend) []string {
 	drop := map[string]bool{
 		"CLAUDECODE":             true,
 		"CLAUDE_CODE_ENTRYPOINT": true,
 		APIKeyEnv:                true,
 		"ANTHROPIC_AUTH_TOKEN":   true,
+		"ANTHROPIC_BASE_URL":     true,
 	}
-	if b == BackendOAuth {
+	switch b {
+	case BackendOAuth:
 		drop["CLAUDE_CODE_USE_VERTEX"] = true
 		drop["CLAUDE_CODE_USE_BEDROCK"] = true
+		drop["CLAUDE_CODE_USE_FOUNDRY"] = true
+	case BackendVertex:
+		drop[OAuthTokenEnv] = true
+		drop["CLAUDE_CODE_USE_BEDROCK"] = true
+		drop["CLAUDE_CODE_USE_FOUNDRY"] = true
+	case BackendAPI:
 	}
 	out := make([]string, 0, len(environ))
 	for _, kv := range environ {
@@ -214,13 +244,13 @@ func tail(s string, n int) string {
 	return "..." + s[len(s)-n:]
 }
 
-// ExecCLI runs the Claude Code CLI with stdin detached, from the temporary
-// directory so no repository instructions load into the review.
-func ExecCLI(ctx context.Context, args, env []string) (string, error) {
+// ExecCLI runs the Claude Code CLI with the prompt on standard input, from
+// the temporary directory so no repository instructions load into the review.
+func ExecCLI(ctx context.Context, args, env []string, stdin string) (string, error) {
 	cmd := exec.CommandContext(ctx, claudeCLI, args...)
 	cmd.Env = env
 	cmd.Dir = os.TempDir()
-	cmd.Stdin = nil
+	cmd.Stdin = strings.NewReader(stdin)
 	// A child that keeps the output pipe open must not outlive the deadline.
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
@@ -230,7 +260,12 @@ func ExecCLI(ctx context.Context, args, env []string) (string, error) {
 // CallMessagesAPI is the default API backend. It reads ANTHROPIC_API_KEY.
 // A 401 or 403 is reported as ErrCredentials; anything else is a failure.
 func CallMessagesAPI(ctx context.Context, model, system, user string) (string, error) {
-	return callMessagesAPI(ctx, model, system, user)
+	// Name the key and endpoint explicitly, so a base URL left in the
+	// environment for another tool cannot redirect the call. An explicit key
+	// also keeps the SDK from reaching for a bearer token or a profile.
+	return callMessagesAPI(ctx, model, system, user,
+		option.WithAPIKey(os.Getenv(APIKeyEnv)),
+		option.WithBaseURL(messagesAPIBaseURL))
 }
 
 func callMessagesAPI(ctx context.Context, model, system, user string, opts ...option.RequestOption) (string, error) {

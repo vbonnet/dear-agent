@@ -20,6 +20,8 @@ func withReview(t *testing.T, backends []reviewpersona.Backend, err error, revie
 	t.Helper()
 	oldResolve, oldNew := resolveReviewBackends, newReviewer
 	t.Cleanup(func() { resolveReviewBackends, newReviewer = oldResolve, oldNew })
-	resolveReviewBackends = func() ([]reviewpersona.Backend, error) { return backends, err }
-	newReviewer = func([]reviewpersona.Backend) personaReviewer { return reviewer }
+	resolveReviewBackends = func() (reviewpersona.Selection, error) {
+		return reviewpersona.Selection{Backends: backends}, err
+	}
+	newReviewer = func(reviewpersona.Selection) personaReviewer { return reviewer }
 }

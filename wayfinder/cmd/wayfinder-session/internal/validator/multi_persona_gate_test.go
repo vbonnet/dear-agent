@@ -555,7 +555,7 @@ func TestVoteAggregation(t *testing.T) {
 			tier: GateTierAdvisory,
 			votes: []Vote{
 				{Verdict: "GO", Persona: "tech-lead"},
-				{Verdict: "GO", Persona: "qa-engineer"},
+				{Verdict: "GO", Persona: "security-engineer"},
 			},
 			blockers:       []string{},
 			requiredCount:  2,

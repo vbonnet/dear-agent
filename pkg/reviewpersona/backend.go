@@ -3,6 +3,7 @@ package reviewpersona
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -10,8 +11,9 @@ import (
 // credentials only; it never changes whether a persona can block.
 type Backend string
 
-// Review backends, in the order auto resolution prefers them. OAuth comes
-// first because a Claude subscription login costs nothing per call.
+// Review backends, in the order auto resolution looks for them; it picks the
+// first that can run and only that one. OAuth comes first because a Claude
+// subscription login costs nothing per call.
 const (
 	// BackendOAuth runs the Claude Code CLI on the user's subscription login
 	// (an interactive login or CLAUDE_CODE_OAUTH_TOKEN).
@@ -25,8 +27,9 @@ const (
 // Environment variables that steer a review.
 const (
 	// BackendEnv picks backends: unset or "auto" resolves from the
-	// environment, "none" turns reviews off on purpose, and a comma list
-	// such as "oauth,api" names the backends to try in order.
+	// environment to one backend, "none" turns reviews off on purpose, and a
+	// comma list such as "oauth,api" names the backends to try in order,
+	// which is the only way a review moves from one billing path to another.
 	BackendEnv = "DEAR_AGENT_REVIEW_BACKEND"
 	// ModelEnv overrides the model a review asks for.
 	ModelEnv = "DEAR_AGENT_REVIEW_MODEL"
@@ -47,6 +50,11 @@ var ErrNoCredentials = errors.New("no review credentials")
 // ErrCredentials marks a backend that turned down the credentials it was
 // given, such as a Claude Code CLI that is not signed in.
 var ErrCredentials = errors.New("review credentials rejected")
+
+// ErrConfiguredBackendRefused means every backend the user named turned its
+// credentials down. Unlike ErrNoCredentials it is a configured reviewer
+// failing, which a blocking gate must not treat as a skip.
+var ErrConfiguredBackendRefused = errors.New("configured review backend refused its credentials")
 
 // Env is the slice of the process environment resolution reads, so tests
 // can supply their own.
@@ -78,38 +86,53 @@ func (e Env) available(b Backend) bool {
 	return false
 }
 
-// Resolve returns the backends to try, most preferred first. An empty list
-// with a nil error means no credentials are configured (or reviews were
-// turned off with "none"). An error means the configuration itself is wrong,
-// such as an unknown backend name or a named backend that cannot run.
-func Resolve(env Env) ([]Backend, error) {
+// Selection is the backends a review may use, in order.
+type Selection struct {
+	Backends []Backend
+	// Explicit is true when DEAR_AGENT_REVIEW_BACKEND named the backends.
+	// Only an explicit list may move to the next backend when one turns
+	// its credentials down, because each backend bills differently and the
+	// user chose that order. A backend the user named that then refuses
+	// its credentials is a configured reviewer failing, not a missing login.
+	Explicit bool
+}
+
+// Resolve picks the backends to try. Automatic resolution picks exactly one,
+// the most preferred that can run, so a review never moves from the
+// subscription to a paid API key on its own. An empty selection with a nil
+// error means no credentials are configured (or reviews were turned off with
+// "none"). An error means the configuration itself is wrong, such as an
+// unknown backend name or a named backend that cannot run.
+func Resolve(env Env) (Selection, error) {
 	choice := strings.TrimSpace(strings.ToLower(env.Getenv(BackendEnv)))
 	switch choice {
 	case "", "auto":
-		var out []Backend
 		for _, b := range []Backend{BackendOAuth, BackendAPI, BackendVertex} {
 			if env.available(b) {
-				out = append(out, b)
+				return Selection{Backends: []Backend{b}}, nil
 			}
 		}
-		return out, nil
+		return Selection{}, nil
 	case "none":
-		return nil, nil
+		return Selection{Explicit: true}, nil
 	}
-	var out []Backend
+	sel := Selection{Explicit: true}
 	for name := range strings.SplitSeq(choice, ",") {
 		b := Backend(strings.TrimSpace(name))
 		switch b {
 		case BackendOAuth, BackendAPI, BackendVertex:
 		default:
-			return nil, fmt.Errorf("%s names unknown backend %q (want auto, none, oauth, api or vertex)", BackendEnv, name)
+			return Selection{}, fmt.Errorf("%s names unknown backend %q (want auto, none, oauth, api or vertex)", BackendEnv, name)
+		}
+		if slices.Contains(sel.Backends, b) {
+			return Selection{}, fmt.Errorf("%s names %s twice", BackendEnv, b)
 		}
 		if !env.available(b) {
-			return nil, fmt.Errorf("%s names %s, but it cannot run here: %s", BackendEnv, b, missing(b))
+			return Selection{}, fmt.Errorf("%s names %s, but it cannot run here: %s", BackendEnv, b, missing(b))
 		}
-		out = append(out, b)
+		sel.Backends = append(sel.Backends, b)
 	}
-	return out, nil
+	return sel, nil
 }
 
 func missing(b Backend) string {

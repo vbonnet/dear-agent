@@ -18,21 +18,27 @@ Subscription logins keep review costs down, and the API path stays supported.
 
 **REVIEWPERSONA-03** When the registry is loaded, the system shall reject unknown keys, duplicate or malformed IDs, an unsupported version, and personas without a name or focus.
 
-**REVIEWPERSONA-04** When review backends are resolved automatically, the system shall prefer the Claude Code subscription login, then the Anthropic API key, then Claude Code on Vertex AI, and shall offer only the backends whose credentials or executable are present.
+**REVIEWPERSONA-04** When review backends are resolved automatically, the system shall select exactly one backend, the first that can run of the Claude Code subscription login, the Anthropic API key and Claude Code on Vertex AI, so a review never moves to a backend that bills differently unless the user named it.
 
 **REVIEWPERSONA-05** When `DEAR_AGENT_REVIEW_BACKEND` names a backend that is unknown or cannot run on this machine, the system shall return a configuration error instead of a backend list.
 
-**REVIEWPERSONA-06** When the system runs a review on the subscription login, the system shall remove the API key, the Vertex and Bedrock switches, and the nested-session markers from the Claude Code environment.
+**REVIEWPERSONA-06** When the system runs a review through the Claude Code CLI, the system shall remove the API key, the bearer token, the API base URL override and the nested-session markers from its environment, and shall also remove the cloud-provider switches for the subscription login and the subscription token for Vertex AI.
 
 **REVIEWPERSONA-07** When the system runs the Claude Code CLI for a review, the system shall run one print-mode turn with built-in tools and MCP servers off and without saving the session.
 
-**REVIEWPERSONA-08** When a backend turns down its credentials, the system shall try the next backend, and when every backend has turned them down, the system shall report that no review credentials are available.
+**REVIEWPERSONA-08** When a backend turns down its credentials, the system shall try the next backend only if `DEAR_AGENT_REVIEW_BACKEND` named the order; when the automatically selected backend turns them down, the system shall report that no review credentials are available, and when every named backend turns them down, the system shall report a configured backend failure.
 
 **REVIEWPERSONA-09** If a review fails for any reason other than refused credentials, then the system shall return that failure without trying another backend.
 
 **REVIEWPERSONA-10** If a review answer holds no JSON object, is empty, or names an unknown severity, then the system shall report the review as failed.
 
 **REVIEWPERSONA-11** If an artifact exceeds the review size limit, then the system shall refuse the review rather than truncate the artifact.
+
+**REVIEWPERSONA-12** When the system runs a review through the Claude Code CLI, the system shall pass the prompt and artifact on standard input rather than as a command argument.
+
+**REVIEWPERSONA-13** When the system calls the Anthropic API for a review, the system shall use the API key and the public API endpoint explicitly, so a bearer token or base URL set for another tool cannot redirect the call.
+
+**REVIEWPERSONA-14** If the caller's context is cancelled or past its deadline, then the system shall not start the review and shall report the cancellation.
 
 ## Traceability
 

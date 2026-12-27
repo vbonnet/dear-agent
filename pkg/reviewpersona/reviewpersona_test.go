@@ -2,6 +2,7 @@ package reviewpersona
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -54,21 +55,23 @@ func TestParseRejectsBadRegistries(t *testing.T) {
 	}
 }
 
-func TestResolvePrefersOAuthAndKeepsTheAPIPath(t *testing.T) {
+func TestResolvePicksOneBackendUnlessTheUserNamesThem(t *testing.T) {
+	vertex := map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5"}
 	cases := []struct {
-		name string
-		vars map[string]string
-		cli  bool
-		want []Backend
+		name     string
+		vars     map[string]string
+		cli      bool
+		want     []Backend
+		explicit bool
 	}{
-		{"nothing", nil, false, nil},
-		{"subscription login only", nil, true, []Backend{BackendOAuth}},
-		{"api key only", map[string]string{APIKeyEnv: "k"}, false, []Backend{BackendAPI}},
-		{"both: oauth first", map[string]string{APIKeyEnv: "k"}, true, []Backend{BackendOAuth, BackendAPI}},
-		{"vertex", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5"}, true, []Backend{BackendOAuth, BackendVertex}},
-		{"explicit api", map[string]string{BackendEnv: "api", APIKeyEnv: "k"}, true, []Backend{BackendAPI}},
-		{"explicit order", map[string]string{BackendEnv: "api, oauth", APIKeyEnv: "k"}, true, []Backend{BackendAPI, BackendOAuth}},
-		{"turned off", map[string]string{BackendEnv: "none", APIKeyEnv: "k"}, true, nil},
+		{"nothing", nil, false, nil, false},
+		{"subscription login only", nil, true, []Backend{BackendOAuth}, false},
+		{"api key only", map[string]string{APIKeyEnv: "k"}, false, []Backend{BackendAPI}, false},
+		{"both: the subscription alone, never a silent move to the key", map[string]string{APIKeyEnv: "k"}, true, []Backend{BackendOAuth}, false},
+		{"vertex with the CLI: the subscription alone", vertex, true, []Backend{BackendOAuth}, false},
+		{"explicit api", map[string]string{BackendEnv: "api", APIKeyEnv: "k"}, true, []Backend{BackendAPI}, true},
+		{"explicit order", map[string]string{BackendEnv: "api, oauth", APIKeyEnv: "k"}, true, []Backend{BackendAPI, BackendOAuth}, true},
+		{"turned off", map[string]string{BackendEnv: "none", APIKeyEnv: "k"}, true, nil, true},
 	}
 	for _, tc := range cases {
 		got, err := Resolve(fakeEnv(tc.vars, tc.cli))
@@ -76,86 +79,128 @@ func TestResolvePrefersOAuthAndKeepsTheAPIPath(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		if !slices.Equal(got, tc.want) {
-			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		if !slices.Equal(got.Backends, tc.want) || got.Explicit != tc.explicit {
+			t.Errorf("%s: got %+v, want %v explicit=%v", tc.name, got, tc.want, tc.explicit)
 		}
 	}
 }
 
 func TestResolveRejectsMisconfiguration(t *testing.T) {
-	if _, err := Resolve(fakeEnv(map[string]string{BackendEnv: "gpt"}, true)); err == nil {
-		t.Error("unknown backend accepted")
-	}
-	if _, err := Resolve(fakeEnv(map[string]string{BackendEnv: "api"}, true)); err == nil {
-		t.Error("api named without a key accepted")
+	for name, vars := range map[string]map[string]string{
+		"unknown backend":    {BackendEnv: "gpt"},
+		"api without a key":  {BackendEnv: "api"},
+		"same backend twice": {BackendEnv: "oauth,oauth"},
+	} {
+		if _, err := Resolve(fakeEnv(vars, true)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
 }
 
 const goodAnswer = `{"summary":"fine","findings":[]}`
 
-func TestRunnerFallsThroughOnlyOnRefusedCredentials(t *testing.T) {
+const notSignedIn = `{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}`
+
+func TestRunnerMovesToAnotherBackendOnlyInAnOrderTheUserNamed(t *testing.T) {
 	p, err := Lookup("tech-lead")
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := context.Background()
 	var tried []string
-	r := Runner{
-		Backends: []Backend{BackendOAuth, BackendAPI},
-		Environ:  []string{},
-		RunCLI: func(context.Context, []string, []string) (string, error) {
-			tried = append(tried, "oauth")
-			return `{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}`, errors.New("exit status 1")
-		},
-		CallAPI: func(context.Context, string, string, string) (string, error) {
-			tried = append(tried, "api")
-			return goodAnswer, nil
-		},
+	refusingCLI := func(context.Context, []string, []string, string) (string, error) {
+		tried = append(tried, "oauth")
+		return notSignedIn, errors.New("exit status 1")
 	}
-	review, err := r.Review(context.Background(), p, "PLAN", "PLAN-design.md", "doc")
-	if err != nil {
-		t.Fatal(err)
+	payingAPI := func(context.Context, string, string, string) (string, error) {
+		tried = append(tried, "api")
+		return goodAnswer, nil
 	}
-	if review.Backend != BackendAPI || !slices.Equal(tried, []string{"oauth", "api"}) {
-		t.Errorf("backend %s after %v, want api after oauth", review.Backend, tried)
+	both := []Backend{BackendOAuth, BackendAPI}
+
+	// Automatic: the refused subscription is a missing login, and the API
+	// key is never tried behind the user's back.
+	r := Runner{Backends: both, Environ: []string{}, RunCLI: refusingCLI, CallAPI: payingAPI}
+	if _, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc"); !errors.Is(err, ErrNoCredentials) {
+		t.Errorf("automatic refusal gave %v, want ErrNoCredentials", err)
+	}
+	if !slices.Equal(tried, []string{"oauth"}) {
+		t.Errorf("automatic resolution tried %v, want only oauth", tried)
 	}
 
+	// Explicit order: the user chose to fall back to the key.
 	tried = nil
-	r.RunCLI = func(context.Context, []string, []string) (string, error) {
+	r.Explicit = true
+	review, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc")
+	if err != nil || review.Backend != BackendAPI || !slices.Equal(tried, []string{"oauth", "api"}) {
+		t.Errorf("explicit order gave %+v, %v after %v", review, err, tried)
+	}
+
+	// Explicit backends that all refuse are a configured reviewer failing.
+	r.CallAPI = func(context.Context, string, string, string) (string, error) { return "", ErrCredentials }
+	if _, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc"); !errors.Is(err, ErrConfiguredBackendRefused) || errors.Is(err, ErrNoCredentials) {
+		t.Errorf("explicit refusal gave %v, want ErrConfiguredBackendRefused", err)
+	}
+
+	// A broken run never falls through, explicit or not.
+	tried = nil
+	r.CallAPI = payingAPI
+	r.RunCLI = func(context.Context, []string, []string, string) (string, error) {
 		tried = append(tried, "oauth")
 		return "panic: runtime error", errors.New("exit status 2")
 	}
-	if _, err := r.Review(context.Background(), p, "PLAN", "PLAN-design.md", "doc"); err == nil || errors.Is(err, ErrNoCredentials) {
+	if _, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc"); err == nil || errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrConfiguredBackendRefused) {
 		t.Errorf("a broken CLI run gave %v, want a review failure", err)
 	}
 	if !slices.Equal(tried, []string{"oauth"}) {
 		t.Errorf("a broken review fell through to %v", tried)
 	}
 
-	r.CallAPI = func(context.Context, string, string, string) (string, error) {
-		return "", ErrCredentials
-	}
-	r.RunCLI = func(context.Context, []string, []string) (string, error) {
-		return "Not logged in", errors.New("exit status 1")
-	}
-	if _, err := r.Review(context.Background(), p, "PLAN", "PLAN-design.md", "doc"); !errors.Is(err, ErrNoCredentials) {
-		t.Errorf("every backend refusing gave %v, want ErrNoCredentials", err)
+	// A cancelled caller stops the review before it starts.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := r.Review(cancelled, p, "PLAN", "PLAN-design.md", "doc"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled review gave %v", err)
 	}
 }
 
-func TestCLIEnvKeepsOAuthOnTheSubscription(t *testing.T) {
-	env := []string{"PATH=/bin", APIKeyEnv + "=k", "CLAUDECODE=1", "CLAUDE_CODE_USE_VERTEX=1", OAuthTokenEnv + "=t"}
-	got := cliEnv(env, BackendOAuth)
-	want := []string{"PATH=/bin", OAuthTokenEnv + "=t"}
-	if !slices.Equal(got, want) {
+func TestCLIGetsThePromptOnStandardInput(t *testing.T) {
+	p, _ := Lookup("qa-engineer")
+	// Larger than Linux's 128 KiB limit on a single argument.
+	artifact := strings.Repeat("x", 200<<10)
+	var gotArgs []string
+	var gotStdin string
+	r := Runner{Backends: []Backend{BackendOAuth}, Environ: []string{}, RunCLI: func(_ context.Context, args, _ []string, stdin string) (string, error) {
+		gotArgs, gotStdin = args, stdin
+		line, _ := json.Marshal(map[string]any{"type": "result", "is_error": false, "result": goodAnswer})
+		return string(line), nil
+	}}
+	if _, err := r.Review(context.Background(), p, "PLAN", "PLAN-design.md", artifact); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotStdin, artifact) {
+		t.Errorf("stdin holds %d bytes, not the artifact", len(gotStdin))
+	}
+	for _, a := range gotArgs {
+		if len(a) > 64<<10 {
+			t.Errorf("an argument is %d bytes; the artifact must not travel in argv", len(a))
+		}
+	}
+}
+
+func TestCLIEnvKeepsEachBackendOnItsOwnPath(t *testing.T) {
+	env := []string{"PATH=/bin", APIKeyEnv + "=k", "CLAUDECODE=1", "CLAUDE_CODE_USE_VERTEX=1",
+		OAuthTokenEnv + "=t", "ANTHROPIC_BASE_URL=https://proxy.example", "ANTHROPIC_AUTH_TOKEN=b"}
+	if got, want := cliEnv(env, BackendOAuth), []string{"PATH=/bin", OAuthTokenEnv + "=t"}; !slices.Equal(got, want) {
 		t.Errorf("oauth env = %v, want %v", got, want)
 	}
-	if v := cliEnv(env, BackendVertex); !slices.Contains(v, "CLAUDE_CODE_USE_VERTEX=1") || slices.Contains(v, APIKeyEnv+"=k") {
-		t.Errorf("vertex env = %v", v)
+	if got, want := cliEnv(env, BackendVertex), []string{"PATH=/bin", "CLAUDE_CODE_USE_VERTEX=1"}; !slices.Equal(got, want) {
+		t.Errorf("vertex env = %v, want %v", got, want)
 	}
 }
 
 func TestCLIArgsTurnToolsOff(t *testing.T) {
-	args := strings.Join(cliArgs("", "sys", "user"), " ")
+	args := strings.Join(cliArgs("", "sys"), " ")
 	for _, want := range []string{"--output-format json", "--tools ", "--strict-mcp-config", "--no-session-persistence"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("args %q lack %q", args, want)

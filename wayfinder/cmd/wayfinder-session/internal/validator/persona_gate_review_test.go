@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/reviewpersona"
 )
@@ -66,7 +67,7 @@ func writePlan(t *testing.T) string {
 // voteAs returns a reviewer whose personas vote as given, with the persona's
 // real power to block from the registry.
 func voteAs(verdicts map[string]string) personaReviewer {
-	return func(persona, _, _, phase string) (*Vote, error) {
+	return func(_ context.Context, persona, _, _, phase string) (*Vote, error) {
 		v, ok := verdicts[persona]
 		if !ok {
 			return nil, fmt.Errorf("no verdict scripted for %s", persona)
@@ -102,7 +103,7 @@ func TestPlanGateDoesNotBlockWithoutCredentials(t *testing.T) {
 	cases := map[string]func(t *testing.T){
 		"nothing configured": func(t *testing.T) { withReview(t, nil, nil, voteAs(allGO())) },
 		"every backend refused its credentials": func(t *testing.T) {
-			withReview(t, api(), nil, func(string, string, string, string) (*Vote, error) {
+			withReview(t, api(), nil, func(context.Context, string, string, string, string) (*Vote, error) {
 				return nil, fmt.Errorf("%w (oauth: not logged in)", reviewpersona.ErrNoCredentials)
 			})
 		},
@@ -125,11 +126,11 @@ func TestPlanGateDoesNotBlockWithoutCredentials(t *testing.T) {
 // TestPlanGateBlocksWhenTheReviewBreaks pins the other half: a review that
 // was set up to run and never produced a vote holds PLAN.
 func TestPlanGateBlocksWhenTheReviewBreaks(t *testing.T) {
-	withReview(t, api(), nil, func(persona, _, _, _ string) (*Vote, error) {
+	withReview(t, api(), nil, func(_ context.Context, persona, _, _, _ string) (*Vote, error) {
 		if persona == "security-engineer" {
 			return nil, errors.New("review answer holds no JSON object")
 		}
-		return voteAs(allGO())(persona, "", "", "PLAN")
+		return voteAs(allGO())(context.Background(), persona, "", "", "PLAN")
 	})
 	err := ValidateGate(writePlan(t), "PLAN", nil, &GateLedger{})
 	if err == nil || !strings.Contains(err.Error(), "CONDITIONAL") {
@@ -211,14 +212,14 @@ func TestReviewWithMapsTheRegistryAndBackendIntoTheVote(t *testing.T) {
 			return `{"summary":"one blocker","findings":[{"severity":"HIGH","message":"no rollback"}]}`, nil
 		},
 	}
-	vote, err := reviewWith(runner)("qa-engineer", "PLAN-design.md", threeApproachPlan, "PLAN")
+	vote, err := reviewWith(runner)(context.Background(), "qa-engineer", "PLAN-design.md", threeApproachPlan, "PLAN")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if vote.Verdict != "NO-GO" || !vote.CanBlock || vote.Backend != "api" {
 		t.Errorf("vote = %+v, want a blocking NO-GO from the api backend", vote)
 	}
-	if _, err := reviewWith(runner)("ml-wizard", "PLAN-design.md", "x", "PLAN"); err == nil {
+	if _, err := reviewWith(runner)(context.Background(), "ml-wizard", "PLAN-design.md", "x", "PLAN"); err == nil {
 		t.Error("a persona missing from the registry was reviewed")
 	}
 }
@@ -226,7 +227,7 @@ func TestReviewWithMapsTheRegistryAndBackendIntoTheVote(t *testing.T) {
 // scripted returns a reviewer that answers each persona from the map and
 // reports refused credentials for every persona not in it.
 func scripted(answers map[string]func() (*Vote, error)) personaReviewer {
-	return func(persona, _, _, _ string) (*Vote, error) {
+	return func(_ context.Context, persona, _, _, _ string) (*Vote, error) {
 		if answer, ok := answers[persona]; ok {
 			return answer()
 		}
@@ -235,7 +236,7 @@ func scripted(answers map[string]func() (*Vote, error)) personaReviewer {
 }
 
 func goVote(persona string) func() (*Vote, error) {
-	return func() (*Vote, error) { return voteAs(allGO())(persona, "", "", "PLAN") }
+	return func() (*Vote, error) { return voteAs(allGO())(context.Background(), persona, "", "", "PLAN") }
 }
 
 // TestPlanGateKeepsEarlierVerdictsWhenCredentialsRunOut is the regression for
@@ -251,7 +252,7 @@ func TestPlanGateKeepsEarlierVerdictsWhenCredentialsRunOut(t *testing.T) {
 			answers: map[string]func() (*Vote, error){
 				"tech-lead": goVote("tech-lead"),
 				"security-engineer": func() (*Vote, error) {
-					return voteAs(map[string]string{"security-engineer": "NO-GO"})("security-engineer", "", "", "PLAN")
+					return voteAs(map[string]string{"security-engineer": "NO-GO"})(context.Background(), "security-engineer", "", "", "PLAN")
 				},
 			},
 			wantBlock: "BLOCKED",
@@ -277,13 +278,99 @@ func TestPlanGateKeepsEarlierVerdictsWhenCredentialsRunOut(t *testing.T) {
 		})
 	}
 
-	// Only approvals before the login ran out: still a recorded skip.
+	// Only approvals before the login ran out: no block, but not a skip or a
+	// pass either. The ledger says the review is incomplete (WFVALID-41).
 	withReview(t, api(), nil, scripted(map[string]func() (*Vote, error){"tech-lead": goVote("tech-lead")}))
 	l := &GateLedger{}
 	if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
 		t.Fatalf("PLAN blocked when only an approval came before the login ran out: %v", err)
 	}
+	e := l.Entries()
+	if len(e) != 1 || e[0].Result != ResultNotPassed || !strings.Contains(e[0].Reason, "incomplete: 1 of 3") {
+		t.Fatalf("want one incomplete review, got %v", e)
+	}
+
+	// No vote at all before the login ran out is still a recorded skip.
+	withReview(t, api(), nil, scripted(nil))
+	l = &GateLedger{}
+	if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
+		t.Fatalf("PLAN blocked on a missing login: %v", err)
+	}
 	if e := l.Entries(); len(e) != 1 || e[0].Result != ResultSkipped {
 		t.Fatalf("want one skipped review, got %v", e)
+	}
+}
+
+// TestConfiguredBackendThatRefusesBlocksPlan: a backend the user named that
+// turns its credentials down is a configured reviewer failing (WFVALID-40).
+func TestConfiguredBackendThatRefusesBlocksPlan(t *testing.T) {
+	withReview(t, api(), nil, func(context.Context, string, string, string, string) (*Vote, error) {
+		return nil, fmt.Errorf("%w (api: 401)", reviewpersona.ErrConfiguredBackendRefused)
+	})
+	err := ValidateGate(writePlan(t), "PLAN", nil, &GateLedger{})
+	if err == nil || !strings.Contains(err.Error(), "review failed") {
+		t.Fatalf("want PLAN blocked by a configured backend refusing, got %v", err)
+	}
+}
+
+// TestQuorumCountsDistinctPersonas: two GO votes from one persona do not
+// stand in for a second required persona (WFVALID-42).
+func TestQuorumCountsDistinctPersonas(t *testing.T) {
+	g := &MultiPersonaGate{}
+	config := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"tech-lead", "security-engineer"}}
+	dup := []Vote{
+		{Persona: "tech-lead", Verdict: "GO", CanBlock: true},
+		{Persona: "tech-lead", Verdict: "GO", CanBlock: true},
+	}
+	if r := g.aggregateVotes(dup, nil, config); r.Status == "PASSED" {
+		t.Errorf("two GO votes from one persona passed a two-persona quorum: %+v", r)
+	}
+	both := []Vote{
+		{Persona: "tech-lead", Verdict: "GO", CanBlock: true},
+		{Persona: "security-engineer", Verdict: "GO", CanBlock: true},
+	}
+	if r := g.aggregateVotes(both, nil, config); r.Status != "PASSED" {
+		t.Errorf("both personas approving gave %+v", r)
+	}
+}
+
+// TestAdvisoryGateWithAMissingPersonaIsNotAPass (WFVALID-41).
+func TestAdvisoryGateWithAMissingPersonaIsNotAPass(t *testing.T) {
+	g := &MultiPersonaGate{}
+	config := &GateConfig{Tier: GateTierAdvisory, RequiredPersonas: []string{"tech-lead", "product-manager"}}
+	votes := []Vote{{Persona: "tech-lead", Verdict: "GO", CanBlock: true}}
+	if r := g.aggregateVotes(votes, nil, config); r.Status == "PASSED" {
+		t.Errorf("advisory review missing a persona passed: %+v", r)
+	}
+}
+
+// TestGateDeadlineHoldsAcrossPersonas: the caller's cancellation reaches
+// every persona review, and a cancelled gate never passes (WFVALID-43).
+func TestGateDeadlineHoldsAcrossPersonas(t *testing.T) {
+	var sawDone int
+	withReview(t, api(), nil, func(ctx context.Context, persona, _, _, _ string) (*Vote, error) {
+		if ctx.Err() != nil {
+			sawDone++
+			return nil, ctx.Err()
+		}
+		return voteAs(allGO())(ctx, persona, "", "", "PLAN")
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := ValidateGateContext(ctx, writePlan(t), "PLAN", nil, &GateLedger{})
+	if err == nil {
+		t.Fatal("a cancelled PLAN review passed")
+	}
+	if sawDone == 0 {
+		t.Error("the reviewer never saw the caller's cancellation")
+	}
+}
+
+func TestBoundedCLIUsesWhatIsLeftOfTheDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancel()
+	time.Sleep(time.Millisecond)
+	if _, err := boundedCLI(ctx, []string{"-p"}, nil, "prompt"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("boundedCLI after the deadline gave %v", err)
 	}
 }

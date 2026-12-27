@@ -69,11 +69,13 @@ type personaReviewRecord struct {
 type personaReviewer func(ctx context.Context, p reviewpersona.Persona, artifactName, content string) (reviewpersona.Review, error)
 
 var newMergeReviewer = func() (personaReviewer, error) {
-	backends, err := reviewpersona.Resolve(reviewpersona.Env{Getenv: os.Getenv, LookPath: exec.LookPath})
+	selection, err := reviewpersona.Resolve(reviewpersona.Env{Getenv: os.Getenv, LookPath: exec.LookPath})
 	if err != nil {
 		return nil, err
 	}
-	runner := reviewpersona.Runner{Backends: backends, Model: os.Getenv(reviewpersona.ModelEnv)}
+	runner := reviewpersona.Runner{
+		Backends: selection.Backends, Explicit: selection.Explicit, Model: os.Getenv(reviewpersona.ModelEnv),
+	}
 	return func(ctx context.Context, p reviewpersona.Persona, artifactName, content string) (reviewpersona.Review, error) {
 		return runner.Review(ctx, p, personaReviewPhase, artifactName, content)
 	}, nil

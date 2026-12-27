@@ -64,6 +64,10 @@ type Command struct {
 	// does. Callers use it to keep credentials from a child that must not
 	// see them.
 	Env []string
+	// Input, when non-empty, is the command's whole standard input, read
+	// from memory. Standard input is otherwise detached, so a command never
+	// waits on a terminal either way.
+	Input string
 
 	// WaitDelay, Heartbeat and Progress are overridable for tests; zero values
 	// select the package defaults, and a nil Progress writes to stderr.
@@ -133,6 +137,9 @@ func (c Command) Run() Result {
 	// Explicitly detach stdin. A gate must never block waiting on a terminal
 	// that a non-interactive host session does not have.
 	cmd.Stdin = nil
+	if c.Input != "" {
+		cmd.Stdin = strings.NewReader(c.Input)
+	}
 	// Kill the whole process group on cancellation, not just the launcher we
 	// started, so descendants do not outlive the gate that gave up on them.
 	configureProcessGroup(cmd)

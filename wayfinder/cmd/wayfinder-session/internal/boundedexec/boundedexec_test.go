@@ -132,6 +132,28 @@ func TestRunDetachesStdin(t *testing.T) {
 	}
 }
 
+// TestRunFeedsInput: a command can take a large input on standard input,
+// past Linux's 128 KiB limit on a single argument.
+func TestRunFeedsInput(t *testing.T) {
+	t.Parallel()
+
+	input := strings.Repeat("y", 200<<10)
+	res := Command{
+		Label:    "stdin feed",
+		Name:     "sh",
+		Args:     []string{"-c", "wc -c"},
+		Input:    input,
+		Timeout:  10 * time.Second,
+		Progress: &bytes.Buffer{},
+	}.Run()
+	if res.Err != nil {
+		t.Fatalf("unexpected error: %v", res.Err)
+	}
+	if got := strings.TrimSpace(res.Output); got != strconv.Itoa(len(input)) {
+		t.Errorf("command read %s bytes, want %d", got, len(input))
+	}
+}
+
 // TestRunReportsExitCode keeps failure reporting intact: a gate that bounds its
 // command must still surface why the command failed.
 func TestRunReportsExitCode(t *testing.T) {
