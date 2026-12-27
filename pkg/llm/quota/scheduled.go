@@ -47,10 +47,11 @@ func (s *State) RefreshStatus(now time.Time) string {
 	oldest := s.GeneratedAt
 	known := scheduledFamilies()
 	for _, p := range s.Providers {
-		// The job doesn't keep plans it can't name, so their age says nothing
-		// about the job.
-		if known[p.Family] && p.Readable && !p.UpdatedAt.IsZero() && p.UpdatedAt.Before(oldest) {
-			oldest = p.UpdatedAt
+		// The window that decides can be older than the rest of its plan. Plans
+		// the job can't name aren't kept, so their age says nothing about it.
+		sampled := firstTime(p.SampledAt, p.UpdatedAt)
+		if known[p.Family] && p.Readable && !sampled.IsZero() && sampled.Before(oldest) {
+			oldest = sampled
 		}
 	}
 	age := now.Sub(oldest)

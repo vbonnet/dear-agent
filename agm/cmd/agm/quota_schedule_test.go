@@ -425,7 +425,7 @@ func TestQuotaWarningsNeedASchedule(t *testing.T) {
 	if _, err := quota.ReadStateFile(path); err != nil {
 		t.Errorf("uninstalling took someone's manual reading: %v", err)
 	}
-	// A marker whose job is gone must not send the scheduler after it.
+	// A marker whose job is gone must not block a new install.
 	installSchedule(t, path)
 	if err := os.WriteFile(quota.ScheduleMarkerPath(path), []byte("# "+quotaOwner+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -613,5 +613,59 @@ func TestQuotaScheduleHandlesAMissingLaunchdJob(t *testing.T) {
 	}
 	if _, err := os.Stat(plist); !os.IsNotExist(err) {
 		t.Errorf("left %s: %v", plist, err)
+	}
+}
+
+// Deleting the job's files by hand doesn't unload it. The marker still says that
+// there may be a job, so uninstalling has to ask the manager.
+func TestQuotaScheduleStopsAJobWhoseFilesAreGone(t *testing.T) {
+	for platform, tc := range map[string]struct {
+		files []string
+		stop  string
+	}{
+		"darwin": {[]string{"Library/LaunchAgents/com.dear-agent.quota-refresh.plist"}, "bootout gui/"},
+		"linux":  {[]string{"config/systemd/user/dear-agent-quota-refresh.timer", "config/systemd/user/dear-agent-quota-refresh.service"}, "--user stop dear-agent-quota-refresh.timer"},
+	} {
+		t.Run(platform, func(t *testing.T) {
+			home, calls, run := fakeManager(t, "")
+			if err := run(platform, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range tc.files {
+				if err := os.Remove(filepath.Join(home, f)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls()
+			if err := run(platform, true); err != nil {
+				t.Fatal(err)
+			}
+			if got := calls(); !strings.Contains(got, tc.stop) {
+				t.Errorf("the loaded job was left running:\n%s", got)
+			}
+			if err := run(platform, true); err != nil || calls() != "" {
+				t.Errorf("nothing is left to uninstall, but the manager was asked again (%v)", err)
+			}
+		})
+	}
+}
+
+// Stopping takes systemd two steps. When a reinstall fails at the second, the
+// first has already switched the timer off, so it has to be switched on again.
+// An uninstall that fails there leaves it off, which is what was asked for.
+func TestQuotaScheduleFailedStopKeepsTheJob(t *testing.T) {
+	_, calls, run := fakeManager(t, `[ "$2" != stop ]`)
+	if err := run("linux", false); err != nil {
+		t.Fatal(err)
+	}
+	const on = "--user daemon-reload\n--user enable --now dear-agent-quota-refresh.timer\n"
+	for _, remove := range []bool{false, true} {
+		calls()
+		if err := run("linux", remove); err == nil {
+			t.Fatal("reported success after the manager refused")
+		}
+		if got := calls(); strings.HasSuffix(got, on) == remove {
+			t.Errorf("remove %t:\n%s", remove, got)
+		}
 	}
 }

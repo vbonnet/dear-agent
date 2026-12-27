@@ -57,7 +57,7 @@ type quotaSchedule struct {
 	stop, start [][]string
 	stopPartial [][]string        // instead of stop, when some of the job's files are missing
 	reload      [][]string        // after files are removed, where the manager caches them
-	stopOnFail  bool              // a failed start can still leave the job enabled
+	halfDone    bool              // a failed start or stop can still have changed the job
 	previous    map[string][]byte // what was installed before this run
 }
 
@@ -85,21 +85,32 @@ func manageQuotaSchedule(cmd *cobra.Command, platform string, remove, dry bool) 
 	if err := q.readInstalled(); err != nil {
 		return err
 	}
-	if installed := q.installedJobFiles(); installed > 0 {
-		stop := q.stop
-		if q.stopPartial != nil && installed < len(q.files)-1 {
-			stop = q.stopPartial
-		}
-		if err := q.run(stop); err != nil {
-			return err
-		}
-	} else if remove && len(q.previous) == 0 {
+	if remove && len(q.previous) == 0 {
 		return nil
+	}
+	if err := q.stopJob(); err != nil {
+		// A reinstall that can't go on leaves the earlier job as it was.
+		if !remove && q.halfDone {
+			err = q.rollback(nil, err)
+		}
+		return err
 	}
 	if remove {
 		return q.uninstall()
 	}
 	return q.install()
+}
+
+// stopJob stops whatever an earlier install left. The marker alone is reason
+// enough to ask, because deleting a job's files doesn't unload it.
+func (q *quotaSchedule) stopJob() error {
+	switch {
+	case len(q.previous) == 0:
+		return nil
+	case q.stopPartial != nil && !q.wholeJob():
+		return q.run(q.stopPartial)
+	}
+	return q.run(q.stop)
 }
 
 func newQuotaSchedule(platform, home string) (*quotaSchedule, error) {
@@ -130,7 +141,7 @@ func newQuotaSchedule(platform, home string) (*quotaSchedule, error) {
 			stopPartial: [][]string{{"systemctl", "--user", "stop", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
 			start:       [][]string{reload, {"systemctl", "--user", "enable", "--now", quotaUnit + ".timer"}},
 			reload:      [][]string{reload},
-			stopOnFail:  true,
+			halfDone:    true,
 		}, nil
 	default:
 		return nil, fmt.Errorf("quota scheduling requires macOS or Linux, got %s", platform)
@@ -164,16 +175,15 @@ func (q *quotaSchedule) readInstalled() error {
 	return nil
 }
 
-// installedJobFiles counts the scheduler's own files that were installed before
-// this run. The marker isn't one: with no other file there is no job to stop.
-func (q *quotaSchedule) installedJobFiles() int {
-	n := 0
+// wholeJob reports whether every one of the scheduler's own files was installed
+// before this run. The marker isn't one of them.
+func (q *quotaSchedule) wholeJob() bool {
 	for _, f := range q.files[:len(q.files)-1] {
-		if _, ok := q.previous[f.path]; ok {
-			n++
+		if _, ok := q.previous[f.path]; !ok {
+			return false
 		}
 	}
-	return n
+	return true
 }
 
 func (q *quotaSchedule) run(actions [][]string) error {
@@ -216,7 +226,7 @@ func (q *quotaSchedule) install() error {
 	}
 	if err := q.run(q.start); err != nil {
 		// enable --now can create the enablement link before starting fails.
-		if q.stopOnFail {
+		if q.halfDone {
 			err = errors.Join(err, q.run(q.stop))
 		}
 		return q.rollback(written, err)
@@ -235,7 +245,7 @@ func (q *quotaSchedule) rollback(written []string, cause error) error {
 			cause = errors.Join(cause, os.Remove(path))
 		}
 	}
-	if q.installedJobFiles() == len(q.files)-1 {
+	if q.wholeJob() {
 		return errors.Join(cause, q.run(q.start))
 	}
 	return errors.Join(cause, q.run(q.reload))

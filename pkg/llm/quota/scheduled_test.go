@@ -80,3 +80,26 @@ func TestScheduledReadingLeavesOutAPlanThatJustReset(t *testing.T) {
 		t.Error("published a reading with no plan in it")
 	}
 }
+
+// Two sources can feed one plan. The warning is about the number a launch is
+// judged by, so a newer sample from the other source doesn't silence it.
+func TestScheduledWarningGoesByTheBindingWindow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	path := filepath.Join(t.TempDir(), "latest.json")
+	s := &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{{Family: "gemini", Readable: true, UpdatedAt: now, Windows: []quota.WindowState{
+		{RemainingPercent: 0, UpdatedAt: now.Add(-11 * time.Minute)}, {RemainingPercent: 80},
+	}}}}
+	if err := os.WriteFile(quota.ScheduleMarkerPath(path), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := quota.WriteScheduledState(path, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := quota.ReadStateFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := got.RefreshStatus(now); status != "quota refresh overdue" {
+		t.Errorf("status %q for an 11-minute-old refusal", status)
+	}
+}
