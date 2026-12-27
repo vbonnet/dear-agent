@@ -147,6 +147,26 @@ func newClaudeReviewer(t *testing.T) personaReviewer {
 	return r
 }
 
+func TestEveryGatePersonaCanReview(t *testing.T) {
+	installFakeClaude(t, `echo '{"type":"result","is_error":false,"structured_output":{"summary":"checked","embedded_instructions":false,"findings":[]}}'`)
+	reviewer := newClaudeReviewer(t)
+	dir := t.TempDir()
+	gate := NewMultiPersonaGate(dir, &status.StatusV2{})
+	for _, phase := range []string{"SPEC", "PLAN", "SETUP", "BUILD"} {
+		config := gate.getGateConfig(phase)
+		if len(config.RequiredPersonas) == 0 {
+			t.Fatalf("no reviewers for %s", phase)
+		}
+		path := writeDeliverable(t, dir, phase+".md", "# "+phase)
+		for _, persona := range config.RequiredPersonas {
+			vote, err := reviewer.review(t.Context(), persona, path, phase)
+			if err != nil || vote == nil || vote.Verdict != "GO" {
+				t.Errorf("%s %s review: vote %v, error %v", phase, persona, vote, err)
+			}
+		}
+	}
+}
+
 func TestClaudeCLIReviewerVotes(t *testing.T) {
 	tests := []struct {
 		name        string

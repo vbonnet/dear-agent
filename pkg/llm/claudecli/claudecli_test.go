@@ -53,7 +53,15 @@ func readRec(t *testing.T, recDir, name string) string {
 func noSleep(context.Context, time.Duration) error { return nil }
 
 func TestRunSuccess(t *testing.T) {
-	rec := installFakeClaude(t, `cat <<'EOF'
+	rec := installFakeClaude(t, `while [ "$#" -gt 0 ]; do
+  if [ "$1" = --system-prompt-file ]; then
+    echo "$2" > "$REC/system-path"
+    cat "$2" > "$REC/system"
+    break
+  fi
+  shift
+done
+cat <<'EOF'
 {"type":"result","subtype":"success","is_error":false,"result":"{\"answer\":\"ok\"}","structured_output":{"answer":"ok"},"total_cost_usd":0.01,"num_turns":2,"api_error_status":null}
 EOF`)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-test-should-not-leak")
@@ -101,6 +109,16 @@ EOF`)
 	assertFlagValue(t, args, "--tools", "")
 	if slices.Contains(args, "--bare") {
 		t.Error("--bare must not be used: it ignores the subscription login")
+	}
+	if strings.Contains(strings.Join(args, " "), "you are a reviewer") {
+		t.Error("system prompt leaked to process arguments")
+	}
+	if got := readRec(t, rec, "system"); got != "you are a reviewer" {
+		t.Errorf("system prompt = %q", got)
+	}
+	systemPath := strings.TrimSpace(readRec(t, rec, "system-path"))
+	if _, err := os.Stat(filepath.Dir(systemPath)); !os.IsNotExist(err) {
+		t.Errorf("temporary prompt directory not removed: %v", err)
 	}
 	if slices.Contains(args, "review this") {
 		t.Error("prompt must go on stdin, not argv")
@@ -280,6 +298,26 @@ func TestCancelledRequestNeedsNoWorkingDirectory(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("a request canceled before admission must not require temporary storage: %v", err)
 		}
+	}
+}
+
+func TestRunClassifiesCLIStderr(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		want    error
+	}{
+		{"usage limit reached", ErrUsageLimit},
+		{"API overloaded", ErrRateLimited},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			installFakeClaude(t, `echo '{"type":"result","is_error":true,"result":" "}'
+echo '`+tc.message+`' >&2
+exit 1`)
+			_, err := New(Config{MaxRetries: -1}).Run(t.Context(), Request{Prompt: "x", Schema: json.RawMessage(testSchema)})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v for stderr-only error, got %v", tc.want, err)
+			}
+		})
 	}
 }
 

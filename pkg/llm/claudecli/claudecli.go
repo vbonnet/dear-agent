@@ -439,10 +439,12 @@ func (c *Client) interpret(runErr error, stdout []byte, stderr string) (*Result,
 		if out.APIErrorStatus != nil {
 			re.APIStatus = *out.APIErrorStatus
 		}
+		diagnostic := out.Result
 		if re.Message == "" {
-			re.Message = tail(stderr, 500)
+			diagnostic = stderr
+			re.Message = tail(diagnostic, 500)
 		}
-		re.kind = classify(out.Subtype, re.APIStatus, out.Result)
+		re.kind = classify(out.Subtype, re.APIStatus, diagnostic)
 		return nil, re
 	}
 

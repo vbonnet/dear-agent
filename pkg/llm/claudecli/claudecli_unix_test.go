@@ -38,19 +38,40 @@ func waitGone(t *testing.T, recDir string) {
 	t.Errorf("background process %d outlived the CLI", pid)
 }
 
-func TestRunTimeoutInterruptsThenKillsGroup(t *testing.T) {
-	// The script and its child ignore SIGINT, so the grace period must
-	// escalate to a kill that reaches the grandchild too. The timeout leaves
-	// the script time to record the grandchild pid under -race load.
+func TestRunCancellationKillsUncooperativeGroup(t *testing.T) {
+	// Wait for the CLI to launch its child before canceling. A fixed
+	// startup delay can expire before the child exists on a busy runner.
 	rec := installFakeClaude(t, `trap '' INT; sleep 30 & echo $! > "$REC/bgpid"; wait`)
-	c := New(Config{Timeout: 2 * time.Second, GracePeriod: 200 * time.Millisecond})
-	start := time.Now()
-	_, err := c.Run(context.Background(), Request{Prompt: "x", Schema: json.RawMessage(testSchema)})
-	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("want ErrTimeout, got %v", err)
+	c := New(Config{Timeout: 30 * time.Second, GracePeriod: 200 * time.Millisecond})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Run(ctx, Request{Prompt: "x", Schema: json.RawMessage(testSchema)})
+		done <- err
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if b, err := os.ReadFile(filepath.Join(rec, "bgpid")); err == nil && strings.HasSuffix(string(b), "\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("CLI did not launch its child")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("CLI exited before launching its child: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("timeout took %s; kill escalation did not happen", elapsed)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("want cancellation, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancellation did not escalate after the grace period")
 	}
 	waitGone(t, rec)
 }
