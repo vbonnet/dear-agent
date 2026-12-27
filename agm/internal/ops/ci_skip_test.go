@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/pkg/llm/quota"
 )
 
 func TestMain(m *testing.M) {
@@ -30,6 +32,12 @@ func TestMain(m *testing.M) {
 	}
 	if err := os.Setenv("AGM_ALERT_QUEUE", filepath.Join(queueDir, "queue.jsonl")); err != nil {
 		fmt.Fprintf(os.Stderr, "set AGM_ALERT_QUEUE: %v\n", err)
+		os.Exit(1)
+	}
+	// Launch tests must not depend on what this machine's own plans have left.
+	// A test of the quota check clears this and brings its own reading.
+	if err := os.Setenv(quota.SpawnGateOverrideEnvVar, "off"); err != nil {
+		fmt.Fprintf(os.Stderr, "set %s: %v\n", quota.SpawnGateOverrideEnvVar, err)
 		os.Exit(1)
 	}
 	code := m.Run()
