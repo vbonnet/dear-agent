@@ -3,14 +3,9 @@ package steps
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/cucumber/godog"
-
-	"github.com/vbonnet/dear-agent/agm/internal/procguard"
 )
 
 func registerAuthProjectionGuardrailSteps(ctx *godog.ScenarioContext) {
@@ -30,29 +25,9 @@ func agmValidatesInheritedAuthProjection(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	testCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	command := exec.CommandContext(
-		testCtx,
-		"go", "test",
-		"./agm/internal/testcontext",
-		"-run", `^TestForwardAuth(Projection|RoutesSelectedHome)`,
-		"-count=1",
-		"-timeout=90s",
-		"-v",
+	state.authProjectionOutput, state.authProjectionErr = runLocalGuardrailGoTest(
+		ctx, `^Test(ForwardAuth(Projection|RoutesSelectedHome)|AuthProjectionTransaction)`, "./agm/internal/testcontext",
 	)
-	command.Dir = packageSpecBDDRepoRoot()
-	command.SysProcAttr = procguard.ProcessGroupAttr()
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = time.Second
-	output, runErr := command.CombinedOutput()
-	state.authProjectionOutput = string(output)
-	state.authProjectionErr = runErr
 	return nil
 }
 
@@ -100,6 +75,10 @@ func failedAuthProjectionRemovesOnlyCreatedNodes(ctx context.Context) error {
 		"TestForwardAuthProjectionRollback",
 		"TestForwardAuthProjectionRollbackPreservesPreexistingDirectory",
 		"TestForwardAuthProjectionRollbackPreservesChangedNodes",
+		"TestAuthProjectionTransactionRetainsAndClosesCreatedIdentities",
+		"TestForwardAuthProjectionRollbackPreservesReplacedCredentialLink",
+		"TestForwardAuthProjectionRollbackPreservesReplacedConfigSnapshot",
+		"TestForwardAuthProjectionRollbackPreservesReplacedDirectory",
 		"TestForwardAuthProjectionReauthenticatesCredentialBeforeLink",
 		"TestForwardAuthProjectionCleansUntrackedStagedNodes",
 	)
@@ -121,8 +100,15 @@ func requireAuthProjectionTests(ctx context.Context, tests ...string) error {
 			state.authProjectionOutput,
 		)
 	}
+	passed := make(map[string]bool)
+	for line := range strings.SplitSeq(state.authProjectionOutput, "\n") {
+		if result, ok := strings.CutPrefix(line, "--- PASS: "); ok {
+			name, _, _ := strings.Cut(result, " ")
+			passed[name] = true
+		}
+	}
 	for _, test := range tests {
-		if !strings.Contains(state.authProjectionOutput, "--- PASS: "+test) {
+		if !passed[test] {
 			return fmt.Errorf(
 				"inherited authentication projection test %s did not pass:\n%s",
 				test,
