@@ -149,3 +149,70 @@ func mustMkdir(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 }
+
+// changeInNestedModule is a Go module whose base also holds a second module
+// under sub/, and whose change commits files. go build ./... and go test ./...
+// stop at sub/go.mod, so the outer module's commands never read sub/.
+func changeInNestedModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+	repo := onMain(t)
+	repo.commit(t, "nested module", map[string]string{
+		"sub/go.mod":  "module example.com/sub\n\ngo 1.26\n",
+		"sub/item.go": "package sub\n\nconst Value = 1\n",
+	})
+	base := repo.run(t, "rev-parse", "HEAD")
+	repo.commit(t, "change", files)
+	return declareRepo(repo.dir, base)
+}
+
+func TestCodeChange_NestedGoModuleIsNotBuiltByTheOuterOne(t *testing.T) {
+	broken := map[string]string{"sub/item.go": "package sub\n\nconst Value =\n"}
+	t.Run("a change only in the nested module", func(t *testing.T) {
+		_, _, err := checkCodeChange(t, newSessionDir(t, changeInNestedModule(t, broken)), feature())
+		wantRejection(t, err, "BUILD can't verify the go changes")
+		wantRejection(t, err, "sub/item.go (go)")
+		wantRejection(t, err, "stop at a nested go.mod")
+	})
+	t.Run("its go.mod is the nested module's too", func(t *testing.T) {
+		section := changeInNestedModule(t, map[string]string{"sub/go.mod": "module example.com/sub\n\ngo 1.25\n"})
+		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
+		wantRejection(t, err, "sub/go.mod (go)")
+	})
+	t.Run("beside a built change, it is named", func(t *testing.T) {
+		section := changeInNestedModule(t, map[string]string{"greet/greet.go": greetAfter, "sub/item.go": "package sub\n\nconst Value =\n"})
+		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), feature())
+		if err != nil {
+			t.Fatalf("rejected: %v", err)
+		}
+		if !strings.Contains(stamp, "not built or tested: sub/item.go (go)") {
+			t.Errorf("stamp = %q, want the nested module's file named as not built", stamp)
+		}
+	})
+	t.Run("a module under testdata is a fixture the outer tests read", func(t *testing.T) {
+		repo := onMain(t)
+		repo.commit(t, "fixture", map[string]string{
+			"greet/testdata/mod/go.mod": "module example.com/fixture\n\ngo 1.26\n",
+			"greet/testdata/mod/m.go":   "package m\n",
+		})
+		base := repo.run(t, "rev-parse", "HEAD")
+		repo.commit(t, "change", map[string]string{"greet/testdata/mod/m.go": "package m\n\nconst M = 1\n"})
+		_, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, base)), feature())
+		if err != nil || strings.Contains(stamp, "not built") {
+			t.Errorf("got %q, %v; want the fixture counted as built with the outer module", stamp, err)
+		}
+	})
+}
+
+// The defect as reported: only the nested module changed, to code that does
+// not compile, and BUILD passed on the outer module's build and tests.
+func TestCanCompletePhase_BrokenNestedModuleIsNotPassed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("completes BUILD through every gate")
+	}
+	section := changeInNestedModule(t, map[string]string{"sub/item.go": "package sub\n\nconst Value =\n"})
+	stamp, err := completeBuild(t, status.ProjectTypeFeature, "", newSessionDir(t, section))
+	if err == nil {
+		t.Fatalf("a broken nested module completed BUILD (verified: %s)", stamp)
+	}
+	wantRejection(t, err, "BUILD can't verify the go changes")
+}

@@ -60,7 +60,11 @@ change none of whose files is in a language those commands build where they
 run, such as a `web/app.js` beside a root `go.mod`, is rejected; when some of
 it is built, the rest is named in the `code-change` stamp, so a Go change
 beside a script or web asset still completes and the stamp says what was not
-built. C in a Go package counts as built, since cgo compiles it. Gate 9 records
+built. C in a Go package counts as built, since cgo compiles it. A Go file in a
+nested module, a directory below `Repo` with its own `go.mod` outside
+`testdata`, does not: `go build ./...` and `go test ./...` stop at that
+`go.mod`, so a change confined to it is rejected with that reason, and one
+beside built code names it in the stamp. Gate 9 records
 a skip for a language it has no commands for (Java, which the build and tests
 gates run Maven or Gradle for). Infrastructure, often OpenTofu,
 shell, or CI files, needs a change to something other than documentation, and
