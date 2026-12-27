@@ -288,11 +288,8 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			attribute.String("pr.repo", cfg.Repo),
 			attribute.Bool("dry_run", cfg.DryRun),
 		))
-	// mergeRequested turns true just before the provider merge command runs.
-	// Every failure before that point provably asked the provider for nothing,
-	// so it is marked ErrMergeNotRequested: a caller spending a merge allowance
-	// can give it back, and the attempt always ends with a line naming why it
-	// stopped instead of falling silent after the last gate that passed.
+	// A gate or local preparation failure proves no merge request was
+	// issued. A command or confirmation error may follow an accepted request.
 	mergeRequested := false
 	defer func() {
 		if retErr != nil && !mergeRequested {
@@ -469,7 +466,6 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		return waitForMergeCompletion(ctx, cfg.WatchTimeout, cfg.WatchInterval, confirm)
 	}
 	probeIndeterminate := indeterminateProbe(ctx, cfg.WatchInterval, confirm)
-	mergeRequested = true
 	failure := runProviderMergeTransaction(
 		ctx,
 		headInfo.Branch,
@@ -490,10 +486,14 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		},
 		probeIndeterminate,
 	)
+	mergeRequested = failure == nil || failure.stage != providerMergePreparationStage
 	if failure != nil {
 		mergeSpan.RecordError(failure.err)
 		mergeSpan.SetStatus(codes.Error, failure.err.Error())
 		switch failure.stage {
+		case providerMergePreparationStage:
+			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "preparing merge: "+failure.err.Error())
+			return fmt.Errorf("preparing merge: %w", failure.err)
 		case providerMergeCommandStage:
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "merge failed: "+failure.err.Error())
 			return fmt.Errorf("%s failed: %w", transportName(stacked), failure.err)

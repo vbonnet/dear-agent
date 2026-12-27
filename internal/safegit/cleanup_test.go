@@ -176,9 +176,9 @@ func TestProviderMergeDoesNotStartAfterCleanupPreparationCancellation(t *testing
 		func() error { return nil },
 		nil,
 	)
-	if failure == nil || failure.stage != providerMergeCommandStage ||
+	if failure == nil || failure.stage != providerMergePreparationStage ||
 		!errors.Is(failure.err, context.Canceled) {
-		t.Fatalf("provider merge failure = %#v, want command-stage context.Canceled", failure)
+		t.Fatalf("provider merge failure = %#v, want preparation-stage context.Canceled", failure)
 	}
 }
 

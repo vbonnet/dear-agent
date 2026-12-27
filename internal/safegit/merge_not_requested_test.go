@@ -185,6 +185,63 @@ func TestWatchKeepsGateFailureWhenCanceledBetweenAttempts(t *testing.T) {
 	}
 }
 
+func TestCancellationDuringMergePreparation(t *testing.T) {
+	calls := installMergeProvider(t, mergeProviderScenario{stack: "null"})
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "preparing")
+	t.Setenv("PREPARE_MARKER", marker)
+	// Hold Git's local worktree inventory open until cancellation. No
+	// provider mutation should have happened at that point.
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(`#!/bin/sh
+if [ "$1" = worktree ] && [ "$2" = list ]; then
+  : > "$PREPARE_MARKER"
+  exec sleep 30
+fi
+exit 1
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := os.Stat(marker); err == nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	var err error
+	output := captureStderr(t, func() {
+		err = SafeMergeContext(ctx, MergeConfig{PRNumber: 7, Repo: "owner/repo", SkipReviewCheck: true})
+	})
+	cancel()
+	<-stopped
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("never reached local preparation: %v, %v", statErr, err)
+	}
+	log, readErr := os.ReadFile(calls)
+	if readErr != nil || strings.Contains(string(log), "pr merge ") || strings.Contains(string(log), "/merge") {
+		t.Fatalf("expected no merge request: %v, %s", readErr, log)
+	}
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrMergeNotRequested) {
+		t.Errorf("expected cancellation before request, got %v", err)
+	}
+	if strings.Count(output, "PR #7 stopped before the merge request") != 1 {
+		t.Errorf("missing pre-request diagnostic: %s", output)
+	}
+}
+
 func TestWatchCancellationAfterRequestKeepsAllowance(t *testing.T) {
 	callLog := installMergeProvider(t, mergeProviderScenario{stack: "null"})
 	ctx, cancel := context.WithCancel(t.Context())
