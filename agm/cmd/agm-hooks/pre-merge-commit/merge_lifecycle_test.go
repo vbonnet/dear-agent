@@ -36,6 +36,7 @@ func TestMergePolicyLifecycle(t *testing.T) {
 		{name: "missing workflow runner blocks without resetting the index", missingRunner: true},
 		{name: "invalid policy blocks automatic merge", badPolicy: true},
 		{name: "pending merge in separate git directory", pending: true},
+		{name: "manual failure rolls back pending merge", pending: true, missingRunner: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("SKIP_CI_GATES", "")
@@ -79,6 +80,12 @@ func TestMergePolicyLifecycle(t *testing.T) {
 				}
 			}
 			cmd := g.Command(repo, args...)
+			manual := tc.pending && tc.missingRunner && !tc.chained
+			if manual {
+				cmd = exec.CommandContext(t.Context(), exe, "-test.run=^TestMergePolicyProcess$")
+				cmd.Dir = repo
+				cmd.Env = g.Env()
+			}
 			cmd.Env = append(cmd.Env, "AGM_TEST_GATE_BIN="+exe, "AGM_TEST_MERGE_POLICY_PROCESS=1")
 			if tc.missingRunner {
 				bin := t.TempDir()
@@ -94,11 +101,16 @@ func TestMergePolicyLifecycle(t *testing.T) {
 					require.Contains(t, string(output), "Failed to load CI policy")
 				} else {
 					require.Contains(t, string(output), "CI gates failed")
-					want := "from topic"
-					if tc.chained {
-						want = "resolved"
+					if manual {
+						require.Error(t, g.Command(repo, "rev-parse", "--verify", "MERGE_HEAD").Run())
+						require.Empty(t, g.Run(t, repo, "status", "--porcelain", "--untracked-files=no"))
+					} else {
+						want := "from topic"
+						if tc.chained {
+							want = "resolved"
+						}
+						require.Equal(t, want, g.Run(t, repo, "show", ":topic"))
 					}
-					require.Equal(t, want, g.Run(t, repo, "show", ":topic"))
 				}
 				require.Equal(t, base, g.Run(t, repo, "rev-parse", "HEAD"))
 			} else {
@@ -112,6 +124,32 @@ func TestMergePolicyLifecycle(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(repo, "local"))
 			require.NoError(t, err)
 			require.Equal(t, "untouched", string(data))
+		})
+	}
+}
+
+func TestNonMergeInvocationsSkipPolicy(t *testing.T) {
+	g := gittest.New(t)
+	repo := t.TempDir()
+	g.Run(t, repo, "init", "--initial-branch=main")
+	writePolicy(t, repo, "version: [")
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	index := "GIT_INDEX_FILE=" + filepath.Join(repo, ".git", "index")
+	for name, env := range map[string][]string{
+		"index only":  {index},
+		"head only":   {"GITHEAD_" + strings.Repeat("a", 40) + "=topic"},
+		"short head":  {index, "GITHEAD_abc123=topic"},
+		"nonhex head": {index, "GITHEAD_" + strings.Repeat("z", 40) + "=topic"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMergePolicyProcess$")
+			cmd.Dir = repo
+			cmd.Env = append(g.Env(), "AGM_TEST_MERGE_POLICY_PROCESS=1")
+			cmd.Env = append(cmd.Env, env...)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.Contains(t, string(out), "Not a merge commit")
 		})
 	}
 }
