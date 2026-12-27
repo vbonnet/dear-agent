@@ -86,6 +86,56 @@ Feature: Requirement coverage gate
     Then requirement coverage reports a "empty-scenario" finding for "DEMO-01,DEMO-02"
     And requirement coverage reports a "uncovered-requirement" finding for "DEMO-01"
 
+  @RQC-14
+  Scenario: Examples blocks without rows do not count
+    Given the coverage project has feature "demo.feature":
+      """
+      Feature: Demo
+        Scenario Outline: Save
+          When a user saves <n>
+          Then the record is persisted
+
+          @DEMO-01
+          Examples: with rows
+            | n |
+            | 1 |
+
+          @DEMO-02
+          Examples: without rows
+            | n |
+
+        @DEMO-02
+        Scenario Outline: Delete
+          When a user deletes <n>
+          Then the record is removed
+
+          Examples:
+            | n |
+      """
+    And the coverage config lists "demo.feature"
+    When requirement coverage is checked
+    Then requirement coverage reports a "empty-scenario" finding for "DEMO-02"
+    And requirement coverage reports a "uncovered-requirement" finding for "DEMO-02"
+    And requirement coverage reports 2 findings
+
+  @RQC-15
+  Scenario: Identifiers without a hyphen are matched
+    Given the coverage project SPEC is replaced with:
+      """
+      **REQ1** When a user saves, the system shall persist the record.
+      """
+    And the coverage project has feature "demo.feature":
+      """
+      Feature: Demo
+        @REQ1
+        Scenario: Save
+          When a user saves
+          Then the record is persisted
+      """
+    And the coverage config lists "demo.feature"
+    When requirement coverage is checked
+    Then requirement coverage passes
+
   @RQC-08
   Scenario: A tag naming an undefined requirement is stale
     Given the coverage project has feature "demo.feature":

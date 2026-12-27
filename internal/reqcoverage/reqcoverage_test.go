@@ -239,3 +239,83 @@ func TestCheckProjectResolvesFeaturesFromProjectDir(t *testing.T) {
 		t.Fatalf("expected a passing check over one feature, got %v %v", r.Findings, features)
 	}
 }
+
+func TestCheckMatchesIdentifiersWithoutHyphen(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", `# Spec
+
+**REQ1** When a user saves, the system shall persist the record.
+
+**REQ2** When a user deletes, the system shall remove the record.
+`)
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  @REQ1 @REQ3
+  Scenario: Save
+    When a user saves
+    Then the record is persisted
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Covered["REQ1"]) != 1 {
+		t.Fatalf("expected REQ1 covered, got %v (findings %v)", r.Covered, r.Findings)
+	}
+	k := kinds(r)
+	if k[KindUncovered] != 1 || k[KindUnknownTag] != 1 || len(r.Findings) != 2 {
+		t.Fatalf("expected REQ2 uncovered and REQ3 unknown, got %v", r.Findings)
+	}
+}
+
+func TestCheckCountsOnlyExamplesBlocksWithRows(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  Scenario Outline: Save and delete
+    When a user changes <n>
+    Then the record changes
+
+    @DEMO-01
+    Examples: with rows
+      | n |
+      | 1 |
+
+    @DEMO-02
+    Examples: without rows
+      | n |
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Covered["DEMO-01"]) != 1 || len(r.Covered["DEMO-02"]) != 0 {
+		t.Fatalf("expected only DEMO-01 covered, got %v", r.Covered)
+	}
+	if k := kinds(r); k[KindUncovered] != 1 || len(r.Findings) != 1 {
+		t.Fatalf("expected DEMO-02 uncovered only, got %v", r.Findings)
+	}
+}
+
+func TestCheckRejectsOutlineWithNoExampleRows(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "demo.feature", `Feature: Demo
+  @DEMO-01 @DEMO-02
+  Scenario Outline: Change
+    When a user changes <n>
+    Then the record changes
+
+    Examples:
+      | n |
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Covered) != 0 {
+		t.Fatalf("expected no coverage, got %v", r.Covered)
+	}
+	if k := kinds(r); k[KindEmptyScenario] != 1 || k[KindUncovered] != 2 {
+		t.Fatalf("expected one empty-scenario and two uncovered findings, got %v", r.Findings)
+	}
+}

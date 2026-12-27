@@ -74,16 +74,16 @@ type Report struct {
 // Passed reports whether the check found no violations.
 func (r Report) Passed() bool { return len(r.Findings) == 0 }
 
-// tagID matches a Gherkin tag that names a requirement ID, e.g. @WAY-20.
-var tagID = regexp.MustCompile(`^@([A-Z][A-Z0-9-]*-\d+)$`)
+// tagID matches a Gherkin tag that names a requirement ID, e.g. @WAY-20 or
+// @REQ1. It follows the identifier grammar earslint accepts, where the
+// hyphen before the number is optional.
+var tagID = regexp.MustCompile(`^@([A-Z][A-Z0-9-]*\d+)$`)
 
 // idPrefix returns the part of a requirement ID before its final numeric
-// segment ("WAY" for "WAY-20", "AGM-CLI" for "AGM-CLI-3").
+// segment ("WAY" for "WAY-20", "AGM-CLI" for "AGM-CLI-3", "REQ" for "REQ1").
 func idPrefix(id string) string {
-	if i := strings.LastIndex(id, "-"); i > 0 {
-		return id[:i]
-	}
-	return id
+	trimmed := strings.TrimRight(id, "0123456789")
+	return strings.TrimSuffix(trimmed, "-")
 }
 
 // Check reads the SPEC at specPath and the feature files in featurePaths and
@@ -190,12 +190,51 @@ func scanFeature(path string, known map[string]earsbdd.Requirement, prefixes map
 }
 
 func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.Requirement, prefixes map[string]bool, report *Report) {
-	tags := slices.Clone(sc.Tags)
+	// A scenario's own tags apply to every instance it produces. An Examples
+	// block's tags apply only to that block's rows, so a block without rows
+	// contributes no runnable coverage.
+	runnable := requirementTags(path, sc.Tags, known, prefixes, report)
+	named := slices.Clone(runnable)
+	producesInstances := len(sc.Examples) == 0
 	for _, ex := range sc.Examples {
-		tags = append(tags, ex.Tags...)
+		blockIDs := requirementTags(path, ex.Tags, known, prefixes, report)
+		named = append(named, blockIDs...)
+		if len(ex.TableBody) == 0 {
+			continue
+		}
+		producesInstances = true
+		runnable = append(runnable, blockIDs...)
+	}
+	if len(named) == 0 {
+		return
 	}
 	line := int(sc.Location.Line)
-	var named []string
+	if len(sc.Steps) == 0 {
+		report.Findings = append(report.Findings, Finding{
+			Kind: KindEmptyScenario, ID: strings.Join(named, ","), File: path, Line: line,
+			Message: fmt.Sprintf("scenario %q names a requirement but has no steps", sc.Name),
+		})
+		return
+	}
+	if !producesInstances {
+		report.Findings = append(report.Findings, Finding{
+			Kind: KindEmptyScenario, ID: strings.Join(named, ","), File: path, Line: line,
+			Message: fmt.Sprintf("scenario outline %q names a requirement but no Examples block has rows", sc.Name),
+		})
+		return
+	}
+	loc := fmt.Sprintf("%s:%d", path, line)
+	for _, id := range runnable {
+		if !slices.Contains(report.Covered[id], loc) {
+			report.Covered[id] = append(report.Covered[id], loc)
+		}
+	}
+}
+
+// requirementTags returns the SPEC requirement IDs that tags name, and
+// reports tags that use a SPEC prefix but name no defined requirement.
+func requirementTags(path string, tags []*messages.Tag, known map[string]earsbdd.Requirement, prefixes map[string]bool, report *Report) []string {
+	var ids []string
 	for _, tag := range tags {
 		m := tagID.FindStringSubmatch(tag.Name)
 		if m == nil {
@@ -203,7 +242,7 @@ func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.R
 		}
 		id := m[1]
 		if _, ok := known[id]; ok {
-			named = append(named, id)
+			ids = append(ids, id)
 			continue
 		}
 		if prefixes[idPrefix(id)] {
@@ -213,22 +252,7 @@ func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.R
 			})
 		}
 	}
-	if len(named) == 0 {
-		return
-	}
-	if len(sc.Steps) == 0 {
-		report.Findings = append(report.Findings, Finding{
-			Kind: KindEmptyScenario, ID: strings.Join(named, ","), File: path, Line: line,
-			Message: fmt.Sprintf("scenario %q names a requirement but has no steps", sc.Name),
-		})
-		return
-	}
-	loc := fmt.Sprintf("%s:%d", path, line)
-	for _, id := range named {
-		if !slices.Contains(report.Covered[id], loc) {
-			report.Covered[id] = append(report.Covered[id], loc)
-		}
-	}
+	return ids
 }
 
 // Config selects the feature files that cover a SPEC.

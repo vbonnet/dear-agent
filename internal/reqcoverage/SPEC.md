@@ -44,6 +44,10 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-13** When a project directory has a `.bddcoverage.yml`, the system shall resolve its feature entries relative to that directory and check the named SPEC file against them.
 
+**RQC-14** When an Examples block of a tagged scenario has no rows, the system shall not count that block's tags as coverage, and when no Examples block of the scenario has rows, the system shall report an empty-scenario finding.
+
+**RQC-15** When a requirement identifier has no hyphen before its number, the system shall match scenario tags to that identifier exactly as it matches hyphenated identifiers.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/requirement_coverage_gate.feature`
