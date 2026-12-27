@@ -274,6 +274,9 @@ func (v *Validator) runGateValidations(projectDir, phaseName string) error {
 	if err := validateGitCommitStatus(projectDir, phaseName); err != nil {
 		return err
 	}
+	if err := validateFailFirstProof(projectDir, phaseName, v.status, v.ledger); err != nil {
+		return err
+	}
 	if err := validateCompilation(projectDir, phaseName, v.ledger); err != nil {
 		return err
 	}
