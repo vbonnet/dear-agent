@@ -38,8 +38,10 @@ type Requirement struct {
 }
 
 var (
-	// idPattern captures **ID** at the start of a requirement line.
-	idPattern = regexp.MustCompile(`\*\*([A-Z][A-Z0-9-]*\d+)\*\*`)
+	// idPattern captures **ID** at the start of a requirement line, after an
+	// optional list or heading marker. A bold ID later in the sentence is a
+	// reference, not this requirement's identifier.
+	idPattern = regexp.MustCompile(`^(?:(?:[-*+]|\d+[.)]|#+)\s+)?\*\*([A-Z][A-Z0-9-]*\d+)\*\*`)
 	// shallDetect matches lines that contain "shall" as a whole word.
 	shallDetect = regexp.MustCompile(`(?i)\bshall\b`)
 	// condTail strips the trailing ", the <actor>" from a condition clause.

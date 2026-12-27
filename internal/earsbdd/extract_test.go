@@ -190,3 +190,14 @@ func TestExtractDetectsKeywordInsideMarkdownEmphasis(t *testing.T) {
 		t.Fatalf("expected REQ-2 found with its action, got %+v", reqs)
 	}
 }
+
+func TestExtractTakesIDOnlyFromLinePrefix(t *testing.T) {
+	spec := "The system shall refer to **REQ-1**.\n\n- **REQ-2** The system shall persist all state.\n\n## **REQ-3** The system shall log.\n"
+	reqs, err := Extract("SPEC.md", strings.NewReader(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reqs) != 3 || reqs[0].ID != "" || reqs[1].ID != "REQ-2" || reqs[2].ID != "REQ-3" {
+		t.Fatalf("expected IDs only from line prefixes, got %+v", reqs)
+	}
+}
