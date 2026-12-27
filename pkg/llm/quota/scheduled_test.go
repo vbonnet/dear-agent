@@ -14,7 +14,7 @@ func TestScheduledReadings(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	path := filepath.Join(t.TempDir(), "latest.json")
 	s := &quota.State{GeneratedAt: now, Providers: []quota.ProviderState{{Family: "openai", Readable: true, UpdatedAt: now.Add(-10 * time.Minute), Windows: []quota.WindowState{
-		{RemainingPercent: 72}, {RemainingPercent: 0, UpdatedAt: now.Add(-14 * time.Minute)},
+		{RemainingPercent: 72}, {RemainingPercent: 0},
 	}}}}
 	if err := os.WriteFile(quota.ScheduleMarkerPath(path), nil, 0600); err != nil {
 		t.Fatal(err)
@@ -29,9 +29,6 @@ func TestScheduledReadings(t *testing.T) {
 	p, ok := got.Provider("openai")
 	if !ok || !p.UpdatedAt.Equal(s.Providers[0].UpdatedAt) || len(p.Windows) != 2 || p.BreakerState != "open" || got.RefreshWarning(now) == "" {
 		t.Fatalf("lost window or provider clock: %+v", got)
-	}
-	if later, _ := got.At(now.Add(2*time.Minute), quota.DefaultMaxSnapshotAge).Provider("openai"); later.BreakerState != "closed" || later.RemainingPercent != 72 {
-		t.Fatalf("the empty window outlived its own sample: %+v", later)
 	}
 	fi, err := os.Stat(path)
 	if err != nil || fi.Mode().Perm() != 0600 {
@@ -48,12 +45,31 @@ func TestScheduledReadings(t *testing.T) {
 	}
 }
 
-// Two rows for one plan leave no way to tell which counts.
-func TestScheduledReadingRejectsAPlanListedTwice(t *testing.T) {
-	const row = `{"family":"openai","windows":[{"remainingPercent":%d}]}`
-	data := fmt.Sprintf(`{"version":2,"generatedAt":%q,"providers":[`+row+`,`+row+`]}`, time.Now().UTC().Format(time.RFC3339), 0, 90)
-	if s, err := quota.ParseState([]byte(data)); err == nil {
-		t.Errorf("read it as %+v", s.Providers)
+// Two tools can feed one plan. Two rows from the same one leave no way to tell
+// which counts.
+func TestScheduledReadingRejectsARowListedTwice(t *testing.T) {
+	const rows = `{"family":"gemini","meter":"gemini","windows":[{"remainingPercent":90}]},{"family":"gemini","meter":%q,"windows":[{"remainingPercent":0}]}`
+	for second, valid := range map[string]bool{"antigravity": true, "gemini": false} {
+		data := fmt.Sprintf(`{"version":2,"generatedAt":%q,"providers":[`+rows+`]}`, time.Now().UTC().Format(time.RFC3339), second)
+		s, err := quota.ParseState([]byte(data))
+		if (err == nil) != valid {
+			t.Errorf("%s: %v", second, err)
+		}
+		if p, _ := s.Provider("gemini"); valid && (p.SourceID != second || p.BreakerState != "open") {
+			t.Errorf("read it as %+v", s.Providers)
+		}
+	}
+}
+
+// CodexBar can sample a plan just after it stamps the dashboard.
+func TestScheduledReadingAcceptsASampleNewerThanItsDashboard(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	path := filepath.Join(t.TempDir(), "latest.json")
+	s := &quota.State{GeneratedAt: now.Add(-2 * time.Second), WrittenAt: now, Providers: []quota.ProviderState{
+		{Family: "openai", SourceID: "codex", Readable: true, UpdatedAt: now, Windows: []quota.WindowState{{RemainingPercent: 66}}},
+	}}
+	if err := quota.WriteScheduledState(path, s); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -81,25 +97,44 @@ func TestScheduledReadingLeavesOutAPlanThatJustReset(t *testing.T) {
 	}
 }
 
-// Two sources can feed one plan. The warning is about the number a launch is
-// judged by, so a newer sample from the other source doesn't silence it.
-func TestScheduledWarningGoesByTheBindingWindow(t *testing.T) {
+// The warning is about the number a launch is judged by now. A source that has
+// run out stops counting once another answers for the plan, and not before.
+func TestScheduledWarningGoesByTheBindingSource(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	path := filepath.Join(t.TempDir(), "latest.json")
-	s := &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{{Family: "gemini", Readable: true, UpdatedAt: now, Windows: []quota.WindowState{
-		{RemainingPercent: 0, UpdatedAt: now.Add(-11 * time.Minute)}, {RemainingPercent: 80},
-	}}}}
-	if err := os.WriteFile(quota.ScheduleMarkerPath(path), nil, 0o600); err != nil {
-		t.Fatal(err)
+	source := func(id string, age time.Duration, left float64, resets time.Duration) quota.ProviderState {
+		reset := now.Add(resets)
+		return quota.ProviderState{Family: "gemini", SourceID: id, Readable: true, UpdatedAt: now.Add(-age), Windows: []quota.WindowState{{RemainingPercent: left, ResetAt: &reset}}}
 	}
-	if err := quota.WriteScheduledState(path, s); err != nil {
-		t.Fatal(err)
-	}
-	got, err := quota.ReadStateFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status := got.RefreshStatus(now); status != "quota refresh overdue" {
-		t.Errorf("status %q for an 11-minute-old refusal", status)
+	fresh := source("antigravity", 0, 75, time.Hour)
+	for name, tc := range map[string]struct {
+		plans []quota.ProviderState
+		after time.Duration
+		want  string
+	}{
+		"a fresh source":                        {[]quota.ProviderState{fresh}, 0, ""},
+		"an old refusal that still counts":      {[]quota.ProviderState{source("gemini", 11*time.Minute, 0, time.Hour), fresh}, 0, "quota refresh overdue"},
+		"an old one with more room":             {[]quota.ProviderState{source("gemini", 11*time.Minute, 90, time.Hour), fresh}, 0, ""},
+		"one that has reset since":              {[]quota.ProviderState{source("gemini", 9*time.Minute, 0, time.Minute), fresh}, 2 * time.Minute, ""},
+		"one that has aged out since":           {[]quota.ProviderState{source("gemini", 14*time.Minute, 0, time.Hour), fresh}, 2 * time.Minute, ""},
+		"one that has reset, with no other":     {[]quota.ProviderState{source("gemini", 9*time.Minute, 0, time.Minute)}, 2 * time.Minute, "quota refresh overdue"},
+		"one that has aged out, with no other":  {[]quota.ProviderState{source("gemini", 14*time.Minute, 0, time.Hour)}, 2 * time.Minute, "quota stale"},
+		"another plan's fresh source beside it": {[]quota.ProviderState{source("gemini", 14*time.Minute, 0, time.Hour), {Family: "openai", SourceID: "codex", Readable: true, UpdatedAt: now, Windows: fresh.Windows}}, 2 * time.Minute, "quota stale"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "latest.json")
+			if err := os.WriteFile(quota.ScheduleMarkerPath(path), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := quota.WriteScheduledState(path, &quota.State{GeneratedAt: now, WrittenAt: now, Providers: tc.plans}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := quota.ReadStateFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status := got.RefreshStatus(now.Add(tc.after)); status != tc.want {
+				t.Errorf("status %q, want %q", status, tc.want)
+			}
+		})
 	}
 }

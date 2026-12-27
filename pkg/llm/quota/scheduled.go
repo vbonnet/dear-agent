@@ -46,12 +46,19 @@ func (s *State) RefreshStatus(now time.Time) string {
 	}
 	oldest := s.GeneratedAt
 	known := scheduledFamilies()
+	current := s.At(now, DefaultMaxSnapshotAge)
 	for _, p := range s.Providers {
-		// The window that decides can be older than the rest of its plan. Plans
-		// the job can't name aren't kept, so their age says nothing about it.
-		sampled := firstTime(p.SampledAt, p.UpdatedAt)
-		if known[p.Family] && p.Readable && !sampled.IsZero() && sampled.Before(oldest) {
-			oldest = sampled
+		// Plans the job can't name aren't kept, so their age says nothing about it.
+		if !known[p.Family] || !p.Readable {
+			continue
+		}
+		// A launch goes by the source that binds the plan now. While there is
+		// one, the others don't matter.
+		if binding, _ := current.Provider(p.Family); binding.Readable {
+			p = binding
+		}
+		if !p.UpdatedAt.IsZero() && p.UpdatedAt.Before(oldest) {
+			oldest = p.UpdatedAt
 		}
 	}
 	age := now.Sub(oldest)
@@ -83,8 +90,6 @@ type scheduledProvider struct {
 type scheduledWindow struct {
 	Remaining *float64   `json:"remainingPercent"`
 	Reset     *time.Time `json:"resetAt,omitempty"`
-	UpdatedAt time.Time  `json:"updatedAt,omitzero"`
-	Meter     string     `json:"meter,omitempty"` // when it isn't the provider's
 }
 
 // WriteScheduledState uses the same atomic replacement as manual publication.
@@ -107,7 +112,7 @@ func WriteScheduledState(path string, s *State) error {
 			if w.ResetAt != nil && !s.WrittenAt.Before(*w.ResetAt) {
 				continue
 			}
-			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt, w.UpdatedAt, scheduledMeter(w.Source)})
+			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt})
 		}
 		// A plan whose windows have all reset has nothing to say. Its empty row
 		// would make the reader reject the plans that do.
@@ -152,27 +157,29 @@ func (r scheduledReading) state() (*State, error) {
 		return nil, errors.New("missing scheduled quota reading")
 	}
 	s := &State{Version: StateFileVersion, GeneratedAt: r.GeneratedAt}
-	known := scheduledFamilies()
+	known, seen := scheduledFamilies(), map[[2]string]bool{}
 	for _, p := range r.Providers {
-		if !known[p.Family] || len(p.Windows) == 0 {
+		// One plan has one entry for each tool that feeds it.
+		key := [2]string{p.Family, scheduledMeter(p.Meter)}
+		if !known[p.Family] || len(p.Windows) == 0 || seen[key] {
 			return nil, errors.New("invalid or duplicate scheduled quota provider")
 		}
-		delete(known, p.Family)
-		q := ProviderQuota{Family: p.Family, UpdatedAt: p.UpdatedAt, Availability: AvailabilityOK}
+		seen[key] = true
+		q := ProviderQuota{Family: p.Family, Availability: AvailabilityOK}
 		row := ProviderState{Family: p.Family, SourceID: scheduledMeter(p.Meter), UpdatedAt: p.UpdatedAt, Readable: true, Availability: string(AvailabilityOK)}
 		for i, w := range p.Windows {
 			if w.Remaining == nil || *w.Remaining < 0 || *w.Remaining > 100 {
 				return nil, errors.New("invalid scheduled percentage")
 			}
-			window := Window{Label: fmt.Sprintf("window %d", i+1), RemainingPercent: *w.Remaining, UpdatedAt: w.UpdatedAt}
+			window := Window{Label: fmt.Sprintf("window %d", i+1), RemainingPercent: *w.Remaining}
 			if w.Reset != nil {
 				window.ResetAt = *w.Reset
 			}
 			q.Windows = append(q.Windows, window)
-			row.Windows = append(row.Windows, WindowState{RemainingPercent: *w.Remaining, UsedPercent: 100 - *w.Remaining, ResetAt: w.Reset, UpdatedAt: w.UpdatedAt, Source: scheduledMeter(w.Meter)})
+			row.Windows = append(row.Windows, WindowState{RemainingPercent: *w.Remaining, UsedPercent: 100 - *w.Remaining, ResetAt: w.Reset})
 		}
-		snap := &Snapshot{GeneratedAt: r.GeneratedAt, Providers: []ProviderQuota{q}}
-		d := Evaluate(snap, p.Family, r.GeneratedAt, Policy{})
+		// At judges how old a sample is. Some are newer than their dashboard.
+		d := evaluateSource(q, r.GeneratedAt, Policy{MaxSnapshotAge: -1})
 		if !d.Known() {
 			return nil, errors.New("missing active quota window")
 		}
@@ -181,9 +188,6 @@ func (r scheduledReading) state() (*State, error) {
 		row.BreakerState, row.Reason = string(v.State), v.Reason
 		if !d.ResetsAt.IsZero() {
 			row.ResetsAt = &d.ResetsAt
-		}
-		if !d.SampledAt.Equal(firstTime(p.UpdatedAt, r.GeneratedAt)) {
-			row.SampledAt = d.SampledAt
 		}
 		s.Providers = append(s.Providers, row)
 	}
