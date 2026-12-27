@@ -1,8 +1,8 @@
 package validator
 
 import (
+	"bytes"
 	"fmt"
-	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +11,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
+	"golang.org/x/net/html"
 )
 
 var (
@@ -115,11 +116,13 @@ func lessonProse(block ast.Node, source []byte) string {
 				out.WriteByte('\n')
 			}
 		case *ast.RawHTML:
-			// Goldmark parses an unfilled <lesson> or <where> as a tag.
-			// Keep that boundary so later prose cannot fill the blank.
-			raw := string(inline.Segments.Value(source))
-			if !strings.HasPrefix(raw, "<!--") {
-				out.WriteString(raw)
+			// Goldmark also parses <lesson> and <where> as HTML. Hide
+			// formatting and comments, but keep template tokens so the
+			// rest of a sentence cannot make an unfilled field pass.
+			tags := html.NewTokenizer(bytes.NewReader(inline.Segments.Value(source)))
+			kind := tags.Next()
+			if (kind == html.StartTagToken || kind == html.SelfClosingTagToken) && tags.Token().DataAtom == 0 {
+				out.WriteString("<placeholder>")
 			}
 		case *ast.AutoLink:
 			out.Write(inline.Label(source))
@@ -146,7 +149,7 @@ func lessonFieldAnswered(value string, following []string) bool {
 		}
 	}
 	text := strings.Trim(strings.TrimSpace(value), " \t*_`")
-	return text != "" && !strings.HasPrefix(text, "<")
+	return text != "" && !strings.HasPrefix(text, "<") && !strings.Contains(text, "<placeholder>")
 }
 
 func priorLessonsError(op, problem string) error {
