@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -110,9 +111,13 @@ var modelHarnesses = map[string]harness{
 			}
 			return append(args, "-")
 		},
-		signIn:     []string{"login", "status"},
-		onPlan:     func(output []byte) bool { return bytes.Contains(output, []byte("using ChatGPT")) },
-		onAPI:      func(output []byte) bool { return bytes.Contains(output, []byte("Logged in")) },
+		signIn: []string{"login", "status"},
+		onPlan: func(output []byte) bool { return bytes.Contains(output, []byte("using ChatGPT")) },
+		onAPI: func(output []byte) bool {
+			// Codex takes a key from the environment without saying so here.
+			return bytes.Contains(output, []byte("Logged in")) ||
+				bytes.Contains(output, []byte("Not logged in")) && os.Getenv("CODEX_API_KEY") != ""
+		},
 		signInHelp: "run `CODEX_HOME=%s codex login`",
 		usage:      codexUsage,
 	},

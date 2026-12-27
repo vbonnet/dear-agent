@@ -44,7 +44,7 @@ func Standings(runs []*Results) []Standing {
 	tasks := make(map[key]map[string]bool)
 	durations := make(map[key]time.Duration)
 	for _, run := range runs {
-		for _, t := range run.Tasks {
+		for _, t := range attempts(run.Tasks) {
 			k := key{t.Role, run.Harness, run.Model, run.Effort, run.Mode}
 			if table[k] == nil {
 				table[k] = &Standing{Role: k.role, Harness: k.harness, Model: k.model, Effort: k.effort, Mode: k.mode}

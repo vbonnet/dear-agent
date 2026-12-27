@@ -76,7 +76,7 @@ func analyzeIssuePatch(results *Results) *Insights {
 		},
 	}
 
-	for _, t := range results.Tasks {
+	for _, t := range attempts(results.Tasks) {
 		switch {
 		case t.Error != "":
 			classify(patterns, "agent-error", t.TaskID)

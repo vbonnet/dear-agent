@@ -197,6 +197,78 @@ func TestUnknownCostStopsTheRunAndIsNoBargain(t *testing.T) {
 	}
 }
 
+// A run that stops at its budget has rows for what it never tried. They are no
+// attempts, so they must not count against the model or outvote its solves.
+func TestTasksNeverStartedAreNoAttempts(t *testing.T) {
+	earlier := &Results{Suite: SuiteOwnJobs, Tasks: []TaskResult{{TaskID: "one", Solved: true, CostUSD: 1}, {TaskID: "two", Solved: true, CostUSD: 1}}}
+	for name, bill := range map[string]TaskResult{
+		"the cap is reached":  {Solved: true, CostUSD: 1},
+		"the cost is unknown": {Solved: true, CostUSD: 0.25, CostUnknown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			executor := FuncExecutor(func(context.Context, TaskSpec, Mode, string) (TaskResult, error) { return bill, nil })
+			suite := NewOwnJobs(fakeLoader{tasks: []TaskSpec{{ID: "one", Role: "implementer"}, {ID: "two", Role: "reviewer"}}}, executor)
+			run, err := suite.Run(t.Context(), RunConfig{Mode: ModeRaw, Model: "m", Samples: 3, BudgetUSD: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := WriteResults(run, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept, err := ReadResults(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := kept.Summary; len(kept.Tasks) != 6 || kept.Tasks[5].Error == "" || s.Total != 1 || s.Errored != 0 || s.NotStarted != 5 || s.SolveRate != 1 {
+				t.Errorf("results = %+v, want one attempt, and five that say why they were not started", kept)
+			}
+			if got := Standings([]*Results{kept}); len(got) != 1 || got[0].Role != "implementer" || got[0].Tasks != 1 || got[0].Graded != 1 || got[0].Errored != 0 {
+				t.Errorf("standings = %+v, want the one task that was tried", got)
+			}
+			if insights, err := suite.Analyze(kept); err != nil || len(insights.Patterns) != 0 {
+				t.Errorf("insights = %+v, %v; want no failures", insights, err)
+			}
+			delta, err := ComputeDelta(earlier, kept)
+			if err != nil || delta.IsRegression || delta.SolveRateDelta != 0 || delta.CostUSDDelta != 0 || len(delta.Regressions) != 0 ||
+				!slices.Equal(delta.OnlyBaseline, []string{"two"}) || delta.CostUnknown != bill.CostUnknown {
+				t.Errorf("delta = %+v, %v; want no change in task one, and two not compared", delta, err)
+			}
+			if delta, err := ComputeDelta(kept, earlier); err != nil || delta.SolveRateDelta != 0 || len(delta.Improvements) != 0 || !slices.Equal(delta.OnlyTest, []string{"two"}) {
+				t.Errorf("the other way round: %+v, %v; want no improvement claimed", delta, err)
+			}
+		})
+	}
+}
+
+// A run cut short has tried some tasks once more than others. That alone must
+// not change its solve rate.
+func TestDeltaGivesEveryTaskTheSameWeight(t *testing.T) {
+	run := func(attempts map[string][]bool) *Results {
+		r := &Results{Suite: SuiteOwnJobs}
+		for id, solves := range attempts {
+			for _, solved := range solves {
+				r.Tasks = append(r.Tasks, TaskResult{TaskID: id, Solved: solved})
+			}
+		}
+		return r
+	}
+	whole := run(map[string][]bool{"easy": {true, true, true}, "hard": {false, false, false}, "even": {true, false, true}})
+	for name, tt := range map[string]struct {
+		test *Results
+		want float64
+	}{
+		"cut short":         {run(map[string][]bool{"easy": {true, true}, "hard": {false}, "even": {true, false, true}}), 0},
+		"one solve fewer":   {run(map[string][]bool{"easy": {true, true, false}, "hard": {false}, "even": {true, false, true}}), -1. / 9},
+		"nothing in common": {run(map[string][]bool{"other": {false}}), 0},
+	} {
+		delta, err := ComputeDelta(whole, tt.test)
+		if err != nil || delta.SolveRateDelta != tt.want || delta.IsRegression != (tt.want < 0) {
+			t.Errorf("%s: %+v, %v; want a solve rate changed by %v", name, delta, err, tt.want)
+		}
+	}
+}
+
 func TestDeltaCountsATaskAsSolvedByMajority(t *testing.T) {
 	run := func(solved ...bool) *Results {
 		r := &Results{Suite: SuiteOwnJobs}

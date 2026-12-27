@@ -2,8 +2,10 @@ package benchmarks
 
 import (
 	"fmt"
+	"maps"
 	"math"
-	"sort"
+	"math/big"
+	"slices"
 	"time"
 )
 
@@ -11,9 +13,10 @@ import (
 // deterministic: callers can call it multiple times on the same input and
 // get the same Summary.
 func ComputeSummary(tasks []TaskResult) Summary {
-	s := Summary{Total: len(tasks)}
+	tried := attempts(tasks)
+	s := Summary{Total: len(tried), NotStarted: len(tasks) - len(tried)}
 	var totalDur time.Duration
-	for _, t := range tasks {
+	for _, t := range tried {
 		switch {
 		case t.Error != "":
 			s.Errored++
@@ -61,61 +64,82 @@ func ComputeDelta(baseline, test *Results) (*Delta, error) {
 		return nil, fmt.Errorf("benchmarks: cannot compare runs of different suites: %q vs %q",
 			baseline.Suite, test.Suite)
 	}
-
-	baselineSolved := indexSolved(baseline.Tasks)
-	testSolved := indexSolved(test.Tasks)
-
-	var regressions, improvements []string
-	for id := range baselineSolved {
-		if !testSolved[id] {
-			regressions = append(regressions, id)
-		}
-	}
-	for id := range testSolved {
-		if !baselineSolved[id] {
-			improvements = append(improvements, id)
-		}
-	}
-	sort.Strings(regressions)
-	sort.Strings(improvements)
-
+	d := &Delta{Suite: baseline.Suite, BaselineRunID: baseline.RunID, TestRunID: test.RunID}
 	before, after := baseline.summed(), test.summed()
-	d := &Delta{
-		Suite:              baseline.Suite,
-		BaselineRunID:      baseline.RunID,
-		TestRunID:          test.RunID,
-		SolveRateDelta:     after.SolveRate - before.SolveRate,
-		CostUSDDelta:       after.TotalCostUSD - before.TotalCostUSD,
-		CostPerSolvedDelta: subFinite(after.CostPerSolved, before.CostPerSolved),
-		Regressions:        regressions,
-		Improvements:       improvements,
-		IsRegression:       after.SolveRate < before.SolveRate,
+	d.SolveRateDelta = after.SolveRate - before.SolveRate
+	if len(baseline.Tasks) > 0 && len(test.Tasks) > 0 {
+		before, after = d.compareTasks(attempts(baseline.Tasks), attempts(test.Tasks))
 	}
-	if before.CostUnknown+after.CostUnknown > 0 {
-		d.CostUnknown, d.CostUSDDelta, d.CostPerSolvedDelta = true, 0, 0
+	d.IsRegression = d.SolveRateDelta < 0
+	d.CostUnknown = before.CostUnknown+after.CostUnknown > 0
+	if !d.CostUnknown {
+		d.CostUSDDelta = after.TotalCostUSD - before.TotalCostUSD
+		d.CostPerSolvedDelta = subFinite(after.CostPerSolved, before.CostPerSolved)
 	}
 	return d, nil
 }
 
-// indexSolved holds the tasks solved in more than half of their attempts. An
-// attempt that broke down is one of those, and no solve. Standings leaves such
-// attempts out instead, since it rates the model and not the run.
-func indexSolved(tasks []TaskResult) map[string]bool {
-	solved, tried := make(map[string]int, len(tasks)), make(map[string]int, len(tasks))
-	for _, t := range tasks {
-		tried[t.TaskID]++
-		if t.solved() {
-			solved[t.TaskID]++
+// compareTasks compares the attempts at the tasks that both runs tried, and
+// returns the sums over these alone. A run that stopped early must not look
+// better or worse for a task it never got to, nor for having tried some tasks
+// once more than others, so every task weighs the same in the solve rate.
+func (d *Delta) compareTasks(baseline, test []TaskResult) (before, after Summary) {
+	was, is := tallies(baseline), tallies(test)
+	change, both := new(big.Rat), new(big.Rat) // exact, since the sign of the change matters
+	for _, id := range slices.Sorted(maps.Keys(was)) {
+		if is[id].tried == 0 {
+			d.OnlyBaseline = append(d.OnlyBaseline, id)
+			continue
+		}
+		both.Add(both, big.NewRat(1, 1))
+		change.Add(change, is[id].rate()).Sub(change, was[id].rate())
+		switch {
+		case was[id].solvedByMost() && !is[id].solvedByMost():
+			d.Regressions = append(d.Regressions, id)
+		case !was[id].solvedByMost() && is[id].solvedByMost():
+			d.Improvements = append(d.Improvements, id)
 		}
 	}
-	out := make(map[string]bool, len(solved))
-	for id, n := range solved {
-		if 2*n > tried[id] {
-			out[id] = true
+	for _, id := range slices.Sorted(maps.Keys(is)) {
+		if was[id].tried == 0 {
+			d.OnlyTest = append(d.OnlyTest, id)
 		}
 	}
-	return out
+	d.SolveRateDelta = 0
+	if both.Sign() > 0 {
+		d.SolveRateDelta, _ = change.Quo(change, both).Float64()
+	}
+	sum := func(tasks []TaskResult, other map[string]tally) Summary {
+		return ComputeSummary(slices.DeleteFunc(tasks, func(t TaskResult) bool { return other[t.TaskID].tried == 0 }))
+	}
+	return sum(baseline, is), sum(test, was)
 }
+
+// attempts leaves out the tasks that a run never got to.
+func attempts(tasks []TaskResult) []TaskResult {
+	return slices.DeleteFunc(slices.Clone(tasks), func(t TaskResult) bool { return t.NotStarted })
+}
+
+// tally counts the attempts at one task. One that broke down is an attempt
+// and no solve. Standings leaves such attempts out instead, since it rates the
+// model and not the run.
+type tally struct{ tried, solved int64 }
+
+func tallies(tasks []TaskResult) map[string]tally {
+	counts := make(map[string]tally, len(tasks))
+	for _, t := range tasks {
+		c := counts[t.TaskID]
+		c.tried++
+		if t.solved() {
+			c.solved++
+		}
+		counts[t.TaskID] = c
+	}
+	return counts
+}
+
+func (c tally) rate() *big.Rat     { return big.NewRat(c.solved, c.tried) }
+func (c tally) solvedByMost() bool { return 2*c.solved > c.tried }
 
 // subFinite returns a-b, treating non-finite operands as 0 so that a delta of
 // "neither run solved anything" reads as zero rather than NaN.

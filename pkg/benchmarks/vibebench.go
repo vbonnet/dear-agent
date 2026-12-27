@@ -62,7 +62,7 @@ func (s *VibeBench) Analyze(results *Results) (*Insights, error) {
 		},
 	}
 
-	for _, t := range results.Tasks {
+	for _, t := range attempts(results.Tasks) {
 		if t.solved() {
 			continue
 		}

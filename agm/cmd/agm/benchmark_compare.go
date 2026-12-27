@@ -90,4 +90,10 @@ func printBenchmarkDelta(baseline, test *benchmarks.Results, d *benchmarks.Delta
 	if len(d.Regressions) > 0 {
 		fmt.Printf("  regressed:       %v\n", d.Regressions)
 	}
+	if len(d.OnlyBaseline) > 0 {
+		fmt.Printf("  not compared:    %v, which only the baseline tried\n", d.OnlyBaseline)
+	}
+	if len(d.OnlyTest) > 0 {
+		fmt.Printf("  not compared:    %v, which only the test tried\n", d.OnlyTest)
+	}
 }

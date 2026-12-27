@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -494,6 +495,7 @@ func TestUsageCodexDidNotPrint(t *testing.T) {
 }
 
 func TestSignIn(t *testing.T) {
+	t.Setenv("CODEX_API_KEY", "")
 	for output, want := range map[string]struct{ plan, api bool }{
 		`{"authMethod":"oauth_token","apiProvider":"firstParty"}`: {true, true},
 		`{"authMethod":"api_key","apiProvider":"firstParty"}`:     {false, true},
@@ -515,6 +517,38 @@ func TestSignIn(t *testing.T) {
 		if tool.onPlan([]byte(output)) != want.plan || tool.onAPI([]byte(output)) != want.api {
 			t.Errorf("codex %s: want %+v", output, want)
 		}
+	}
+}
+
+func TestSignInNeedsAnAnswer(t *testing.T) {
+	exit := exec.CommandContext(t.Context(), "sh", "-c", "exit 1").Run()
+	const none, key = `{"authMethod":"none","apiProvider":"firstParty"}`, `{"authMethod":"api_key","apiProvider":"firstParty"}`
+	const plan = `{"authMethod":"oauth_token","apiProvider":"firstParty"}`
+	for name, tt := range map[string]struct {
+		harness, output string
+		err             error
+		allowAPI        bool
+		want            string // what the refusal says, or "" for a sign-in that will do
+	}{
+		"plan":                          {HarnessClaude, plan, nil, false, ""},
+		"key that is not allowed":       {HarnessClaude, key, nil, false, "not signed in with a subscription"},
+		"key":                           {HarnessClaude, key, nil, true, ""},
+		"no sign-in":                    {HarnessClaude, none, exit, true, "exit status 1"},
+		"plan, but the program is gone": {HarnessClaude, plan, exec.ErrNotFound, false, exec.ErrNotFound.Error()},
+		"plan, but the run is over":     {HarnessClaude, plan, context.Canceled, true, context.Canceled.Error()},
+		"key only Codex's runs use":     {HarnessCodex, "Not logged in", exit, true, ""},
+		"that key, not allowed":         {HarnessCodex, "Not logged in", exit, false, "exit status 1"},
+		"that key, never started":       {HarnessCodex, "", exec.ErrNotFound, true, exec.ErrNotFound.Error()},
+		"that key, no sandbox":          {HarnessCodex, "bwrap: No permissions to create new namespace", exit, true, "No permissions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CODEX_API_KEY", "a key")
+			r := &Runner{cfg: Config{Harness: tt.harness, AllowAPI: tt.allowAPI}, tool: modelHarnesses[tt.harness]}
+			err := r.readSignIn(nil, []byte(tt.output), tt.err)
+			if (err == nil) != (tt.want == "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("error = %v, want %q", err, tt.want)
+			}
+		})
 	}
 }
 

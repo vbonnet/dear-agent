@@ -81,13 +81,13 @@ func runTasks(ctx context.Context, suite Suite, loader TaskLoader, executor Task
 
 func runTask(ctx context.Context, executor TaskExecutor, task TaskSpec, cfg RunConfig, soFar Summary) TaskResult {
 	if err := ctx.Err(); err != nil {
-		return TaskResult{Error: err.Error()}
+		return notStarted(err.Error())
 	}
 	if cfg.BudgetUSD > 0 && soFar.TotalCostUSD >= cfg.BudgetUSD {
-		return TaskResult{Error: fmt.Sprintf("budget exhausted: spent $%.4f >= cap $%.4f", soFar.TotalCostUSD, cfg.BudgetUSD)}
+		return notStarted(fmt.Sprintf("budget exhausted: spent $%.4f >= cap $%.4f", soFar.TotalCostUSD, cfg.BudgetUSD))
 	}
 	if cfg.BudgetUSD > 0 && soFar.CostUnknown > 0 {
-		return TaskResult{Error: fmt.Sprintf("not started: an earlier attempt's cost is unknown, so the cap of $%.4f can't be checked", cfg.BudgetUSD)}
+		return notStarted(fmt.Sprintf("an earlier attempt's cost is unknown, so the cap of $%.4f can't be checked", cfg.BudgetUSD))
 	}
 	tr, err := executor.Execute(ctx, task, cfg.Mode, cfg.Model)
 	if err != nil && tr.Error == "" {
@@ -95,6 +95,8 @@ func runTask(ctx context.Context, executor TaskExecutor, task TaskSpec, cfg RunC
 	}
 	return tr
 }
+
+func notStarted(reason string) TaskResult { return TaskResult{NotStarted: true, Error: reason} }
 
 // runID names a run, and with it the file its results go to. Runs are often
 // started side by side, so the name ends the clock's part with a random one.

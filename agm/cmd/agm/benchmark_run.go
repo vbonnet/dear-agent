@@ -146,6 +146,9 @@ func printBenchmarkResults(r *benchmarks.Results) {
 		if t.Error != "" {
 			status = "ERR "
 		}
+		if t.NotStarted {
+			status = "SKIP"
+		}
 		errMsg := t.Error
 		if errMsg == "" && !t.Solved {
 			errMsg, _ = t.Metadata["evaluator_note"].(string)
@@ -163,8 +166,8 @@ func printBenchmarkResults(r *benchmarks.Results) {
 	}
 
 	s := r.Summary
-	fmt.Printf("\nSummary: %d/%d solved (%.1f%%) | failed=%d errored=%d\n",
-		s.Solved, s.Total, s.SolveRate*100, s.Failed, s.Errored)
+	fmt.Printf("\nSummary: %d/%d solved (%.1f%%) | failed=%d errored=%d skipped=%d\n",
+		s.Solved, s.Total, s.SolveRate*100, s.Failed, s.Errored, s.NotStarted)
 	fmt.Printf("Cost: %s | %d/%d tokens (in/out)\n", describeCost(s), s.TotalTokensIn, s.TotalTokensOut)
 	fmt.Printf("Wall: %s avg per task\n", s.AvgDuration)
 }

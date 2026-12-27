@@ -62,9 +62,12 @@ type TaskResult struct {
 	CostUSD   float64       `json:"cost_usd"`
 	// CostUnknown says that the attempt spent more than CostUSD, or may have,
 	// because it ended without an account of what it used.
-	CostUnknown bool           `json:"cost_unknown,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
+	CostUnknown bool   `json:"cost_unknown,omitempty"`
+	Error       string `json:"error,omitempty"`
+	// NotStarted says that the run stopped before this attempt, for the reason
+	// in Error. It is no attempt then, and counts as none.
+	NotStarted bool           `json:"not_started,omitempty"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
 }
 
 // solved reports whether the attempt counts as a solve. An attempt that broke
@@ -97,11 +100,12 @@ type RunConfig struct {
 // encodes it as JSON null in that case so callers do not have to special-case
 // non-finite floats.
 type Summary struct {
-	Total          int           `json:"total"`
+	Total          int           `json:"total"` // attempts
 	Solved         int           `json:"solved"`
 	Failed         int           `json:"failed"`
 	Errored        int           `json:"errored"`
-	SolveRate      float64       `json:"solve_rate"` // Solved / Total
+	NotStarted     int           `json:"not_started,omitempty"` // planned attempts that the run stopped before; not in Total
+	SolveRate      float64       `json:"solve_rate"`            // Solved / Total
 	TotalCostUSD   float64       `json:"total_cost_usd"`
 	CostUnknown    int           `json:"cost_unknown,omitempty"` // attempts whose cost is unknown; above 0, TotalCostUSD is too low
 	CostPerSolved  float64       `json:"-"`                      // first-class cost-per-intelligence metric; serialized via MarshalJSON
@@ -143,8 +147,9 @@ type Insights struct {
 	Notes     []string         `json:"notes,omitempty"`
 }
 
-// Delta is the result of comparing two runs of the same suite. Sign convention:
-// positive SolveRateDelta means Test improved over Baseline.
+// Delta is the result of comparing two runs of the same suite, over the tasks
+// that both tried. Sign convention: positive SolveRateDelta means Test improved
+// over Baseline.
 type Delta struct {
 	Suite              Suite    `json:"suite"`
 	BaselineRunID      string   `json:"baseline_run_id"`
@@ -152,9 +157,11 @@ type Delta struct {
 	SolveRateDelta     float64  `json:"solve_rate_delta"`
 	CostUSDDelta       float64  `json:"cost_usd_delta"`
 	CostPerSolvedDelta float64  `json:"cost_per_solved_delta"`
-	CostUnknown        bool     `json:"cost_unknown,omitempty"` // a run has attempts of unknown cost, so both cost deltas are 0
-	Regressions        []string `json:"regressions,omitempty"`  // task IDs solved in baseline but not test
-	Improvements       []string `json:"improvements,omitempty"` // task IDs solved in test but not baseline
+	CostUnknown        bool     `json:"cost_unknown,omitempty"`  // a run has attempts of unknown cost, so both cost deltas are 0
+	Regressions        []string `json:"regressions,omitempty"`   // task IDs solved in baseline but not test
+	Improvements       []string `json:"improvements,omitempty"`  // task IDs solved in test but not baseline
+	OnlyBaseline       []string `json:"only_baseline,omitempty"` // task IDs that test never tried, so not compared
+	OnlyTest           []string `json:"only_test,omitempty"`     // task IDs that baseline never tried, so not compared
 	IsRegression       bool     `json:"is_regression"`
 }
 

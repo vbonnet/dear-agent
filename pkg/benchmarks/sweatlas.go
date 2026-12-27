@@ -63,7 +63,7 @@ func (s *SWEAtlas) Analyze(results *Results) (*Insights, error) {
 		string(PillarRefactoring): {},
 	}
 
-	for _, t := range results.Tasks {
+	for _, t := range attempts(results.Tasks) {
 		pillar := pillarOf(t)
 		ps, ok := stats[pillar]
 		if !ok {

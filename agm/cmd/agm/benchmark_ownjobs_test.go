@@ -153,8 +153,9 @@ func TestRunAndComparePrintWhatIsKnownOfACost(t *testing.T) {
 	text := map[*string]string{&outputFormat: "text", &benchRunSuiteFlag: "billed", &benchRunModeFlag: "raw", &benchRunResultsDirFlag: dir}
 	printed := run(benchmarkRunCmd, text)
 	for _, row := range []string{
-		`known +PASS +\$0\.5000 `, `partial +PASS +\$0\.2500\+ `, `skipped +ERR +\$0\.0000 .*not started`,
-		`Cost: \$0\.7500 recorded, and more that is unknown for 1 of 3 attempts`,
+		`known +PASS +\$0\.5000 `, `partial +PASS +\$0\.2500\+ `, `skipped +SKIP +\$0\.0000 .*cost is unknown`,
+		`Summary: 2/2 solved \(100\.0%\) .* skipped=1`,
+		`Cost: \$0\.7500 recorded, and more that is unknown for 1 of 2 attempts`,
 	} {
 		if !regexp.MustCompile(row).MatchString(printed) {
 			t.Errorf("run printed\n%s\nwant a line like %s", printed, row)
@@ -167,6 +168,18 @@ func TestRunAndComparePrintWhatIsKnownOfACost(t *testing.T) {
 	printed = run(benchmarkCompareCmd, map[*string]string{&outputFormat: "text", &benchCompareBaselineFlag: files[0], &benchCompareTestFlag: files[0]})
 	if strings.Contains(printed, "per solved") || !strings.Contains(printed, "unknown for some attempts, so not compared") {
 		t.Errorf("compare printed\n%s\nwant no price per solved task and no difference", printed)
+	}
+	earlier, err := benchmarks.WriteResults(&benchmarks.Results{
+		Suite: benchmarks.SuiteOwnJobs, RunID: "earlier", Tasks: []benchmarks.TaskResult{{TaskID: "skipped", Solved: true}, {TaskID: "known", Solved: true}},
+	}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	printed = run(benchmarkCompareCmd, map[*string]string{&outputFormat: "text", &benchCompareBaselineFlag: earlier, &benchCompareTestFlag: files[0]})
+	for _, row := range []string{`Delta \(neutral\)`, `not compared: +\[skipped\], which only the baseline tried`, `not compared: +\[partial\], which only the test tried`} {
+		if !regexp.MustCompile(row).MatchString(printed) {
+			t.Errorf("compare printed\n%s\nwant a line like %s", printed, row)
+		}
 	}
 }
 

@@ -243,14 +243,27 @@ func (r *Runner) checkSignIn(ctx context.Context) error {
 	if err := r.returnSignIn(run); err != nil {
 		return err
 	}
-	// The answer comes on one of the two; the other may hold warnings.
-	either := func(signedIn func([]byte) bool) bool { return signedIn(stdout.text) || signedIn(stderr) }
-	if either(r.tool.onPlan) || (r.cfg.AllowAPI && (either(r.tool.onAPI) || os.Getenv(r.tool.apiVar) != "")) {
-		return nil
+	if ctx.Err() != nil {
+		runErr = ctx.Err()
 	}
-	said := tail(slices.Concat(stdout.text, stderr))
+	return r.readSignIn(stdout.text, stderr, runErr)
+}
+
+// readSignIn accepts only an answer that the tool gave. A tool that isn't
+// signed in may say so with its exit status, but any other error means that it
+// never started or was stopped.
+func (r *Runner) readSignIn(stdout, stderr []byte, runErr error) error {
+	said := tail(slices.Concat(stdout, stderr))
 	if runErr != nil {
+		if status, _ := errors.AsType[*exec.ExitError](runErr); status == nil {
+			return fmt.Errorf("ask %s how it is signed in: %w: %s", r.tool.binary, runErr, said)
+		}
 		said = runErr.Error() + ": " + said
+	}
+	// The answer comes on one of the two; the other may hold warnings.
+	either := func(signedIn func([]byte) bool) bool { return signedIn(stdout) || signedIn(stderr) }
+	if either(r.tool.onPlan) || (r.cfg.AllowAPI && either(r.tool.onAPI)) {
+		return nil
 	}
 	help := strings.ReplaceAll(r.tool.signInHelp, "%s", r.toolHome())
 	return fmt.Errorf("%s is not signed in with a subscription for the benchmark; %s (it said: %s)", r.tool.binary, help, said)
