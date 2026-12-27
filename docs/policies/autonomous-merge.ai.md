@@ -55,8 +55,9 @@ and does nothing at all while its kill switch is on: the file
   `main` that leaves the PR's own diff unchanged keeps its reviews.
 - Get both reviews while the PR is still a draft: comment `@codex review`, and
   run Gemini yourself on the whole diff (`agy`), then post its result as a PR
-  review that starts `Reviewed head: <sha>`. `gemini-review.yml` and
-  `external-pr-reviewer` skip drafts, so don't wait for them.
+  review that starts `Reviewed head: <sha>` and has the line
+  `Gemini verdict: clean` or `Gemini verdict: findings`. `gemini-review.yml`
+  and `external-pr-reviewer` skip drafts, so don't wait for them.
 - Before you push new code to a ready PR, turn it back into a draft
   (`gh pr ready <n> --undo`), then get both reviews again. `mergeloop` would
   otherwise merge code that nobody reviewed.

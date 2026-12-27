@@ -15,9 +15,9 @@ non-sensitive PRs themselves.
 
 ## Why product behavior left the carve-out
 Almost every code change alters product behavior, so agents held almost every
-PR. On 2026-12-27 this repository had 64 open PRs. About 48 had clean Codex and
-Gemini reviews of their current commit, and only 25 touched a path in
-`DefaultSensitiveGlobs`. The rest waited for a person because of a label, the
+PR. On 2026-12-27 this repository had 64 open PRs. About 48 had a clean Codex
+review and a finished Gemini review of their current commit, and only 25 touched
+a path in `DefaultSensitiveGlobs`. The rest waited for a person because of a label, the
 words "product behavior", or a draft that nobody picked up. Each merge to `main`
 puts the waiting PRs behind, so they were updated, tested and reviewed again:
 60% of the CI runs on PRs over two and a half days were cancelled by a newer
