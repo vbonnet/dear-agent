@@ -823,6 +823,95 @@ func TestRebuild_ScopedSource_RebuildsOnlyAffected(t *testing.T) {
 	}
 }
 
+func TestRebuild_DiskWatchdogAfterFastForward(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not available")
+	}
+	cache, err := exec.Command("go", "env", "GOCACHE").Output()
+	if err != nil {
+		t.Fatalf("resolve Go build cache: %v", err)
+	}
+	origin := newRebuildRepo(t)
+	const source = "cmd/disk-watchdog/main.go"
+	module := "module example.invalid/dear-agent-fixture\n\ngo 1.22\n"
+	if err := os.WriteFile(filepath.Join(origin, "go.mod"), []byte(module), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(origin, filepath.Dir(source)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeWatchdog := func(output string) {
+		t.Helper()
+		program := "package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"" + output + "\") }\n"
+		if err := os.WriteFile(filepath.Join(origin, source), []byte(program), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, origin, "add", "go.mod", source)
+		git(t, origin, "commit", "-qm", "watchdog "+output)
+	}
+	writeWatchdog("old")
+	local := cloneRepo(t, origin)
+	writeWatchdog("updated")
+	git(t, local, "pull", "--ff-only", "origin", "main")
+
+	gobin := t.TempDir()
+	runHook(t, local, "",
+		"GOBIN="+gobin,
+		"GOCACHE="+strings.TrimSpace(string(cache)),
+		"GOWORK=off", "GOFLAGS=",
+		"DEAR_AGENT_POST_MERGE_VERIFY=0", "AGM_POST_MERGE_SWEEP=0",
+		"DEAR_AGENT_POST_MERGE_BEAD_TRANSITION=0",
+	)
+	entries, err := os.ReadDir(gobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "disk-watchdog" {
+		t.Fatalf("installed artifacts after watchdog-only fast-forward = %v; want only disk-watchdog", entries)
+	}
+	installedPath := filepath.Join(gobin, "disk-watchdog")
+	output, err := exec.Command(installedPath).CombinedOutput()
+	if err != nil || string(output) != "updated\n" {
+		t.Fatalf("installed disk-watchdog: output %q, error %v; want updated\n", output, err)
+	}
+	if runtime.GOOS == "darwin" {
+		if output, err := exec.Command("/usr/bin/codesign", "--verify", "--strict", installedPath).CombinedOutput(); err != nil {
+			t.Fatalf("verify installed watchdog signature: %v\n%s", err, output)
+		}
+		output, err := exec.Command("/usr/bin/codesign", "-dv", "--verbose=4", installedPath).CombinedOutput()
+		if err != nil || !bytes.Contains(output, []byte("Identifier=com.dear-agent.disk-watchdog\n")) || bytes.Contains(output, []byte("linker-signed")) {
+			t.Fatalf("installed watchdog must carry its explicit ad hoc identity: %v\n%s", err, output)
+		}
+	}
+}
+
+func TestRebuild_DiskWatchdogInvalidArtifactPreservesInstalledBinary(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Darwin signing gate")
+	}
+	repo := newRebuildRepo(t)
+	mergeBranchChanging(t, repo, map[string]string{"cmd/disk-watchdog/main.go": "package main\n"})
+	gobin := t.TempDir()
+	installedPath := filepath.Join(gobin, "disk-watchdog")
+	const previous = "previously installed watchdog"
+	if err := os.WriteFile(installedPath, []byte(previous), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// codesign can sign arbitrary data using extended attributes. A successful
+	// build exit with non-Mach-O output must still leave the executable intact.
+	if got := runRebuild(t, repo, "GOBIN="+gobin, "DEAR_AGENT_POST_MERGE_VERIFY=0"); !slices.Equal(got, []string{"./cmd/disk-watchdog"}) {
+		t.Fatalf("built %v, want one watchdog candidate", got)
+	}
+	output, err := os.ReadFile(installedPath)
+	if err != nil || string(output) != previous {
+		t.Fatalf("installed binary changed after invalid build: output %q, error %v", output, err)
+	}
+	entries, err := os.ReadDir(gobin)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "disk-watchdog" {
+		t.Fatalf("invalid build left staging files: %v, error %v", entries, err)
+	}
+}
+
 // A Wayfinder runtime change rebuilds Wayfinder and no unrelated executable.
 // This is the exact boundary missed when PR #1024 changed validator Go files
 // but the installed binary remained at the prior revision.
@@ -1011,6 +1100,8 @@ func TestRebuild_NonSourceChanges_SkipsAll(t *testing.T) {
 	}{
 		{"markdown under pkg", "pkg/llm/auth/README.md"},
 		{"test file under pkg", "pkg/llm/auth/auth_test.go"},
+		{"watchdog documentation", "cmd/disk-watchdog/SPEC.md"},
+		{"watchdog test file", "cmd/disk-watchdog/main_test.go"},
 		{"docs tree", "docs/guide.md"},
 		{"github workflows", ".github/workflows/ci.yml"},
 		{"top-level config", ".dear-agent.yml"},

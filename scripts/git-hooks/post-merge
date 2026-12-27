@@ -4,10 +4,8 @@
 # on the repo's DEFAULT branch:
 #
 #   Stage 1 — rebuild affected Go binaries (this repo only).
-#     After a PR lands on main, the `agm` / `agm-reaper` / `vroom-dispatch` /
-#     `wayfinder` binaries in ~/go/bin are stale until someone remembers to
-#     `go install`. This stage
-#     closes that gap: it inspects what changed in the merge and reinstalls
+#     After a PR lands on main, installed binaries can lag behind trunk.
+#     This stage inspects what changed in the merge and reinstalls
 #     ONLY the binaries whose source actually changed. Docs/tests/config-only
 #     merges rebuild nothing (near-instant no-op). Crucially, it ALWAYS builds
 #     from the freshly-fetched origin/<default_branch> (via a throwaway detached
@@ -208,6 +206,7 @@ fi
 #   agm + reaper    ./agm/cmd/{agm,agm-reaper} ← agm/ pkg/ internal/ go.mod go.sum
 #   vroom-dispatch  ./cmd/vroom-dispatch ← cmd/vroom-dispatch/ pkg/ internal/ go.mod go.sum
 #   wayfinder       ./wayfinder/cmd/wayfinder ← wayfinder/ pkg/ internal/ go.mod go.sum
+#   disk-watchdog   ./cmd/disk-watchdog ← cmd/disk-watchdog/ pkg/vroom/ go.mod go.sum
 
 # is_build_relevant: a changed file that cannot affect a compiled binary
 # (markdown, test files) is ignored even when it sits under a source prefix.
@@ -296,6 +295,17 @@ maybe_rebuild() {
   mkdir -p "${_gobin}" 2>/dev/null || true
   _tmp="${_gobin}/.${_name}.install.$$"
   if ( cd "${build_dir}" && go build -o "${_tmp}" "./${_pkg}" ); then
+    # Launchd can reject the Go linker's ad hoc signature. Sign the staged
+    # watchdog with its LaunchAgent identity before replacing the live binary.
+    if [ "${_pkg}" = cmd/disk-watchdog ] && [ "$(uname -s)" = Darwin ]; then
+      if [[ "$(/usr/bin/file -b "${_tmp}")" != Mach-O\ * ]] ||
+        ! /usr/bin/codesign --force --sign - --identifier com.dear-agent.disk-watchdog "${_tmp}" ||
+        ! /usr/bin/codesign --verify --strict "${_tmp}"; then
+        rm -f "${_tmp}" 2>/dev/null || true
+        echo "[post-merge:rebuild] ✗ disk-watchdog signing FAILED — installed binary unchanged." >&2
+        return 0
+      fi
+    fi
     if mv -f "${_tmp}" "${_gobin}/${_name}"; then
       echo "[post-merge:rebuild] ✓ installed ${_name} -> ${_gobin}/${_name} (atomic)" >&2
       rebuilt_any=1
@@ -711,6 +721,7 @@ rebuild_changed_binaries() {
   fi
   maybe_rebuild "cmd/vroom-dispatch" cmd/vroom-dispatch/ pkg/ internal/ go.mod go.sum
   maybe_rebuild_wayfinder
+  maybe_rebuild "cmd/disk-watchdog" cmd/disk-watchdog/ pkg/vroom/ go.mod go.sum
   # Self-update the deploy tool: keep ~/go/bin/dear-deploy current so on-demand /
   # Orchestrator invocations (Layer 2, ce-33sy) run trunk. Stage 1.6 below does
   # not depend on this — it builds dear-deploy from the trunk worktree itself —
