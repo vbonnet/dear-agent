@@ -26,7 +26,7 @@
 
 **GITHOOK-09** When a detached source checkout succeeds but its diagnostic cannot write to standard error, the system shall retain the detached checkout and build from origin trunk instead of falling back to a divergent in-place working tree.
 
-## Test Traceability
+## BDD Traceability
 
 - Package tests: `tests/githooks/post_merge_test.go`, `tests/githooks/post_merge_provenance_test.go`, `tests/githooks/post_merge_spec_contract_test.go`
-- BDD: `agm/test/bdd/features/developer_tool_package_guardrails.feature`
+- Feature: `agm/test/bdd/features/developer_tool_package_guardrails.feature`

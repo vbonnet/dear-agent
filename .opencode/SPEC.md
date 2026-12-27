@@ -22,6 +22,6 @@ retirement metadata for the unsupported legacy JSON projection.
 
 ## BDD Traceability
 
-- `agm/test/bdd/features/harness_config_surface_guardrails.feature` enforces that this directory keeps co-located SPEC coverage.
-- `agm/test/bdd/features/config_directory_parity.feature` validates active harness directory mapping.
-- `agm/test/bdd/features/hook_parity.feature` validates native pre-tool guards and bounded terminal feedback.
+- Feature: `agm/test/bdd/features/harness_config_surface_guardrails.feature`
+- Feature: `agm/test/bdd/features/config_directory_parity.feature`
+- Feature: `agm/test/bdd/features/hook_parity.feature`
