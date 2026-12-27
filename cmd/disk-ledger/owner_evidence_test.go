@@ -125,6 +125,32 @@ func TestHeartbeatCannotReplaceTheLedger(t *testing.T) {
 	}
 }
 
+func TestHeartbeatAndLedgerWithMatchingNames(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", "")
+	ledger := filepath.Join(dir, "ledger", "runs")
+	for _, suffix := range []string{"/", "/."} {
+		var out, stderr bytes.Buffer
+		code, err := run([]string{"--ledger", ledger + suffix, "--heartbeat", ledger}, &out, &stderr)
+		if code != exitUsage || err == nil || out.Len() != 0 {
+			t.Errorf("suffix %q: exit=%d error=%v report length=%d", suffix, code, err, out.Len())
+		}
+	}
+	pulse := filepath.Join(dir, "report", "runs")
+	var out, stderr bytes.Buffer
+	code, err := run([]string{"--ledger", ledger, "--heartbeat", pulse}, &out, &stderr)
+	if code != 0 || err != nil || out.Len() == 0 {
+		t.Fatalf("unrelated paths: exit=%d error=%v stderr=%s", code, err, stderr.String())
+	}
+	if data, err := os.ReadFile(pulse); err != nil || !json.Valid(data) {
+		t.Errorf("missing or invalid heartbeat: %v", err)
+	}
+	if _, err := os.Stat(ledger); !os.IsNotExist(err) {
+		t.Errorf("expected ledger to remain absent, stat error=%v", err)
+	}
+}
+
 // No history file exists at first startup. A heartbeat must not create one,
 // including through another name for a parent directory.
 func TestHeartbeatCannotCreateTheLedger(t *testing.T) {

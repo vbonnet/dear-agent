@@ -156,20 +156,27 @@ func buildReport(roots []diskledger.RootVerdict, health diskledger.ReclaimHealth
 // sameFile also compares paths before the first run creates the ledger.
 // Missing names must match all the way back to the same existing directory.
 func sameFile(a, b string) bool {
-	for {
-		ai, aerr := os.Stat(a)
-		bi, berr := os.Stat(b)
-		if aerr == nil && berr == nil {
-			return os.SameFile(ai, bi)
-		}
-		if a == b {
-			return true
-		}
-		if !os.IsNotExist(aerr) || !os.IsNotExist(berr) || filepath.Base(a) != filepath.Base(b) {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	if aerr == nil && berr == nil {
+		return os.SameFile(ai, bi)
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	for a != b {
+		if filepath.Base(a) != filepath.Base(b) {
 			return false
 		}
 		a, b = filepath.Dir(a), filepath.Dir(b)
+		ai, aerr = os.Stat(a)
+		bi, berr = os.Stat(b)
+		if aerr == nil && berr == nil {
+			return os.SameFile(ai, bi)
+		}
+		if !os.IsNotExist(aerr) || !os.IsNotExist(berr) {
+			return false
+		}
 	}
+	return true
 }
 
 func validArguments(extra int, grace, window time.Duration, reclaimed int64) bool {
