@@ -1,10 +1,8 @@
 name: Cross-Platform Clean Install
 
-# Verifies that a fresh clone builds and core packages pass tests on
-# Linux, macOS (arm64), and Windows. This is a weekly canary, not a
-# per-PR gate — the regular CI workflow (ci.yml) is the gate. The goal
-# here is to catch platform-specific drift early (e.g. an engram file
-# path that breaks on Windows) without burning CI minutes on every push.
+# Check clean installs on Linux, macOS (arm64), and Windows for pull
+# requests to main or develop that touch Engram, benchmarks, or this
+# workflow. Run the same checks weekly and on manual dispatch.
 #
 # Windows builds the portable packages, then tests the Windows-safe Engram
 # packages that exercise dreaming/memory file-ops. Some Engram packages still
@@ -23,7 +21,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: cross-platform-test
+  # Only a newer run for the same PR should replace an in-progress run.
+  group: cross-platform-test-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions:
