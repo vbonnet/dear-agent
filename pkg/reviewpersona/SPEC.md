@@ -42,7 +42,7 @@ Subscription logins keep review costs down, and the API path stays supported.
 
 **REVIEWPERSONA-15** If `CLAUDE_CODE_USE_VERTEX` is `1` during automatic resolution and the Claude Code CLI, the Vertex project or the region is missing, then the system shall return a configuration error instead of selecting another backend.
 
-**REVIEWPERSONA-16** If a CLI review is cancelled, runs out of time or has its output cut short, including when the caller gives up as the run finishes, then the system shall report the review as failed whatever the output says, and shall not read it as refused credentials or as an answer.
+**REVIEWPERSONA-16** If a review on either backend is cancelled or runs out of time, including when the caller gives up just as the backend answers, or a CLI review has its output cut short, then the system shall report the review as failed whatever the backend returned, and shall not read it as refused credentials or as an answer.
 
 ## BDD Traceability
 

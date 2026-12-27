@@ -464,22 +464,52 @@ func TestMissingLoginSkipsBeforeLateralThinking(t *testing.T) {
 	}
 }
 
-// TestIncompleteReviewKeepsAnAdvisoryNoGo: a NO-GO from a persona that
-// cannot block, then a missing login, is incomplete, and the ledger keeps
-// that persona's concern (WFVALID-41).
+// TestIncompleteReviewKeepsAnAdvisoryNoGo runs the real reviewer, persona
+// registry and answer parser on fixed API replies. On SPEC, product-manager
+// (which cannot block) reports a high finding and the login then runs out
+// before tech-lead: the gate stays incomplete and keeps product-manager's
+// concern, without blocking. The same replies on PLAN come from tech-lead,
+// which can block, so PLAN blocks (WFVALID-41). The finding's severity
+// is lowercase on purpose: case does not weaken it.
 func TestIncompleteReviewKeepsAnAdvisoryNoGo(t *testing.T) {
-	withReview(t, api(), nil, scripted(map[string]func() (*Vote, error){
-		"tech-lead": func() (*Vote, error) {
-			return &Vote{Persona: "tech-lead", Verdict: "NO-GO", CanBlock: false}, nil
-		},
-	}))
+	const concern = `{"summary":"one concern","findings":[{"severity":"high","message":"success criteria cannot be measured"}]}`
+	install := func() {
+		calls := 0
+		runner := reviewpersona.Runner{
+			Backends: api(),
+			CallAPI: func(context.Context, string, string, string) (string, error) {
+				calls++
+				if calls == 1 {
+					return concern, nil
+				}
+				return "", fmt.Errorf("%w: 401", reviewpersona.ErrCredentials)
+			},
+		}
+		withReview(t, api(), nil, reviewWith(runner))
+	}
+
+	install()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "SPEC-solution-requirements.md"), []byte("# SPEC\n\nWhen X, the system shall Y.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	l := &GateLedger{}
-	if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
-		t.Fatalf("an advisory NO-GO blocked PLAN: %v", err)
+	if err := ValidateGate(dir, "SPEC", nil, l); err != nil {
+		t.Fatalf("an advisory NO-GO blocked SPEC: %v", err)
 	}
 	e := l.Entries()
-	if len(e) != 1 || e[0].Result != ResultNotPassed || !strings.Contains(e[0].Reason, "advisory NO-GO from tech-lead") {
+	if len(e) != 1 || e[0].Result != ResultNotPassed || !strings.Contains(e[0].Reason, "incomplete") ||
+		!strings.Contains(e[0].Reason, "advisory NO-GO from product-manager") {
 		t.Fatalf("ledger lost the advisory NO-GO: %v", e)
+	}
+
+	install()
+	err := ValidateGate(writePlan(t), "PLAN", nil, &GateLedger{})
+	if err == nil {
+		t.Fatal("PLAN passed although tech-lead, which can block, reported a high finding")
+	}
+	if !strings.Contains(err.Error(), "security-engineer, qa-engineer review could not run") {
+		t.Errorf("PLAN block does not name the personas the missing login stopped: %v", err)
 	}
 }
 

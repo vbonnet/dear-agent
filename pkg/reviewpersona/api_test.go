@@ -50,6 +50,44 @@ func TestCallMessagesAPI(t *testing.T) {
 	}
 }
 
+// TestCallMessagesAPIUsesOnlyTheKeyAndEndpointItNames checks the exported
+// wrapper, not the helper behind it: with a bearer token and another base URL
+// left in the environment for other tools, the call still goes to the
+// configured endpoint with the API key alone (REVIEWPERSONA-13).
+func TestCallMessagesAPIUsesOnlyTheKeyAndEndpointItNames(t *testing.T) {
+	var gotKey, gotAuth string
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey, gotAuth = r.Header.Get("X-Api-Key"), r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(message("end_turn", "answer")))
+	}))
+	t.Cleanup(endpoint.Close)
+	decoyHit := false
+	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		decoyHit = true
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(decoy.Close)
+
+	old := messagesAPIBaseURL
+	messagesAPIBaseURL = endpoint.URL + "/"
+	t.Cleanup(func() { messagesAPIBaseURL = old })
+	t.Setenv(APIKeyEnv, "test-key")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+	t.Setenv("ANTHROPIC_BASE_URL", decoy.URL)
+
+	got, err := CallMessagesAPI(context.Background(), "m", "s", "u")
+	if err != nil || got != "answer" {
+		t.Fatalf("CallMessagesAPI = %q, %v", got, err)
+	}
+	if decoyHit {
+		t.Error("the call followed ANTHROPIC_BASE_URL")
+	}
+	if gotKey != "test-key" || gotAuth != "" {
+		t.Errorf("sent x-api-key %q and Authorization %q, want the key alone", gotKey, gotAuth)
+	}
+}
+
 // TestAPIReviewCancelledAsItAnswersIsNotRead: the caller cancels just as the
 // API backend returns. Neither a good answer nor a refusal is read: the
 // review is cancelled, never a pass and never a missing login, and the error

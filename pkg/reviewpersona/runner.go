@@ -23,8 +23,9 @@ const DefaultAPIModel = anthropic.ModelClaudeOpus4_8
 const apiMaxTokens = 4096
 
 // messagesAPIBaseURL is the public Anthropic API, the API backend's only
-// endpoint.
-const messagesAPIBaseURL = "https://api.anthropic.com/"
+// endpoint. It is a variable only so tests can point it at a local server;
+// nothing outside the package can change it.
+var messagesAPIBaseURL = "https://api.anthropic.com/"
 
 // CLIRunner runs the Claude Code CLI with the given arguments, environment
 // and standard input, and returns what it printed. The prompt travels on
