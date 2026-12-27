@@ -211,6 +211,23 @@ func TestAdvisoryGateWarnsWhenNoReviewCompletes(t *testing.T) {
 	}
 }
 
+func TestCancelledGateDoesNotStartQueuedPersonas(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls atomic.Int32
+	reviewer := funcReviewer{slots: 1, fn: func(ctx context.Context, _ string) (*Vote, error) {
+		calls.Add(1)
+		cancel()
+		return nil, ctx.Err()
+	}}
+	g := NewMultiPersonaGate(t.TempDir(), &status.StatusV2{})
+	cfg := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"tech-lead", "qa-engineer", "designer"}}
+	result := g.executeReview(ctx, "PLAN", cfg, reviewer)
+	if got := calls.Load(); got != 1 || result.Status == "PASSED" {
+		t.Fatalf("canceled after one review, got %d calls and status %s", got, result.Status)
+	}
+}
+
 func TestUsageLimitStopsRemainingReviews(t *testing.T) {
 	g := NewMultiPersonaGate(t.TempDir(), &status.StatusV2{})
 	cfg := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"tech-lead", "security-engineer", "qa-engineer"}}

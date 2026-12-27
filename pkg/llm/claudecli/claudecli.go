@@ -288,6 +288,10 @@ func (c *Client) runInSlot(ctx context.Context, req Request) (*Result, error) {
 		return nil, ctx.Err()
 	}
 	defer func() { <-c.slots }()
+	// Cancellation and admission can be ready at the same time.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return c.runOnce(ctx, req)
 }
 

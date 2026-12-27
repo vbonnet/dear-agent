@@ -225,15 +225,61 @@ if [ "$n" -lt 3 ]; then
   exit 1
 fi
 echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"answer":"ok"}}'`)
-	c := New(Config{MaxRetries: 2})
-	var slept atomic.Int32
-	c.sleep = func(context.Context, time.Duration) error { slept.Add(1); return nil }
+	c := New(Config{MaxRetries: 2, RetryBackoff: 3 * time.Second})
+	var waits []time.Duration
+	c.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
 	res, err := c.Run(context.Background(), Request{Prompt: "x", Schema: json.RawMessage(testSchema)})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if res.Attempts != 3 || slept.Load() != 2 {
-		t.Errorf("attempts = %d, sleeps = %d", res.Attempts, slept.Load())
+	if res.Attempts != 3 || !slices.Equal(waits, []time.Duration{3 * time.Second, 6 * time.Second}) {
+		t.Errorf("attempts = %d, waits = %v", res.Attempts, waits)
+	}
+}
+
+func TestRunRetryStops(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		retries int
+	}{
+		{"disabled", -1},
+		{"cancel during backoff", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := installFakeClaude(t, `echo attempt >> "$REC/attempts"
+echo '{"type":"result","is_error":true,"result":"Overloaded","api_error_status":529}'
+exit 1`)
+			c := New(Config{MaxRetries: tc.retries})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.sleep = func(ctx context.Context, _ time.Duration) error {
+				if tc.retries < 0 {
+					t.Fatal("disabled retries must not wait")
+				}
+				cancel()
+				return ctx.Err()
+			}
+			_, err := c.Run(ctx, Request{Prompt: "x", Schema: json.RawMessage(testSchema)})
+			if !errors.Is(err, ErrRateLimited) || errors.Is(err, context.Canceled) != (tc.retries > 0) {
+				t.Errorf("missing rate limit or wrong cancellation result: %v", err)
+			}
+			if got := readRec(t, rec, "attempts"); got != "attempt\n" {
+				t.Errorf("expected a single request, got %q", got)
+			}
+		})
+	}
+}
+
+func TestCancelledRequestNeedsNoWorkingDirectory(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "absent"))
+	client := New(Config{})
+	for range 32 {
+		_, err := client.Run(ctx, Request{Prompt: "x", Schema: json.RawMessage(testSchema)})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a request canceled before admission must not require temporary storage: %v", err)
+		}
 	}
 }
 

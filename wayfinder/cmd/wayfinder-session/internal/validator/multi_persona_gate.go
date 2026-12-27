@@ -252,10 +252,14 @@ func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, 
 	var wg sync.WaitGroup
 	for i, persona := range personas {
 		wg.Go(func() {
-			slots <- struct{}{}
+			select {
+			case slots <- struct{}{}:
+			case <-reviewCtx.Done():
+				return
+			}
 			defer func() { <-slots }()
-			if reviewCtx.Err() != nil && ctx.Err() == nil {
-				return // stopped after a usage limit
+			if reviewCtx.Err() != nil {
+				return
 			}
 			vote, err := reviewer.review(reviewCtx, persona, deliverablePath, phaseName)
 			switch {
