@@ -22,9 +22,12 @@ type finding struct {
 
 // grade returns why the review misses the known defect, or "" when it does not.
 func (r ReviewCheck) grade(repo *os.Root) (string, error) {
-	data, err := repo.ReadFile(reviewFile)
-	if errors.Is(err, fs.ErrNotExist) {
+	data, err := smallFile(repo, reviewFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return "missing: no " + reviewFile, nil
+	case errors.Is(err, errCut):
+		return reviewFile + " is too long to be a review", nil
 	}
 	if err != nil {
 		return "", err
@@ -45,7 +48,8 @@ func (r ReviewCheck) grade(repo *os.Root) (string, error) {
 }
 
 func (d Defect) foundBy(f finding) bool {
-	return regexp.MustCompile(d.Says).MatchString(f.Problem) && slices.ContainsFunc(d.Regions, func(r Region) bool {
+	says := func(pattern string) bool { return regexp.MustCompile(pattern).MatchString(f.Problem) }
+	return !slices.ContainsFunc(d.Says, func(pattern string) bool { return !says(pattern) }) && slices.ContainsFunc(d.Regions, func(r Region) bool {
 		return path.Clean(f.File) == r.File && r.From <= f.Line && f.Line <= r.To
 	})
 }

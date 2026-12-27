@@ -2,6 +2,7 @@ package gateway_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/pkg/gateway"
@@ -29,16 +30,26 @@ func TestJobGatewayRejectsAStateThatIsNotText(t *testing.T) {
 }
 
 func TestJobGatewayStillLists(t *testing.T) {
-	for state, want := range map[string]int{"": 2, "failed": 1} {
-		response := listRuns(t, map[string]any{"state": state})
+	for name, tt := range map[string]struct {
+		args map[string]any
+		want []string
+	}{
+		"no arguments": {nil, []string{"run-a", "run-b"}},
+		"empty state":  {map[string]any{"state": ""}, []string{"run-a", "run-b"}},
+		"failed":       {map[string]any{"state": "failed"}, []string{"run-b"}},
+	} {
+		response := listRuns(t, tt.args)
 		if response.Err != nil {
-			t.Fatalf("state %q: %+v", state, response.Err)
+			t.Fatalf("%s: %+v", name, response.Err)
 		}
-		if runs, _ := response.Body["runs"].([]workflow.RunSummary); len(runs) != want {
-			t.Errorf("state %q: %d runs, want %d", state, len(runs), want)
+		var ids []string
+		runs, _ := response.Body["runs"].([]workflow.RunSummary)
+		for _, run := range runs {
+			ids = append(ids, run.RunID)
 		}
-	}
-	if response := listRuns(t, nil); response.Err != nil {
-		t.Errorf("no arguments: %+v", response.Err)
+		slices.Sort(ids)
+		if !slices.Equal(ids, tt.want) {
+			t.Errorf("%s: runs = %v, want %v", name, ids, tt.want)
+		}
 	}
 }

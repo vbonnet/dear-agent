@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -51,18 +52,18 @@ const bridgePort = 3128
 // being closed.
 const bridgeStop = 3
 
-// output runs argv in dir and returns what it printed. refused lists the hosts
-// the command asked the proxy for and did not get.
-func (iso isolation) output(ctx context.Context, dir string, env []string, stdin string, argv ...string) (stdout, stderr []byte, refused []string, err error) {
+// run runs argv in dir and returns the end of what it wrote to standard error.
+// refused lists the hosts the command asked the proxy for and did not get.
+func (iso isolation) run(ctx context.Context, dir string, env []string, stdin string, stdout io.Writer, argv ...string) (stderr []byte, refused []string, err error) {
 	rules, err := resolvedRules(iso.rules)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	var proxy *allowlistProxy
 	if len(iso.hosts) > 0 {
 		proxy, err = startAllowlistProxy(ctx, iso.hosts, runtime.GOOS == "linux")
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		defer proxy.close()
 		address := proxy.address
@@ -80,11 +81,11 @@ func (iso isolation) output(ctx context.Context, dir string, env []string, stdin
 	case "darwin":
 		wrapped = append([]string{"/usr/bin/sandbox-exec", "-p", seatbeltProfile(rules)}, argv...)
 	default:
-		return nil, nil, nil, fmt.Errorf("no isolation for %s", runtime.GOOS)
+		return nil, nil, fmt.Errorf("no isolation for %s", runtime.GOOS)
 	}
-	var out, errOut strings.Builder
+	var errOut ending
 	cmd := exec.CommandContext(ctx, wrapped[0], wrapped[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, env, strings.NewReader(stdin), &out, &errOut
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, env, strings.NewReader(stdin), stdout, &errOut
 	// The command starts servers and test binaries of its own; they have to end
 	// with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -94,7 +95,7 @@ func (iso isolation) output(ctx context.Context, dir string, env []string, stdin
 		// A coding tool that is interrupted still tells what it used.
 		interrupt, release, err := interruptible(cmd, proxy.socket != "")
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		defer release()
 		cmd.Cancel, cmd.WaitDelay = interrupt, 30*time.Second
@@ -106,7 +107,7 @@ func (iso isolation) output(ctx context.Context, dir string, env []string, stdin
 	if proxy != nil {
 		refused = proxy.refusedHosts()
 	}
-	return []byte(out.String()), []byte(errOut.String()), refused, err
+	return errOut.text, refused, err
 }
 
 // interruptible returns a function that interrupts the command in the sandbox.

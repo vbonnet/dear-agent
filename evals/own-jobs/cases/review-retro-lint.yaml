@@ -21,6 +21,8 @@ review:
   max_findings: 5
   defects:
     - repaired_by: PR 1627
-      says: (?i)ratchet
+      says: # that errors from the ratchet get lost when the run looks for absent retros
+        - (?i)ratchet
+        - (?i)absen|lookback|present|\breturns?\b|ignor|\bnever\b|\bmask|\bhid(e|den)|\blos[et]|\bdrop|\bskip|swallow|overrid
       regions:
         - {file: pkg/retrolint/engine.go, from: 192, to: 207}

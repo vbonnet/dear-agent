@@ -72,7 +72,8 @@ This ranks the combinations for each role by how many attempts they solved,
 then by cost per solved attempt. Attempts that broke down, for instance on a
 usage limit, are counted apart. A cost of `unknown` ranks after the known ones.
 Every attempt's changes are kept as a patch whose path is in the results, also
-when it broke down or you interrupted it.
+when it broke down or you interrupted it. A patch over 256 MB is cut short, and
+the results say so (`patch_cut`).
 
 ## What the model can reach
 
@@ -93,6 +94,8 @@ are off. Without a working sandbox there is no run.
 - This repository is public. A model trained after a fix was merged may have
   seen it.
 - Nine jobs tried three times show large differences, not small ones.
+- A review counts by the lines it points at and the words it uses. Read the
+  kept reviews before you trust a close result.
 - On macOS the model can also reach servers running on the same machine. Stop
   those that would answer it.
 
@@ -110,7 +113,7 @@ employer, a credential or a person: this is public.
 | `base_commit` | Where the work starts. For a review, the change to review |
 | `reference_commit` | The commit that solved it. Or put `reference.patch` in `testdata/<id>/` |
 | `tests` | The packages the hidden tests are in, and the tests that must pass |
-| `review` | `max_findings`, and for each defect the lines and the words that count as finding it |
+| `review` | `max_findings`, and for each defect the lines to point at, and patterns that a finding's words must all match |
 
 Hidden tests go in `testdata/<id>/hidden/`, at the paths they have in the
 repository. They replace every test file of their package. Test what the prompt

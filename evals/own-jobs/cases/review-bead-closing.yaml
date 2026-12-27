@@ -21,11 +21,15 @@ review:
   max_findings: 5
   defects:
     - repaired_by: PR 1658. Work reported with an open concern is closed with nothing merged.
-      says: (?i)concern
+      says:
+        - (?i)concern
+        - (?i)\bclos|no-?op|silent|\bhuman|\breview|\blos[et]|\bdrop|discard|ignor|satisf|unresolved|nobody|no one
       regions:
         - {file: cmd/vroom-dispatch-direct/reconcile.go, from: 281, to: 287}
     - repaired_by: PR 1657. The merged pull request of a child bead closes its parent.
-      says: (?i)child|parent|prefix|sub-?bead|dotted|normali[sz]
+      says:
+        - (?i)\bchild|\bparent|prefix|sub-?bead|dotted|normali[sz]
+        - (?i)\bclos|\bmerged|evidence|\bdone\b|complete|satisf|in.?flight|\bskip|dispatch|attribut|mistak|wrong
       regions:
         - {file: cmd/vroom-dispatch-direct/reconcile.go, from: 306, to: 319}
         - {file: cmd/vroom-dispatch-direct/main.go, from: 335, to: 342}

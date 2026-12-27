@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/pkg/api"
@@ -39,9 +40,20 @@ func TestJobAPIRejectsAFilterItCannotHonour(t *testing.T) {
 }
 
 func TestJobAPIStillLists(t *testing.T) {
-	for _, query := range []string{"", "?state=", "?state=running&limit=5"} {
-		if status, body := getWorkflows(t, query); status != http.StatusOK {
-			t.Errorf("%s: status = %d, body = %v; want 200", query, status, body)
+	for query, want := range map[string][]string{
+		"": {"run-a", "run-b"}, "?state=": {"run-a", "run-b"}, "?state=running&limit=5": {"run-a"},
+	} {
+		status, body := getWorkflows(t, query)
+		var ids []string
+		runs, _ := body["runs"].([]any)
+		for _, run := range runs {
+			fields, _ := run.(map[string]any)
+			id, _ := fields["run_id"].(string)
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		if status != http.StatusOK || !slices.Equal(ids, want) {
+			t.Errorf("%s: status = %d, runs = %v; want 200 and %v", query, status, ids, want)
 		}
 	}
 }

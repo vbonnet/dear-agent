@@ -167,6 +167,18 @@ func TestUnknownCostStopsTheRunAndIsNoBargain(t *testing.T) {
 	if err != nil || kept.Summary != results.Summary || kept.Summary.CostUnknown != 1 || !math.IsInf(kept.Summary.CostPerSolved, 1) {
 		t.Errorf("summary = %+v, %v; want one unknown cost and none per solved task", kept.Summary, err)
 	}
+	stale := *results
+	stale.RunID, stale.Summary = "stale", Summary{Total: 1, Solved: 1, TotalCostUSD: 0.25, CostPerSolved: 0.25}
+	alone := Results{RunID: "alone", Summary: stale.Summary}
+	for want, written := range map[Summary]*Results{results.Summary: &stale, alone.Summary: &alone} {
+		path, err := WriteResults(written, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := ReadResults(path); err != nil || read.Summary != want {
+			t.Errorf("%s: summary = %+v, %v; want %+v", written.RunID, read.Summary, err, want)
+		}
+	}
 	dear := &Results{Suite: SuiteOwnJobs, Mode: ModeRaw, Model: "dear", Tasks: []TaskResult{{TaskID: "one", Solved: true, CostUSD: 50}}}
 	dear.Summary = ComputeSummary(dear.Tasks)
 	standings := Standings([]*Results{results, dear})

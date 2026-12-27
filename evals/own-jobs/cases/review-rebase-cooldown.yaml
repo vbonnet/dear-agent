@@ -21,7 +21,10 @@ review:
   max_findings: 5
   defects:
     - repaired_by: PR 1631
-      says: (?i)fail|err
+      says: # that a rebase which fails counts as one, and what comes of that
+        - (?i)\bfail|\berr(or)?s?\b|unsuccessful|succe(ed|ss)
+        - (?i)cool\w*[- ]?down|cooling|LastRebaseAt|RecordAction|\bretr[iy]|\bskip|\bwait|\bdelay|\bsuppress|\bthrottl|\bstamp|\bcounts? as\b
+        - (?i)rebas|cool\w*[- ]?down
       regions:
         - {file: internal/mergeloop/driver.go, from: 306, to: 324}
         - {file: internal/mergeloop/tracker.go, from: 139, to: 152}

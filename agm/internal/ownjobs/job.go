@@ -77,9 +77,9 @@ type ReviewCheck struct {
 type Defect struct {
 	RepairedBy string   `yaml:"repaired_by"`
 	Regions    []Region `yaml:"regions"`
-	// Says is a pattern the finding's text must match, so that a remark about
-	// the right line but another matter does not count.
-	Says string `yaml:"says"`
+	// Says holds patterns that the finding's text must all match, so that a
+	// remark about the right line but another matter does not count.
+	Says []string `yaml:"says"`
 }
 
 // Region is a range of lines in a file.
@@ -252,11 +252,13 @@ func (r ReviewCheck) validate() error {
 		return errors.New("a review needs max_findings and defects")
 	}
 	for _, defect := range r.Defects {
-		if defect.RepairedBy == "" || len(defect.Regions) == 0 || defect.Says == "" {
+		if defect.RepairedBy == "" || len(defect.Regions) == 0 || len(defect.Says) == 0 || slices.Contains(defect.Says, "") {
 			return errors.New("a defect needs repaired_by, regions and says")
 		}
-		if _, err := regexp.Compile(defect.Says); err != nil {
-			return err
+		for _, pattern := range defect.Says {
+			if _, err := regexp.Compile(pattern); err != nil {
+				return err
+			}
 		}
 		for _, region := range defect.Regions {
 			if region.File == "" || region.From < 1 || region.To < region.From {

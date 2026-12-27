@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -87,6 +89,66 @@ func TestCostIsNamedOnlyWhereItIsKnown(t *testing.T) {
 		if got := describeCost(benchmarks.ComputeSummary(tasks)); got != want {
 			t.Errorf("cost = %q, want %q", got, want)
 		}
+	}
+}
+
+// billedSuite stands in for a suite whose attempts cost money.
+type billedSuite struct{ benchmarks.Benchmark }
+
+func (billedSuite) Suite() benchmarks.Suite { return "billed" }
+
+type billedTasks []benchmarks.TaskSpec
+
+func (b billedTasks) Load(context.Context, benchmarks.Suite, int) ([]benchmarks.TaskSpec, error) {
+	return b, nil
+}
+
+func TestRunAndComparePrintWhatIsKnownOfACost(t *testing.T) {
+	bills := benchmarks.FuncExecutor(func(_ context.Context, task benchmarks.TaskSpec, _ benchmarks.Mode, _ string) (benchmarks.TaskResult, error) {
+		if task.ID == "known" {
+			return benchmarks.TaskResult{Solved: true, CostUSD: 0.5}, nil
+		}
+		return benchmarks.TaskResult{Solved: true, CostUSD: 0.25, CostUnknown: true}, nil
+	})
+	suite := billedSuite{benchmarks.NewOwnJobs(billedTasks{{ID: "known"}, {ID: "partial"}, {ID: "skipped"}}, bills)}
+	if err := benchmarks.DefaultRegistry.Register(suite); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	command := func(cmd *cobra.Command, flags map[*string]string) string {
+		t.Helper()
+		for flag, value := range flags {
+			before := *flag
+			*flag = value
+			defer func() { *flag = before }()
+		}
+		return captureStdout(t, func() {
+			if err := cmd.RunE(cmd, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	benchRunBudgetFlag = 10
+	defer func() { benchRunBudgetFlag = 0 }()
+	text := map[*string]string{&outputFormat: "text", &benchRunSuiteFlag: "billed", &benchRunModeFlag: "raw", &benchRunResultsDirFlag: dir}
+	benchmarkRunCmd.SetContext(t.Context())
+	printed := command(benchmarkRunCmd, text)
+	for _, row := range []string{
+		`known +PASS +\$0\.5000 `, `partial +PASS +\$0\.2500\+ `, `skipped +ERR +\$0\.0000 .*not started`,
+		`Cost: \$0\.7500 recorded, and more that is unknown for 1 of 3 attempts`,
+	} {
+		if !regexp.MustCompile(row).MatchString(printed) {
+			t.Errorf("run printed\n%s\nwant a line like %s", printed, row)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("results = %v, %v", files, err)
+	}
+	printed = command(benchmarkCompareCmd, map[*string]string{&outputFormat: "text", &benchCompareBaselineFlag: files[0], &benchCompareTestFlag: files[0]})
+	if strings.Contains(printed, "per solved") || !strings.Contains(printed, "unknown for some attempts, so not compared") {
+		t.Errorf("compare printed\n%s\nwant no price per solved task and no difference", printed)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -125,22 +126,31 @@ func (r *Runner) freshCache(job Job, run workspace) error {
 	return os.CopyFS(run.goCache, os.DirFS(r.warmCacheDir(job)))
 }
 
-// changes is everything the attempt changed, committed or not. Git runs
-// isolated here, because the attempt could write the repository's settings and
-// those can name programs for Git to start.
-func (r *Runner) changes(ctx context.Context, run workspace) (string, error) {
+// keepChanges writes everything the attempt changed, committed or not, to a
+// file. Git runs isolated here, because the attempt could write the
+// repository's settings and those can name programs for Git to start.
+func (r *Runner) keepChanges(ctx context.Context, job Job, run workspace) (*capture, error) {
 	iso, env, err := r.jobIsolation(run)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if _, stderr, _, err := iso.output(ctx, run.repo, env, "", "git", "add", "--all"); err != nil {
-		return "", fmt.Errorf("git add: %w: %s", err, tail(stderr))
+	if stderr, _, err := iso.run(ctx, run.repo, env, "", io.Discard, "git", "add", "--all"); err != nil {
+		return nil, fmt.Errorf("git add: %w: %s", err, tail(stderr))
 	}
-	patch, stderr, _, err := iso.output(ctx, run.repo, env, "", "git", "diff", "--cached", "--binary", run.base)
+	dir := filepath.Join(r.cfg.StateDir, "patches")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(dir, job.ID+"-*.diff")
 	if err != nil {
-		return "", fmt.Errorf("git diff: %w: %s", err, tail(stderr))
+		return nil, err
 	}
-	return string(patch), nil
+	patch := newCapture(file)
+	stderr, _, err := iso.run(ctx, run.repo, env, "", patch, "git", "diff", "--cached", "--binary", run.base)
+	if err != nil {
+		err = fmt.Errorf("git diff: %w: %s", err, tail(stderr))
+	}
+	return patch, errors.Join(err, file.Close())
 }
 
 func (r *Runner) applyReference(ctx context.Context, job Job, run workspace) error {
@@ -184,7 +194,7 @@ func (r *Runner) grade(ctx context.Context, job Job, run workspace) (string, err
 	}
 	limited, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
-	stdout, stderr, _, buildErr := iso.output(limited, run.repo, env, "", append([]string{"go", "build"}, job.Tests.Packages...)...)
+	stderr, _, buildErr := iso.run(limited, run.repo, env, "", io.Discard, append([]string{"go", "build"}, job.Tests.Packages...)...)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -192,17 +202,22 @@ func (r *Runner) grade(ctx context.Context, job Job, run workspace) (string, err
 		if !ran(buildErr) {
 			return "", buildErr
 		}
-		return "does not build: " + tail(append(stdout, stderr...)), nil
+		return "does not build: " + tail(stderr), nil
 	}
+	stdout, err := tempCapture()
+	if err != nil {
+		return "", err
+	}
+	defer stdout.file.Close()
 	argv := append([]string{"go", "test", "-json", "-count=1", "-vet=off"}, job.Tests.Packages...)
-	stdout, stderr, _, testErr := iso.output(limited, run.repo, env, "", argv...)
+	stderr, _, testErr := iso.run(limited, run.repo, env, "", stdout, argv...)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	if testErr != nil && !ran(testErr) {
 		return "", testErr
 	}
-	return testVerdict(stdout, stderr, job.Tests.Names, testErr), nil
+	return testVerdict(stdout.reader(), stderr, job.Tests.Names, testErr), nil
 }
 
 // ran reports whether the command behind err started and then failed, also by
@@ -243,29 +258,34 @@ func layHiddenTests(repo *os.Root, packages []string, hidden fs.FS) error {
 }
 
 // testVerdict reads `go test -json`: every named test must report a pass.
-func testVerdict(stdout, stderr []byte, names []string, testErr error) string {
+func testVerdict(stdout io.Reader, stderr []byte, names []string, testErr error) string {
 	verdicts := make(map[string]string)
-	var build strings.Builder
-	for line := range bytes.Lines(stdout) {
+	var build, printed ending
+	err := eachLine(stdout, func(line []byte) {
+		fmt.Fprintf(&printed, "%s\n", line)
 		var event struct{ Action, Test, Output string }
 		if json.Unmarshal(line, &event) != nil {
-			continue
+			return
 		}
 		switch event.Action {
 		case "build-output":
-			build.WriteString(event.Output)
+			fmt.Fprint(&build, event.Output)
 		case "pass", "fail", "skip":
-			verdicts[event.Test] = event.Action
+			if slices.Contains(names, event.Test) {
+				verdicts[event.Test] = event.Action
+			}
 		}
-	}
+	})
 	missed := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return verdicts[name] == "pass" })
 	switch {
-	case len(missed) > 0 && build.Len() > 0:
-		return "the hidden tests do not compile against the attempt: " + tail([]byte(build.String()))
+	case err != nil:
+		return fmt.Sprintf("what the tests printed can't be graded: %v", err)
+	case len(missed) > 0 && len(build.text) > 0:
+		return "the hidden tests do not compile against the attempt: " + tail(build.text)
 	case len(missed) > 0:
 		return strings.TrimSpace("hidden tests failed: " + strings.Join(missed, ", ") + " " + tail(stderr))
 	case testErr != nil:
-		return "a hidden test failed: " + tail(stdout)
+		return "a hidden test failed: " + tail(printed.text)
 	}
 	return ""
 }

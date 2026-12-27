@@ -30,7 +30,7 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 
 **OWNJOBS-10** When a coding job is graded, the system shall replace the test files of the packages under test with the hidden ones, and shall count the attempt as solved only when every named hidden test passes.
 
-**OWNJOBS-11** When a review job is graded, the system shall count the attempt as solved only when one of the first findings, up to the job's limit, points at the lines of a known defect and names it.
+**OWNJOBS-11** When a review job is graded, the system shall count the attempt as solved only when one of the first findings, up to the job's limit, points at the lines of a known defect and matches all the patterns that name it.
 
 **OWNJOBS-12** When an attempt reaches its time limit, the system shall interrupt the coding tool, so that it can still report what it used, and shall grade what it left behind.
 
@@ -43,6 +43,8 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 **OWNJOBS-16** If a coding tool ends without an account of what it used, then the system shall record the attempt's cost as unknown and not as zero.
 
 **OWNJOBS-17** When an attempt is graded, the system shall use the programs and settings it started with, and none that the attempt left.
+
+**OWNJOBS-18** If what an attempt prints, writes for the grader, or changes is longer than the system keeps, then the system shall mark it as cut short, and shall take no verdict or cost from the part it kept.
 
 ## BDD Traceability
 

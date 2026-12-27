@@ -18,7 +18,7 @@
 
 **BENCHMARKS-07** When results are summarized or compared, the system shall compute solve, cost, token, and regression deltas and reject mismatched suites.
 
-**BENCHMARKS-08** When results are persisted, the system shall round-trip their schema and encode non-finite cost-per-solved safely.
+**BENCHMARKS-08** When results are persisted, the system shall round-trip their schema and encode non-finite cost-per-solved safely, and when they are read, the system shall sum their tasks up again instead of trusting the stored summary.
 
 **BENCHMARKS-09** While any supported harness runs Anthropic, OpenAI, Gemini, GLM, DeepSeek, Nemotron, or Qwen models, the system shall preserve identical suite and result semantics.
 

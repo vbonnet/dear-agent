@@ -156,14 +156,14 @@ func (r *Runner) Execute(ctx context.Context, task benchmarks.TaskSpec, mode ben
 	// went wrong.
 	keeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	patch, keepErr := r.changes(keeping, run)
-	if keepErr == nil {
-		result.Metadata["patch"], keepErr = r.keepPatch(job, patch)
+	patch, keepErr := r.keepChanges(keeping, job, run)
+	if patch != nil {
+		result.Metadata["patch"], result.Metadata["patch_cut"] = patch.file.Name(), patch.cut
 	}
 	if err = errors.Join(err, keepErr); err != nil {
 		return result, err
 	}
-	if strings.TrimSpace(patch) == "" && r.cfg.Harness != HarnessNothing { // grading "nothing" shows that the check has teeth
+	if patch.size == 0 && r.cfg.Harness != HarnessNothing { // grading "nothing" shows that the check has teeth
 		result.Metadata["evaluator_note"] = "empty: nothing was changed"
 		return result, nil
 	}
@@ -186,14 +186,19 @@ func (r *Runner) askModel(ctx context.Context, run workspace, prompt, model stri
 		return usage{}, attemptLog{}, err
 	}
 	argv := append([]string{r.tool.binary}, r.tool.run(model, r.cfg.Effort)...)
-	stdout, stderr, refused, runErr := iso.output(limited, run.repo, env, prompt, argv...)
+	stdout, err := tempCapture()
+	if err != nil {
+		return usage{}, attemptLog{}, err
+	}
+	defer stdout.file.Close()
+	stderr, refused, runErr := iso.run(limited, run.repo, env, prompt, stdout, argv...)
 	attempt := attemptLog{refused: refused, timedOut: errors.Is(limited.Err(), context.DeadlineExceeded)}
 	settings, err := os.OpenRoot(run.tool) // the attempt may have left links in it
 	if err != nil {
 		return usage{unknown: true}, attempt, err
 	}
 	defer settings.Close()
-	used, err := r.tool.usage(stdout, settings.FS(), r.cfg.Rate)
+	used, err := r.tool.usage(stdout.reader(), settings.FS(), r.cfg.Rate)
 	switch {
 	case ctx.Err() != nil:
 		err = ctx.Err()
@@ -219,16 +224,17 @@ func (r *Runner) checkSignIn(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	stdout, stderr, _, runErr := iso.output(ctx, run.repo, env, "", append([]string{r.tool.binary}, r.tool.signIn...)...)
+	var stdout ending
+	stderr, _, runErr := iso.run(ctx, run.repo, env, "", &stdout, append([]string{r.tool.binary}, r.tool.signIn...)...)
 	if err := r.returnSignIn(run); err != nil {
 		return err
 	}
 	// The answer comes on one of the two; the other may hold warnings.
-	either := func(signedIn func([]byte) bool) bool { return signedIn(stdout) || signedIn(stderr) }
+	either := func(signedIn func([]byte) bool) bool { return signedIn(stdout.text) || signedIn(stderr) }
 	if either(r.tool.onPlan) || (r.cfg.AllowAPI && (either(r.tool.onAPI) || os.Getenv(r.tool.apiVar) != "")) {
 		return nil
 	}
-	said := tail(slices.Concat(stdout, stderr))
+	said := tail(slices.Concat(stdout.text, stderr))
 	if runErr != nil {
 		said = runErr.Error() + ": " + said
 	}
@@ -266,12 +272,12 @@ func (r *Runner) returnSignIn(run workspace) error {
 		return err
 	}
 	defer root.Close()
-	data, err := root.ReadFile(r.tool.signInFile)
+	data, err := smallFile(root, r.tool.signInFile)
 	if err != nil || !json.Valid(data) {
 		return nil // the attempt removed or broke its copy; the kept one still stands
 	}
 	partial := filepath.Join(r.toolHome(), filepath.Base(run.root)+".partial")
-	if err := os.WriteFile(partial, data, 0o600); err != nil { //nolint:gosec // G703: folder and name are this package's own
+	if err := os.WriteFile(partial, data, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(partial, filepath.Join(r.toolHome(), r.tool.signInFile))
@@ -413,20 +419,6 @@ func interpreterOf(program string) (string, error) {
 		return "", fmt.Errorf("%s names no interpreter", program)
 	}
 	return words[1+i], nil
-}
-
-func (r *Runner) keepPatch(job Job, patch string) (string, error) {
-	dir := filepath.Join(r.cfg.StateDir, "patches")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	file, err := os.CreateTemp(dir, job.ID+"-*.diff")
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	_, err = file.WriteString(patch)
-	return file.Name(), err
 }
 
 func tail(output []byte) string {
