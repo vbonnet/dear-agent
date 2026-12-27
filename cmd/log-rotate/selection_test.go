@@ -179,7 +179,7 @@ func TestExplicitSymlinkCannotRotateItsReferent(t *testing.T) {
 }
 
 func TestDefaultRotationContinuesAfterDiscoveryFailure(t *testing.T) {
-	for _, blocked := range []string{".agm", ".local", ".local/state/dear-agent"} {
+	for _, blocked := range []string{".agm", ".agm/vroom", ".local", ".local/state/dear-agent"} {
 		t.Run(blocked, func(t *testing.T) {
 			home := t.TempDir()
 			setLogHome(t, home)
@@ -206,7 +206,7 @@ func TestDefaultRotationContinuesAfterDiscoveryFailure(t *testing.T) {
 				t.Errorf("want runtime failure for %s, got %d, %v, %s", dir, code, err, stderr.String())
 			}
 			wantLog(t, other, testLogContent)
-			if blocked == ".agm" {
+			if blocked == ".agm" || blocked == ".agm/vroom" {
 				wantLog(t, trail, testLogContent)
 				wantLog(t, state, "")
 			} else {
