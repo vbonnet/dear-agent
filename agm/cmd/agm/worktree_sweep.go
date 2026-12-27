@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
+	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 )
 
@@ -155,6 +156,10 @@ var (
 )
 
 func runWorktreeSweep(cmd *cobra.Command, args []string) error {
+	// The post-merge hook starts this, and git gives hooks a repository to work on.
+	if err := gitpkg.ForgetInheritedRepository(); err != nil {
+		return err
+	}
 	ctx := context.Background()
 
 	where := agent.WorktreeLocations{Folders: sweepWorktreesDir}
