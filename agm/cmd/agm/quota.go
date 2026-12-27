@@ -190,8 +190,9 @@ func publishQuotaReading(path string, next *quota.State) error {
 	}
 	// A file this build can't parse holds nothing worth protecting. Refusing to
 	// replace it would leave the guardrail off until someone deleted it by hand.
+	// The same goes for one dated in the future, left by a clock that was wrong.
 	if prev, err := quota.ReadStateFile(path); err == nil {
-		if next.GeneratedAt.Before(prev.GeneratedAt) {
+		if !prev.GeneratedAt.After(now) && next.GeneratedAt.Before(prev.GeneratedAt) {
 			return errors.New("refusing to publish an older quota reading")
 		}
 		keepEarlierPlans(prev, next, now)

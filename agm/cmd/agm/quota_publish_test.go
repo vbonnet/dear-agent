@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -402,7 +403,16 @@ func TestQuotaCheckSkipsAPlanWhoseSampleHasRunOut(t *testing.T) {
 
 func TestPublicationReplacesAnUnreadableFile(t *testing.T) {
 	now := time.Now().UTC().Add(-time.Minute)
-	for name, content := range map[string]string{"empty": "", "newer format": `{"version":99}`} {
+	// Written while the clock was a day ahead. Every reader refuses it, so it must
+	// not hold back a reading of today.
+	tomorrow, err := json.Marshal(quota.State{
+		Version: quota.StateFileVersion, GeneratedAt: now.Add(24 * time.Hour),
+		Providers: []quota.ProviderState{{Family: "openai", Readable: true, RoutingClass: "healthy", BreakerState: "closed"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"empty": "", "newer format": `{"version":99}`, "dated tomorrow": string(tomorrow)} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "quota.json")
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -415,8 +425,8 @@ func TestPublicationReplacesAnUnreadableFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := quota.ReadStateFile(path); err != nil {
-				t.Fatal(err)
+			if got, err := quota.ReadStateFile(path); err != nil || !got.GeneratedAt.Equal(now) {
+				t.Fatalf("published %+v, %v, want the reading of %v", got, err, now)
 			}
 		})
 	}

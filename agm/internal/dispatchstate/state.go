@@ -16,12 +16,12 @@ import (
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
+	"github.com/vbonnet/dear-agent/pkg/llm/quota"
 )
 
 const (
 	relayTargetEnv  = "AGM_COMPLETION_RELAY_TARGET"
 	relayTargetFile = "completion-relay-target"
-	quotaStateFile  = ".local/state/dear-agent/quota/latest.json"
 
 	// relayDirPerm and relayFilePerm are the modes SPEC.md promises for the
 	// relay state. They are enforced on every write, including when the
@@ -145,9 +145,13 @@ type QuotaStatus struct {
 	Data      map[string]any `json:"data,omitempty"`
 }
 
-// QuotaPath returns the path of the quota snapshot written by the meter.
+// QuotaPath returns the path of the quota snapshot written by the meter, which
+// honours XDG_STATE_HOME (quota.DefaultStateFilePath).
 func QuotaPath(homeDir string) string {
-	return filepath.Join(homeDir, quotaStateFile)
+	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
+		return filepath.Join(dir, quota.DefaultStateFileRelPath)
+	}
+	return filepath.Join(homeDir, ".local", "state", quota.DefaultStateFileRelPath)
 }
 
 // ReadQuotaStatus reads the quota snapshot for provider. A missing or
