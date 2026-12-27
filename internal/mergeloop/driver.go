@@ -180,7 +180,8 @@ type Driver struct {
 
 	// MaxUpdatesInFlight caps how many behind PRs are brought up to date at a
 	// time: ones updated within RebaseCooldown count, since their CI is still
-	// running. Zero means no cap.
+	// running. Zero turns the limit off, and with it the hold on updates after
+	// a merge in the same pass.
 	MaxUpdatesInFlight int
 
 	// CIPendingThreshold bounds how long a PR may wait in CI_PENDING before a

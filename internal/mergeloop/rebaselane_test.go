@@ -83,17 +83,29 @@ func TestMergeFreesTheSlot(t *testing.T) {
 	}
 }
 
-// A failed update started no CI run, so it must not hold a slot while it backs
-// off; the next PR takes the turn.
+// brokenRebaser fails to update one PR and updates the others.
+type brokenRebaser struct {
+	broken  int
+	updated []int
+}
+
+func (r *brokenRebaser) Rebase(_ context.Context, _ string, pr int) error {
+	if pr == r.broken {
+		return errors.New("head moved")
+	}
+	r.updated = append(r.updated, pr)
+	return nil
+}
+
+// A failed update started no CI run, so it must not hold a slot; the next PR
+// takes it in the same pass, and the one after that waits.
 func TestFailedUpdateHoldsNoSlot(t *testing.T) {
-	d, _, reb, now := laneDriver(t, behindPRs(1, 2), 1)
-	reb.err = errors.New("head moved")
-	laneTick(t, d)
-	reb.err = nil
-	*now = now.Add(time.Minute)
-	laneTick(t, d)
-	if want := []int{1, 2}; !slices.Equal(reb.calls, want) {
-		t.Errorf("updated %v, want %v", reb.calls, want)
+	d, _, _, _ := laneDriver(t, behindPRs(1, 2, 3), 1)
+	reb := &brokenRebaser{broken: 1}
+	d.Deps.Rebaser = reb
+	res := laneTick(t, d)
+	if want := []int{2}; !slices.Equal(reb.updated, want) || res.Rebased != 1 || res.Skipped != 1 {
+		t.Errorf("updated %v (result %+v), want %v and one PR waiting", reb.updated, res, want)
 	}
 }
 
@@ -132,15 +144,28 @@ func TestZeroSlotsMeansNoLimit(t *testing.T) {
 	}
 }
 
-// MLP-28: a merge moves the base, so an update made in the same pass is wasted.
+// MLP-27, MLP-28: a merge moves the base, so an update made in the same pass is
+// wasted. Only turning the limit off allows it.
 func TestMergeGoesBeforeUpdates(t *testing.T) {
-	green := PR{Number: 8, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE", Checks: []Check{reqCheck("ci", CheckPass)}}
-	prs := append(behindPRs(1), green)
-	d, _, reb, _ := laneDriver(t, prs, 2)
-	merger := &fakeMerger{}
-	d.Deps.Merger = merger
-	res := laneTick(t, d)
-	if res.Merged != 1 || len(reb.calls) != 0 {
-		t.Errorf("merged=%d updated=%v, want the merge alone", res.Merged, reb.calls)
+	for _, tc := range []struct {
+		slots   int
+		updated []int
+		held    bool
+	}{
+		{slots: 2, updated: nil, held: true},
+		{slots: 0, updated: []int{1}, held: false},
+	} {
+		green := PR{Number: 8, MergeStateStatus: "CLEAN", Mergeable: "MERGEABLE", Checks: []Check{reqCheck("ci", CheckPass)}}
+		d, _, reb, _ := laneDriver(t, append(behindPRs(1), green), tc.slots)
+		var audited []AuditEvent
+		d.Deps.Merger = &fakeMerger{}
+		d.Deps.Audit = func(ev AuditEvent) { audited = append(audited, ev) }
+		res := laneTick(t, d)
+		if res.Merged != 1 || !slices.Equal(reb.calls, tc.updated) {
+			t.Errorf("slots=%d: merged=%d updated=%v, want 1 merge and updates %v", tc.slots, res.Merged, reb.calls, tc.updated)
+		}
+		if held := hasAction(audited, "update_slot_held"); held != tc.held {
+			t.Errorf("slots=%d: update_slot_held logged = %v, want %v (%v)", tc.slots, held, tc.held, auditActions(audited))
+		}
 	}
 }
