@@ -30,13 +30,9 @@ func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktr
 	var out []DiscoveredWorktree
 	seen := map[string]bool{}
 	for _, folder := range slices.Concat(where.Folders, where.OwnChildren, where.Repositories) {
-		probes, err := worktreeProbes(folder)
-		if err != nil {
-			return nil, err
-		}
-		for _, probe := range probes {
+		for _, probe := range worktreeProbes(folder) {
 			// One listing covers the whole repository.
-			if seen[canonicalPath(probe)] {
+			if seen[canonicalPath(probe.path)] {
 				continue
 			}
 			for _, dw := range registeredWorktrees(where, probe) {
@@ -52,13 +48,10 @@ func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktr
 
 // registeredWorktrees returns the linked worktrees of the repository that probe
 // belongs to.
-func registeredWorktrees(where agent.WorktreeLocations, probe string) []DiscoveredWorktree {
-	wts, err := gitpkg.ListWorktrees(probe)
-	if err == nil && len(wts) == 0 {
-		err = errors.New("git lists no worktree, not even the main checkout")
-	}
+func registeredWorktrees(where agent.WorktreeLocations, probe worktreeProbe) []DiscoveredWorktree {
+	wts, err := probe.worktrees()
 	if err != nil {
-		return []DiscoveredWorktree{{Path: probe, Repo: filepath.Base(probe), LookupError: err.Error()}}
+		return []DiscoveredWorktree{{Path: probe.path, Repo: filepath.Base(probe.path), LookupError: err.Error()}}
 	}
 	mainCheckout := wts[0].Path
 	var out []DiscoveredWorktree
@@ -120,38 +113,52 @@ func coveredBy(where agent.WorktreeLocations, worktreePath, mainCheckout string)
 	return false
 }
 
-// worktreeProbes returns folders to ask git about: each worktree or clone
-// directly in folder, and those one level down in folders that are neither. It
-// does not look inside a checkout, whose subfolders would all give the same
-// answer.
+// worktreeProbe is a folder to ask git about, or one that could not be looked at.
+type worktreeProbe struct {
+	path string
+	err  error
+}
+
+func (p worktreeProbe) worktrees() ([]gitpkg.Worktree, error) {
+	if p.err != nil {
+		// Git may still answer, for a repository further up.
+		return nil, p.err
+	}
+	wts, err := gitpkg.ListWorktrees(p.path)
+	if err == nil && len(wts) == 0 {
+		err = errors.New("git lists no worktree, not even the main checkout")
+	}
+	return wts, err
+}
+
+// worktreeProbes returns each worktree or clone directly in folder, and those one
+// level down in folders that are neither. It does not look inside a checkout,
+// whose subfolders would all give the same answer.
 //
-// A missing folder has nothing to sweep and is not an error. An unreadable one
-// further down is a probe itself, so that the failure to look is reported.
-func worktreeProbes(folder string) ([]string, error) {
+// A missing folder has nothing to sweep. One that cannot be read is a probe with
+// its error, so that it is reported and the folders beside it are still swept.
+func worktreeProbes(folder string) []worktreeProbe {
 	entries, err := os.ReadDir(folder)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("look for worktrees: %w", err)
+		return []worktreeProbe{{path: folder, err: err}}
 	}
-	var probes []string
+	var probes []worktreeProbe
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		path := filepath.Join(folder, entry.Name())
 		kind, err := checkoutKind(path)
-		if err != nil {
-			return nil, err
-		}
-		if kind != notACheckout {
-			probes = append(probes, path)
+		if err != nil || kind != notACheckout {
+			probes = append(probes, worktreeProbe{path, err})
 			continue
 		}
 		children, err := os.ReadDir(path)
 		if err != nil {
-			probes = append(probes, path)
+			probes = append(probes, worktreeProbe{path, err})
 			continue
 		}
 		for _, child := range children {
@@ -160,18 +167,15 @@ func worktreeProbes(folder string) ([]string, error) {
 			}
 			childPath := filepath.Join(path, child.Name())
 			kind, err := checkoutKind(childPath)
-			if err != nil {
-				return nil, err
-			}
 			// A hidden standalone clone is a tool's scratch copy, not a
 			// repository that sessions made worktrees of.
 			hiddenClone := kind == mainClone && strings.HasPrefix(child.Name(), ".")
-			if kind != notACheckout && !hiddenClone {
-				probes = append(probes, childPath)
+			if err != nil || kind != notACheckout && !hiddenClone {
+				probes = append(probes, worktreeProbe{childPath, err})
 			}
 		}
 	}
-	return probes, nil
+	return probes
 }
 
 type checkout int

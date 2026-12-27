@@ -91,7 +91,6 @@ func TestDailySweepScheduleRemovesWhatNobodyUsesAndKeepsTheRest(t *testing.T) {
 	restoreSweepFlags(t)
 	noSessions := func(context.Context) (map[string]bool, error) { return map[string]bool{}, nil }
 	withSweepLookups(t, "", false, noSessions, noSessions)
-	sweepWorktreesDir = nil
 	cmd, flags, err := rootCmd.Find(args)
 	if err != nil || cmd != worktreeSweepCmd {
 		t.Fatalf("agm %v runs %v (err=%v), want the sweep", args, cmd, err)

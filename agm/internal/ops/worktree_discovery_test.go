@@ -118,3 +118,67 @@ func TestSweep_ReportsWhatItCannotLookUp(t *testing.T) {
 		t.Errorf("it was removed: %v", err)
 	}
 }
+
+// One folder nobody can read must not keep the whole disk from being cleaned.
+func TestSweep_CleansBesideAFolderItCannotRead(t *testing.T) {
+	loopedGit := func(t *testing.T, folder string) {
+		if err := os.Symlink(".git", filepath.Join(folder, ".git")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noPermission := func(t *testing.T, folder string) {
+		if os.Geteuid() == 0 {
+			t.Skip("root may read everything")
+		}
+		if err := os.Chmod(folder, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	}
+	tests := []struct {
+		name       string
+		unreadable string // sorts before the sibling that is swept
+		hide       func(*testing.T, string)
+	}{
+		{"a folder whose .git cannot be read", "worktrees/a", loopedGit},
+		{"one a level further down", "worktrees/project/a", loopedGit},
+		{"a folder without permission", "worktrees/a", noPermission},
+		{"one a level further down without permission", "worktrees/project/a", noPermission},
+		{"a whole location", "a-location", noPermission},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := filepath.Join(home, "src")
+			git(t, home, "init", "-b", "main", repo)
+			git(t, repo, "commit", "--allow-empty", "-m", "init")
+			done := filepath.Join(home, "worktrees", "project", "done")
+			git(t, repo, "worktree", "add", "-b", "done", done)
+			unreadable := filepath.Join(home, tc.unreadable)
+			if err := os.MkdirAll(unreadable, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tc.hide(t, unreadable)
+
+			res, err := Sweep(SweepOptions{
+				Where: agent.WorktreeLocations{
+					Folders: []string{filepath.Join(home, "a-location"), filepath.Join(home, "worktrees")},
+				},
+				Execute: true, ActiveSessionsKnown: true,
+			}, NewRealSweepDeps(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if class, reason := classOf(t, res, unreadable); class != ClassUnknown || !strings.HasPrefix(reason, "lookup-failed") {
+				t.Errorf("reported as %s/%s, want it named as a failed lookup", class, reason)
+			}
+			if _, err := os.Stat(done); !os.IsNotExist(err) {
+				t.Errorf("the merged worktree beside it was left: %v", err)
+			}
+		})
+	}
+}
