@@ -49,8 +49,9 @@ worktree or whether that session ever fired its Stop hook.
 
 Each worktree is classified as exactly one of:
 
-  ACTIVE         a live AGM/tmux session (or a running session's nested
-                 sandbox, or this sweep's own worktree) owns it — untouched
+  ACTIVE         something may still use it: a live AGM/tmux session, a
+                 running process of any harness, use within --min-idle, a
+                 nested sandbox, or this sweep itself — untouched
   AWAITING_INPUT the session transcript ends with the assistant waiting on
                  the user (AskUserQuestion, or a trailing question) — kept
                  even if it looks merged, so the user can return and answer
@@ -66,12 +67,14 @@ Each worktree is classified as exactly one of:
 The merge test is squash-safe: it never uses ahead/behind (which a
 squash-merge inflates to "ahead>0", the bug that lets husks accumulate). It
 proves a merge only via ancestor-of-base OR an authoritative 'gh' PR state of
-MERGED. Worktrees sharing an identical HEAD commit subject within a repo are
+MERGED whose head contains everything on the branch. Worktrees sharing an identical HEAD commit subject within a repo are
 flagged as a fan-out duplicate group (report-only).
 
 Dry-run is the default; nothing is removed without --execute. Even with
 --execute only MERGED worktrees are removed — everything else is reported and
-left exactly as found (allowlist semantics).
+left exactly as found (allowlist semantics). Worktrees are removed one by one as
+they are classified, longest unused first, so an interrupted sweep keeps the
+space it already freed.
 
 Examples:
   agm worktree sweep
@@ -89,6 +92,17 @@ var (
 	sweepWorktreesDir string
 	sweepNoPRCheck    bool
 	sweepOrphanOnly   bool
+	sweepMinIdle      time.Duration
+	sweepMaxDuration  time.Duration
+)
+
+const (
+	// defaultSweepMinIdle outlasts a pause in a working session while still
+	// letting a day's finished worktrees go the same day.
+	defaultSweepMinIdle = 6 * time.Hour
+	// defaultSweepMaxDuration stays inside the disk watchdog's ten-minute
+	// limit, so that an unattended sweep reports instead of being killed.
+	defaultSweepMaxDuration = 8 * time.Minute
 )
 
 func init() {
@@ -102,6 +116,10 @@ func init() {
 		"Disable the gh PR-state oracle; squash-merged husks kept conservatively")
 	worktreeSweepCmd.Flags().BoolVar(&sweepOrphanOnly, "orphan-only", false,
 		"Print only orphan branches (commits above main merge-base, no open or merged PR)")
+	worktreeSweepCmd.Flags().DurationVar(&sweepMinIdle, "min-idle", defaultSweepMinIdle,
+		"Keep worktrees created, checked out or committed in more recently than this (0 disables)")
+	worktreeSweepCmd.Flags().DurationVar(&sweepMaxDuration, "max-duration", defaultSweepMaxDuration,
+		"With --execute, stop starting on worktrees after this long and report the rest (0 disables)")
 }
 
 // The regular lookup preserves tmux fallback for dry-run reporting. Execute
@@ -160,10 +178,12 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 		ActiveSessions:      active,
 		ActiveSessionsKnown: activeKnown,
 		SelfPath:            currentWorktreeTopLevel(selfRepo),
+		MinIdle:             sweepMinIdle,
+		MaxDuration:         sweepMaxDuration,
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	res, err := ops.Sweep(opts, ops.RealSweepDeps{}, logger)
+	res, err := ops.Sweep(opts, ops.NewRealSweepDeps(), logger)
 	if err != nil {
 		return fmt.Errorf("sweep failed: %w", err)
 	}

@@ -35,6 +35,18 @@ type fakeSweepDeps struct {
 	prState map[string]string // keyed by branch
 	prKnown map[string]bool   // keyed by branch
 
+	beyondPR    map[string]bool // keyed by branch
+	beyondPRErr map[string]error
+
+	activity    map[string]time.Time // keyed by worktree path
+	activityErr map[string]error
+	processDirs []string
+	processErr  error
+	// onRemove runs after each successful removal, for tests that care about
+	// what has happened by the time the next worktree is classified.
+	onRemove func(path string)
+	isDirtyN []string // worktree paths in the order they were classified
+
 	unpushed    map[string]bool // keyed by branch
 	unpushedErr map[string]error
 
@@ -58,7 +70,18 @@ func (f *fakeSweepDeps) Discover(string) ([]DiscoveredWorktree, error) {
 	f.discoverCalls++
 	return f.discovered, f.discoverErr
 }
+func (f *fakeSweepDeps) HasCommitsBeyondPR(_, branch string) (bool, error) {
+	if err := f.beyondPRErr[branch]; err != nil {
+		return true, err
+	}
+	return f.beyondPR[branch], nil
+}
+func (f *fakeSweepDeps) LastActivity(p string) (time.Time, error) {
+	return f.activity[p], f.activityErr[p]
+}
+func (f *fakeSweepDeps) ProcessDirs() ([]string, error) { return f.processDirs, f.processErr }
 func (f *fakeSweepDeps) IsDirty(p string) (bool, error) {
+	f.isDirtyN = append(f.isDirtyN, p)
 	if err := f.dirtyErr[p]; err != nil {
 		return true, err
 	}
@@ -129,6 +152,9 @@ func (f *fakeSweepDeps) RemoveWorktree(_, p string, force bool) error {
 	}
 	f.removeArgs[p] = force
 	f.removed = append(f.removed, p)
+	if f.onRemove != nil {
+		f.onRemove(p)
+	}
 	return nil
 }
 func (f *fakeSweepDeps) DeleteBranch(_, b string, force bool) error {
@@ -145,7 +171,11 @@ func (f *fakeSweepDeps) DeleteBranch(_, b string, force bool) error {
 
 // classifyOne runs the pure classifier for a single discovered worktree.
 func classifyOne(opts SweepOptions, d SweepDeps, dw DiscoveredWorktree) WorktreeStatus {
-	return classify(opts, d, dw, cleanPath(opts.SelfPath))
+	use, err := gatherUse(d, []DiscoveredWorktree{dw})
+	if err != nil {
+		panic(err)
+	}
+	return classify(opts, d, dw, cleanPath(opts.SelfPath), use)
 }
 
 func TestClassify_Matrix(t *testing.T) {

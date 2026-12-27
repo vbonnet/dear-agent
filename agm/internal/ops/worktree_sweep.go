@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,8 +26,9 @@ import (
 type Classification string
 
 const (
-	// ClassActive means a live AGM/tmux session (or a running session's
-	// nested sandbox sub-worktree, or the sweep's own worktree) owns it.
+	// ClassActive means something may still be using it: a live AGM/tmux
+	// session, a running process of any harness, recent activity, a running
+	// session's nested sandbox sub-worktree, or the sweep itself.
 	ClassActive Classification = "ACTIVE"
 	// ClassMerged means provably landed — branch is an ancestor of the base
 	// ref (fast-forward / merge-commit) OR its PR state is MERGED (squash).
@@ -112,7 +114,15 @@ type SweepDeps interface {
 	// PRState returns "MERGED"/"OPEN"/"CLOSED" with known=false when it
 	// cannot be positively established.
 	PRState(repoPath, branch string) (state string, known bool)
+	// HasCommitsBeyondPR reports whether branch holds commits its pull
+	// request never contained; (true, err) when that cannot be established.
+	HasCommitsBeyondPR(repoPath, branch string) (bool, error)
 	HasUnpushedCommits(worktreePath, branch string) (bool, error)
+	// LastActivity is when the worktree was last created, checked out or
+	// committed in.
+	LastActivity(worktreePath string) (time.Time, error)
+	// ProcessDirs lists the working directories of running processes.
+	ProcessDirs() ([]string, error)
 	// CommitsAboveMergeBase counts commits on branch above base
 	// (git rev-list --count base..branch). Returns -1 on error — callers
 	// treat a negative count as "has unmerged work" to stay fail-safe.
@@ -157,7 +167,31 @@ type SweepOptions struct {
 	// Dry runs still classify, so an operator can see what the sweep would
 	// have done before restoring the lookup.
 	ActiveSessionsKnown bool
+	// MinIdle keeps any worktree used more recently than this. The session
+	// store cannot do that job alone: an app or CLI that agm did not start has
+	// no record there, and its new worktree is clean and level with the base,
+	// which reads as merged. Zero disables the check.
+	MinIdle time.Duration
+	// MaxDuration stops an executing sweep from starting on another worktree
+	// after this long, so it reports what it did instead of being killed by its
+	// caller. Zero means no limit.
+	MaxDuration time.Duration
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
 }
+
+func (o SweepOptions) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
+}
+
+// ErrProcessScanFailed is returned by Sweep when --execute is requested but the
+// running processes cannot be listed.
+var ErrProcessScanFailed = errors.New(
+	"process scan failed: refusing to execute a sweep that cannot see which " +
+		"worktrees are in use (re-run without --execute to classify only)")
 
 // ErrActiveSessionsUnknown is returned by Sweep when --execute is requested
 // without a trustworthy active-session set.
@@ -190,6 +224,10 @@ const nestedWorktreeMarker = "/.worktrees/"
 // clean, deleting their now-orphaned local branch too. It is best-effort and
 // non-fatal: a failure on one worktree never aborts the others, and any
 // worktree whose safety cannot be positively established is kept.
+//
+// Each worktree is removed as soon as it is classified, longest unused first.
+// A sweep that is cut short therefore still frees space, and the next one has
+// less to do.
 func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -201,76 +239,148 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 		return nil, ErrActiveSessionsUnknown
 	}
 	res := &SweepResult{Failed: map[string]string{}}
+	started := opts.now()
 
 	discovered, err := deps.Discover(opts.WorktreesBase)
 	if err != nil {
 		return nil, err
 	}
+	use, err := gatherUse(deps, discovered)
+	if err != nil {
+		if opts.Execute {
+			return nil, fmt.Errorf("%w: %w", ErrProcessScanFailed, err)
+		}
+		logger.Warn("sweep: cannot list running processes; classifying without them", "error", err)
+	}
 
 	selfPath := cleanPath(opts.SelfPath)
-	for _, dw := range discovered {
-		res.Worktrees = append(res.Worktrees, classify(opts, deps, dw, selfPath))
+	for _, dw := range use.longestUnusedFirst(discovered) {
+		if opts.Execute && opts.MaxDuration > 0 && opts.now().Sub(started) >= opts.MaxDuration {
+			res.Worktrees = append(res.Worktrees, WorktreeStatus{
+				Path: dw.Path, Repo: dw.Repo, Branch: dw.Branch,
+				Locked: dw.Locked, LockReason: dw.LockReason,
+				Class: ClassUnknown, Reason: "not-checked-time-limit",
+			})
+			continue
+		}
+		st := classify(opts, deps, dw, selfPath, use)
+		res.Worktrees = append(res.Worktrees, st)
+		if !st.Class.Reapable() {
+			continue
+		}
+		if !opts.Execute {
+			res.Removed = append(res.Removed, st.Path)
+			continue
+		}
+		if err := reap(st, deps, logger); err != nil {
+			res.Failed[st.Path] = err.Error()
+			logger.Warn("sweep: remove failed; keeping", "path", st.Path, "error", err)
+			continue
+		}
+		res.Removed = append(res.Removed, st.Path)
 	}
 
 	annotateDuplicates(res.Worktrees)
+	sort.Strings(res.Removed)
 	sort.Slice(res.Worktrees, func(i, j int) bool {
 		if res.Worktrees[i].Repo != res.Worktrees[j].Repo {
 			return res.Worktrees[i].Repo < res.Worktrees[j].Repo
 		}
 		return res.Worktrees[i].Path < res.Worktrees[j].Path
 	})
-
-	if !opts.Execute {
-		for i := range res.Worktrees {
-			if res.Worktrees[i].Class.Reapable() {
-				res.Removed = append(res.Removed, res.Worktrees[i].Path)
-			}
-		}
-		return res, nil
-	}
-
-	for i := range res.Worktrees {
-		w := &res.Worktrees[i]
-		if !w.Class.Reapable() {
-			continue
-		}
-		if w.Locked {
-			if err := deps.UnlockWorktree(w.MainRepo, w.Path); err != nil {
-				res.Failed[w.Path] = fmt.Sprintf("unlock: %v", err)
-				logger.Warn("sweep: unlock failed; keeping", "path", w.Path, "error", err)
-				continue
-			}
-		}
-		// Non-force on purpose: git refuses to remove a dirty or locked
-		// worktree without --force, the last line of defense if a status
-		// probe raced.
-		if err := deps.RemoveWorktree(w.MainRepo, w.Path, false); err != nil {
-			removed := false
-			if isLockedError(err) {
-				if uerr := deps.UnlockWorktree(w.MainRepo, w.Path); uerr == nil {
-					if rerr := deps.RemoveWorktree(w.MainRepo, w.Path, false); rerr == nil {
-						removed = true
-					}
-				}
-			}
-			if !removed {
-				res.Failed[w.Path] = err.Error()
-				logger.Warn("sweep: remove failed; keeping", "path", w.Path, "error", err)
-				continue
-			}
-		}
-		// Worktree (the sprawl artifact) is gone. Delete the orphaned local
-		// branch best-effort with -D: a squash-merged branch is one git
-		// still considers unmerged, and a delete failure must not undo or
-		// mask the (already safe) worktree removal.
-		if err := deps.DeleteBranch(w.MainRepo, w.Branch, true); err != nil {
-			logger.Warn("sweep: worktree removed but local branch delete failed (left dangling)",
-				"path", w.Path, "branch", w.Branch, "error", err)
-		}
-		res.Removed = append(res.Removed, w.Path)
-		logger.Info("sweep: removed", "path", w.Path, "branch", w.Branch, "via", w.Reason)
-	}
 	return res, nil
+}
+
+// reap removes one worktree that classify found reapable, then its branch. An
+// error means the worktree is still there.
+func reap(w WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
+	if w.Locked {
+		if err := deps.UnlockWorktree(w.MainRepo, w.Path); err != nil {
+			return fmt.Errorf("unlock: %w", err)
+		}
+	}
+	// Non-force on purpose: git refuses to remove a dirty or locked
+	// worktree without --force, the last line of defense if a status
+	// probe raced.
+	if err := deps.RemoveWorktree(w.MainRepo, w.Path, false); err != nil {
+		if !isLockedError(err) || deps.UnlockWorktree(w.MainRepo, w.Path) != nil ||
+			deps.RemoveWorktree(w.MainRepo, w.Path, false) != nil {
+			return err
+		}
+	}
+	// Worktree (the sprawl artifact) is gone. Delete the orphaned local
+	// branch best-effort with -D: a squash-merged branch is one git
+	// still considers unmerged, and a delete failure must not undo or
+	// mask the (already safe) worktree removal.
+	if err := deps.DeleteBranch(w.MainRepo, w.Branch, true); err != nil {
+		logger.Warn("sweep: worktree removed but local branch delete failed (left dangling)",
+			"path", w.Path, "branch", w.Branch, "error", err)
+	}
+	logger.Info("sweep: removed", "path", w.Path, "branch", w.Branch, "via", w.Reason)
+	return nil
+}
+
+// worktreeUse is the evidence that something still uses a worktree, gathered
+// once per sweep and independent of any session store.
+type worktreeUse struct {
+	processDirs  []string
+	lastActivity map[string]time.Time
+	activityErr  map[string]error
+	// holdsWorktree marks a worktree that has another one inside its folder.
+	holdsWorktree map[string]bool
+}
+
+func gatherUse(deps SweepDeps, discovered []DiscoveredWorktree) (worktreeUse, error) {
+	use := worktreeUse{
+		lastActivity:  map[string]time.Time{},
+		activityErr:   map[string]error{},
+		holdsWorktree: map[string]bool{},
+	}
+	for _, dw := range discovered {
+		when, err := deps.LastActivity(dw.Path)
+		if err != nil {
+			use.activityErr[dw.Path] = err
+		}
+		use.lastActivity[dw.Path] = when
+		for _, other := range discovered {
+			if other.Path != dw.Path && underBase(other.Path, dw.Path) {
+				use.holdsWorktree[dw.Path] = true
+			}
+		}
+	}
+	dirs, err := deps.ProcessDirs()
+	use.processDirs = dirs
+	return use, err
+}
+
+func (u worktreeUse) longestUnusedFirst(discovered []DiscoveredWorktree) []DiscoveredWorktree {
+	out := append([]DiscoveredWorktree(nil), discovered...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return u.lastActivity[out[i].Path].Before(u.lastActivity[out[j].Path])
+	})
+	return out
+}
+
+// verdict returns a terminal class when the worktree is in use, or when that
+// cannot be ruled out.
+func (u worktreeUse) verdict(opts SweepOptions, path string) (Classification, string, bool) {
+	for _, dir := range u.processDirs {
+		if underBase(dir, path) {
+			return ClassActive, "process-running", true
+		}
+	}
+	if u.holdsWorktree[path] {
+		return ClassUnknown, "holds-another-worktree", true
+	}
+	if opts.MinIdle > 0 {
+		if u.activityErr[path] != nil {
+			return ClassUnknown, "activity-check-failed", true
+		}
+		if opts.now().Sub(u.lastActivity[path]) < opts.MinIdle {
+			return ClassActive, "recently-used", true
+		}
+	}
+	return "", "", false
 }
 
 func setClass(st WorktreeStatus, c Classification, reason string) WorktreeStatus {
@@ -370,7 +480,7 @@ func huskReason(unpushed bool, prState string) string {
 // is strictly fail-safe: every uncertain or unprovable state resolves to a
 // kept class, and ClassMerged is reached ONLY through a positive
 // ancestor-of-base or PR-MERGED proof on a clean tree.
-func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath string) WorktreeStatus {
+func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath string, use worktreeUse) WorktreeStatus {
 	st := WorktreeStatus{
 		Path:       dw.Path,
 		Repo:       dw.Repo,
@@ -384,7 +494,11 @@ func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath
 		st.LastCommit, st.Subject = when, subj
 	}
 
-	if c, reason, ok := ownershipClass(opts, dw, selfPath); ok {
+	c, reason, ok := ownershipClass(opts, dw, selfPath)
+	if !ok {
+		c, reason, ok = use.verdict(opts, dw.Path)
+	}
+	if ok {
 		return setClass(st, c, reason)
 	}
 
@@ -437,7 +551,7 @@ func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath
 		return setClass(st, ClassUnknown, "push-check-failed")
 	}
 	st.Pushed = !unpushed
-	result := setClass(st, ClassOrphaned, huskReason(unpushed, st.PRState))
+	result := setClass(st, ClassOrphaned, cmp.Or(mv.Reason, huskReason(unpushed, st.PRState)))
 
 	// Enrich no-pr orphans: count commits above the merge-base to flag
 	// branches with real in-flight work that was never opened as a PR.
@@ -499,7 +613,41 @@ func underBase(path, base string) bool {
 // RealSweepDeps implements SweepDeps against the real filesystem + git CLI
 // + gh. All git/gh logic delegates to the shared internal/git helpers so the
 // sweep, the on-Stop reaper, and audit-resources cannot drift apart.
-type RealSweepDeps struct{}
+type RealSweepDeps struct {
+	// pulls remembers each repository's pull requests for one sweep. The zero
+	// value has none and asks gh per branch.
+	pulls *pullRequestCache
+}
+
+// NewRealSweepDeps returns deps that look a repository's pull requests up once.
+func NewRealSweepDeps() RealSweepDeps {
+	return RealSweepDeps{pulls: &pullRequestCache{index: map[string]*gitpkg.PRIndex{}}}
+}
+
+type pullRequestCache struct{ index map[string]*gitpkg.PRIndex }
+
+// pullRequest resolves branch through the repository's index, and asks gh about
+// that one branch only when the index cannot answer.
+func (d RealSweepDeps) pullRequest(repoPath, branch string) (gitpkg.PullRequestHead, bool) {
+	if d.pulls == nil {
+		return gitpkg.PullRequestForBranch(repoPath, branch)
+	}
+	idx, loaded := d.pulls.index[repoPath]
+	if !loaded {
+		var err error
+		if idx, err = gitpkg.LoadPRIndex(repoPath); err != nil {
+			slog.Warn("sweep: cannot list pull requests; asking per branch", "repo", repoPath, "error", err)
+		}
+		d.pulls.index[repoPath] = idx
+	}
+	if pr, ok := idx.Lookup(branch); ok {
+		return pr, true
+	}
+	if idx != nil && idx.Complete {
+		return gitpkg.PullRequestHead{}, false
+	}
+	return gitpkg.PullRequestForBranch(repoPath, branch)
+}
 
 // Discover walks base for ~/worktrees/<repo>/<name> dirs and resolves each
 // repo's linked worktrees via git (main checkouts and anything not physically
@@ -613,9 +761,28 @@ func (RealSweepDeps) IsAncestor(repoPath, branch, base string) (bool, error) {
 }
 
 // PRState returns the gh PR state for branch (known=false ⇒ do not act).
-func (RealSweepDeps) PRState(repoPath, branch string) (string, bool) {
-	return gitpkg.PRState(repoPath, branch)
+func (d RealSweepDeps) PRState(repoPath, branch string) (string, bool) {
+	pr, known := d.pullRequest(repoPath, branch)
+	return pr.State, known
 }
+
+// HasCommitsBeyondPR reports whether branch has commits its PR never held.
+func (d RealSweepDeps) HasCommitsBeyondPR(repoPath, branch string) (bool, error) {
+	pr, known := d.pullRequest(repoPath, branch)
+	if !known {
+		return true, fmt.Errorf("no pull request known for branch %s", branch)
+	}
+	return gitpkg.HasCommitsBeyondPR(repoPath, branch, pr)
+}
+
+// LastActivity returns when the worktree was last created, checked out or
+// committed in.
+func (RealSweepDeps) LastActivity(worktreePath string) (time.Time, error) {
+	return gitpkg.WorktreeActivity(worktreePath)
+}
+
+// ProcessDirs lists the working directories of running processes.
+func (RealSweepDeps) ProcessDirs() ([]string, error) { return ProcessWorkingDirs() }
 
 // HasUnpushedCommits reports whether branch has commits on no remote ref.
 func (RealSweepDeps) HasUnpushedCommits(worktreePath, branch string) (bool, error) {

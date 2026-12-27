@@ -12,6 +12,16 @@ type fakeProbe struct {
 	ancErr   map[string]error
 	prState  map[string]string
 	prKnown  map[string]bool
+
+	beyondPR    map[string]bool
+	beyondPRErr map[string]error
+}
+
+func (f *fakeProbe) HasCommitsBeyondPR(_, branch string) (bool, error) {
+	if e := f.beyondPRErr[branch]; e != nil {
+		return true, e
+	}
+	return f.beyondPR[branch], nil
 }
 
 func (f *fakeProbe) IsDirty(p string) (bool, error) {
@@ -73,6 +83,26 @@ func TestProvablyMerged(t *testing.T) {
 			},
 			wantMerged:  true,
 			wantReason:  "pr-merged",
+			wantPRState: "MERGED",
+		},
+		{
+			name: "PR MERGED but the branch went on afterwards ⇒ not merged", branch: "b", checkPR: true,
+			setup: func(f *fakeProbe) {
+				f.prState = map[string]string{"b": "MERGED"}
+				f.prKnown = map[string]bool{"b": true}
+				f.beyondPR = map[string]bool{"b": true}
+			},
+			wantReason:  "commits-after-merged-pr",
+			wantPRState: "MERGED",
+		},
+		{
+			name: "PR MERGED but its head cannot be compared ⇒ not merged", branch: "b", checkPR: true,
+			setup: func(f *fakeProbe) {
+				f.prState = map[string]string{"b": "MERGED"}
+				f.prKnown = map[string]bool{"b": true}
+				f.beyondPRErr = map[string]error{"b": errors.New("offline")}
+			},
+			wantReason:  "merged-pr-head-unverified",
 			wantPRState: "MERGED",
 		},
 		{

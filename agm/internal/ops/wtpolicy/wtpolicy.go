@@ -31,6 +31,10 @@ type GitProbe interface {
 	// state cannot be positively established (gh missing, no PR, ambiguous
 	// head, timeout, …). Callers MUST treat known=false as "do not act".
 	PRState(repoPath, branch string) (state string, known bool)
+	// HasCommitsBeyondPR reports whether branch holds commits its pull
+	// request never contained. On any error it MUST return (true, err) so
+	// work that cannot be shown to have landed counts as extra.
+	HasCommitsBeyondPR(repoPath, branch string) (bool, error)
 }
 
 // Dirty reports whether a worktree has uncommitted/untracked changes.
@@ -51,7 +55,9 @@ func Dirty(g GitProbe, worktreePath string) (dirty bool, known bool) {
 type MergeVerdict struct {
 	// Merged is true only when a merge was POSITIVELY proven.
 	Merged bool
-	// Reason is "ancestor-of-base" or "pr-merged" when Merged, else "".
+	// Reason is "ancestor-of-base" or "pr-merged" when Merged,
+	// "commits-after-merged-pr" or "merged-pr-head-unverified" when a merged
+	// PR does not account for the branch, else "".
 	Reason string
 	// PRState is the resolved display state: the real gh state, "UNKNOWN"
 	// when the oracle ran but could not establish it, or "(pr-check-off)"
@@ -74,8 +80,11 @@ type MergeVerdict struct {
 //  1. branch is an ancestor of base — a fast-forward / merge-commit
 //     landing (squash-safe: this is false for a squashed branch, which is
 //     why proof 2 exists);
-//  2. checkPR is set and gh authoritatively reports the branch's PR head
-//     state == MERGED — the only signal that survives a squash.
+//  2. checkPR is set, gh authoritatively reports the branch's PR head
+//     state == MERGED — the only signal that survives a squash — and the
+//     branch holds nothing the PR did not contain. Without the last part a
+//     session that kept committing after its PR merged would have that work
+//     deleted with the branch.
 //
 // mainRepo/base must already be resolved by the caller (resolution and
 // its own failure modes are caller-specific). Any failure of the ancestry
@@ -91,6 +100,13 @@ func ProvablyMerged(g GitProbe, mainRepo, branch, base string, checkPR bool) Mer
 
 	state := resolvePRState(g, mainRepo, branch, checkPR)
 	if state == "MERGED" {
+		beyond, err := g.HasCommitsBeyondPR(mainRepo, branch)
+		switch {
+		case err != nil:
+			return MergeVerdict{Reason: "merged-pr-head-unverified", PRState: state}
+		case beyond:
+			return MergeVerdict{Reason: "commits-after-merged-pr", PRState: state}
+		}
 		return MergeVerdict{Merged: true, Reason: "pr-merged", PRState: state, Pushed: true}
 	}
 	return MergeVerdict{PRState: state}
