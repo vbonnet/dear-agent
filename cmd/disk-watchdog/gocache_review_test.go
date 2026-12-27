@@ -254,10 +254,16 @@ func TestDefaultGoCacheDirsUsesEffectiveGoEnv(t *testing.T) {
 	t.Setenv("GOCACHE", "")
 	t.Setenv("GOLANGCI_LINT_CACHE", "")
 
-	want := effectiveGoCache()
-	if want == "" {
-		t.Skip("no usable go toolchain on PATH to report an effective GOCACHE")
+	// Use a per-test Go environment so neither the machine's cache nor the
+	// production lookup supplies the expected answer.
+	root := t.TempDir()
+	want := filepath.Join(root, "persisted cache")
+	env := filepath.Join(root, "go.env")
+	if err := os.WriteFile(env, []byte("GOCACHE="+want+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("GOENV", env)
+	t.Setenv("GOTOOLCHAIN", "local")
 	dirs := strings.Split(defaultGoCacheDirs(), ",")
 	if !slices.Contains(dirs, want) {
 		t.Errorf("defaultGoCacheDirs() = %v, want it to include the effective GOCACHE %q", dirs, want)
@@ -268,13 +274,16 @@ func TestDefaultGoCacheDirsUsesEffectiveGoEnv(t *testing.T) {
 // go on PATH still gets the conventional location rather than an empty scan.
 func TestEffectiveGoEnvFallsBackQuietly(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	if got := effectiveGoCache(); got != "" {
-		t.Errorf("effectiveGoCache() = %q with no go on PATH, want an empty fallback", got)
-	}
 	t.Setenv("GOCACHE", "")
 	t.Setenv("GOLANGCI_LINT_CACHE", "")
-	if dirs := defaultGoCacheDirs(); dirs == "" {
-		t.Error("defaultGoCacheDirs() went empty without a toolchain, want the conventional locations")
+	cacheHome, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(cacheHome, "go-build")
+	dirs := strings.Split(defaultGoCacheDirs(), ",")
+	if !slices.Contains(dirs, want) {
+		t.Errorf("defaultGoCacheDirs() = %v without a toolchain, want it to include %q", dirs, want)
 	}
 }
 
