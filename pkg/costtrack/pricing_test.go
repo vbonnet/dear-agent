@@ -182,16 +182,20 @@ func TestPricingTableCompleteness(t *testing.T) {
 		})
 	}
 
-	// Verify all models have 4 dimensions
-	for model, pricing := range PricingTable {
+	// COT-03. Cache-write and cache-read rates are independently priced.
+	// A million tokens of each kind should reproduce the four published rates.
+	batch := Tokens{Input: 1_000_000, Output: 1_000_000, CacheWrite: 1_000_000, CacheRead: 1_000_000}
+	for model, rate := range PricingTable {
 		t.Run(model+"/4-dimensions", func(t *testing.T) {
-			// All models should have Input and Output defined (may be zero for free models)
-			// CacheWrite and CacheRead exist by struct definition, so just verify they're
-			// consistent (cache write >= cache read when both non-zero)
-			if pricing.CacheWrite > 0 && pricing.CacheRead > 0 {
-				assert.Greater(t, pricing.CacheWrite, pricing.CacheRead,
-					"Model %s: CacheWrite should be > CacheRead", model)
+			cost := CalculateCost(batch, rate.ConvertToPerToken())
+			for _, charge := range []float64{cost.Input, cost.Output, cost.CacheWrite, cost.CacheRead} {
+				assert.GreaterOrEqual(t, charge, 0.0)
 			}
+			assert.InDelta(t, rate.Input, cost.Input, 1e-10)
+			assert.InDelta(t, rate.Output, cost.Output, 1e-10)
+			assert.InDelta(t, rate.CacheRead, cost.CacheRead, 1e-10)
+			assert.InDelta(t, rate.CacheWrite, cost.CacheWrite, 1e-10)
+			assert.InDelta(t, rate.Input+rate.Output+rate.CacheRead+rate.CacheWrite, cost.Total, 1e-10)
 		})
 	}
 }
