@@ -1,12 +1,15 @@
 package agygate
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,7 +65,7 @@ func gateEntry(executable string) map[string]any {
 			"hooks": []any{map[string]any{
 				"type":    "command",
 				"command": HookCommand(executable),
-				"timeout": float64(hookTimeoutSeconds),
+				"timeout": json.Number(strconv.Itoa(hookTimeoutSeconds)),
 			}},
 		}},
 	}
@@ -126,8 +129,18 @@ func readHooksDocument(hooksFile string) (map[string]any, error) {
 	if strings.TrimSpace(string(data)) == "" {
 		return map[string]any{}, nil
 	}
+	// Keep every number as it is written. As a float64, a large id in someone
+	// else's hook would be saved back rounded.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil {
+	err = decoder.Decode(&document)
+	if err == nil {
+		if _, more := decoder.Token(); !errors.Is(more, io.EOF) {
+			err = errors.New("text after the first object")
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("agy hooks file %q is not valid JSON: %w", hooksFile, err)
 	}
 	if document == nil {

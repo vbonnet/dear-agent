@@ -261,7 +261,7 @@ func TestEnsureUserHookKeepsOtherHooksAndIsIdempotent(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(hooksFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	existing := `{"my-linter":{"PreToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"/usr/local/bin/mine"}]}]},"notify":{"enabled":false,"Stop":[{"type":"command","command":"say done"}]}}`
+	existing := `{"my-linter":{"PreToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"/usr/local/bin/mine"}]}]},"notify":{"id":9007199254740993,"enabled":false,"Stop":[{"type":"command","command":"say done"}]}}`
 	if err := os.WriteFile(hooksFile, []byte(existing), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +302,10 @@ func TestEnsureUserHookKeepsOtherHooksAndIsIdempotent(t *testing.T) {
 	if !reflect.DeepEqual(document, before) {
 		t.Fatalf("other hooks changed: %v", document)
 	}
+	// Both sides of that comparison round the id, so look at the file itself.
+	if !strings.Contains(string(data), "9007199254740993") {
+		t.Fatalf("another hook's id was rounded: %s", data)
+	}
 }
 
 func TestEnsureUserHookRefusesMalformedFiles(t *testing.T) {
@@ -309,6 +313,7 @@ func TestEnsureUserHookRefusesMalformedFiles(t *testing.T) {
 	for name, body := range map[string]string{
 		"invalid.json": `{"my-linter":`,
 		"list.json":    `[]`,
+		"two.json":     `{} {}`,
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
