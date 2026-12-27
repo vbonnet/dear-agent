@@ -271,3 +271,32 @@ func TestSweep_StaleRealRepositoryLosesNothing(t *testing.T) {
 		t.Errorf("%d parked refs, want 2", n)
 	}
 }
+
+// The folder stays as the sweep found it, and the report names both the refusal
+// and the copy that was made.
+func TestSweep_RefusedRemovalRestoresTheLockAndNamesTheCopy(t *testing.T) {
+	const wt = "/wt/locked"
+	f := &fakeSweepDeps{
+		discovered: []DiscoveredWorktree{{Path: wt, Repo: "repo", Branch: "b", Locked: true, LockReason: "added with --lock"}},
+		ancestor:   map[string]bool{"b": true},
+		removeErr:  map[string]error{wt: errors.New("directory not empty")},
+	}
+
+	res, err := Sweep(SweepOptions{Execute: true, ActiveSessionsKnown: true}, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := f.relocked[wt]; !ok || got != "added with --lock" {
+		t.Errorf("locks put back = %v, want the one with its reason", f.relocked)
+	}
+	failure := res.Failed[wt]
+	for _, want := range []string{"directory not empty", "refs/agm/parked/locked"} {
+		if !strings.Contains(failure, want) {
+			t.Errorf("failure %q does not mention %q", failure, want)
+		}
+	}
+	if len(res.Removed) != 0 || len(f.delBranch) != 0 {
+		t.Errorf("removed %v and branches %v, want nothing", res.Removed, f.delBranch)
+	}
+}

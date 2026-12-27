@@ -62,6 +62,7 @@ type fakeSweepDeps struct {
 
 	unlockErr  map[string]error
 	unlocked   []string
+	relocked   map[string]string // path -> reason
 	removeErr  map[string]error
 	deleteErr  map[string]error
 	removed    []string
@@ -157,6 +158,13 @@ func (f *fakeSweepDeps) UnlockWorktree(_, p string) error {
 		return err
 	}
 	f.unlocked = append(f.unlocked, p)
+	return nil
+}
+func (f *fakeSweepDeps) LockWorktree(_, p, reason string) error {
+	if f.relocked == nil {
+		f.relocked = map[string]string{}
+	}
+	f.relocked[p] = reason
 	return nil
 }
 func (f *fakeSweepDeps) RemoveWorktree(_, p string, force bool) error {

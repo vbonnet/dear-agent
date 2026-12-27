@@ -285,6 +285,8 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-151** When `Sweep` executes on a `MERGED` worktree, the system shall save its ignored files other than build output in the owning repository before it removes the folder, and shall report the ref that holds them.
 
+**OPS-152** If Git refuses to remove a worktree after `Sweep` saved its work and unlocked it, then the system shall restore the lock with its reason, shall keep the saved work, and shall report both the refusal and the ref.
+
 **OPS-147** While no stale age is configured, the system shall keep every unmerged worktree.
 
 ### Worker results
