@@ -415,7 +415,7 @@ func checkActiveTmuxBlock(m *manifest.Manifest, force bool) error {
 		return nil
 	}
 	socketPath := inttmux.GetSocketPath()
-	cmd := exec.Command("tmux", "-S", socketPath, "has-session", "-t", tmuxSessionName)
+	cmd := exec.Command("tmux", "-S", socketPath, "has-session", "-t", inttmux.FormatSessionTarget(tmuxSessionName))
 	if err := cmd.Run(); err != nil {
 		return nil //nolint:nilerr // tmux has-session failure means session doesn't exist; nothing to block
 	}
@@ -498,19 +498,30 @@ func blockOnPendingDelegations(m *manifest.Manifest, force bool) error {
 
 // killTmuxAndProcessGroup terminates the session's tmux process group and the
 // tmux session itself (best-effort).
+//
+// It talks to AGM's own tmux server and matches the name exactly. tmux on its
+// own uses the person's default server and treats a name as a prefix, so the
+// archived session would keep running while a tmux session of theirs that
+// happens to have a similar name is stopped.
 func killTmuxAndProcessGroup(m *manifest.Manifest) {
-	if m.Tmux.SessionName == "" {
+	name := inttmux.NormalizeTmuxSessionName(session.TmuxSessionName(m))
+	if name == "" {
 		return
 	}
-	if pidOut, err := exec.Command("tmux", "display-message", "-t", m.Tmux.SessionName, "-p", "#{pane_pid}").Output(); err == nil {
+	// display-message takes a pane, so the exact session needs a trailing colon.
+	pane := inttmux.FormatSessionTarget(name) + ":"
+	if pidOut, err := exec.Command("tmux", "-S", inttmux.GetSocketPath(), "display-message", "-t", pane, "-p", "#{pane_pid}").Output(); err == nil {
 		if pid := strings.TrimSpace(string(pidOut)); pid != "" {
 			exec.Command("kill", "-TERM", "-"+pid).Run()
 			time.Sleep(contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration)
 			slog.Info("Killed process group during archive", "session", m.SessionID, "pane_pid", pid)
 		}
 	}
-	exec.Command("tmux", "kill-session", "-t", m.Tmux.SessionName).Run()
-	slog.Info("Killed tmux session during archive", "session", m.SessionID, "tmux", m.Tmux.SessionName)
+	if err := inttmux.KillSessionWithError(name); err != nil {
+		slog.Info("No tmux session to kill during archive", "session", m.SessionID, "tmux", name, "error", err)
+		return
+	}
+	slog.Info("Killed tmux session during archive", "session", m.SessionID, "tmux", name)
 }
 
 // cleanupSandboxDir unmounts and removes the sandbox directory for a session.
