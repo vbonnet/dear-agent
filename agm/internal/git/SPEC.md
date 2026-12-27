@@ -35,7 +35,7 @@ inspection plus guarded manifest commits and cleanup operations.
 
 **GIT-13** When parking a worktree, the system shall store its uncommitted, untracked and ignored files other than build output as one commit on top of its HEAD, staged content that the files no longer have as that commit's second parent, and an otherwise unreferenced detached HEAD as it is, under `refs/agm/parked/`, without changing the worktree or its index.
 
-**GIT-14** If a worktree holds another repository, an ignored file that may have secrets in it, an unresolved merge, or more than 200 MiB of files to save, or it changes while it is being saved, then the system shall refuse to park it and shall create no ref.
+**GIT-14** If a worktree holds another repository, an ignored file that may have secrets in it, a git operation that waits to be continued, unresolved conflicts, a file whose changes git was told to hide, or more than 200 MiB of files to save, or it changes while it is being saved, then the system shall refuse to park it and shall create no ref.
 
 **GIT-15** When parking leaves ignored build output out, the system shall name it in the saved commit's message.
 

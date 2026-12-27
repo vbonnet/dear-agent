@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -26,7 +27,7 @@ func newParkRepo(t *testing.T) parkRepo {
 		t.Fatal(err)
 	}
 	commitFile(t, r.repo, "docs/kept.md", "kept\n", "docs")
-	commitFile(t, r.repo, ".gitignore", "*.log\n.env*\nnode_modules/\n*.pem\n", "ignore")
+	commitFile(t, r.repo, ".gitignore", "*.log\n.env*\nnode_modules/\n*.pem\n*.local\n", "ignore")
 	r.git(r.repo, "worktree", "add", "-b", "feature", r.wt)
 	return r
 }
@@ -101,15 +102,18 @@ func TestParkWorktree_WorkComesBackAfterTheFolderIsGone(t *testing.T) {
 
 func TestParkWorktree_SparseCheckoutDoesNotLookLikeDeletions(t *testing.T) {
 	r := newParkRepo(t)
-	r.git(r.wt, "sparse-checkout", "set", "--no-cone", "/tracked.txt", "/new/")
+	r.git(r.wt, "sparse-checkout", "set", "--no-cone", "/tracked.txt", "/.gitignore", "/new/")
 	r.write("new/a.txt", "a\n")
+	// Git asks for a flag before it adds anything outside the chosen folders.
+	r.write("other/b.txt", "b\n")
+	r.write("other/settings.local", "ignored\n")
 
 	ref, err := ParkWorktree(r.wt, "sparse")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.git(r.repo, "diff", "--name-status", "feature", ref); got != "A\tnew/a.txt" {
-		t.Errorf("saved changes:\n%s\nwant only the new file", got)
+	if got := r.git(r.repo, "diff", "--name-status", "feature", ref); got != "A\tnew/a.txt\nA\tother/b.txt\nA\tother/settings.local" {
+		t.Errorf("saved changes:\n%s\nwant only the three new files", got)
 	}
 }
 
@@ -160,6 +164,22 @@ func TestParkWorktree_RefusesWhatGitWouldNotSave(t *testing.T) {
 				r.t.Fatal(err)
 			}
 		}, "limit"},
+		{"an edit hidden by assume-unchanged", func(r parkRepo) {
+			r.git(r.wt, "update-index", "--assume-unchanged", "tracked.txt")
+			r.write("tracked.txt", "hidden edit\n")
+		}, "tracked.txt"},
+		{"an edit hidden by skip-worktree", func(r parkRepo) {
+			r.git(r.wt, "update-index", "--skip-worktree", "tracked.txt")
+			r.write("tracked.txt", "hidden edit\n")
+		}, "tracked.txt"},
+		{"a paused rebase with changes put aside", func(r parkRepo) {
+			commitFile(r.t, r.wt, "more.txt", "more\n", "more")
+			r.write("tracked.txt", "put aside\n")
+			r.git(r.wt, "-c", "sequence.editor=sed -i.bak s/^pick/edit/", "rebase", "-i", "--autostash", "HEAD~1")
+			if status := r.git(r.wt, "status", "--porcelain"); status != "" {
+				r.t.Fatalf("setup: the worktree should look clean, got %s", status)
+			}
+		}, "rebase"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -252,7 +272,7 @@ func TestParkWorktree_RefusesAnUnresolvedMerge(t *testing.T) {
 		t.Fatalf("the merge was meant to conflict: %s", out)
 	}
 	// The check a preview uses has to say the same as the real thing.
-	if err := CheckParkable(r.wt); !errors.Is(err, ErrCannotPark) || !strings.Contains(err.Error(), "unresolved merge") {
+	if err := CheckParkable(r.wt); !errors.Is(err, ErrCannotPark) || !strings.Contains(err.Error(), "middle of a merge") {
 		t.Errorf("CheckParkable = %v; want a refusal that names the merge", err)
 	}
 	if ref, err := ParkWorktree(r.wt, "wt"); !errors.Is(err, ErrCannotPark) || ref != "" {
@@ -343,5 +363,27 @@ func TestUncommittedActivity(t *testing.T) {
 	}
 	if got, err := UncommittedActivity(r.wt); err != nil || time.Since(got) > time.Minute {
 		t.Errorf("after deleting a folder: %v, %v; want just now", got, err)
+	}
+}
+
+// Looking at an ignored link must not wait for whatever it leads to.
+func TestCheckParkable_DoesNotOpenAPipe(t *testing.T) {
+	r := newParkRepo(t)
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skipf("no named pipes here: %v", err)
+	}
+	if err := os.Symlink(pipe, filepath.Join(r.wt, "socket.local")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- CheckParkable(r.wt) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("CheckParkable = %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("CheckParkable waits for the pipe")
 	}
 }
