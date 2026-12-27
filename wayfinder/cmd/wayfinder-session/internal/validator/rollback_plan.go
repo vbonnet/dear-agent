@@ -67,22 +67,14 @@ func validateRollbackPlan(projectDir string, st *status.StatusV2) error {
 	)
 }
 
-// rollbackSectionWords counts the words under the first Rollback heading.
-func rollbackSectionWords(content string) (int, bool) {
-	lines, found := sectionLines(content, rollbackHeadingRe, true)
-	return len(strings.Fields(strings.Join(lines, "\n"))), found
-}
-
-// sectionLines returns the lines under the first heading that matches heading,
+// rollbackSectionWords counts the words under the first Rollback heading,
 // including its subsections, up to the next heading of the same or a higher
-// level. The first group of heading must capture the "#" markers. Lines inside
-// fenced code blocks are never headings, so a shell comment such as
-// "# restore the previous release" in a code example does not end the section.
-// A rollback may contain shell commands. A lesson requires prose outside examples.
-func sectionLines(content string, heading *regexp.Regexp, includeFenced bool) ([]string, bool) {
-	level := 0
+// level. Lines inside fenced code blocks are never headings, so a shell
+// comment such as "# restore the previous release" in a code example does not
+// end the section.
+func rollbackSectionWords(content string) (int, bool) {
+	level, words := 0, 0
 	fence := ""
-	var lines []string
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := fenceRe.FindStringSubmatch(line); m != nil {
 			switch {
@@ -93,13 +85,13 @@ func sectionLines(content string, heading *regexp.Regexp, includeFenced bool) ([
 			}
 		}
 		if fence != "" || fenceRe.MatchString(line) {
-			if level > 0 && includeFenced {
-				lines = append(lines, line)
+			if level > 0 {
+				words += len(strings.Fields(line))
 			}
 			continue
 		}
 		if level == 0 {
-			if m := heading.FindStringSubmatch(line); m != nil {
+			if m := rollbackHeadingRe.FindStringSubmatch(line); m != nil {
 				level = len(m[1])
 			}
 			continue
@@ -107,9 +99,9 @@ func sectionLines(content string, heading *regexp.Regexp, includeFenced bool) ([
 		if m := anyHeadingRe.FindStringSubmatch(line); m != nil && len(m[1]) <= level {
 			break
 		}
-		lines = append(lines, line)
+		words += len(strings.Fields(line))
 	}
-	return lines, level > 0
+	return words, level > 0
 }
 
 // closesFence reports whether a fence line with the given marker and trailing

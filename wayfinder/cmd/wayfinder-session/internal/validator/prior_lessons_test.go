@@ -29,11 +29,13 @@ func writeLessonsSection(t *testing.T, section string) string {
 
 func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 	cases := map[string]string{
-		"nothing found": "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
-		"bold labels":   "## Prior lessons\n**Searched**: the archive for lock\n__Found__: none",
-		"bold":          "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
-		"nested list":   "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
-		"subsections":   "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
+		"autolinks":        "## Prior lessons\nSearched: <https://example.org/retrospectives> for locks\nFound: <https://example.org/RETRO-1.md> so set an expiry",
+		"continuation URL": "## Prior lessons\nSearched:\nhttps://example.org/retrospectives for locks\nFound: none",
+		"nothing found":    "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
+		"bold labels":      "## Prior lessons\n**Searched**: the archive for lock\n__Found__: none",
+		"bold":             "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
+		"nested list":      "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
+		"subsections":      "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
 	}
 	for name, section := range cases {
 		if err := validateResearchCompletion(writeLessonsSection(t, section)); err != nil {
@@ -45,6 +47,10 @@ func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
 	const noSection, noSearch, noFinding = "no Prior lessons section", "after 'Searched:'", "after 'Found:'"
 	cases := map[string]struct{ section, want string }{
+		"metadata as search":            {"## Prior lessons\nSearched:\nOverlap: 87%\nFound: none", noSearch},
+		"bold metadata as result":       {"## Prior lessons\nSearched: archive for queue\nFound:\n- **Reuse Strategy:** adapt", noFinding},
+		"nested fenced template":        {"## Prior lessons\n- Example:\n    ```md\n    Searched: archive for queue\n    Found: none\n    ```", noSearch},
+		"hidden template":               {"## Prior lessons\n<!--\nSearched: sample\nFound: none\n-->", noSearch},
 		"no section":                    {"", noSection},
 		"heading in a fence":            {"```\n## Prior lessons\nSearched: x\nFound: none\n```", noSection},
 		"heading after blank":           {"## Prior lessons\nSearched:\n### Findings\nFound: none", noSearch},

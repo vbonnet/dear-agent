@@ -6,9 +6,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 )
 
 var (
+	// A metadata field ends a continuation. Preserve URLs and filenames
+	// such as https://example.org and RETRO-a.md: in actual answers.
+	researchFieldRe       = regexp.MustCompile(`^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?[\pL][\pL\pN _-]*(?:\*\*|__)?:(?:\*\*|__)?(?:\s|$)`)
+	autolinkRe            = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>[:space:][:cntrl:]]+>`)
 	priorLessonsHeadingRe = regexp.MustCompile(`(?i)^(#{1,6})\s+prior lessons\b`)
 	// lessonFieldRe matches a "Searched:" or "Found:" line, with optional
 	// Markdown bold or a list marker in front.
@@ -24,7 +30,7 @@ func validatePriorLessons(projectDir, op string) error {
 	if err != nil {
 		return NewValidationError(op, fmt.Sprintf("failed to read %s: %v", researchDeliverable, err), "Check file permissions and try again")
 	}
-	lines, found := sectionLines(string(data), priorLessonsHeadingRe, false)
+	lines, found := priorLessonLines(data)
 	if !found {
 		return priorLessonsError(op, researchDeliverable+" has no Prior lessons section")
 	}
@@ -46,13 +52,37 @@ func validatePriorLessons(projectDir, op string) error {
 	return nil
 }
 
+// priorLessonLines only examines visible prose. The shared CommonMark reader
+// understands list nesting, indented examples, fenced code and HTML comments.
+func priorLessonLines(data []byte) ([]string, bool) {
+	var lines []string
+	level := 0
+	for _, source := range markdownvisible.Lines(data) {
+		if !source.Visible {
+			continue
+		}
+		line := source.Text
+		if level == 0 {
+			if m := priorLessonsHeadingRe.FindStringSubmatch(line); m != nil {
+				level = len(m[1])
+			}
+			continue
+		}
+		if m := anyHeadingRe.FindStringSubmatch(line); m != nil && len(m[1]) <= level {
+			break
+		}
+		lines = append(lines, line)
+	}
+	return lines, level > 0
+}
+
 // lessonFieldAnswered reports whether a field says something, on its own line
 // or in the lines that follow it up to the next field. An unfilled
 // "<placeholder>" is not an answer.
 func lessonFieldAnswered(value string, following []string) bool {
 	if strings.TrimSpace(value) == "" {
 		for _, line := range following {
-			if lessonFieldRe.MatchString(line) || anyHeadingRe.MatchString(line) || researchDecisionRe.MatchString(line) {
+			if researchFieldRe.MatchString(line) || anyHeadingRe.MatchString(line) || lessonFieldRe.MatchString(line) {
 				return false
 			}
 			if value = strings.TrimLeft(line, " \t-*+"); strings.TrimSpace(value) != "" {
@@ -61,7 +91,7 @@ func lessonFieldAnswered(value string, following []string) bool {
 		}
 	}
 	text := strings.Trim(strings.TrimSpace(value), " \t*_`")
-	return text != "" && !strings.HasPrefix(text, "<")
+	return text != "" && (!strings.HasPrefix(text, "<") || autolinkRe.MatchString(text))
 }
 
 func priorLessonsError(op, problem string) error {
