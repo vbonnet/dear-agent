@@ -116,6 +116,7 @@ func TestHeaderNotPrintedForVersionCommand(t *testing.T) {
 
 // TestHeaderFormat tests the exact format of the header
 func TestHeaderFormat(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // no refresh job, so no overdue warning
 	// Save and restore global cfg, stderr, and the TTY hook
 	oldCfg := cfg
 	oldStderr := os.Stderr
@@ -202,6 +203,7 @@ func runPreRunCaptureStderr(t *testing.T) string {
 // TestHeaderSuppressedWhenNotTTY verifies the header is suppressed when stdout is
 // not an interactive terminal (e.g. piped or redirected output), to save tokens.
 func TestHeaderSuppressedWhenNotTTY(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // no refresh job, so no overdue warning
 	oldCfg := cfg
 	oldTTY := stdoutIsTTY
 	defer func() {
@@ -221,6 +223,7 @@ func TestHeaderSuppressedWhenNotTTY(t *testing.T) {
 // TestHeaderSuppressedInAgentMode verifies the header is suppressed when AGM_AGENT
 // is set, even if stdout is a TTY.
 func TestHeaderSuppressedInAgentMode(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // no refresh job, so no overdue warning
 	oldCfg := cfg
 	oldTTY := stdoutIsTTY
 	defer func() {
