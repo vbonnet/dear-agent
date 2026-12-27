@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,6 +215,13 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 				archiveSandboxCleaner: func(id, merged string) (bool, bool, string) {
 					return cleanupSandboxDirWithChecker(id, merged, base, idleSandboxChecker(base))
 				},
+			}
+			if !tc.stoppable {
+				_, err := ArchiveSession(ctx, &ArchiveSessionRequest{Identifier: m.SessionID})
+				var op *OpError
+				if !errors.As(err, &op) || op.Type != "archive/tmux_state_unknown" {
+					t.Fatalf("archive without force must report an unknown tmux state: %v", err)
+				}
 			}
 			result, err := ArchiveSession(ctx, &ArchiveSessionRequest{Identifier: m.SessionID, Force: true})
 			if err != nil {

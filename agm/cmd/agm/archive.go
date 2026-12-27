@@ -438,7 +438,7 @@ func reportPostCleanup(pc *ops.CleanupResult) {
 	}
 	if pc.TmuxStopError != "" {
 		ui.PrintError(errors.New(pc.TmuxStopError),
-			"The session's tmux session may still be running, so its worktree and sandbox were kept",
+			"The session's tmux session may still be running, so its worktree, branch and sandbox were kept",
 			"  • See what still runs: agm session list")
 	}
 	// A sandbox that existed but could not be removed must never be a silent

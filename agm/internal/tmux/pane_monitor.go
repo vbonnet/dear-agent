@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,6 +120,17 @@ func SendKeysToPane(sessionName string, keys string) error {
 	})
 }
 
+// ActivePanePID returns the active pane's process ID for an exact session on AGM's server.
+func ActivePanePID(ctx context.Context, sessionName string) (int, error) {
+	// display-message takes a pane, so an exact session target needs the colon.
+	pane := FormatSessionTarget(NormalizeTmuxSessionName(sessionName)) + ":"
+	out, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", GetSocketPath(), "display-message", "-t", pane, "-p", "#{pane_pid}")
+	if err != nil {
+		return 0, tmuxCommandError("read active pane PID", sessionName, out, err)
+	}
+	return strconv.Atoi(strings.TrimSpace(string(out)))
+}
+
 // GetPanePID returns the PID of the process running in the first pane of the session.
 // Returns 0 if the pane doesn't exist or the PID cannot be determined.
 func GetPanePID(sessionName string) (int, error) {
@@ -170,7 +182,8 @@ func KillSessionChecked(sessionName string) error {
 	return KillSessionCheckedContext(context.Background(), sessionName)
 }
 
-// KillSessionCheckedContext bounds the stop request by the caller's lifetime.
+// KillSessionCheckedContext behaves like KillSessionChecked, including success
+// for an absent target, and bounds the request by the caller's lifetime.
 func KillSessionCheckedContext(ctx context.Context, sessionName string) error {
 	socketPath := GetSocketPath()
 	normalizedName := NormalizeTmuxSessionName(sessionName)

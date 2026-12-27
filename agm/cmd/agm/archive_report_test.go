@@ -59,7 +59,7 @@ func TestReportPostCleanup_TmuxStopErrorIsVisible(t *testing.T) {
 	out := captureStdout(t, func() {
 		reportPostCleanup(&ops.CleanupResult{TmuxStopError: "permission denied"})
 	})
-	if !strings.Contains(out, "may still be running") || !strings.Contains(out, "permission denied") {
+	if !strings.Contains(out, "may still be running") || !strings.Contains(out, "permission denied") || !strings.Contains(out, "branch") {
 		t.Errorf("a session that may still run must be reported, got: %q", out)
 	}
 }

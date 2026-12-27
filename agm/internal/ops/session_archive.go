@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -531,6 +530,9 @@ func killTmuxAndProcessGroup(ctx context.Context, m *manifest.Manifest) error {
 	if name == "" {
 		return nil
 	}
+	// A late server failure must not get a fresh timeout for every probe.
+	ctx, cancel := context.WithTimeout(ctx, inttmux.GetTimeout())
+	defer cancel()
 	mayRun, err := inttmux.SessionMayRun(ctx, name)
 	if err != nil {
 		slog.Warn("tmux did not say whether the session runs during archive", "session", m.SessionID, "tmux", name, "error", err)
@@ -539,13 +541,11 @@ func killTmuxAndProcessGroup(ctx context.Context, m *manifest.Manifest) error {
 	if !mayRun {
 		return nil
 	}
-	// display-message takes a pane, so the exact session needs a trailing colon.
-	pane := inttmux.FormatSessionTarget(name) + ":"
-	if pidOut, err := inttmux.RunWithTimeout(ctx, inttmux.GetTimeout(), "tmux", "-S", inttmux.GetSocketPath(), "display-message", "-t", pane, "-p", "#{pane_pid}"); err == nil {
+	if pid, err := inttmux.ActivePanePID(ctx, name); err == nil {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(pidOut))); err == nil && terminateGroup(pid) == nil {
+		if terminateGroup(pid) == nil {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -568,6 +568,9 @@ func killTmuxAndProcessGroup(ctx context.Context, m *manifest.Manifest) error {
 // sessionMayStillRun is asked after tmux refused to end a session. The session,
 // and the server with it, may have ended by itself in the meantime.
 func sessionMayStillRun(ctx context.Context, name string) bool {
+	if ctx.Err() != nil {
+		return true
+	}
 	mayRun, err := inttmux.SessionMayRun(ctx, name)
 	return err != nil || mayRun
 }

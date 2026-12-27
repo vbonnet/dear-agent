@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 )
 
 func TestArchiveUnknownRetainsBackendError(t *testing.T) {
@@ -45,7 +47,7 @@ case " $* " in
 esac
 exec "$REAL_TMUX" "$@"
 `
-	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -72,5 +74,60 @@ exec "$REAL_TMUX" "$@"
 	}
 	if got := sessionsOf(agm); !errors.Is(err, context.Canceled) || !slices.Equal(got, []string{"work"}) {
 		t.Fatalf("stop continued after cancellation, sessions %v, error %v", got, err)
+	}
+}
+
+// Exercise a real target after a successful liveness check. The client can
+// lose its reply while stopping the session, or fail before it sends a stop.
+func TestArchiveStopWhenServerChanges(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		wantLive bool
+	}{{"pane-timeout", true}, {"refused", true}, {"lost-reply", false}} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			agm, _ := tmuxServers(t)
+			startSession(t, agm, "work")
+			real, err := exec.LookPath("tmux")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("REAL_TMUX", real)
+			t.Setenv("SCENARIO", tc.scenario)
+			dir := t.TempDir()
+			witness := filepath.Join(dir, "reached")
+			t.Setenv("WITNESS", witness)
+			script := `#!/bin/sh
+case " $* " in
+ *" display-message "*)
+    if [ "$SCENARIO" = pane-timeout ]; then
+      : > "$WITNESS"
+      exec sleep 30
+    fi
+    exit 1 ;;
+ *" kill-session "*)
+    case "$SCENARIO" in
+     refused) : > "$WITNESS"; exit 1 ;;
+     lost-reply) "$REAL_TMUX" "$@" || exit 2; : > "$WITNESS"; exit 1 ;;
+    esac ;;
+esac
+exec "$REAL_TMUX" "$@"
+`
+			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if tc.scenario == "pane-timeout" {
+				old := tmux.GetTimeout()
+				tmux.SetTimeout(500 * time.Millisecond)
+				t.Cleanup(func() { tmux.SetTimeout(old) })
+			}
+			stopErr := killTmuxAndProcessGroup(t.Context(), workSession())
+			if _, err := os.Stat(witness); err != nil {
+				t.Fatalf("server condition not reached: %v", err)
+			}
+			if live := slices.Contains(sessionsOf(agm), "work"); live != tc.wantLive || (stopErr != nil) != tc.wantLive {
+				t.Fatalf("session live = %v, error = %v, want both %v", live, stopErr, tc.wantLive)
+			}
+		})
 	}
 }
