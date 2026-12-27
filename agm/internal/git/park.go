@@ -152,6 +152,10 @@ type gitState struct {
 	head   string // the commit
 	branch string // the full name of the branch, or "HEAD"
 	index  []byte
+	// indexTime belongs to the index as much as its bytes do. A file written in
+	// the same second as the index may have changed without a trace in either,
+	// and git then compares the content. See copyIndex.
+	indexTime time.Time
 }
 
 func (s gitState) equal(other gitState) bool {
@@ -171,10 +175,25 @@ func readGitState(worktreePath string) (gitState, error) {
 	if err != nil {
 		return s, err
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return s, fmt.Errorf("stat worktree index: %w", err)
+	}
+	s.indexTime = info.ModTime()
 	if s.index, err = os.ReadFile(path); err != nil {
 		return s, fmt.Errorf("read worktree index: %w", err)
 	}
 	return s, nil
+}
+
+// copyIndex writes the index with the time it had. With a later one, git would
+// trust its record of a file that was staged and then edited within a second to
+// the same length, and the save would hold the staged content only.
+func (s gitState) copyIndex(to string) error {
+	if err := os.WriteFile(to, s.index, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(to, s.indexTime, s.indexTime)
 }
 
 // commitToKeep returns the commit that holds what exists only in the worktree,
@@ -230,7 +249,7 @@ func commitUncommitted(worktreePath string, state gitState, name string, ignored
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	private := filepath.Join(tmp, "index")
-	if err := os.WriteFile(private, state.index, 0o600); err != nil {
+	if err := state.copyIndex(private); err != nil {
 		return "", err
 	}
 	env := []string{"GIT_INDEX_FILE=" + private}
