@@ -99,7 +99,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-57** When a persona review reports a usage limit, the system shall stop the remaining persona reviews of that gate and print one usage-limit warning.
 
-## Traceability
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`

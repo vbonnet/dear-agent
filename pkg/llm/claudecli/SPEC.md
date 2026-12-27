@@ -47,7 +47,7 @@ these requirements are `Client.args`, `requiredFlags` and `allowedEnv` in
 
 **CLAUDECLI-16** When availability is checked, the system shall report the CLI as unavailable if it is not on PATH or its help does not list an isolation option the runner uses.
 
-## Traceability
+## BDD Traceability
 
 - Package tests: `pkg/llm/claudecli/claudecli_test.go`, `pkg/llm/claudecli/claudecli_unix_test.go`
 - Feature: `agm/test/bdd/features/llm_runtime_guardrails.feature`
