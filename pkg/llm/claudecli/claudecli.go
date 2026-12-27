@@ -10,9 +10,9 @@
 // user's customizations (CLAUDE.md, memory, hooks, skills), tools, MCP
 // servers, slash commands, user settings or session persistence. The child
 // environment is an allowlist: API keys, provider and endpoint overrides and
-// parent-session variables never reach the CLI. User settings are skipped, so
-// an apiKeyHelper or `env` block there cannot pick the credential or the
-// endpoint either. Admin-managed (policy) settings still apply. The flag set
+// parent-session variables never reach the CLI. The CLI ignores user
+// settings, including credential and endpoint overrides. Administrator
+// policies still apply. The flag set
 // is built by Client.args, the options Available probes are requiredFlags,
 // and the environment allowlist is allowedEnv.
 package claudecli

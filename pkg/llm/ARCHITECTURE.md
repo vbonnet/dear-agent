@@ -193,11 +193,10 @@ binary, on the login Claude Code already has. Its contract is in
 **Invocation and environment**: the flag set is built by `Client.args`, the
 options `Available` checks in `claude --help` are `requiredFlags`, and the
 child environment allowlist is `allowedEnv`, all in `claudecli/claudecli.go`.
-Two choices there are worth knowing. `--setting-sources project` with an
-empty cwd means no settings file the user controls is read, so an
-`apiKeyHelper` or `env` block in user settings cannot pick the credential,
-endpoint or model, while the login still works; admin-managed (policy)
-settings and managed-plugin hooks still apply. `--bare` is not used because
+The CLI starts in an empty working directory with `--setting-sources project`.
+This keeps the subscription login available while excluding credential,
+endpoint and model overrides from user settings. Administrator policies and
+managed-plugin hooks still apply. `--bare` is not used because
 it ignores the subscription login and `CLAUDE_CODE_OAUTH_TOKEN`.
 
 **Process handling**: the prompt, system prompt, stdout and stderr are files
