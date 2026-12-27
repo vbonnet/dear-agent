@@ -16,6 +16,7 @@ import (
 // given content to outPath (or returns buildErr without writing).
 func stubBuild(t *testing.T, content string, buildErr error) {
 	t.Helper()
+	skipSigningTextFixture(t)
 	orig := buildBinary
 	buildBinary = func(_, _, outPath string) error {
 		if buildErr != nil {
@@ -24,6 +25,13 @@ func stubBuild(t *testing.T, content string, buildErr error) {
 		return os.WriteFile(outPath, []byte(content), 0o644)
 	}
 	t.Cleanup(func() { buildBinary = orig })
+}
+
+func skipSigningTextFixture(t *testing.T) {
+	t.Helper()
+	orig := signStagedBinary
+	signStagedBinary = func(_, _ string) error { return nil }
+	t.Cleanup(func() { signStagedBinary = orig })
 }
 
 func TestAtomicInstall_Success(t *testing.T) {
@@ -125,6 +133,7 @@ func TestAtomicInstall_FailsLoudOnUnstamped(t *testing.T) {
 }
 
 func TestAtomicInstall_LinkedWorktreeRetriesCleanCloneForUnstampedBuild(t *testing.T) {
+	skipSigningTextFixture(t)
 	repo, _, headSha := gitRepo(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	if out, err := gittest.Output(t, repo, "worktree", "add", "--detach", linked, "HEAD"); err != nil {

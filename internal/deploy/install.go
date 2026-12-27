@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -19,6 +20,31 @@ const buildTimeout = 10 * time.Minute
 // cloneTimeout bounds the local clone used only to work around Go toolchains
 // that omit VCS metadata for linked worktrees.
 const cloneTimeout = 30 * time.Second
+
+// signTimeout bounds macOS code signing before the staged binary is activated.
+const signTimeout = 30 * time.Second
+
+// signStagedBinary lets installer tests using text fixtures skip signing.
+var signStagedBinary = signBinaryForInstall
+
+func signBinaryForInstall(staged, name string) error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), signTimeout)
+	defer cancel()
+	// Give the binary a stable identifier independent of its randomized
+	// staging name, and replace the linker's signature before launchd sees it.
+	cmd := exec.CommandContext(ctx, "/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "com.dear-agent."+name, staged)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("codesign %s timed out after %s: %w", name, signTimeout, ctx.Err())
+	}
+	if err != nil {
+		return fmt.Errorf("codesign %s: %w\n%s", name, err, out)
+	}
+	return nil
+}
 
 // buildBinary compiles the Go package pkg (relative to repoRoot) to outPath with
 // VCS stamping required, so AtomicInstall's ancestry gate can read the built
@@ -155,7 +181,9 @@ type InstallResult struct {
 //  3. Ancestry gate (ce-mb9g): read the vcs.revision stamped into the FRESH
 //     binary and require it to be sourceRef or an ancestor of it. An unstamped
 //     or off-history build (the "reinstalled June-14 code" failure) is REFUSED.
-//  4. os.Rename(temp, target): atomic replace. A running instance keeps its
+//  4. On macOS, ad-hoc sign the staged binary with its stable install identity.
+//     A signing failure leaves the previously installed binary in place.
+//  5. os.Rename(temp, target): atomic replace. A running instance keeps its
 //     original inode and mapping until it exits, so it is never codesign-killed.
 func AtomicInstall(pkg, target, sourceRef string, opts Options) (InstallResult, error) {
 	res := InstallResult{Name: filepath.Base(target), Package: pkg, Target: target}
@@ -213,12 +241,15 @@ func AtomicInstall(pkg, target, sourceRef string, opts Options) (InstallResult, 
 	}
 	res.Revision = revLabel
 
-	// 4. Atomic replace: rename over the target on the same filesystem. The old
-	//    binary keeps its inode/mapping for any running instance until it exits.
+	// 4. Make the staged binary executable and sign it before activation.
 	//nolint:gosec // an installed executable must be 0755; this is a binary, not data.
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
 		return res, fmt.Errorf("chmod temp binary %s: %w", tmpPath, err)
 	}
+	if err := signStagedBinary(tmpPath, res.Name); err != nil {
+		return res, fmt.Errorf("refusing to install (signing failed, live binary untouched): %w", err)
+	}
+	// 5. Replace the old binary atomically. Existing processes retain its inode.
 	if err := os.Rename(tmpPath, target); err != nil {
 		return res, fmt.Errorf("atomic rename %s -> %s: %w", tmpPath, target, err)
 	}
