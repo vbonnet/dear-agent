@@ -120,28 +120,36 @@ func resolveBuildCode(projectDir, sessionRepository string) (buildCode, error) {
 			}
 		}
 	}
-	switch {
-	case code.repo != "":
-		code.where = code.repo
-	case isLocalRepository(projectDir, sessionRepository):
-		if code.repo, err = resolvePhaseEngramPath(projectDir, sessionRepository); err != nil {
-			return buildCode{}, err
-		}
-		code.where = code.repo
-	default:
-		if code.repo, err = filepath.Abs(projectDir); err != nil {
-			return buildCode{}, err
-		}
-		code.where = "the session folder " + code.repo + " (BUILD evidence names no Repo, and the status names no local repository)"
-	}
-	// The checks run in the directory a link names, not in the link: the
-	// code search does not follow a link it is handed as its root, and would
-	// find no code in a worktree reached through one. Messages keep the
-	// path as given.
-	if code.repo, err = canonicalPath(code.repo); err != nil {
+	if code.repo, code.where, err = buildCodeRepo(projectDir, sessionRepository, code.repo); err != nil {
 		return buildCode{}, err
 	}
 	return code, nil
+}
+
+// buildCodeRepo is where BUILD's code checks run, given the Repo the BUILD
+// evidence declares, if any, and how messages name it. The checks run in the
+// directory a link names, not in the link: the code search does not follow a
+// link it is handed as its root, and would find no code in a worktree reached
+// through one. Messages keep the path as given.
+func buildCodeRepo(projectDir, sessionRepository, declared string) (repo, where string, err error) {
+	switch {
+	case declared != "":
+		repo, where = declared, declared
+	case isLocalRepository(projectDir, sessionRepository):
+		if repo, err = resolvePhaseEngramPath(projectDir, sessionRepository); err != nil {
+			return "", "", err
+		}
+		where = repo
+	default:
+		if repo, err = filepath.Abs(projectDir); err != nil {
+			return "", "", err
+		}
+		where = "the session folder " + repo + " (BUILD evidence names no Repo, and the status names no local repository)"
+	}
+	if repo, err = canonicalPath(repo); err != nil {
+		return "", "", err
+	}
+	return repo, where, nil
 }
 
 // resolveDeclaredRepo is the directory one section's Repo names.
