@@ -482,7 +482,11 @@ func runWorkspaceNew(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Expand home directory in root path
+	return createWorkspaceRegistration(workspaceConfigPath, wsConfig, workspaceName, rootPath)
+}
+
+// createWorkspaceRegistration applies a confirmed registration after the interactive prompt.
+func createWorkspaceRegistration(workspaceConfigPath string, wsConfig *workspace.Config, workspaceName, rootPath string) error {
 	expandedRoot := workspace.ExpandHome(rootPath)
 
 	// Create workspace root if it doesn't exist
