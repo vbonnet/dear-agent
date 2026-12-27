@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -45,5 +46,32 @@ func TestProcessWorkingDirs_WorksBesideAProtectedProcess(t *testing.T) {
 
 	if _, err := ProcessWorkingDirs(); err != nil {
 		t.Errorf("one protected process stops every sweep: %v", err)
+	}
+}
+
+// The kernel hides a process from its own user when it holds a capability that
+// the reader lacks, as systemd's user manager does.
+func TestStartedByThisUser(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status string
+		want   bool
+	}{
+		"no privileges":                {"CapPrm:\t0000000000000000\n", true},
+		"a capability nobody can have": {"Name:\tsystemd\nCapPrm:\t8000000000000000\n", false},
+		"privileges unknown":           {"Name:\tsleep\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			process := addProcess(t, t.TempDir(), "103")
+			if err := os.Symlink("/work", filepath.Join(process, "cwd")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(process, "status"), []byte(tc.status), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := startedByThisUser(process); got != tc.want {
+				t.Errorf("startedByThisUser = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
