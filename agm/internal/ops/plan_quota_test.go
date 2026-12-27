@@ -89,6 +89,40 @@ func TestMissingPlanWarnsAndAllows(t *testing.T) {
 	}
 }
 
+// An empty plan stops counting when its own sample is too old or its window has
+// reset, even in a file that was written just now. The launch goes ahead, and
+// says that nobody checked.
+func TestExpiredEmptyPlanWarnsAndAllows(t *testing.T) {
+	now := time.Now()
+	reset := now.Add(-time.Minute)
+	for name, tc := range map[string]struct {
+		plan quota.ProviderState
+		want string
+	}{
+		"old sample":   {quota.ProviderState{UpdatedAt: now.Add(-16 * time.Minute)}, "past the 15m0s limit"},
+		"window reset": {quota.ProviderState{UpdatedAt: now, ResetsAt: &reset}, "since its window reset"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			emptyPlan(t, "openai")
+			path, err := quota.DefaultStateFilePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.plan.Family, tc.plan.Readable, tc.plan.BreakerState = "openai", true, "open"
+			if err := quota.WriteStateFile(path, &quota.State{Version: quota.StateFileVersion, GeneratedAt: now, Providers: []quota.ProviderState{tc.plan}}); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			if err := checkPlanQuota("codex-cli", "", &out); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("warning %q doesn't mention %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
 func TestEmptyPlanUsesHarnessForPartnerModel(t *testing.T) {
 	emptyPlan(t, "gemini")
 	wantRefusal(t, CheckPlanQuota("agy", "claude-opus-4.6-thinking"))
