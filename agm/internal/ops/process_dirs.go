@@ -115,10 +115,15 @@ func capabilities(process, set string) (uint64, error) {
 	return 0, fmt.Errorf("%s has no %s", process, set)
 }
 
-// processDirsFromLsof tolerates a non-zero exit with output, which lsof uses
-// for "some files could not be inspected". No output is a failure, and so is a
-// listing that was cut off.
+// processDirsFromLsof asks lsof, which macOS uses instead of /proc. Its exit
+// status says only that something could not be inspected, and it may leave a
+// process out without a word. So the listing counts when it has every process of
+// this user that was there before lsof ran and still is afterwards.
 func processDirsFromLsof(ctx context.Context) ([]string, error) {
+	before, err := processesOfThisUser(ctx)
+	if err != nil {
+		return nil, err
+	}
 	lsof, err := exec.LookPath("lsof")
 	if err != nil {
 		lsof = systemLsof
@@ -127,12 +132,54 @@ func processDirsFromLsof(ctx context.Context) ([]string, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, fmt.Errorf("running lsof: %w", ctxErr)
 	}
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		return nil, fmt.Errorf("running lsof: %w", err)
+	}
+	after, err := processesOfThisUser(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var dirs []string
 	for _, p := range sandboxgc.ParseLsofOutput(string(out)) {
 		dirs = append(dirs, p.Path)
+		delete(before, p.PID)
 	}
-	if len(dirs) == 0 {
-		return nil, fmt.Errorf("lsof listed no working directory: %w", errors.Join(err, errors.New("empty listing")))
+	for pid := range before {
+		if name, runs := after[pid]; runs {
+			return nil, fmt.Errorf("lsof does not say where process %d (%s) works", pid, name)
+		}
 	}
 	return dirs, nil
+}
+
+// processesOfThisUser returns the name of each running process of this user, by
+// process ID. One that has ended, or is about to, works nowhere.
+func processesOfThisUser(ctx context.Context) (map[int]string, error) {
+	// Each column has an option of its own, because the ps on macOS takes all
+	// that follows the first "=" for that column's title.
+	out, err := exec.CommandContext(ctx, "ps", "-ax", "-o", "pid=", "-o", "uid=", "-o", "stat=", "-o", "comm=").Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing processes with ps: %w", errors.Join(err, ctx.Err()))
+	}
+	running := map[int]string{}
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || fields[1] != strconv.Itoa(os.Geteuid()) {
+			continue
+		}
+		// Z has ended. E, which only macOS has, is on its way.
+		if state := fields[2]; strings.HasPrefix(state, "Z") || strings.Contains(state, "E") {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return nil, fmt.Errorf("listing processes with ps: %w", err)
+		}
+		running[pid] = filepath.Base(strings.Join(fields[3:], " "))
+	}
+	if len(running) == 0 {
+		return nil, errors.New("listing processes with ps: not even this one is there")
+	}
+	return running, nil
 }
