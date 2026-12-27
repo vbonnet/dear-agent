@@ -19,6 +19,7 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/sandboxgc"
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 // tmuxServers starts AGM's tmux server and a separate default server, the one
@@ -271,7 +272,7 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 			} else if warning == nil || *warning == "" || result.PostCleanup == nil || *warning != result.PostCleanup.TmuxStopError {
 				t.Errorf("missing or incorrect post_cleanup.tmux_stop_error in %s", data)
 			}
-			branches, err := exec.Command("git", "-C", repo, "branch", "--list", "work").Output()
+			branches, err := gittest.Command(t, repo, "branch", "--list", "work").Output()
 			if err != nil {
 				t.Fatal(err)
 			}
