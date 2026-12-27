@@ -56,7 +56,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
   function runner_attached_value(r, t) {
     if (r=="env") return t ~ /^-[uCP].+/ || t ~ /^--(unset|chdir|argv0)=/
     if (r=="exec") return t ~ /^-a.+/
-    if (r=="sudo") return t ~ /^-[ughpcTRDrtU].+/ || t ~ /^--(user|group|host|prompt|close-from|command-timeout|chroot|chdir|role|type|other-user)=/
+    if (r=="sudo") return t ~ /^-[ughpCTRDrtU].+/ || t ~ /^--(user|group|host|prompt|close-from|command-timeout|chroot|chdir|role|type|other-user)=/
     if (r ~ /^(gtimeout|timeout)$/) return t ~ /^-[ks].+/ || t ~ /^--(kill-after|signal)=/
     if (r=="nice") return t ~ /^-n.+/ || t ~ /^--adjustment=/ || t ~ /^-[0-9]+$/
     if (r=="stdbuf") return t ~ /^-[ioe].+/ || t ~ /^--(input|output|error)=/
@@ -82,6 +82,8 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
     if (r=="sudo" && t ~ /^(-V|-l|-v|-K|--list|--validate|--remove-timestamp)$/) return 1
     return 0
   }
+  # Positive is a command position, 0 ambiguous, -1 no program, -2 a
+  # recognized env split-string whose arguments have their own grammar.
   function exact_program(a, start, end, r, i, t, position, options, env_action) {
     options=1
     for (i=start+1; i<=end; i++) {
@@ -97,11 +99,11 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
       if (t ~ /^-/) {
         if (r=="env" && !options) return i
         if (r=="env" && (env_action=env_short_action(t))) {
-          if (env_action==4 || env_action==5) return 0
+          if (env_action==4 || env_action==5) return -2
           if (env_action==2) { i++; if (i>end) return -1 }
           continue
         }
-        if (r=="env" && (t ~ /^(-S|--split-string)$/ || t ~ /^-S./ || t ~ /^--split-string=/)) return 0
+        if (r=="env" && (t ~ /^(-S|--split-string)$/ || t ~ /^-S./ || t ~ /^--split-string=/)) return -2
         if (runner_takes_value(r,t)) { i++; if (i>end) return -1; continue }
         if (runner_attached_value(r,t) || runner_boolean(r,t)) continue
         return 0
@@ -276,8 +278,9 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
     if (parse_error || quote!="") return ""
     if (active) words[++n]=word
     for (j=next_at; j<=end; j++) words[++n]=outer[j]
-    if (n>1) return classify_tokens(words,1,n,depth)
-    return ""
+    if (n<=1) return ""
+    found=classify_tokens(words,1,n,depth)
+    return found=="" ? "inert" : found
   }
 
   function env_split_at(a, start, end, depth, i, t, c, next_at, action, chars, pos) {
@@ -301,7 +304,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
     return ""
   }
 
-  function classify_tokens(a, start, end, depth, first, scan_start, saw_env, program, found, i, split_found) {
+  function classify_tokens(a, start, end, depth, first, scan_start, program, found, i, split_found) {
     while (start<=end && (is_assignment(a[start]) || is_control_prefix(a[start]))) start++
     if (start>end) return ""
     if (a[start]=="coproc") {
@@ -315,19 +318,19 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
     }
     if (!is_launcher(first)) return ""
 
-    scan_start=start; saw_env=(first=="env")
-    program=exact_program(a,start,end,first)
-    if (program==0 && first=="env") {
-      split_found=env_split_at(a,start,end,depth)
-      if (split_found!="") return split_found
-    }
-    while (program>0 && is_launcher(base(a[program]))) {
-      start=program; first=base(a[program]); saw_env=saw_env || first=="env"
+    scan_start=start
+    while (is_launcher(first)) {
       program=exact_program(a,start,end,first)
-      if (program==0 && first=="env") {
+      if (first=="env" && (program==0 || program==-2)) {
         split_found=env_split_at(a,start,end,depth)
-        if (split_found!="") return split_found
+        # Only a recognized and completely parsed utility owns its operands.
+        # An unknown launcher or failed parse still takes the fallback below.
+        if (split_found=="inert" && program==-2) return ""
+        if (split_found!="" && split_found!="inert") return split_found
+        program=0
       }
+      if (program<=0) break
+      start=program; first=base(a[start])
     }
     if (program<0) return ""
     if (program>0) {

@@ -282,6 +282,31 @@ assert_allowed() {
     done
 }
 
+@test "a stale parent project cannot disconnect the checked-in PR guard" {
+    local payload hook_path
+    payload="$(jq -cn --arg c 'gh pr create --title fixture' '{tool_name:"Bash",tool_input:{command:$c}}')"
+    for hook_path in "${HOOK_PATHS[@]}"; do
+        run bash -c 'unset AGM_CODEX_HOOK_ROOT; export CLAUDE_PROJECT_DIR="$3" PI_PROJECT_DIR="$4"; printf "%s" "$1" | "$2" 2>&1' _ "$payload" "$hook_path" "$BATS_TEST_TMPDIR" "$REPO_ROOT"
+        assert_blocked
+        [[ "$output" == *'ask the current user directly'* ]]
+    done
+}
+
+@test "launcher arguments that print a PR command are inert" {
+    for command_line in \
+        "env -S 'echo' gh pr merge 42" \
+        "env --split-string='FOO=1' echo gh pr merge 42" \
+        "sudo env -S 'echo' gh pr merge 42" \
+        "sudo -C3 echo gh pr merge 42"
+    do
+        payload="$(jq -cn --arg c "$command_line" '{tool_name:"Bash",tool_input:{command:$c}}')"
+        for hook_path in "${HOOK_PATHS[@]}"; do
+            hook_at "$hook_path" "$payload"
+            assert_allowed
+        done
+    done
+}
+
 @test "allows inert quoted separators and split-string utilities across adapters" {
     for command_line in \
         'echo "foo; gh pr merge 42"' \
