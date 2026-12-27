@@ -571,12 +571,13 @@ build_candidate=""
 # remove_build_checkout removes <parent>/build and then <parent>. It never
 # deletes files itself: git refuses a locked checkout, and rmdir a directory that
 # holds anything else, and whatever is refused stays where it is. It fails when
-# the checkout is still there.
+# the checkout is still there, or when git still lists one whose folder is gone.
 remove_build_checkout() {
-  local _parent="$1"
+  local _parent="$1" _listed
 
   if ! git -C "${repo_root}" worktree remove --force "${_parent}/build" 2>/dev/null; then
-    if [ -e "${_parent}/build" ]; then
+    _listed="$(git -C "${repo_root}" worktree list --porcelain 2>/dev/null)"
+    if [ -e "${_parent}/build" ] || grep -Fxq "worktree ${_parent}/build" <<<"${_listed}"; then
       echo "[post-merge:rebuild] Kept ${_parent}/build: git would not remove it" >&2 || true
       return 1
     fi
@@ -621,7 +622,10 @@ create_detached_build_dir() {
   # finds it. Only a directory that mkdir made becomes build_parent, whose
   # checkout the cleanup may remove; mkdir fails on a name that is taken.
   build_candidate="${_tmp%/}/${build_parent_prefix}$$.${RANDOM}${RANDOM}"
-  mkdir -m 700 "${build_candidate}" 2>/dev/null || return 1
+  if ! mkdir -m 700 "${build_candidate}" 2>/dev/null; then
+    build_candidate="" # someone else's
+    return 1
+  fi
   build_parent="${build_candidate}"
   if ! git -C "${repo_root}" worktree add --quiet --detach "${build_parent}/build" "${build_commit}" 2>/dev/null; then
     cleanup_build_dir
@@ -679,6 +683,7 @@ cleanup_build_dir() {
   build_dir=""
   build_worktree=""
   build_parent=""
+  build_candidate=""
 }
 
 # A merge that times out or is cancelled ends the hook between creating the build

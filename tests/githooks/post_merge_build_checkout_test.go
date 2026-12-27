@@ -26,17 +26,23 @@ func runRebuildRecord(t *testing.T, repo string, extraEnv ...string) string {
 // runRebuildOutput is runRebuildRecord that also returns what the hook printed.
 func runRebuildOutput(t *testing.T, repo string, extraEnv ...string) (record, output string) {
 	t.Helper()
+	return runRebuildWith(t, repo, nil, extraEnv...)
+}
+
+// runRebuildWith is runRebuildOutput with pathDirs in front of PATH.
+func runRebuildWith(t *testing.T, repo string, pathDirs []string, extraEnv ...string) (record, output string) {
+	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
 	}
 	home := t.TempDir()
 	record = filepath.Join(t.TempDir(), "installed")
-	goDir := stubGo(t, record)
+	pathDirs = append(pathDirs, stubGo(t, record), os.Getenv("PATH"))
 	cmd := exec.Command("bash", hookPath(t))
 	cmd.Dir = repo
 	cmd.Env = append(gittest.Env(t),
 		"HOME="+home,
-		"PATH="+goDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"PATH="+strings.Join(pathDirs, string(os.PathListSeparator)),
 		"DEAR_AGENT_MANAGED_REPO_ROOTS="+repo, // scope the hook to this temp repo
 		"AGM_POST_MERGE_SWEEP=0",              // isolate Stage 1: no sweep
 	)
@@ -328,6 +334,56 @@ func TestRebuild_ReclaimLeavesEverythingElse(t *testing.T) {
 	}
 }
 
+// stubMkdir returns a PATH directory whose mkdir runs script, with $real as the
+// system's mkdir, before the hook's own directory is made.
+func stubMkdir(t *testing.T, script string) string {
+	t.Helper()
+	realMkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	body := "#!/bin/sh\nreal='" + realMkdir + "'\ncase \"$*\" in *dear-agent-post-merge.*) " + script + " ;; esac\nexec \"$real\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "mkdir"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A name that is taken belongs to whoever took it (GITHOOK-23).
+func TestRebuild_LeavesADirectoryThatHasItsName(t *testing.T) {
+	local := rebuildClone(t)
+	tmpDir := realTempDir(t)
+	stub := stubMkdir(t, `for last; do :; done; "$real" "$last"`)
+
+	runRebuildWith(t, local, []string{stub}, "TMPDIR="+tmpDir)
+
+	if got := dirEntries(t, tmpDir); len(got) != 1 {
+		t.Errorf("TMPDIR holds %v, want the directory that was there first", got)
+	}
+}
+
+// A lock outlives the folder it is on, and then git has the only trace of the
+// checkout. The hook must not say that it removed it (GITHOOK-23).
+func TestRebuild_NamesALockedCheckoutWhoseFolderIsGone(t *testing.T) {
+	local := rebuildClone(t)
+	tmpDir := realTempDir(t)
+	checkout := interruptedRebuild(t, local, tmpDir, syscall.SIGKILL)
+	git(t, local, "worktree", "lock", checkout)
+	if err := os.RemoveAll(filepath.Dir(checkout)); err != nil {
+		t.Fatal(err)
+	}
+
+	_, output := runRebuildOutput(t, local, "TMPDIR="+tmpDir)
+
+	if !strings.Contains(output, "Kept "+checkout) || strings.Contains(output, "Removed a build checkout") {
+		t.Errorf("the hook does not say that the checkout is still registered:\n%s", output)
+	}
+	if got := linkedWorktrees(t, local); !slices.Equal(got, []string{checkout}) {
+		t.Errorf("registered worktrees = %v, want the locked one", got)
+	}
+}
+
 // Until the hook has made its directory it owns nothing in TMPDIR, whatever a
 // checkout there is called (GITHOOK-21).
 func TestRebuild_InterruptedBeforeItsDirectoryLeavesOthersAlone(t *testing.T) {
@@ -336,11 +392,7 @@ func TestRebuild_InterruptedBeforeItsDirectoryLeavesOthersAlone(t *testing.T) {
 	other := filepath.Join(tmpDir, "build")
 	git(t, local, "worktree", "add", "--quiet", "--detach", other)
 	ready := filepath.Join(t.TempDir(), "making")
-	stub := t.TempDir()
-	script := "#!/bin/sh\ncase \"$*\" in *dear-agent-post-merge.*) : > '" + ready + "'; sleep 60 ;; esac\nexec /bin/mkdir \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(stub, "mkdir"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	stub := stubMkdir(t, ": > '"+ready+"'; sleep 60")
 
 	cmd, output, _ := startRebuild(t, local, tmpDir, stub)
 	waitForFile(t, ready, 30*time.Second, "the hook never made its directory", output)
