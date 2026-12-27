@@ -57,6 +57,8 @@ func TestStackMembership_MalformedOrMismatchedReplyBlocks(t *testing.T) {
 		"stack string":     `{"number":1510,"stack":"yes"}`,
 		"number as string": `{"number":"1510"}`,
 		"not json":         `not json`,
+		"truncated object": `{"number":1510`,
+		"trailing text":    `{"number":1510} extra`,
 		"stack array":      `{"number":1510,"stack":[]}`,
 		"stack number":     `{"number":1510,"stack":0}`,
 	} {
