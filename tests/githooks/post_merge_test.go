@@ -436,11 +436,18 @@ func mergeBranchChanging(t *testing.T, repo string, files map[string]string) {
 // HEAD of the directory it built in).
 func runRebuildRecord(t *testing.T, repo string, extraEnv ...string) string {
 	t.Helper()
+	record, _ := runRebuildOutput(t, repo, extraEnv...)
+	return record
+}
+
+// runRebuildOutput is runRebuildRecord that also returns what the hook printed.
+func runRebuildOutput(t *testing.T, repo string, extraEnv ...string) (record, output string) {
+	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
 	}
 	home := t.TempDir()
-	record := filepath.Join(t.TempDir(), "installed")
+	record = filepath.Join(t.TempDir(), "installed")
 	goDir := stubGo(t, record)
 	cmd := exec.Command("bash", hookPath(t))
 	cmd.Dir = repo
@@ -451,10 +458,11 @@ func runRebuildRecord(t *testing.T, repo string, extraEnv ...string) string {
 		"AGM_POST_MERGE_SWEEP=0",              // isolate Stage 1: no sweep
 	)
 	cmd.Env = append(cmd.Env, extraEnv...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("hook must exit 0, got %v\n%s", err, out)
 	}
-	return record
+	return record, string(out)
 }
 
 // runRebuild runs the hook with a stub `go` (and no agm) and returns the pkgs

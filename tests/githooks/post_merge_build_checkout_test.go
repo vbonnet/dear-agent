@@ -225,10 +225,13 @@ func TestRebuild_KeepsWhatGitRefusesToRemove(t *testing.T) {
 		t.Errorf("the hook does not say what it kept:\n%s", output.String())
 	}
 
-	runRebuildRecord(t, local, "TMPDIR="+tmpDir)
+	_, later := runRebuildOutput(t, local, "TMPDIR="+tmpDir)
 
 	if _, err := os.Stat(filepath.Join(checkout, "cmd")); err != nil {
 		t.Errorf("a later hook deleted the locked checkout: %v", err)
+	}
+	if !strings.Contains(later, "Kept "+checkout) {
+		t.Errorf("a later hook does not say what it kept:\n%s", later)
 	}
 	if got := linkedWorktrees(t, local); len(got) != 1 || got[0] != checkout {
 		t.Errorf("want only the locked checkout registered, got %v", got)
@@ -265,21 +268,54 @@ func TestRebuild_ReclaimLeavesEverythingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Its folder is gone, so only git's record can say that it has a branch.
+	goneOnBranch := filepath.Join(named(".abc127"), "build")
+	git(t, local, "worktree", "add", "--quiet", "-b", "someone-worked-here", goneOnBranch)
+	if err := os.RemoveAll(filepath.Dir(goneOnBranch)); err != nil {
+		t.Fatal(err)
+	}
+
 	runRebuildRecord(t, local, "TMPDIR="+tmpDir)
 
 	got := linkedWorktrees(t, local)
-	want := slices.Concat(keep, []string{onBranch})
+	want := slices.Concat(keep, []string{onBranch, goneOnBranch})
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("registered worktrees:\n got %v\nwant %v", got, want)
 	}
-	for _, p := range append(want, sibling) {
+	for _, p := range slices.Concat(keep, []string{onBranch, sibling}) {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s must be kept: %v", p, err)
 		}
 	}
 	if _, err := os.Stat(leaked); !os.IsNotExist(err) {
 		t.Errorf("the killed hook's checkout was not reclaimed (err=%v)", err)
+	}
+}
+
+// Until the hook has made its directory it owns nothing in TMPDIR, whatever a
+// checkout there is called (GITHOOK-21).
+func TestRebuild_InterruptedBeforeItsDirectoryLeavesOthersAlone(t *testing.T) {
+	local := rebuildClone(t)
+	tmpDir := realTempDir(t)
+	other := filepath.Join(tmpDir, "build")
+	git(t, local, "worktree", "add", "--quiet", "--detach", other)
+	ready := filepath.Join(t.TempDir(), "making")
+	stub := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *dear-agent-post-merge.*) : > '" + ready + "'; sleep 60 ;; esac\nexec /bin/mkdir \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(stub, "mkdir"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd, output, _ := startRebuild(t, local, tmpDir, stub)
+	waitForFile(t, ready, 30*time.Second, "the hook never made its directory", output)
+	interrupt(t, cmd, syscall.SIGTERM)
+
+	if got := linkedWorktrees(t, local); !slices.Equal(got, []string{other}) {
+		t.Errorf("registered worktrees = %v, want %s untouched", got, other)
+	}
+	if got := dirEntries(t, tmpDir); !slices.Equal(got, []string{"build"}) {
+		t.Errorf("TMPDIR holds %v, want only the other checkout", got)
 	}
 }
