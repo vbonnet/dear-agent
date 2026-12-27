@@ -591,3 +591,53 @@ func TestRunSplitsStderrOnRequest(t *testing.T) {
 		}
 	}
 }
+
+// TestRunKeepsStdoutWholeWhenStderrOverflows gives the two streams separate
+// limits: a flood of diagnostics loses its own middle, and neither cuts stdout
+// nor marks it as incomplete.
+func TestRunKeepsStdoutWholeWhenStderrOverflows(t *testing.T) {
+	t.Parallel()
+
+	for _, exitCode := range []int{0, 17} {
+		res := Command{
+			Label: "stderr overflow",
+			Name:  "sh",
+			Args: []string{"-c", "echo clean-path; echo first >&2; head -c " + strconv.Itoa(MaxOutputBytes) +
+				" /dev/zero | tr '\\000' x >&2; echo last >&2; exit " + strconv.Itoa(exitCode)},
+			Timeout:     60 * time.Second,
+			Heartbeat:   time.Hour,
+			Progress:    &bytes.Buffer{},
+			SplitStderr: true,
+		}.Run()
+		if res.ExitCode() != exitCode || res.Output != "clean-path\n" || res.Truncated {
+			t.Errorf("exit %d: ExitCode %d, Output %q, Truncated %v; want stdout whole",
+				exitCode, res.ExitCode(), res.Output, res.Truncated)
+		}
+		if !strings.HasPrefix(res.Stderr, "first\n") || !strings.HasSuffix(res.Stderr, "last\n") ||
+			!strings.Contains(res.Stderr, "output truncated") {
+			t.Errorf("exit %d: Stderr of %d bytes lost an end or its truncation note", exitCode, len(res.Stderr))
+		}
+	}
+}
+
+// TestRunOverridesInheritedEnvironment checks that Env replaces an inherited
+// value and leaves the rest alone, including PWD, which follows Dir.
+func TestRunOverridesInheritedEnvironment(t *testing.T) {
+	t.Setenv("BOUNDEDEXEC_SET", "parent")
+	t.Setenv("BOUNDEDEXEC_KEPT", "parent")
+	dir := t.TempDir()
+
+	res := Command{
+		Dir:       dir,
+		Label:     "environment",
+		Name:      "sh",
+		Args:      []string{"-c", `echo "$BOUNDEDEXEC_SET $BOUNDEDEXEC_KEPT $PWD"`},
+		Timeout:   60 * time.Second,
+		Env:       []string{"BOUNDEDEXEC_SET=child"},
+		Heartbeat: time.Hour,
+		Progress:  &bytes.Buffer{},
+	}.Run()
+	if want := "child parent " + dir + "\n"; res.Err != nil || res.Output != want {
+		t.Errorf("Output %q, Err %v; want %q", res.Output, res.Err, want)
+	}
+}

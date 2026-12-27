@@ -53,7 +53,10 @@ var ErrProbeOutputTruncated = errors.New("git probe output exceeded the capture 
 // as ErrProbeTimedOut and output too large to keep whole as
 // ErrProbeOutputTruncated, with no output; any other failure keeps the
 // *exec.ExitError so callers can inspect the exit code. Every failure also
-// carries what Git wrote to stderr.
+// carries what Git wrote to stderr, shortened to maxDiagnosticBytes.
+//
+// Git runs in the C locale, because CheckGitRepo recognizes a missing
+// repository by Git's message, which is otherwise in the user's language.
 func Probe(dir string, args ...string) (string, error) {
 	res := boundedexec.Command{
 		Dir:     dir,
@@ -61,6 +64,7 @@ func Probe(dir string, args ...string) (string, error) {
 		Name:    "git",
 		Args:    args,
 		Timeout: ProbeTimeout,
+		Env:     []string{"LC_ALL=C"},
 		Quiet:   true,
 
 		SplitStderr: true,
@@ -74,10 +78,26 @@ func Probe(dir string, args ...string) (string, error) {
 		err = fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
 			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
 	}
-	if reason := strings.TrimSpace(res.Stderr); err != nil && reason != "" {
+	if reason := shortenDiagnostic(res.Stderr); err != nil && reason != "" {
 		err = fmt.Errorf("%w: %s", err, reason)
 	}
 	return output, err
+}
+
+// maxDiagnosticBytes bounds how much of Git's stderr an error message quotes.
+const maxDiagnosticBytes = 4 << 10
+
+// shortenDiagnostic trims text and, when it is still too long to read in an
+// error message, replaces its middle with a note of how much was left out. Git
+// warns first and says why it gave up last, so both ends are worth keeping.
+func shortenDiagnostic(text string) string {
+	text = strings.TrimSpace(text)
+	omitted := len(text) - maxDiagnosticBytes
+	if omitted <= 0 {
+		return text
+	}
+	head, tail := text[:maxDiagnosticBytes/2], text[len(text)-maxDiagnosticBytes/2:]
+	return fmt.Sprintf("%s\n[%d bytes omitted]\n%s", strings.ToValidUTF8(head, ""), omitted, strings.ToValidUTF8(tail, ""))
 }
 
 // SetVerificationStamp sets the Wayfinder-Verified trailer for the next

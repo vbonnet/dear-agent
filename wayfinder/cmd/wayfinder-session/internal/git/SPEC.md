@@ -26,9 +26,9 @@
 
 **WAYFINDER-GIT-09** When a worktree lifecycle is exercised, the system shall prevent conflicting paths and preserve repository integrity.
 
-**WAYFINDER-GIT-10** When Git writes a diagnostic while answering a query, the system shall keep it out of the reported paths and include it in the error if the query fails.
+**WAYFINDER-GIT-10** When Git writes a diagnostic while answering a query, the system shall keep it out of the reported paths and, if the query fails, include it in the error, keeping only the start and end of a long one.
 
-**WAYFINDER-GIT-11** When uncommitted files are queried and Git cannot tell whether the project is in a repository, the system shall return an error rather than an empty list.
+**WAYFINDER-GIT-11** When uncommitted files are queried outside a repository, the system shall return an empty list whatever the user's language; when Git cannot tell whether the project is in a repository, the system shall return an error instead.
 
 ## BDD Traceability
 

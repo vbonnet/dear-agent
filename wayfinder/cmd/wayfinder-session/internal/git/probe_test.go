@@ -119,7 +119,7 @@ func TestQueriesIgnoreGitWarnings(t *testing.T) {
 // writes to stderr, in the error of every kind of failed probe, without hiding
 // which kind it was.
 func TestProbeFailureCarriesGitDiagnostic(t *testing.T) {
-	const diagnostic = "warning: synthetic diagnostic"
+	const diagnostic, reason = "warning: synthetic diagnostic", "fatal: synthetic reason"
 	for _, tc := range []struct {
 		name, script string
 		timeout      time.Duration
@@ -130,6 +130,11 @@ func TestProbeFailureCarriesGitDiagnostic(t *testing.T) {
 			var exitErr *exec.ExitError
 			return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
 		}, "partial\n"},
+		{"long diagnostic", "head -c 65536 /dev/zero | tr '\\000' x >&2\necho '" + reason + "' >&2\nexit 3\n", time.Minute,
+			func(err error) bool {
+				return strings.HasSuffix(err.Error(), reason) && strings.Contains(err.Error(), "bytes omitted") &&
+					len(err.Error()) < 2*maxDiagnosticBytes
+			}, ""},
 		{"timeout", "exec sleep 600\n", time.Second,
 			func(err error) bool { return errors.Is(err, ErrProbeTimedOut) }, ""},
 		{"truncated output", "head -c 9437184 /dev/zero\n", time.Minute,
@@ -142,8 +147,8 @@ func TestProbeFailureCarriesGitDiagnostic(t *testing.T) {
 			t.Cleanup(func() { ProbeTimeout = previous })
 
 			out, err := Probe(t.TempDir(), "status")
-			if !tc.check(err) || !strings.Contains(err.Error(), diagnostic) {
-				t.Errorf("Probe() error = %v, want this failure with Git's message", err)
+			if err == nil || !tc.check(err) || !strings.Contains(err.Error(), diagnostic) {
+				t.Errorf("Probe() error = %.200v, want this failure with Git's message", err)
 			}
 			if out != tc.wantOut {
 				t.Errorf("Probe() output = %.80q (%d bytes), want %q", out, len(out), tc.wantOut)
@@ -176,5 +181,24 @@ func TestGetUncommittedFilesInProjectDirReportsFailedRepoCheck(t *testing.T) {
 				t.Errorf("GetUncommittedFilesInProjectDir() = %q, %v; want the failed check as an error", files, err)
 			}
 		})
+	}
+}
+
+// TestNoRepositoryIsRecognizedInAnyLanguage stands in for a localized Git
+// build, which translates its message unless the environment asks for the C
+// locale. A project outside any repository has no uncommitted files in every
+// language, and is not a failed check.
+func TestNoRepositoryIsRecognizedInAnyLanguage(t *testing.T) {
+	installGit(t, `case "$LC_ALL" in
+C) echo 'fatal: not a git repository (or any of the parent directories): .git' >&2 ;;
+*) echo 'fatal: Kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git' >&2 ;;
+esac
+exit 128
+`)
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+
+	files, err := New(t.TempDir()).GetUncommittedFilesInProjectDir()
+	if err != nil || len(files) != 0 {
+		t.Errorf("GetUncommittedFilesInProjectDir() = %q, %v; want none", files, err)
 	}
 }
