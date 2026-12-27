@@ -47,22 +47,26 @@ func TestResolveStackMembership_AbsentFieldUsesOrdinaryTransport(t *testing.T) {
 // absent, null or an object, may choose a route. Every other reply blocks,
 // both when parsed and when it comes back from the provider probe.
 func TestStackMembership_MalformedOrMismatchedReplyBlocks(t *testing.T) {
-	for name, payload := range map[string]string{
-		"top-level null":   `null`,
-		"array":            `[]`,
-		"empty object":     `{}`,
-		"error object":     `{"message":"Not Found","status":"404"}`,
-		"another PR":       `{"number":1710}`,
-		"stack false":      `{"number":1510,"stack":false}`,
-		"stack string":     `{"number":1510,"stack":"yes"}`,
-		"number as string": `{"number":"1510"}`,
-		"not json":         `not json`,
-		"truncated object": `{"number":1510`,
-		"trailing text":    `{"number":1510} extra`,
-		"stack array":      `{"number":1510,"stack":[]}`,
-		"stack number":     `{"number":1510,"stack":0}`,
+	for _, tc := range []struct{ name, payload string }{
+		{"empty response", ""},
+		{"whitespace", "   "},
+		{"null number", `{"number":null}`},
+		{"top-level null", `null`},
+		{"array", `[]`},
+		{"empty object", `{}`},
+		{"error object", `{"message":"Not Found","status":"404"}`},
+		{"another PR", `{"number":1710}`},
+		{"stack false", `{"number":1510,"stack":false}`},
+		{"stack string", `{"number":1510,"stack":"yes"}`},
+		{"number as string", `{"number":"1510"}`},
+		{"not json", `not json`},
+		{"truncated object", `{"number":1510`},
+		{"trailing text", `{"number":1510} extra`},
+		{"stack array", `{"number":1510,"stack":[]}`},
+		{"stack number", `{"number":1510,"stack":0}`},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := tc.payload
 			if stacked, err := parseStackMembership([]byte(payload), 1510); err == nil {
 				t.Fatalf("parse chose stacked=%v, want a blocking error", stacked)
 			}
@@ -71,6 +75,20 @@ func TestStackMembership_MalformedOrMismatchedReplyBlocks(t *testing.T) {
 				t.Fatalf("resolve chose stacked=%v, want a blocking error", stacked)
 			}
 		})
+	}
+}
+
+func TestResolveStackMembership_InvalidStackDoesNotEchoProviderData(t *testing.T) {
+	const marker = "unexpected-provider-data"
+	payload := "{\"number\":1510,\"stack\":[\n  \"" + strings.Repeat(marker, 128) + "\"\n]}"
+	fakeGHStackProbe(t, payload)
+
+	_, err := resolveStackMembership(context.Background(), 1510, "o/r")
+	if err == nil {
+		t.Fatal("an array must block the merge")
+	}
+	if msg := err.Error(); strings.Contains(msg, marker) || strings.Contains(msg, "\n") || len(msg) > 256 {
+		t.Fatalf("invalid stack error echoed provider data or was too long (%d bytes)", len(msg))
 	}
 }
 

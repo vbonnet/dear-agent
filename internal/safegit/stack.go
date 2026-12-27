@@ -72,7 +72,7 @@ func parseStackMembership(payload []byte, prNum int) (bool, error) {
 	case stack[0] == '{':
 		return true, nil
 	default:
-		return false, fmt.Errorf("parsing PR stack membership: stack is %s, want an object or null", stack)
+		return false, fmt.Errorf("parsing PR stack membership: expected an object or null for stack")
 	}
 }
 
