@@ -477,8 +477,11 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 	cmd.Stderr = io.MultiWriter(os.Stderr, &diagnostic)
 	if err := cmd.Run(); err != nil {
 		// A deadline reached just while draining stderr is not a timeout.
-		if cctx.Err() != nil && (cmd.ProcessState == nil || stoppedByContext.Load()) {
-			return fmt.Errorf("%s timed out after %s", name, timeout)
+		if cause := cctx.Err(); cause != nil && (cmd.ProcessState == nil || stoppedByContext.Load()) {
+			if ctx.Err() != nil {
+				return fmt.Errorf("%s: %w", name, cause)
+			}
+			return fmt.Errorf("%s timed out after %s: %w", name, timeout, cause)
 		}
 		// ErrWaitDelay means the child succeeded but an inherited pipe
 		// remained open. Draining a log must not change that result.
@@ -498,8 +501,8 @@ const (
 	maxStderrInError = 500
 )
 
-// Keep the end of stderr so progress messages cannot crowd out the cause.
-// Always report a complete write to avoid interrupting the live log.
+// stderrCapture retains the tail so progress cannot crowd out the cause.
+// os/exec joins its copy goroutine before Run returns, even on WaitDelay.
 type stderrCapture struct {
 	buf       []byte
 	truncated bool
