@@ -320,12 +320,25 @@ func verifySaved(worktreePath string, env []string, head string) error {
 }
 
 func checkRepositoryLinks(worktreePath string, env []string, head string) error {
-	changed, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "-z", head)
+	changed, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "--no-renames", "-z", head)
 	if err != nil {
 		return err
 	}
-	if bytes.Contains(changed, []byte(" 160000 ")) {
-		return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
+	// With rename detection off each raw record has one metadata field
+	// and one path. A filename can contain any byte except NUL.
+	for len(changed) > 0 {
+		meta, rest, ok := bytes.Cut(changed, []byte{0})
+		fields := bytes.Fields(meta)
+		if !ok || len(fields) != 5 {
+			return fmt.Errorf("%w: malformed diff metadata", ErrCannotPark)
+		}
+		if bytes.Equal(fields[1], []byte("160000")) {
+			return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
+		}
+		_, changed, ok = bytes.Cut(rest, []byte{0})
+		if !ok {
+			return fmt.Errorf("%w: missing diff path", ErrCannotPark)
+		}
 	}
 	return nil
 }

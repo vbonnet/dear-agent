@@ -161,6 +161,19 @@ func TestParkWorktree_CleanWorktree(t *testing.T) {
 	}
 }
 
+func TestParkFileNamedLikeGitlink(t *testing.T) {
+	r := newParkRepo(t)
+	const name = "quarterly 160000 report"
+	r.write(name, "ordinary file\n")
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil || ref == "" {
+		t.Fatalf("regular file not parked: %q, %v", ref, err)
+	}
+	if got := r.git(r.repo, "show", ref+":"+name); got != "ordinary file" {
+		t.Fatalf("saved content %q", got)
+	}
+}
+
 func TestParkWorktree_RefusesWhatGitWouldNotSave(t *testing.T) {
 	tests := []struct {
 		name    string
