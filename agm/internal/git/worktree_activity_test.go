@@ -2,10 +2,11 @@ package git
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 func TestWorktreeActivity(t *testing.T) {
@@ -15,7 +16,7 @@ func TestWorktreeActivity(t *testing.T) {
 	wt := filepath.Join(dir, "wt")
 	run := func(args ...string) string {
 		t.Helper()
-		out, err := exec.Command("git", args...).CombinedOutput()
+		out, err := gittest.Command(t, "", args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}

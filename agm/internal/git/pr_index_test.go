@@ -1,10 +1,11 @@
 package git
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 func TestNewPRIndex_PicksThePullRequestThatSpeaksForTheBranch(t *testing.T) {
@@ -45,7 +46,7 @@ func TestHasCommitsBeyondPR(t *testing.T) {
 	initTestRepo(t, repo)
 	git := func(where string, args ...string) string {
 		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", where}, args...)...).CombinedOutput()
+		out, err := gittest.Command(t, where, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}

@@ -3,12 +3,13 @@ package git
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 type parkRepo struct {
@@ -34,7 +35,7 @@ func newParkRepo(t *testing.T) parkRepo {
 
 func (r parkRepo) git(dir string, args ...string) string {
 	r.t.Helper()
-	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	out, err := gittest.Command(r.t, dir, args...).CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
@@ -253,6 +254,43 @@ func TestParkWorktree_KeepsStagedContentThatTheFileNoLongerHas(t *testing.T) {
 	}
 }
 
+// Same length, same second: git can only tell the two apart by reading the file,
+// and does so because the index is no newer than the file.
+func TestParkWorktree_KeepsAnEditMadeRightAfterStaging(t *testing.T) {
+	r := newParkRepo(t)
+	r.git(r.wt, "config", "core.trustctime", "false")
+	second := time.Now().Add(-time.Hour).Truncate(time.Second)
+	setTime := func(path string) {
+		t.Helper()
+		if err := os.Chtimes(path, second, second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(r.wt, "tracked.txt")
+	r.write("tracked.txt", "staged\n")
+	setTime(file)
+	r.git(r.wt, "add", "tracked.txt")
+	r.write("tracked.txt", "edited\n")
+	setTime(file)
+	index, err := indexPath(r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setTime(index)
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.git(r.repo, "show", ref+":tracked.txt"); got != "edited" {
+		t.Errorf("the saved file reads %q, want the edit", got)
+	}
+	if got := r.git(r.repo, "show", ref+"^2:tracked.txt"); got != "staged" {
+		t.Errorf("the staged content reads %q", got)
+	}
+}
+
 func TestParkWorktree_KeepsContentThatIsOnlyStaged(t *testing.T) {
 	r := newParkRepo(t)
 	r.write("tracked.txt", "staged version\n")
@@ -275,7 +313,7 @@ func TestParkWorktree_RefusesAnUnresolvedMerge(t *testing.T) {
 	r := newParkRepo(t)
 	commitFile(t, r.wt, "tracked.txt", "ours\n", "ours")
 	commitFile(t, r.repo, "tracked.txt", "theirs\n", "theirs")
-	if out, err := exec.Command("git", "-C", r.wt, "merge", "main").CombinedOutput(); err == nil {
+	if out, err := gittest.Command(t, r.wt, "merge", "main").CombinedOutput(); err == nil {
 		t.Fatalf("the merge was meant to conflict: %s", out)
 	}
 	// The check a preview uses has to say the same as the real thing.
@@ -300,7 +338,7 @@ func TestVerifySaved_NoticesAWriteDuringTheSave(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(index, state.index, 0o600); err != nil {
+			if err := state.copyIndex(index); err != nil {
 				t.Fatal(err)
 			}
 			env := []string{"GIT_INDEX_FILE=" + index}
