@@ -210,7 +210,7 @@ func explicitPaths(patterns []string) ([]string, error) {
 func matchLogNames(pattern string, record func(error)) []string {
 	volume := filepath.VolumeName(pattern)
 	meta := "*?["
-	if filepath.Separator != '\\' {
+	if runtime.GOOS != "windows" {
 		meta += "\\"
 	}
 	if !strings.ContainsAny(pattern[len(volume):], meta) {
@@ -260,10 +260,12 @@ func absoluteHome() (string, error) {
 	return filepath.Clean(home), nil
 }
 
+var escapeWindowsHome = strings.NewReplacer("*", "[*]", "?", "[?]", "[", "[[]")
 var escapeHomeGlob = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
 func expandHome(pattern string) (string, error) {
-	if pattern != "~" && !strings.HasPrefix(pattern, "~/") {
+	hasHomePrefix := len(pattern) >= 2 && pattern[0] == '~' && os.IsPathSeparator(pattern[1])
+	if pattern != "~" && !hasHomePrefix {
 		return pattern, nil
 	}
 	home, err := absoluteHome()
@@ -272,16 +274,18 @@ func expandHome(pattern string) (string, error) {
 	}
 	// Only the supplied suffix may contain active metacharacters.
 	var literal string
-	if filepath.Separator == '\\' {
-		// Windows glob patterns use backslashes as path separators.
-		literal = strings.ReplaceAll(home, "[", "[[]")
+	if runtime.GOOS == "windows" {
+		// Backslash separates Windows path components. Quote wildcards
+		// even in a malformed profile, but leave the volume prefix intact.
+		volume := filepath.VolumeName(home)
+		literal = volume + escapeWindowsHome.Replace(home[len(volume):])
 	} else {
 		literal = escapeHomeGlob.Replace(home)
 	}
 	if pattern == "~" {
 		return literal, nil
 	}
-	// Joining would clean the suffix before Glob could validate it. Keep
+	// Joining would clean the suffix before pattern validation. Keep
 	// directory wildcards, parent segments and trailing separators intact.
 	return strings.TrimSuffix(literal, string(filepath.Separator)) + filepath.FromSlash(pattern[1:]), nil
 }

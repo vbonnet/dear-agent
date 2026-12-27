@@ -56,6 +56,24 @@ func TestWindowsLogInspectionFailure(t *testing.T) {
 				if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte("inspect links for "+locked)) || bytes.Contains(out.Bytes(), []byte("no matching log files")) {
 					t.Errorf("exit %d, error %v, output %q, stderr %q", code, err, out.String(), stderr.String())
 				}
+				// Explicit selection gets as far as rotation. A successful
+				// neighbor may prune only its own history in this directory.
+				wantLog(t, history, testLogContent)
+				if withNeighbor {
+					wantLog(t, other, "")
+					putLog(t, other+".20000101-000000.gz")
+				}
+				out.Reset()
+				stderr.Reset()
+				code, err = run([]string{"--max-size", "1B", filepath.Join(dir, "*.log")}, &out, &stderr)
+				if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte("rotate "+locked)) {
+					t.Errorf("explicit exit %d, error %v, stderr %q", code, err, stderr.String())
+				}
+				if withNeighbor {
+					if _, err := os.Stat(other + ".20000101-000000.gz"); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("eligible neighbor history was not pruned: %v", err)
+					}
+				}
 			}()
 			wantLog(t, locked, testLogContent)
 			wantLog(t, history, testLogContent)

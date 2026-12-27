@@ -158,6 +158,40 @@ func TestHomeGlobPreservesPatternSyntax(t *testing.T) {
 	}
 }
 
+func TestHomeWildcardsNeverSelectNeighbors(t *testing.T) {
+	for _, name := range []string{"home*", "home?"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			// No literal home exists. Even a malformed profile must never
+			// turn its own directory name into a search pattern.
+			setLogHome(t, filepath.Join(root, name))
+			other := filepath.Join(root, "home1", "selected.log")
+			putLog(t, other)
+			code, err := run([]string{"--max-size", "1B", "~/*.log"}, io.Discard, io.Discard)
+			if code != 0 || err != nil {
+				t.Fatalf("exit %d: %v", code, err)
+			}
+			wantLog(t, other, testLogContent)
+		})
+	}
+}
+
+func TestHomeGlobUsesNativeSeparator(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	setLogHome(t, filepath.Join(root, "home"))
+	selected := filepath.Join(root, "home", "selected.log")
+	other := filepath.Join(root, "~", "selected.log")
+	putLog(t, selected)
+	putLog(t, other)
+	code, err := run([]string{"--max-size", "1B", filepath.Join("~", "*.log")}, io.Discard, io.Discard)
+	if code != 0 || err != nil {
+		t.Fatalf("exit %d: %v", code, err)
+	}
+	wantLog(t, selected, "")
+	wantLog(t, other, testLogContent)
+}
+
 func TestHomeGlobUsesOnlyTheRequestedDirectory(t *testing.T) {
 	root := t.TempDir()
 	setLogHome(t, filepath.Join(root, "home[1]"))
