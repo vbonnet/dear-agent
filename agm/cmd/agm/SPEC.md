@@ -134,7 +134,7 @@ Provide a production-ready CLI that:
 
 **CLI-47** When `agm worktree sweep` runs without `--execute` and the complete active-session lookup fails, the system shall classify and report normally and shall warn that `--execute` would refuse to run.
 
-**CLI-75** When `agm worktree sweep` runs without `--min-idle` and `--max-duration`, the system shall keep worktrees used in the last 6 hours and shall stop starting on worktrees after 8 minutes, which is inside the disk watchdog's limit.
+**CLI-75** When `agm worktree sweep` runs without `--min-idle` and `--max-duration`, the system shall keep worktrees used in the last 6 hours and, with `--execute`, shall stop starting on worktrees after 8 minutes, which is inside the disk watchdog's limit.
 
 **CLI-76** When `agm worktree sweep` runs without `--worktrees-dir`, the system shall clean `~/worktrees` and every location the harness registry declares, for active and deprecated harnesses alike.
 

@@ -289,7 +289,7 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 			})
 			continue
 		}
-		st := keepIfUnsavable(deps, staleOr(opts, deps, use, classify(opts, deps, dw, selfPath, use)))
+		st := confirmReapable(opts, deps, staleOr(opts, deps, use, classify(opts, deps, dw, selfPath, use)))
 		switch {
 		case !st.Class.Reapable():
 		case !opts.Execute:
@@ -319,10 +319,6 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 // reap removes one worktree that classify found reapable, then its branch. An
 // error means the worktree is still there.
 func reap(w *WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
-	// Only a worktree whose work was just saved may be removed with force. For
-	// a merged one git's own refusal to drop changes stays in place, the last
-	// line of defense if a status probe raced.
-	stale := w.Class == ClassStale
 	// Git removes ignored files without a word, so a merged worktree goes
 	// through this too: its settings and notes are on no branch.
 	ref, err := deps.ParkWorktree(w.Path, filepath.Base(w.Path))
@@ -335,12 +331,14 @@ func reap(w *WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
 			return fmt.Errorf("unlock: %w", err)
 		}
 	}
-	// A lock that is there now was taken after this sweep looked, so it is
-	// somebody's and stays.
-	if err := deps.RemoveWorktree(w.MainRepo, w.Path, stale); err != nil {
+	// Force is only for changes the sweep knew of and has just saved. In any
+	// other worktree git's own refusal to drop changes stays in place. A lock
+	// that is there now was taken after this sweep looked, so it is somebody's
+	// and stays.
+	if err := deps.RemoveWorktree(w.MainRepo, w.Path, w.Dirty); err != nil {
 		return err
 	}
-	if stale {
+	if w.Class == ClassStale {
 		logger.Info("sweep: removed after saving its work", "path", w.Path, "branch", w.Branch,
 			"parked", w.ParkedRef, "via", w.Reason)
 		return nil
@@ -373,14 +371,19 @@ func gatherUse(deps SweepDeps, discovered []DiscoveredWorktree) (worktreeUse, er
 		activityErr:   map[string]error{},
 		holdsWorktree: map[string]bool{},
 	}
-	for _, dw := range discovered {
+	// Two worktrees can be registered through different symlinks.
+	physical := make([]string, len(discovered))
+	for i, dw := range discovered {
+		physical[i] = canonicalPath(dw.Path)
+	}
+	for i, dw := range discovered {
 		when, err := deps.LastActivity(dw.Path)
 		if err != nil {
 			use.activityErr[dw.Path] = err
 		}
 		use.lastActivity[dw.Path] = when
-		for _, other := range discovered {
-			if other.Path != dw.Path && underBase(other.Path, dw.Path) {
+		for _, other := range physical {
+			if other != physical[i] && underBase(other, physical[i]) {
 				use.holdsWorktree[dw.Path] = true
 			}
 		}
@@ -446,10 +449,15 @@ func staleOr(opts SweepOptions, deps SweepDeps, use worktreeUse, st WorktreeStat
 	if opts.now().Sub(last) < opts.StaleAfter {
 		return st
 	}
-	// A detached worktree has not been through this check yet.
+	// A detached worktree has not been through these checks yet.
 	if awaiting, detail := deps.AwaitingInput(st.Path); awaiting {
 		return setClass(st, ClassAwaitingInput, "awaiting-input:"+detail)
 	}
+	dirty, known := wtpolicy.Dirty(deps, st.Path)
+	if !known {
+		return setClass(st, ClassUnknown, "status-check-failed")
+	}
+	st.Dirty = dirty
 	if st.MainRepo == "" {
 		if st.MainRepo, err = deps.MainRepo(st.Path); err != nil {
 			return setClass(st, ClassUnknown, "main-repo-unresolved")
@@ -458,12 +466,23 @@ func staleOr(opts SweepOptions, deps SweepDeps, use worktreeUse, st WorktreeStat
 	return setClass(st, ClassStale, st.Reason)
 }
 
-// keepIfUnsavable keeps a reapable worktree that holds something the sweep can
-// neither save nor bring back, like an ignored .env file. It runs in a dry run
-// too, so that the preview names what an execution would keep.
-func keepIfUnsavable(deps SweepDeps, st WorktreeStatus) WorktreeStatus {
+// confirmReapable looks at the files of a reapable worktree that git knows
+// nothing about. It keeps one where such a file was edited recently, and one that
+// holds something the sweep can neither save nor bring back, like an ignored .env
+// file. It runs in a dry run too, so that the preview names what an execution
+// would keep.
+func confirmReapable(opts SweepOptions, deps SweepDeps, st WorktreeStatus) WorktreeStatus {
 	if !st.Class.Reapable() {
 		return st
+	}
+	if opts.MinIdle > 0 {
+		edited, err := deps.UncommittedActivity(st.Path)
+		if err != nil {
+			return setClass(st, ClassUnknown, "activity-check-failed")
+		}
+		if opts.now().Sub(edited) < opts.MinIdle {
+			return setClass(st, ClassActive, "recently-used")
+		}
 	}
 	if err := deps.CheckParkable(st.Path); err != nil {
 		st.CannotPark = err.Error()

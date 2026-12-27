@@ -172,6 +172,13 @@ func TestParkWorktree_RefusesWhatGitWouldNotSave(t *testing.T) {
 			r.git(r.wt, "update-index", "--skip-worktree", "tracked.txt")
 			r.write("tracked.txt", "hidden edit\n")
 		}, "tracked.txt"},
+		{"a branch without a commit", func(r parkRepo) {
+			r.git(r.wt, "checkout", "--orphan", "fresh")
+		}, "HEAD"},
+		{"a staged link to another repository", func(r parkRepo) {
+			head := r.git(r.wt, "rev-parse", "HEAD")
+			r.git(r.wt, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+		}, "another repository"},
 		{"a paused rebase with changes put aside", func(r parkRepo) {
 			commitFile(r.t, r.wt, "more.txt", "more\n", "more")
 			r.write("tracked.txt", "put aside\n")
@@ -281,7 +288,10 @@ func TestParkWorktree_RefusesAnUnresolvedMerge(t *testing.T) {
 }
 
 func TestVerifySaved_NoticesAWriteDuringTheSave(t *testing.T) {
-	for name, file := range map[string]string{"a saved file changes": "tracked.txt", "a file appears": "late.txt"} {
+	for name, file := range map[string]string{
+		"a saved file changes": "tracked.txt", "a file appears": "late.txt",
+		"an ignored file appears": "late.local", "a secret appears": ".env",
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newParkRepo(t)
 			r.write("tracked.txt", "edited\n")
@@ -355,6 +365,16 @@ func TestUncommittedActivity(t *testing.T) {
 	setTime(recent, ".")
 	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(newer) {
 		t.Errorf("with an ignored settings file: %v, %v; want %v", got, err, newer)
+	}
+
+	// Staging a file changes nothing but the index.
+	r.git(r.wt, "add", "old.txt")
+	if got, err := UncommittedActivity(r.wt); err != nil || time.Since(got) > time.Minute {
+		t.Errorf("after staging an old file: %v, %v; want just now", got, err)
+	}
+	gitDir := r.git(r.wt, "rev-parse", "--absolute-git-dir")
+	if err := os.Chtimes(filepath.Join(gitDir, "index"), recent, recent); err != nil {
+		t.Fatal(err)
 	}
 
 	// Deleting is an edit too, and only the folder remembers when.
