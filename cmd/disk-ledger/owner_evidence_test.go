@@ -56,11 +56,12 @@ func TestOpenRunNeedsPositiveOwnerEvidence(t *testing.T) {
 			var out, stderr bytes.Buffer
 			exit, err := run([]string{"--ledger", path, "--json", "--grace=0"}, &out, &stderr)
 			var result struct {
-				Leaks       []diskledger.Record `json:"leaks"`
-				Unverified  int                 `json:"unverified_owners"`
-				LeakedBytes int64               `json:"leaked_bytes_total"`
+				Leaks         []diskledger.Record `json:"leaks"`
+				UnknownGrowth []diskledger.Record `json:"unverified_growth"`
+				Unverified    int                 `json:"unverified_owners"`
+				LeakedBytes   int64               `json:"leaked_bytes_total"`
 			}
-			if err != nil || json.Unmarshal(out.Bytes(), &result) != nil || exit != tc.exit || len(result.Leaks) != tc.leaks || result.Unverified != tc.unknown || (result.LeakedBytes > 0) != (tc.leaks > 0) {
+			if err != nil || json.Unmarshal(out.Bytes(), &result) != nil || exit != tc.exit || len(result.Leaks) != tc.leaks || result.Unverified != tc.unknown || len(result.UnknownGrowth) != 0 || (result.LeakedBytes > 0) != (tc.leaks > 0) {
 				t.Fatalf("owner %s: exit=%d err=%v result=%+v stderr=%s", tc.name, exit, err, result, stderr.String())
 			}
 		})

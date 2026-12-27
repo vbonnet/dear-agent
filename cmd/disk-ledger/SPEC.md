@@ -20,7 +20,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-01** When invoked, the system shall report each tracked root with its allocated bytes, its budget, and whether it is over budget.
 
-**CMD-DISK-LEDGER-02** When invoked, the system shall attribute open-run growth only when AGM reports a single matching session ID in the stopped or archived state.
+**CMD-DISK-LEDGER-02** When invoked, the system shall attribute open-run growth only when the complete paginated AGM inventory reports a single matching session ID in the stopped or archived state.
 
 **CMD-DISK-LEDGER-03** While an open ledger entry is younger than the grace period, the system shall not report that entry.
 
@@ -34,7 +34,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-08** When reporting an over-budget root without matching evidence, the system shall apply DL-25 and report degraded health unless another root establishes a down verdict.
 
-**CMD-DISK-LEDGER-09** When the json flag is given, the system shall emit the roots, the health verdict, the leaks, and the exit code as JSON. Incomplete growth evidence shall appear separately under `unverified_growth` and degrade health without contributing to attributed leaks.
+**CMD-DISK-LEDGER-09** When the json flag is given, the system shall emit the roots, the health verdict, the leaks, and the exit code as JSON. An incomplete disk measurement for a verified leak candidate shall appear under `unverified_growth` and degrade health without contributing to attributed leaks.
 
 **CMD-DISK-LEDGER-10** When the heartbeat flag names a path, the system shall atomically publish each verdict with its observation time and include the `healthy_at` timestamp only on exit 0.
 
@@ -42,11 +42,11 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-12** The system shall perform no removal of its own and shall invoke no reaper, so the detector contract owned by DL-26 holds end to end.
 
-**CMD-DISK-LEDGER-13** When invoked, the system shall also report leaks left behind by runs that closed with bytes still present, as determined by DL-27.
+**CMD-DISK-LEDGER-13** When invoked, the system shall also report leaks still present after a close or a persisted reconciliation, as determined by DL-27.
 
 **CMD-DISK-LEDGER-14** If a root cannot be measured completely, then the system shall flag the partial measurement and exit at least 1.
 
-**CMD-DISK-LEDGER-15** If an older run has unexplained growth and its owner cannot be verified, then the system shall report the unverified owner count, exclude that run from attributed bytes and exit at least 1.
+**CMD-DISK-LEDGER-15** If an older run has unexplained growth and its owner cannot be verified, then the system shall count that owner in `unverified_owners`, exclude that run from both `leaks` and `unverified_growth`, and exit at least 1.
 
 **CMD-DISK-LEDGER-16** If arguments include a positional value, a negative grace period, a nonpositive window or a reclaim value below the default sentinel of -1, then the system shall exit 3 before writing a report or heartbeat.
 

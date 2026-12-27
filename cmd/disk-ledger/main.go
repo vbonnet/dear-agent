@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -154,7 +155,7 @@ func validArguments(extra int, grace, window time.Duration, reclaimed int64) boo
 }
 
 func reconcileRuns(recs []diskledger.Record, grace time.Duration) ([]diskledger.Record, int) {
-	// Query at most once, only for older runs with unexplained growth.
+	// Collect a single inventory, only for older runs with unexplained growth.
 	owners := sync.OnceValue(observeOwners)
 	unknown := make(map[string]bool)
 	leaks := diskledger.Reconcile(diskledger.OpenEntries(recs), func(id string) bool {
@@ -181,33 +182,55 @@ func reconcileRuns(recs []diskledger.Record, grace time.Duration) ([]diskledger.
 func observeOwners() map[string]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agm", "session", "list", "--all", "--json", "--fields", "id,status")
+	states := make(map[string]string)
+	for offset := 0; ; offset += ownerPageSize {
+		rows, err := readOwnerPage(ctx, offset)
+		if err != nil {
+			// Missing pages could hide a second, conflicting observation.
+			return nil
+		}
+		for _, row := range rows {
+			if row.ID == "" {
+				continue
+			}
+			if _, exists := states[row.ID]; exists {
+				states[row.ID] = "unknown"
+			} else {
+				states[row.ID] = row.Status
+			}
+		}
+		if len(rows) < ownerPageSize {
+			return states
+		}
+	}
+}
+
+const ownerPageSize = 1000
+
+type ownerObservation struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+// AGM's total counts only this page. A short page ends the inventory.
+func readOwnerPage(ctx context.Context, offset int) ([]ownerObservation, error) {
+	cmd := exec.CommandContext(ctx, "agm", "session", "list", "--all", "--json", "--fields", "id,status",
+		"--stable-order", "--limit", strconv.Itoa(ownerPageSize), "--offset", strconv.Itoa(offset))
 	cmd.WaitDelay = time.Second
 	data, err := cmd.Output()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var list struct {
-		Sessions []struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-		} `json:"sessions"`
+		Sessions []ownerObservation `json:"sessions"`
 	}
-	if json.Unmarshal(data, &list) != nil {
-		return nil
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, err
 	}
-	states := make(map[string]string)
-	for _, row := range list.Sessions {
-		if row.ID == "" {
-			continue
-		}
-		if _, exists := states[row.ID]; exists {
-			states[row.ID] = "unknown"
-		} else {
-			states[row.ID] = row.Status
-		}
+	if list.Sessions == nil || len(list.Sessions) > ownerPageSize {
+		return nil, fmt.Errorf("invalid AGM session page at offset %d", offset)
 	}
-	return states
+	return list.Sessions, nil
 }
 
 // exitFor maps a health verdict to the health-binary exit contract.
