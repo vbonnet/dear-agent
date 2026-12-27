@@ -129,9 +129,11 @@ func sweepRepository(repo string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(self), "agm"),
 		"worktree", "sweep", "--execute", "--repo", repo)
-	// The session may have ended in a worktree that is gone by now, and agm
-	// does not start in a folder that no longer exists.
-	cmd.Dir = repo
+	// Keep the caller's checkout visible to the sweep's self-worktree guard.
+	// Fall back to the main checkout if the archive removed the original one.
+	if _, err := os.Getwd(); err != nil {
+		cmd.Dir = repo
+	}
 	out, err := cmd.CombinedOutput()
 	logger.Info("Worktree cleanup after archive", "repo", repo, "output", string(out))
 	return err

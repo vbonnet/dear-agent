@@ -191,6 +191,24 @@ func TestSweepRepository_RunsTheAGMInstalledBesideTheReaper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Running from a different checkout must keep the caller's path for
+	// the sweep's self-protection. --repo still selects what to inspect.
+	caller, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	if err := sweepRepository(repo); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "worktree sweep --execute --repo " + repo + "\n" + caller + "\n"; string(first) != want {
+		t.Errorf("sweep lost the live caller directory, got %q, want %q", first, want)
+	}
+
 	// Self-archival can remove the folder the reaper was started in.
 	gone := filepath.Join(t.TempDir(), "gone")
 	if err := os.Mkdir(gone, 0o755); err != nil {

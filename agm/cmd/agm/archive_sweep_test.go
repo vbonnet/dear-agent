@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -30,6 +31,10 @@ func TestRepositoryToSweep(t *testing.T) {
 	if out, err := gittest.Command(t, repo, "worktree", "add", "-b", "feature", worktree).CombinedOutput(); err != nil {
 		t.Fatalf("add worktree: %v\n%s", err, out)
 	}
+	// Hook settings from another repository must not redirect the sweep.
+	other := gittest.NewRepo(t)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
 	old := cleanupWorktrees
 	t.Cleanup(func() { cleanupWorktrees = old })
 
@@ -160,6 +165,82 @@ func TestArchiveSession_CleanupWorktreesSweepsTheRepository(t *testing.T) {
 			t.Errorf("the reaper is told to sweep %q, want %q", toSweep, repo)
 		}
 	})
+}
+
+func TestSweepRepositoryPreview(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := gittest.InitRepo(t, filepath.Join(home, "selected"))
+	other := gittest.InitRepo(t, filepath.Join(home, "other"))
+	work := worktreeOf(t, target, "selected-work", time.Now())
+	second := worktreeOf(t, other, "other-work", time.Now())
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	restoreSweepFlags(t)
+	withSweepLookups(t, "", false, noActiveSessions, noActiveSessions)
+	old := outputFormat
+	outputFormat = "json"
+	t.Cleanup(func() { outputFormat = old })
+	args := []string{"worktree", "sweep", "--repo", work, "--worktrees-dir", filepath.Dir(work), "--worktrees-dir", filepath.Dir(second), "--no-pr-check"}
+	cmd, flags, err := rootCmd.Find(args)
+	if err != nil || cmd != worktreeSweepCmd {
+		t.Fatalf("resolve command: %v", err)
+	}
+	if err := cmd.ParseFlags(flags); err != nil {
+		t.Fatal(err)
+	}
+	var runErr error
+	stdout := captureStdout(t, func() { runErr = cmd.RunE(cmd, cmd.Flags().Args()) })
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	var got ops.SweepResult
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("invalid preview: %v, %s", err, stdout)
+	}
+	if len(got.Worktrees) != 1 || got.Worktrees[0].Path != work || len(got.Removed) > 0 {
+		t.Fatalf("preview included other work or removed files: %s", stdout)
+	}
+	for _, path := range []string{work, second} {
+		if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
+			t.Fatalf("lost checkout: %v", err)
+		}
+	}
+	if err := cmd.Flags().Set("repo", filepath.Join(home, "absent")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.RunE(cmd, nil); err == nil {
+		t.Fatal("an absent --repo must not fall back to scanning every repository")
+	}
+}
+
+func TestSweepRepositoryAfterArchive_KeepsTheCallersWorktree(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	repo := gittest.InitRepo(t, filepath.Join(home, "src", "project"))
+	add := func(name string) string {
+		path := filepath.Join(home, "worktrees", "project", name)
+		gittest.Run(t, repo, "worktree", "add", "-b", name, path)
+		setLastUsed(t, path, time.Now().Add(-48*time.Hour))
+		return path
+	}
+	caller, finished := add("caller"), add("finished")
+	withSweepLookups(t, "", false, noActiveSessions, noActiveSessions)
+	t.Chdir(caller)
+
+	report := captureStream(t, &os.Stderr, func() { sweepRepositoryAfterArchive(repo) })
+	if _, err := os.Stat(filepath.Join(caller, ".git")); err != nil || !strings.Contains(report, "self-worktree") {
+		t.Errorf("caller was not protected as the current worktree (err=%v): %s", err, report)
+	}
+	if _, err := os.Stat(finished); !os.IsNotExist(err) {
+		t.Errorf("unused sibling still present (err=%v): %s", err, report)
+	}
 }
 
 // The real sweep, started where the archived session's worktree used to be.
