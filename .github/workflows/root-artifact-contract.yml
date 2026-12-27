@@ -1,0 +1,28 @@
+name: Root artifact installer contract
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/install-root-artifact.sh'
+      - 'scripts/test-root-artifact-install.sh'
+      - '.github/workflows/root-artifact-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/install-root-artifact.sh'
+      - 'scripts/test-root-artifact-install.sh'
+      - '.github/workflows/root-artifact-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the installer with independent concurrent processes
+        run: sh scripts/test-root-artifact-install.sh
