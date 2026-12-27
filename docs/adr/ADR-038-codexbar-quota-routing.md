@@ -119,9 +119,15 @@ guardrail is the part that says no.
 It gates **spawns**, not requests. An agent session spends for as long as it
 lives, so refusing to start one is the control that actually bounds cost;
 refusing a call inside a session already running mostly just breaks that
-session. `agm/internal/circuitbreaker` already owns spawn admission for every
-sanctioned path, so the guardrail is a new gate there — `provider_quota` —
-rather than a second mechanism beside it.
+session. The check is `ops.CheckPlanQuota`, on the shared path that CLI, MCP,
+child, fallback and resume launches all take, plus one call before a supervisor
+starts. It reads the harness, not the model name, to decide whose plan pays: a
+Claude model run through AGY spends the Google plan. A reading older than 15
+minutes doesn't count.
+
+The circuit breaker was meant to hold this gate, and `provider_quota` still
+exists there with no caller. The breaker is asked about a session name and not
+about a harness, so the check sits where the harness is known.
 
 Two signals trip it:
 
