@@ -188,6 +188,11 @@ func TestCodeChange_NestedGoModuleIsNotBuiltByTheOuterOne(t *testing.T) {
 			t.Errorf("stamp = %q, want the nested module's file named as not built", stamp)
 		}
 	})
+	t.Run("a fixture under the nested module's testdata is the nested module's", func(t *testing.T) {
+		section := changeInNestedModule(t, map[string]string{"sub/testdata/case.go": "package fixture\n"})
+		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
+		wantRejection(t, err, "sub/testdata/case.go (go)")
+	})
 	t.Run("a module under testdata is a fixture the outer tests read", func(t *testing.T) {
 		repo := onMain(t)
 		repo.commit(t, "fixture", map[string]string{

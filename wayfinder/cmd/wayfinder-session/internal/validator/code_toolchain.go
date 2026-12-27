@@ -111,7 +111,7 @@ func unbuiltCode(root string, dirs, files []string) (unbuilt []string, owned int
 			}
 			languages := built[dir]
 			if language == "go" || (language == "c++" && slices.Contains(languages, "go") && holdsGo(filepath.Dir(abs))) {
-				return slices.Contains(languages, "go") && nestedGoModule(dir, abs) == ""
+				return slices.Contains(languages, "go") && nestedGoModule(root, worktreePath(root, dir), file) == ""
 			}
 			return slices.Contains(languages, language)
 		})
@@ -122,27 +122,35 @@ func unbuiltCode(root string, dirs, files []string) (unbuilt []string, owned int
 	return unbuilt, owned
 }
 
-// nestedGoModule returns the directory, from dir, of the innermost Go module
-// below dir that holds the absolute path file, or "" when dir's own module
-// does. go build ./... and go test ./... in dir stop at that module's go.mod.
-// A module under a testdata directory is a fixture dir's tests read, not a
-// boundary, as is the go.mod of a module whose directory a change removed.
-func nestedGoModule(dir, file string) string {
-	relative, err := filepath.Rel(dir, filepath.Dir(file))
-	if err != nil || relative == "." {
-		return ""
-	}
-	parts := strings.Split(filepath.ToSlash(relative), "/")
-	if slices.Contains(parts, "testdata") {
-		return ""
-	}
-	for i := len(parts); i > 0; i-- {
-		module := path.Join(parts[:i]...)
-		if fileExists(filepath.Join(dir, filepath.FromSlash(module), "go.mod")) {
-			return module
+// nestedGoModule is the directory, from root, of the nearest Go module
+// strictly below within that holds file, all three slash-separated and from
+// the top of the worktree at root, or "" when file's module is within's own.
+// go build ./... and go test ./... in within stop at that module's go.mod. A
+// directory at or below a testdata element is never that module: the go
+// command ignores it, so a module there is a fixture of the module around it.
+func nestedGoModule(root, within, file string) string {
+	for dir := path.Dir(file); dir != within && dir != "."; dir = path.Dir(dir) {
+		if within != "." && !strings.HasPrefix(dir, within+"/") {
+			return ""
+		}
+		if isTestdata(dir) {
+			continue
+		}
+		if fileExists(filepath.Join(root, filepath.FromSlash(dir), "go.mod")) {
+			return dir
 		}
 	}
 	return ""
+}
+
+// worktreePath is dir, an absolute path in the worktree at root, as a
+// slash-separated path from root.
+func worktreePath(root, dir string) string {
+	relative, err := filepath.Rel(root, dir)
+	if err != nil {
+		return dir
+	}
+	return filepath.ToSlash(relative)
 }
 
 // holds reports whether the absolute path file is dir or below it.
@@ -192,7 +200,7 @@ func requireBuiltCode(change codeChange, dirs []string, where string, check code
 		unbuiltLanguages(unbuilt), where, listPaths(unbuilt))
 	if slices.ContainsFunc(change.files, func(file string) bool {
 		return fileLanguage(file) == "go" && slices.ContainsFunc(dirs, func(dir string) bool {
-			return nestedGoModule(dir, filepath.Join(change.root, filepath.FromSlash(file))) != ""
+			return nestedGoModule(change.root, worktreePath(change.root, dir), file) != ""
 		})
 	}) {
 		reason += "; go build ./... and go test ./... stop at a nested go.mod"
