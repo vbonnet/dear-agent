@@ -56,7 +56,8 @@ Each worktree is classified as exactly one of:
                  the user (AskUserQuestion, or a trailing question) — kept
                  even if it looks merged, so the user can return and answer
   MERGED         branch is an ancestor of the base ref OR its PR is MERGED,
-                 and the tree is clean — reaped by --execute
+                 and the tree is clean — reaped by --execute, which first saves
+                 ignored files other than build output
   DIRTY          uncommitted or untracked changes — never touched
   ORPHANED       clean but not provably merged: a husk (no PR / open PR /
                  closed-unmerged / unpushed commits). Kept; 'unpushed-commits'
@@ -65,7 +66,8 @@ Each worktree is classified as exactly one of:
                  and its work can be saved — --execute saves it in the
                  repository, then removes the folder and keeps the branch
   UNKNOWN        safety could not be established (probe failed / detached
-                 HEAD) — kept, fail-safe
+                 HEAD), or it holds files that cannot be saved, like an ignored
+                 .env — kept, fail-safe
 
 The merge test is squash-safe: it never uses ahead/behind (which a
 squash-merge inflates to "ahead>0", the bug that lets husks accumulate). It
@@ -144,6 +146,7 @@ func init() {
 var (
 	sweepActiveSessions           = getActiveSessions
 	sweepExecutableActiveSessions = getActiveSessionsFromDolt
+	sweepWorktrees                = ops.Sweep
 )
 
 func runWorktreeSweep(cmd *cobra.Command, args []string) error {
@@ -201,7 +204,7 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	res, err := ops.Sweep(opts, ops.NewRealSweepDeps(), logger)
+	res, err := sweepWorktrees(opts, ops.NewRealSweepDeps(), logger)
 	if err != nil {
 		return fmt.Errorf("sweep failed: %w", err)
 	}
@@ -281,20 +284,26 @@ func printReapedSection(out io.Writer, res *ops.SweepResult, execute bool) {
 	_, _ = fmt.Fprintf(out, "\n%s %d worktree(s):\n", verb, len(res.Removed))
 	for _, p := range res.Removed {
 		w := class[p]
-		note := string(w.Class)
-		if w.Class == ops.ClassStale {
-			note += ", its work is saved first"
-			if execute {
-				note = "STALE, kept in branch " + w.Branch
-				if w.ParkedRef != "" {
-					note = "STALE, saved in " + w.ParkedRef
-				}
-			}
-		}
-		_, _ = fmt.Fprintf(out, "  %s  (%s)\n", p, note)
+		_, _ = fmt.Fprintf(out, "  %s  (%s)\n", p, reapedNote(w, execute))
 	}
 	if !execute {
 		_, _ = fmt.Fprintln(out, "\nRe-run with --execute to remove the worktrees above.")
+	}
+}
+
+// reapedNote says where the work of a removed worktree is now.
+func reapedNote(w ops.WorktreeStatus, execute bool) string {
+	switch {
+	case w.ParkedRef != "":
+		return string(w.Class) + ", saved in " + w.ParkedRef
+	case w.Class != ops.ClassStale:
+		return string(w.Class)
+	case !execute:
+		return "STALE, its work is saved first"
+	case w.Branch != "":
+		return "STALE, kept in branch " + w.Branch
+	default:
+		return "STALE, already in the base branch"
 	}
 }
 

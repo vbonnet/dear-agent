@@ -281,7 +281,9 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-145** When `Sweep` executes on a `STALE` worktree, the system shall save its uncommitted files and any commit that no branch holds in the owning repository before it removes the folder, shall keep the branch, and shall report the ref that holds the saved work.
 
-**OPS-146** If the work of a `STALE` worktree cannot be saved, then the system shall keep the worktree and report why.
+**OPS-146** If a `MERGED` or `STALE` worktree holds files that cannot be saved, such as an ignored file that may have secrets in it, then the system shall keep the worktree and report why, in a dry run as well.
+
+**OPS-151** When `Sweep` executes on a `MERGED` worktree, the system shall save its ignored files other than build output in the owning repository before it removes the folder, and shall report the ref that holds them.
 
 **OPS-147** While no stale age is configured, the system shall keep every unmerged worktree.
 

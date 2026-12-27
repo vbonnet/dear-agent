@@ -251,8 +251,39 @@ func TestParkWorktree_RefusesAnUnresolvedMerge(t *testing.T) {
 	if out, err := exec.Command("git", "-C", r.wt, "merge", "main").CombinedOutput(); err == nil {
 		t.Fatalf("the merge was meant to conflict: %s", out)
 	}
+	// The check a preview uses has to say the same as the real thing.
+	if err := CheckParkable(r.wt); !errors.Is(err, ErrCannotPark) || !strings.Contains(err.Error(), "unresolved merge") {
+		t.Errorf("CheckParkable = %v; want a refusal that names the merge", err)
+	}
 	if ref, err := ParkWorktree(r.wt, "wt"); !errors.Is(err, ErrCannotPark) || ref != "" {
 		t.Errorf("ParkWorktree = %q, %v; want a refusal", ref, err)
+	}
+}
+
+func TestVerifySaved_NoticesAWriteDuringTheSave(t *testing.T) {
+	for name, file := range map[string]string{"a saved file changes": "tracked.txt", "a file appears": "late.txt"} {
+		t.Run(name, func(t *testing.T) {
+			r := newParkRepo(t)
+			r.write("tracked.txt", "edited\n")
+			index := filepath.Join(t.TempDir(), "index")
+			if err := copyIndex(r.wt, index); err != nil {
+				t.Fatal(err)
+			}
+			env := []string{"GIT_INDEX_FILE=" + index}
+			if _, err := gitLine(r.wt, env, "add", "--all"); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifySaved(r.wt, env, "HEAD"); err != nil {
+				t.Fatalf("before the write: %v", err)
+			}
+
+			r.write(file, "written meanwhile\n")
+
+			err := verifySaved(r.wt, env, "HEAD")
+			if !errors.Is(err, ErrCannotPark) || !strings.Contains(err.Error(), "changed while") {
+				t.Errorf("err = %v; want a refusal that says it changed", err)
+			}
+		})
 	}
 }
 
@@ -267,30 +298,41 @@ func TestCheckParkable_AllowsWhatAnInstallBringsBack(t *testing.T) {
 
 func TestUncommittedActivity(t *testing.T) {
 	r := newParkRepo(t)
+	setTime := func(at time.Time, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if err := os.Chtimes(filepath.Join(r.wt, name), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if got, err := UncommittedActivity(r.wt); err != nil || !got.IsZero() {
 		t.Fatalf("clean worktree: %v, %v; want the zero time", got, err)
 	}
 	r.write("old.txt", "x")
 	r.write("new/recent.txt", "x")
 	recent := time.Now().Add(-time.Hour).Truncate(time.Second)
-	for name, at := range map[string]time.Time{"old.txt": recent.Add(-48 * time.Hour), "new/recent.txt": recent} {
-		if err := os.Chtimes(filepath.Join(r.wt, name), at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
+	setTime(recent.Add(-48*time.Hour), "old.txt", "new", ".")
+	setTime(recent, "new/recent.txt")
 	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(recent) {
 		t.Errorf("UncommittedActivity = %v, %v; want %v", got, err, recent)
+	}
+
+	// A file that is moved in keeps its old time, and its folder does not.
+	moved := recent.Add(5 * time.Minute)
+	setTime(moved, "new")
+	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(moved) {
+		t.Errorf("after moving a file in: %v, %v; want %v", got, err, moved)
 	}
 
 	// An ignored file that would be saved counts, and build output does not.
 	newer := recent.Add(10 * time.Minute)
 	commitFile(t, r.wt, ".gitignore", "*.log\nsettings.json\n", "ignore settings")
-	for name, at := range map[string]time.Time{"settings.json": newer, "run.log": newer.Add(time.Minute)} {
-		r.write(name, "x")
-		if err := os.Chtimes(filepath.Join(r.wt, name), at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
+	r.write("settings.json", "x")
+	r.write("run.log", "x")
+	setTime(newer.Add(time.Minute), "run.log")
+	setTime(newer, "settings.json")
+	setTime(recent, ".")
 	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(newer) {
 		t.Errorf("with an ignored settings file: %v, %v; want %v", got, err, newer)
 	}

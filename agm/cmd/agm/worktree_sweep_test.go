@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -218,5 +219,49 @@ func TestWorktreeSweep_DryRunSurvivesActiveLookupFailure(t *testing.T) {
 	cmd.SetOut(&bytes.Buffer{})
 	if err := runWorktreeSweep(cmd, nil); err != nil {
 		t.Fatalf("dry run must still classify: %v", err)
+	}
+}
+
+// The limits only protect anything if the command passes them on, and a caller
+// like the disk watchdog relies on the defaults (CLI-75).
+func TestWorktreeSweep_PassesItsDefaultLimits(t *testing.T) {
+	noSessions := func(context.Context) (map[string]bool, error) { return map[string]bool{}, nil }
+	withSweepFlags(t, t.TempDir(), true, noSessions)
+	var got ops.SweepOptions
+	original := sweepWorktrees
+	t.Cleanup(func() { sweepWorktrees = original })
+	sweepWorktrees = func(opts ops.SweepOptions, _ ops.SweepDeps, _ *slog.Logger) (*ops.SweepResult, error) {
+		got = opts
+		return &ops.SweepResult{}, nil
+	}
+
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	if err := runWorktreeSweep(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.MinIdle != 6*time.Hour || got.MaxDuration != 8*time.Minute {
+		t.Errorf("min idle %v, max duration %v; want 6h and 8m", got.MinIdle, got.MaxDuration)
+	}
+}
+
+func TestReapedNote(t *testing.T) {
+	const ref = "refs/agm/parked/x-0123456789ab"
+	tests := []struct {
+		w       ops.WorktreeStatus
+		execute bool
+		want    string
+	}{
+		{ops.WorktreeStatus{Class: ops.ClassMerged}, true, "MERGED"},
+		{ops.WorktreeStatus{Class: ops.ClassMerged, ParkedRef: ref}, true, "MERGED, saved in " + ref},
+		{ops.WorktreeStatus{Class: ops.ClassStale, Branch: "b"}, false, "STALE, its work is saved first"},
+		{ops.WorktreeStatus{Class: ops.ClassStale, Branch: "b", ParkedRef: ref}, true, "STALE, saved in " + ref},
+		{ops.WorktreeStatus{Class: ops.ClassStale, Branch: "b"}, true, "STALE, kept in branch b"},
+		{ops.WorktreeStatus{Class: ops.ClassStale}, true, "STALE, already in the base branch"},
+	}
+	for _, tc := range tests {
+		if got := reapedNote(tc.w, tc.execute); got != tc.want {
+			t.Errorf("reapedNote(%+v, %v) = %q, want %q", tc.w, tc.execute, got, tc.want)
+		}
 	}
 }
