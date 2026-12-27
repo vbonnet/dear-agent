@@ -2,6 +2,7 @@ package quota_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -298,21 +299,38 @@ func TestBreakerHeedsTheBurnRateOfEverySource(t *testing.T) {
 		return p
 	}
 	burning := &quota.Pace{DeltaPercent: 40, Window: "weekly"}
-	for _, sources := range [][]quota.ProviderQuota{
-		{source("gemini", 18, burning), source("antigravity", 16, nil)},
-		{source("antigravity", 16, nil), source("gemini", 18, burning)},
+	unreadable := quota.ProviderQuota{Family: "gemini", SourceID: "vertexai", Availability: quota.AvailabilityUnavailable}
+	for _, tc := range []struct {
+		sources []quota.ProviderQuota
+		want    string
+		state   quota.BreakerState
+	}{
+		{[]quota.ProviderQuota{source("gemini", 18, burning), source("antigravity", 16, nil)}, "gemini", quota.BreakerOpen},
+		{[]quota.ProviderQuota{source("gemini", 18, burning), source("antigravity", 16, burning)}, "antigravity", quota.BreakerOpen},
+		{[]quota.ProviderQuota{source("gemini", 38, burning), source("antigravity", 36, burning)}, "antigravity", quota.BreakerThrottled},
+		{[]quota.ProviderQuota{source("gemini", 60, nil), source("antigravity", 50, nil), unreadable}, "antigravity", quota.BreakerClosed},
 	} {
-		snap := snapshotAt(now, sources...)
-		meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
-		if _, err := meter.Refresh(t.Context()); err != nil {
-			t.Fatal(err)
+		for range 2 {
+			slices.Reverse(tc.sources)
+			checkBinding(t, now, tc.sources, tc.want, tc.state)
 		}
-		breaker := quota.NewBreaker(meter, quota.BreakerPolicy{})
-		if v := breaker.Evaluate("gemini"); v.State != quota.BreakerOpen || v.Window != "gemini" || !v.ResetsAt.Equal(now.Add(time.Hour)) {
-			t.Errorf("breaker: %+v", v)
-		}
-		if p, _ := quota.BuildState(snap, meter, breaker, now).Provider("gemini"); p.BreakerState != string(quota.BreakerOpen) || p.SourceID != "gemini" {
-			t.Errorf("published: %+v", p)
-		}
+	}
+}
+
+// checkBinding expects the breaker and the published file to name the same
+// source for the family, whatever order they come in.
+func checkBinding(t *testing.T, now time.Time, sources []quota.ProviderQuota, want string, state quota.BreakerState) {
+	t.Helper()
+	snap := snapshotAt(now, sources...)
+	meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+	if _, err := meter.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	breaker := quota.NewBreaker(meter, quota.BreakerPolicy{})
+	if v := breaker.Evaluate("gemini"); v.State != state || v.Window != want || !v.ResetsAt.Equal(now.Add(time.Hour)) {
+		t.Errorf("breaker: %+v, want %s at %s", v, state, want)
+	}
+	if p, _ := quota.BuildState(snap, meter, breaker, now).Provider("gemini"); p.BreakerState != string(state) || p.SourceID != want {
+		t.Errorf("published: %+v, want %s at %s", p, state, want)
 	}
 }

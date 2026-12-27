@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +118,8 @@ func TestParseCodexBarDashboardKeepsThePartnerBudgetApart(t *testing.T) {
 			{"id":"antigravity","enabled":true,"updatedAt":%[1]q,"windows":[
 				{"kind":"session","label":"Gemini Models","remainingPercent":%[2]v},{"kind":"weekly","label":"Claude/GPT weekly","remainingPercent":%[3]v}]}]}`,
 			now.Format(time.RFC3339), tc.gemini, tc.partner)
-		usage := `[{"provider":"antigravity","pace":{"primary":{"deltaPercent":40,"willLastToReset":false}}}]`
+		usage := `[{"provider":"antigravity","pace":{
+			"primary":{"deltaPercent":40,"willLastToReset":false},"secondary":{"deltaPercent":50,"willLastToReset":false},"tertiary":{"deltaPercent":30,"willLastToReset":false}}}]`
 		reader := quota.CodexBarReader{Runner: &fakeRunner{out: []byte(dashboard), paceOut: []byte(usage)}}
 		snapshot, err := reader.Read(t.Context())
 		if err != nil {
@@ -128,10 +130,16 @@ func TestParseCodexBarDashboardKeepsThePartnerBudgetApart(t *testing.T) {
 			if !ok || len(p.Windows) != 1 || p.Windows[0].RemainingPercent != want || p.SourceID != "antigravity" || !p.UpdatedAt.Equal(now) {
 				t.Errorf("%s: want one window at %v%%, got %+v", family, want, p)
 			}
-			// CodexBar doesn't say whose burn rate it is, and the windows it
-			// measures are the plan's main ones.
-			if (p.Pace != nil) != (family == "gemini") {
-				t.Errorf("%s: burn rate %+v", family, p.Pace)
+			// A burn rate goes with the budget that has its window. One on a
+			// window nobody lists stays with the plan's own.
+			var burning []string
+			if p.Pace != nil {
+				for _, pace := range append([]*quota.Pace{p.Pace}, p.Pace.Others...) {
+					burning = append(burning, pace.Window)
+				}
+			}
+			if want := map[string][]string{"gemini": {"session", ""}, quota.PartnerFamily: {"weekly"}}[family]; !slices.Equal(burning, want) {
+				t.Errorf("%s: burn rates on %q, want %q", family, burning, want)
 			}
 		}
 	}

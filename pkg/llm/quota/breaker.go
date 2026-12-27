@@ -206,12 +206,16 @@ func (b *Breaker) Evaluate(family string) Verdict {
 		return verdict
 	}
 	// Any source of the family can add a burn rate, and with it stop work that
-	// the headroom alone would allow.
+	// the headroom alone would allow. Between two that hold back as much, the one
+	// with less left counts.
 	for _, p := range snapshot.Providers {
 		if p.Family != family {
 			continue
 		}
-		if v := b.verdictOn(p, b.meter.DecisionForSource(p, snapshot.GeneratedAt)); v.State.severity() > verdict.State.severity() {
+		d := b.meter.DecisionForSource(p, snapshot.GeneratedAt)
+		v := b.verdictOn(p, d)
+		more := v.State.severity() - verdict.State.severity()
+		if d.Known() && (more > 0 || more == 0 && v.RemainingPercent < verdict.RemainingPercent) {
 			verdict = v
 		}
 	}

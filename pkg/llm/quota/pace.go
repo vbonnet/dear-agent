@@ -34,15 +34,33 @@ func (r CodexBarReader) readPace(ctx context.Context, snapshot *Snapshot, comman
 	if err != nil || len(byID) == 0 {
 		return
 	}
-	for i := range snapshot.Providers {
-		// The rates are for a provider's main windows, not a partner budget's.
-		if snapshot.Providers[i].Family == PartnerFamily {
+	for i, p := range snapshot.Providers {
+		snapshot.Providers[i].Pace = byID[strings.ToLower(p.SourceID)].only(func(rung *Pace) bool {
+			return snapshot.budgetWith(rung.Window, p) == p.Family
+		})
+	}
+}
+
+// budgetWith names the budget of p's source that has the window id. A source can
+// report two, and its burn rates don't say which they are for. With no such
+// window, it is the source's own rather than a partner one.
+func (s *Snapshot) budgetWith(id string, p ProviderQuota) string {
+	if _, ok := p.window(id); ok {
+		return p.Family
+	}
+	own := p.Family
+	for _, other := range s.Providers {
+		if other.SourceID != p.SourceID {
 			continue
 		}
-		if pace, ok := byID[strings.ToLower(snapshot.Providers[i].SourceID)]; ok {
-			snapshot.Providers[i].Pace = pace
+		if _, ok := other.window(id); ok {
+			return other.Family
+		}
+		if other.Family != PartnerFamily {
+			own = other.Family
 		}
 	}
+	return own
 }
 
 // codexBarUsageEntry is a deliberately narrow projection of CodexBar's
