@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -295,11 +296,17 @@ func isolateAblation(t *testing.T) *gittest.Sandbox {
 // model call.
 func approvingReviewers(t *testing.T) {
 	t.Helper()
+	installReviewResult(t, `{"personas":[{"name":"stand-in","findings":[],"summary":"approved"}]}`)
+}
+
+func installReviewResult(t *testing.T, response string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in reviewer is a shell script")
 	}
 	bin := t.TempDir()
-	script := "#!/bin/sh\necho '{\"personas\":[{\"name\":\"stand-in\",\"findings\":[],\"summary\":\"approved\"}]}'\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$TEST_PERSONA_RESULT\"\n"
+	t.Setenv("TEST_PERSONA_RESULT", response)
 	if err := os.WriteFile(filepath.Join(bin, "multi-persona-review"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +326,7 @@ func TestGateAblation(t *testing.T) {
 	slots := make(chan struct{}, max(2, runtime.NumCPU()/2))
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if !isPhaseForbiddenForCode(c.phase) && !c.start && !c.reviewers && !c.fromRoot {
+			if (c.start || !isPhaseForbiddenForCode(c.phase)) && !c.reviewers && !c.fromRoot {
 				t.Parallel()
 				slots <- struct{}{}
 				defer func() { <-slots }()
@@ -532,7 +539,7 @@ func reportAblation(t *testing.T, cases []ablationCase, results [][]ablationRun)
 // TestAblationCoversEveryGate fails when a gate is added without a labeled
 // defect for it, so a new gate cannot skip the comparison.
 func TestAblationCoversEveryGate(t *testing.T) {
-	aimed := map[string]bool{}
+	aimed, rejects := map[string]bool{}, map[string]bool{}
 	for _, c := range allAblationCases() {
 		if c.kind == sound && c.aim == "" {
 			continue // Generic phase-transition controls have no target.
@@ -542,11 +549,17 @@ func TestAblationCoversEveryGate(t *testing.T) {
 		}
 		if c.kind != sound {
 			aimed[c.aim] = true
+			rejects[c.caught], rejects[c.backup] = true, true
 		}
 	}
 	for _, gate := range switchableGates {
 		if !aimed[gate] {
 			t.Errorf("gate %s has no labeled defect", gate)
+		}
+		// An earlier gate can catch the same defect first. The rerun
+		// must then observe the backup rejection or fail checkAblation.
+		if !rejects[gate] {
+			t.Errorf("gate %s has no expected rejection", gate)
 		}
 	}
 	for gate := range gatesRunByTheValidator(t) {
@@ -566,6 +579,21 @@ func TestPersonaReviewStaysEnabled(t *testing.T) {
 	run := runAblation(git, root, ablationCase{phase: "PLAN", kind: sound}, GateReview)
 	if run.err != nil || run.RejectedBy != "" || !strings.Contains(run.Verified, "review=passed") {
 		t.Fatalf("expected a completed review, got %+v", run)
+	}
+}
+
+// TestPlanDiagnosticHonorsRejection verifies the decision after review, in
+// addition to the successful review stamp checked above.
+func TestPlanDiagnosticHonorsRejection(t *testing.T) {
+	git := isolateAblation(t)
+	installReviewResult(t, `{"personas":[{"name":"stand-in","findings":[{"severity":"HIGH","message":"plan is missing a recovery strategy"}],"summary":"revise"}]}`)
+	root := t.TempDir()
+	t.Chdir(root)
+	for _, off := range []string{"", GateReview} {
+		run := runAblation(git, t.TempDir(), ablationCase{phase: "PLAN", kind: sound}, off)
+		if run.err == nil || !strings.Contains(run.Reason, "Gate BLOCKED") || strings.Contains(run.Verified, "review=passed") {
+			t.Errorf("review rejection did not block PLAN with diagnostic %q: %+v", off, run)
+		}
 	}
 }
 
@@ -694,8 +722,10 @@ func gatesRunByTheValidator(t *testing.T) map[string]bool {
 			case *ast.ValueSpec:
 				for i, name := range n.Names {
 					if i < len(n.Values) {
-						if lit, ok := n.Values[i].(*ast.BasicLit); ok {
-							values[name.Name] = strings.Trim(lit.Value, `"`)
+						if lit, ok := n.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							if value, err := strconv.Unquote(lit.Value); err == nil {
+								values[name.Name] = value
+							}
 						}
 					}
 				}
