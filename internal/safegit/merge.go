@@ -114,7 +114,11 @@ func stoppedBeforeRequest(pr int, err error) error {
 		return nil
 	}
 	reason := strings.Join(strings.Fields(err.Error()), " ")
-	fmt.Fprintf(os.Stderr, "safe-merge: ✗ PR #%d stopped before the merge request: %s\n", pr, reason)
+	target := ""
+	if pr > 0 {
+		target = fmt.Sprintf("PR #%d ", pr)
+	}
+	fmt.Fprintf(os.Stderr, "safe-merge: ✗ %sstopped before the merge request: %s\n", target, reason)
 	return markMergeNotRequested(err)
 }
 

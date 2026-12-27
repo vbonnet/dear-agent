@@ -108,6 +108,19 @@ func captureStderr(t *testing.T, fn func()) string {
 	return string(out)
 }
 
+func TestInvalidPRDoesNotNameANonexistentRequest(t *testing.T) {
+	for _, pr := range []int{0, -1} {
+		var err error
+		output := captureStderr(t, func() {
+			err = SafeMergeContext(t.Context(), MergeConfig{PRNumber: pr, Repo: "owner/repo"})
+		})
+		if !errors.Is(err, ErrMergeNotRequested) || !strings.Contains(output, "--pr") ||
+			strings.Contains(output, "PR #") || strings.Count(output, "\n") != 1 {
+			t.Errorf("invalid number %d: got error %v, diagnostic %q", pr, err, output)
+		}
+	}
+}
+
 func TestSafeMergeBeforeWatching(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
