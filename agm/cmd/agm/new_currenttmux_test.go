@@ -464,11 +464,10 @@ func TestCommitCurrentTmuxManifestLogsFailure(t *testing.T) {
 	if err := os.WriteFile(manifestPath, []byte("name: current\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	invalidIndex := filepath.Join(t.TempDir(), "index-directory")
-	if err := os.Mkdir(invalidIndex, 0o700); err != nil {
+	// Another git command is at work in the repository.
+	if err := os.WriteFile(filepath.Join(repo, ".git", "index.lock"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GIT_INDEX_FILE", invalidIndex)
 
 	commitCurrentTmuxManifest(manifestPath, "current")
 	debug.Close()
@@ -487,7 +486,7 @@ func TestCommitCurrentTmuxManifestLogsFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "manifest commit skipped") {
+	if !strings.Contains(string(contents), "manifest commit skipped: failed to stage manifest file") {
 		t.Fatalf("debug log = %q, want manifest commit failure", contents)
 	}
 }
