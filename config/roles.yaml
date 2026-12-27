@@ -5,8 +5,10 @@
 #   - ./.dear-agent/roles.yaml (per-repo)
 #   - ~/.config/dear-agent/roles.yaml (per-user)
 #
-# This file is also the last-resort fallback: it is compiled into the binary
-# (config/embed.go) and returned by pkg/workflow/roles.BuiltinRegistry.
+# This file is also compiled in (config/embed.go) as
+# pkg/workflow/roles.BuiltinRegistry, which workflow-roles and agm review use
+# when they find no roles file. workflow-run and quota-meter don't: see
+# "Multi-provider load-spreading" in docs/workflow-engine.md.
 #
 # Schema: pkg/workflow/roles/registry.go. The model router
 # (pkg/llm/router/config.go) decodes the same types. A tier can also be a bare
@@ -24,9 +26,9 @@
 #   orchestrator  → Anthropic  (Claude Sonnet 5.6: fast, half of Opus's price)
 #
 # Research, implementer and reviewer start on three different vendors, so a
-# typical workflow spreads its load and one vendor's outage degrades one role
-# at a time. Secondary and tertiary tiers use the other two vendors, so every
-# role survives the loss of any single one.
+# typical workflow spreads its load. Secondary and tertiary tiers use the other
+# two vendors. The provider factory can't build a Gemini provider yet, so for
+# now a role survives an outage only with both Anthropic and OpenAI signed in.
 #
 # Model ids and list prices come from the makers, read on 2026-12-27:
 #   Anthropic  platform.claude.com/docs/en/models/overview

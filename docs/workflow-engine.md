@@ -124,14 +124,16 @@ hardcoding a `model:`.
 
 #### Multi-provider load-spreading
 
-The shipped `config/roles.yaml` deliberately puts each role's **primary**
-tier on a different provider so a typical workflow round-robins across
-Anthropic, OpenAI, and Google. The benefits:
+The shipped `config/roles.yaml` spreads the roles over three vendors:
+`research` starts on Google, `reviewer` on OpenAI, and `implementer` and
+`orchestrator` on Anthropic. Each role's other two tiers are on the other two
+vendors, so an outage moves only the roles that start at that vendor, and rate
+limits are shared out.
 
-- A single-vendor outage degrades one role at a time, not the whole engine.
-- Per-vendor rate limits are spread across the workload.
-- Each role's secondary/tertiary tiers spill onto the other two providers,
-  so any single role survives the loss of any single vendor.
+The provider factory (`pkg/llm/provider`) can't build a Gemini provider yet, so
+the router passes over the Google tiers and `research` starts on Claude. Until
+that changes, a role survives an Anthropic or OpenAI outage only if both of
+those are signed in.
 
 | Role           | Primary (vendor)                | Secondary           | Tertiary        | Why this primary                             |
 |----------------|---------------------------------|---------------------|-----------------|----------------------------------------------|
@@ -141,8 +143,15 @@ Anthropic, OpenAI, and Google. The benefits:
 | `orchestrator` | `claude-sonnet-5-6` (Anthropic) | `gemini-4-hydrogen` | `gpt-6-luna`    | Fast and cheaper for high-volume routing     |
 
 The reasons are the makers' own descriptions, not results from this
-repository's work. The file is compiled into the binaries and is what they
-fall back to when no roles file is found.
+repository's work.
+
+Each command looks for a roles file in its own way, and without one they differ:
+
+- `workflow-roles` and `agm review` use the table above, which is compiled in.
+- `workflow-run` reads only `-roles <path>` or `./config/roles.yaml`, not
+  `.dear-agent/roles.yaml`. With neither, it sends every AI node straight to
+  Anthropic and ignores the node's `role`.
+- `quota-meter --roles` reports that it found no roles file.
 
 The `Resolver` walks tiers in order and skips any tier whose model fails the
 node's capability or budget filters, or that the optional
