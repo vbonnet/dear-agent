@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -61,8 +62,8 @@ roles:
 		t.Fatalf("LoadBytes: %v", err)
 	}
 	role, _ := reg.Lookup("reviewer")
-	if role.Primary.Model != "gpt-6.3-astra" {
-		t.Errorf("primary.model = %q", role.Primary.Model)
+	if want := (&Tier{Model: "gpt-6.3-astra"}); !reflect.DeepEqual(role.Primary, want) {
+		t.Errorf("primary = %+v, want the model and nothing else", *role.Primary)
 	}
 	if role.Secondary.Model != "claude-opus-5-6" || role.Secondary.Effort != "max" {
 		t.Errorf("secondary = %+v", *role.Secondary)

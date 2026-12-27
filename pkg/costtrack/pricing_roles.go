@@ -32,25 +32,29 @@ var (
 		CacheRead:  0.40,
 	}
 
-	// Google doesn't charge for writing a Gemini 4 cache today. From 2027-01-12
-	// it will on Neon ($3.75) and Hydrogen ($1.875). GetPricing knows no dates,
-	// so those rates would also reprice older usage; they belong here once it
-	// does.
+	// Google bills the tokens that fill a Gemini cache as plain input, so
+	// CacheWrite equals Input. From 2027-01-12 Hydrogen and later models pay
+	// 1.25 times that. GetPricing knows no dates, so the higher rate would also
+	// reprice older usage; it belongs here once GetPricing does.
+	// Source: docs.cloud.google.com, "Context caching overview" (2026-12-24).
 	Gemini4Carbon = Pricing{
-		Input:     4.00,
-		Output:    20.00,
-		CacheRead: 0.20,
+		Input:      4.00,
+		Output:     20.00,
+		CacheWrite: 4.00,
+		CacheRead:  0.20,
 	}
 
 	Gemini4Neon = Pricing{
-		Input:     3.00,
-		Output:    15.00,
-		CacheRead: 0.15,
+		Input:      3.00,
+		Output:     15.00,
+		CacheWrite: 3.00,
+		CacheRead:  0.15,
 	}
 
 	Gemini4Hydrogen = Pricing{
-		Input:     1.50,
-		Output:    7.50,
-		CacheRead: 0.075,
+		Input:      1.50,
+		Output:     7.50,
+		CacheWrite: 1.50,
+		CacheRead:  0.075,
 	}
 )

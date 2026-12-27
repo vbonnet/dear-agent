@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/llm/quota"
+	"github.com/vbonnet/dear-agent/pkg/workflow/roles"
 )
 
 // stubReader returns a canned snapshot without touching a meter binary.
@@ -221,6 +223,23 @@ roles:
 	}
 	if got.Configured[0] != "gpt-5.5-pro" {
 		t.Errorf("configured order = %v, want the file's order preserved", got.Configured)
+	}
+}
+
+// The shipped table writes each tier as an object, which this command once
+// refused to load.
+func TestBuildRolesReadsTheShippedTable(t *testing.T) {
+	shipped := roles.BuiltinRegistry()
+	reports, _ := buildRoles(warmedMeter(t, nil), filepath.Join("..", "..", "config", "roles.yaml"))
+	if len(reports) != len(shipped.Roles) {
+		t.Fatalf("got %d roles, want %d: %+v", len(reports), len(shipped.Roles), reports)
+	}
+	for _, got := range reports {
+		role := shipped.Roles[got.Role]
+		want := []string{role.Primary.Model, role.Secondary.Model, role.Tertiary.Model}
+		if !slices.Equal(got.Configured, want) {
+			t.Errorf("%s: configured order = %v, want %v", got.Role, got.Configured, want)
+		}
 	}
 }
 
