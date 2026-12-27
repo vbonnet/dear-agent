@@ -320,21 +320,14 @@ func isWayfinderDocument(name string) bool {
 	return found && strings.HasSuffix(name, ".md") && (prefix == "ADR" || slices.Contains(status.AllPhases(), prefix))
 }
 
-// requireRecognisedCode requires dir to hold code the build and test gates
-// can run, unless the project type only needs a change to exist.
+// requireRecognisedCode requires dir to hold code that a build BUILD runs
+// reads, the build and tests gates' or Gate 9's, unless the project type only
+// needs a change to exist.
 func requireRecognisedCode(dir, where string, check codeCheck) error {
-	files, err := findCodeFiles(dir)
-	if err != nil {
-		return NewValidationError(codeChangeAction, fmt.Sprintf("failed to find code files in %s: %v", where, err),
-			"Check the directory's permissions")
-	}
-	if _, langErr := detectProjectLanguage(dir); langErr == nil && len(files) > 0 {
-		return nil
-	}
-	if check == codeChanged {
+	if check == codeChanged || len(builtLanguages(dir)) > 0 {
 		return nil
 	}
 	return NewValidationError(codeChangeAction,
 		fmt.Sprintf("BUILD builds and tests the change, and %s has no code it recognises", where),
-		"Set Repo to the directory that holds the project's go.mod, package.json, Cargo.toml, pom.xml, build.gradle, requirements.txt or setup.py\n\n"+codeChangeFormat)
+		"Set Repo to the directory that holds the project's go.mod, package.json, Cargo.toml, pyproject.toml, pom.xml, build.gradle, requirements.txt, setup.py or Makefile\n\n"+codeChangeFormat)
 }
