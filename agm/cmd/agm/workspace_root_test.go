@@ -53,4 +53,6 @@ func TestWorkspaceRootValidationRequiresDirectory(t *testing.T) {
 	dangling := filepath.Join(parent, "dangling")
 	require.NoError(t, os.Symlink("missing", dangling))
 	require.Error(t, validateWorkspaceRoot(dangling))
+	require.Error(t, validateWorkspaceRoot(dangling+string(filepath.Separator)))
+	require.NoError(t, validateWorkspaceRoot(filepath.Join(parent, "new")+string(filepath.Separator)))
 }

@@ -592,6 +592,11 @@ func validateWorkspaceRoot(s string) error {
 	if !filepath.IsAbs(expanded) {
 		return fmt.Errorf("path must be absolute: %s", expanded)
 	}
+	// A trailing separator names the requested root, not its parent.
+	// Preserve filesystem resolution of symlinks followed by "..".
+	if trimmed := strings.TrimRight(expanded, string(filepath.Separator)); trimmed != "" {
+		expanded = trimmed
+	}
 	info, err := os.Stat(expanded)
 	if err == nil {
 		if !info.IsDir() {
@@ -610,7 +615,7 @@ func validateWorkspaceRoot(s string) error {
 
 	// Probe only a new, exclusively created file. A predictable name can
 	// belong to the user or be a link to an unrelated file.
-	parent := filepath.Dir(expanded)
+	parent, _ := filepath.Split(expanded)
 	f, err := os.CreateTemp(parent, ".agm-test-*")
 	if err != nil {
 		return fmt.Errorf("cannot create workspace under %s: %w", parent, err)
