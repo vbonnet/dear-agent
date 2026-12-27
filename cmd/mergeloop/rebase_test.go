@@ -12,6 +12,45 @@ import (
 	"unicode/utf8"
 )
 
+// Run the actual adapter against a local executable. Its only inputs are
+// the PR-mode arguments and this test's synthetic stderr and exit status.
+func runFixtureRebase(t *testing.T, status, message string) error {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+test "$*" = "--pr 73 --repo example/fixture" || exit 24
+printf '%s' "$FIXTURE_MESSAGE" >&2
+exit "$FIXTURE_STATUS"
+`
+	if err := os.WriteFile(filepath.Join(dir, "safe-rebase"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("FIXTURE_STATUS", status)
+	t.Setenv("FIXTURE_MESSAGE", message)
+	log, err := os.CreateTemp(dir, "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = log
+	defer func() { os.Stderr = previous }()
+	result := (&safeRebaser{}).Rebase(t.Context(), "example/fixture", 73)
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(log.Name()); err != nil || string(got) != message {
+		t.Fatalf("live stderr changed: got %q, want %q (read error %v)", got, message, err)
+	}
+	return result
+}
+
+func TestSuccessfulRebaseStreamsProgress(t *testing.T) {
+	if err := runFixtureRebase(t, "0", "rebasing\rdone\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRebaseFailureDiagnostic(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -19,7 +58,7 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 		want      string
 		truncated bool
 	}{
-		{"cause", "head changed\n  please retry\n", "head changed please retry", false},
+		{"cause", "progress\rhead changed\n  please retry\n", "progress head changed please retry", false},
 		{"blank", "   \n", "", false},
 		{"long blank", strings.Repeat(" ", 5000), "", false},
 		{"bounded UTF-8", "a" + strings.Repeat("→", 2000) + "end", "→end", true},
@@ -30,8 +69,7 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 		{"invalid UTF-8", "retry\xff", "retry", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := runStreaming(t.Context(), 5*time.Second, "sh", "-c",
-				`printf '%s' "$1" >&2; exit 17`, "test", tc.message)
+			err := runFixtureRebase(t, "17", tc.message)
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 17 {
 				t.Fatalf("lost child exit status: %v", err)
@@ -40,14 +78,15 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 			if !utf8.ValidString(diagnostic) || strings.ContainsAny(diagnostic, "\r\n") {
 				t.Fatalf("audit diagnostic must be a single UTF-8 line: %q", diagnostic)
 			}
-			if tc.want == "" && diagnostic != "sh: exit status 17" {
+			_, excerpt, hasStatus := strings.Cut(diagnostic, "exit status 17")
+			if tc.want == "" && excerpt != "" {
 				t.Fatalf("unexpected detail for blank stderr: %q", diagnostic)
 			}
-			if !strings.Contains(diagnostic, tc.want) || !strings.Contains(diagnostic, "exit status 17") {
+			if !hasStatus || !strings.Contains(excerpt, tc.want) {
 				t.Fatalf("missing cause or exit status: %q", diagnostic)
 			}
-			if len(diagnostic) > 2048 || strings.Contains(diagnostic, "...") != tc.truncated {
-				t.Fatalf("incorrect diagnostic truncation (%d bytes)", len(diagnostic))
+			if len(excerpt) > 2048 || strings.Contains(excerpt, "...") != tc.truncated {
+				t.Fatalf("incorrect diagnostic truncation (%d bytes)", len(excerpt))
 			}
 		})
 	}
