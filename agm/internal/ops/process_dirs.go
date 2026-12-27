@@ -51,7 +51,7 @@ func processDirsFromProc(root string) ([]string, error) {
 			dirs = append(dirs, dir)
 		case hasExited(err), errors.Is(err, os.ErrPermission) && !startedByThisUser(process):
 		default:
-			return nil, fmt.Errorf("working directory of process %s: %w", e.Name(), err)
+			return nil, fmt.Errorf("working directory of process %s (%s): %w", e.Name(), processName(process), err)
 		}
 	}
 	if len(dirs) == 0 {
@@ -71,11 +71,12 @@ func hasExited(err error) bool {
 // ssh-agent and a browser's sandbox. Every desktop has some, and no harness runs
 // that way.
 func startedByThisUser(process string) bool {
-	info, err := os.Stat(process)
+	// The folder of a process always belongs to its user. The link inside it is
+	// root's when the program is protected from that user.
+	info, err := os.Lstat(filepath.Join(process, "cwd"))
 	if err != nil {
 		return !hasExited(err)
 	}
-	// Root owns the entry of a program that gained privileges when it started.
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
 		return false
 	}
@@ -85,6 +86,14 @@ func startedByThisUser(process string) bool {
 	}
 	held, err := capabilities(process, "CapPrm")
 	return err != nil || held&^own == 0
+}
+
+func processName(process string) string {
+	name, err := os.ReadFile(filepath.Join(process, "comm"))
+	if err != nil {
+		return "name unknown"
+	}
+	return strings.TrimSpace(string(name))
 }
 
 // capabilities reads one of the capability sets in a process's status file.
