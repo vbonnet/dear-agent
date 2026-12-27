@@ -662,12 +662,9 @@ func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath
 	// Squash-safe merge oracle (shared with archive-ui via wtpolicy):
 	// ancestor-of-base OR authoritative PR==MERGED, never ahead/behind.
 	mv := wtpolicy.ProvablyMerged(deps, mainRepo, dw.Branch, base, opts.CheckPR)
-	if mv.AncestorErr != nil {
-		return setClass(st, ClassUnknown, "ancestor-check-failed")
-	}
 	st.PRState = mv.PRState
-	if mv.PRHeadErr != nil {
-		return setClass(st, ClassUnknown, mv.Reason)
+	if failed := mv.FailedCheck(); failed != "" {
+		return setClass(st, ClassUnknown, failed)
 	}
 	if mv.Merged {
 		st.Pushed = true

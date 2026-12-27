@@ -75,6 +75,18 @@ type MergeVerdict struct {
 	PRHeadErr error
 }
 
+// FailedCheck names the check that failed and so left the question open, or
+// returns "" when the verdict is an answer.
+func (v MergeVerdict) FailedCheck() string {
+	switch {
+	case v.AncestorErr != nil:
+		return "ancestor-check-failed"
+	case v.PRHeadErr != nil:
+		return v.Reason
+	}
+	return ""
+}
+
 // ProvablyMerged is THE merge oracle. It never uses ahead/behind (a
 // squash-merge inflates that to "ahead>0", the bug that lets husks
 // accumulate). A worktree's branch is merged only when one of two
