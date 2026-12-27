@@ -78,10 +78,17 @@ func (r Runner) Review(ctx context.Context, p Persona, phase, artifactName, cont
 			// came back, an answer or a refusal, is not read: a cut-short
 			// review never passes and never becomes a missing login
 			// (REVIEWPERSONA-16).
-			if err != nil && !errors.Is(err, ctxErr) {
+			switch {
+			case err == nil || errors.Is(err, ctxErr):
+				return Review{}, fmt.Errorf("%s review via %s: %w", p.ID, b, ctxErr)
+			case errors.Is(err, ErrCredentials):
+				// Keep the refusal's text but not its sentinel, so the
+				// caller can't take a cancelled review for refused
+				// credentials.
+				return Review{}, fmt.Errorf("%s review via %s: %w (backend also said: %s)", p.ID, b, ctxErr, err.Error())
+			default:
 				return Review{}, fmt.Errorf("%s review via %s: %w: %w", p.ID, b, ctxErr, err)
 			}
-			return Review{}, fmt.Errorf("%s review via %s: %w", p.ID, b, ctxErr)
 		}
 		if errors.Is(err, ErrCredentials) {
 			refused = append(refused, fmt.Sprintf("%s: %v", b, err))

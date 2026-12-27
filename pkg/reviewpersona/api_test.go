@@ -52,7 +52,8 @@ func TestCallMessagesAPI(t *testing.T) {
 
 // TestAPIReviewCancelledAsItAnswersIsNotRead: the caller cancels just as the
 // API backend returns. Neither a good answer nor a refusal is read: the
-// review is cancelled, never a pass and never a missing login
+// review is cancelled, never a pass and never a missing login, and the error
+// carries only the cancellation, not the refusal's sentinel
 // (REVIEWPERSONA-16). The uncancelled controls behave as usual.
 func TestAPIReviewCancelledAsItAnswersIsNotRead(t *testing.T) {
 	p, err := Lookup("security-engineer")
@@ -70,7 +71,7 @@ func TestAPIReviewCancelledAsItAnswersIsNotRead(t *testing.T) {
 			return answer()
 		}}
 		_, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc")
-		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoCredentials) {
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrCredentials) {
 			t.Errorf("%s cancelled as it returned: got %v, want context.Canceled only", name, err)
 		}
 		cancel()
