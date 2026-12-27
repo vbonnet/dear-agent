@@ -95,8 +95,11 @@ func TestRegularFilesAndHardlinks(t *testing.T) {
 	}
 	got, err := Measure(dir)
 	want := referencedBytes(t, dir, a, filepath.Dir(b), b)
-	if err != nil || got.Files != 2 || got.Dirs != 2 || got.ApparentBytes != 16384 || got.AllocatedBytes != want || got.Partial {
-		t.Fatalf("expected two files, two directories and %d referenced bytes: %+v, %v", want, got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (Usage{Files: 2, Dirs: 2, ApparentBytes: 16384, AllocatedBytes: want}) {
+		t.Fatalf("expected two files, two directories and %d referenced bytes: %+v", want, got)
 	}
 }
 
@@ -107,11 +110,27 @@ func TestMeasureMissingPathIsZeroNotError(t *testing.T) {
 	}
 }
 
+func TestRootDisappearsBeforeEnumeration(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var u Usage
+	visit := u.visitor(t.Context(), dir, root)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := filepath.WalkDir(dir, visit); err != nil || u != (Usage{Missing: true}) {
+		t.Fatalf("root vanished before enumeration: %+v, %v", u, err)
+	}
+}
+
 func TestMeasureCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := MeasureContext(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled walk: %v", err)
+	if got, err := MeasureContext(ctx, t.TempDir()); !errors.Is(err, context.Canceled) || got != (Usage{}) {
+		t.Fatalf("canceled walk: %+v, %v", got, err)
 	}
 }
 
@@ -140,6 +159,17 @@ func TestForeignMountIsNotCharged(t *testing.T) {
 	if !errors.Is(err, filepath.SkipDir) || u != (Usage{}) {
 		t.Fatalf("foreign mount: got %+v, %v", u, err)
 	}
+
+	// Reverse the devices. A foreign regular file must not skip its siblings.
+	name := filepath.Join(dir, "foreign")
+	writeFile(t, name, 4096)
+	entry, err := os.Lstat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.visitor(t.Context(), "/dev", mount)(name, fs.FileInfoToDirEntry(entry), nil); err != nil || u != (Usage{}) {
+		t.Fatalf("foreign file: got %+v, %v", u, err)
+	}
 }
 
 // The same file length must be reported even if APFS shares its extents.
@@ -152,7 +182,7 @@ func TestMeasureReportsCloneLength(t *testing.T) {
 	writeFile(t, filepath.Join(src, "big.bin"), 1<<20)
 
 	dst := filepath.Join(dir, "clone")
-	if err := exec.Command("cp", "-c", "-R", src, dst).Run(); err != nil {
+	if err := exec.CommandContext(t.Context(), "cp", "-c", "-R", src, dst).Run(); err != nil {
 		t.Skipf("cp -c (clonefile) unavailable: %v", err)
 	}
 
@@ -203,8 +233,11 @@ func TestMeasurePreservesReadableSiblings(t *testing.T) {
 		t.Fatalf("unreadable root: %+v, %v", root, err)
 	}
 	got, err := Measure(dir)
-	if err != nil || !got.Partial || got.Missing || got.Files != 1 || got.ApparentBytes != 8192 {
-		t.Fatalf("expected only the readable sibling and a partial result, got %+v, %v", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Partial || got.Missing || got.Files != 1 || got.ApparentBytes != 8192 {
+		t.Fatalf("expected only the readable sibling and a partial result, got %+v", got)
 	}
 }
 
@@ -217,8 +250,11 @@ func TestMeasureSparseFileUsesReportedBlocks(t *testing.T) {
 	}
 	allocated := referencedBytes(t, file)
 	got, err := Measure(file)
-	if err != nil || got.ApparentBytes != apparent || got.AllocatedBytes != allocated || got.Files != 1 || got.Partial {
-		t.Fatalf("sparse file: got %+v, %v, want %d referenced bytes and %d apparent", got, err, allocated, apparent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (Usage{Files: 1, ApparentBytes: apparent, AllocatedBytes: allocated}) {
+		t.Fatalf("sparse file: got %+v, want %d referenced bytes and %d apparent", got, allocated, apparent)
 	}
 	t.Logf("sparse file: %d referenced bytes, %d apparent", allocated, apparent)
 }
