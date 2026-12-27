@@ -2,6 +2,7 @@ package dolt
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,56 @@ func TestSQLiteSandboxOwnershipMetadataRoundTripsForArchive(t *testing.T) {
 		t.Fatalf("GetSession() after update error: %v", err)
 	}
 	assertSandbox(t, updated.Sandbox, wantSandbox)
+}
+
+// Resume rebuilds a session's permission gate from this record, so losing it
+// would quietly swap the session's allowlist for another one.
+func TestSQLitePermissionPolicyRoundTrips(t *testing.T) {
+	adapter, err := NewSQLiteAdapter(filepath.Join(t.TempDir(), "agm.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteAdapter() error: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	for name, want := range map[string]*manifest.PermissionPolicy{
+		"no-policy":     nil,
+		"without-allow": {Profile: "reviewer"},
+		"empty-allow":   {Allow: []string{}},
+		"full": {
+			Profile: "implementer", ProfileSource: "role", Sources: []string{"defaults", "profile"},
+			InheritParent: true, Explicit: []string{"Bash(make *)"}, Allow: []string{"Bash(git status)", "Bash(make *)"},
+			Targets: []manifest.PermissionPolicyTarget{{Harness: "agy", NativeEnforcement: "gate"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			if err := adapter.CreateSession(&manifest.Manifest{
+				SchemaVersion: manifest.SchemaVersion, SessionID: name, Name: name, Harness: "agy",
+				CreatedAt: now, UpdatedAt: now, Tmux: manifest.Tmux{SessionName: name}, PermissionPolicy: want,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []string{"create", "update"} {
+				stored, err := adapter.GetSession(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(stored.PermissionPolicy, want) {
+					t.Fatalf("after %s: PermissionPolicy = %#v, want %#v", step, stored.PermissionPolicy, want)
+				}
+				if err := adapter.UpdateSession(stored); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestUnreadablePermissionPolicyFailsTheRead(t *testing.T) {
+	var session manifest.Manifest
+	if err := unmarshalSessionMetadata(&session, []byte(`{"permission_policy":{"allow":"Bash(*)"}}`)); err == nil {
+		t.Fatalf("unreadable policy was accepted as %#v", session.PermissionPolicy)
+	}
 }
 
 func TestSQLiteMissingSandboxMetadataDoesNotInferOwnership(t *testing.T) {

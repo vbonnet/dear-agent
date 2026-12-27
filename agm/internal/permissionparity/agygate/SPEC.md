@@ -11,9 +11,9 @@ file and decides each call with the same matching rules as `piadapter`.
 
 ## EARS Requirements
 
-**AGY-GATE-01** When AGM prepares any AGY launch, the system shall write the session's mode and resolved allowlist to an owner-only policy file in AGM-private storage, keyed by a hash of the session name, through an atomic rename that refuses symlink and non-regular targets.
+**AGY-GATE-01** When AGM prepares any AGY launch, the system shall write the session's mode and resolved allowlist to an owner-only policy file in AGM-private storage, keyed by a hash of the session name, through an atomic rename that refuses symlink and non-regular targets. A session without a recorded AGM policy gets AGM's default allowlist; a recorded policy without entries stays empty, and a resumed session gets the allowlist it was created with.
 
-**AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as its own named hook matching every tool in AGY's user-level hooks file, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written.
+**AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as its own named hook matching every tool in the user-level hooks file of the environment AGY will run with, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written.
 
 **AGY-GATE-03** When the private AGY executor is about to start a prompt-free launch, the system shall re-check, in the environment AGY will run with, that the session's policy is gated for that exact mode and that the registered gate is unchanged, enabled and points at the running agm binary, and shall refuse to start AGY otherwise.
 
@@ -53,5 +53,6 @@ file and decides each call with the same matching rules as `piadapter`.
 - Package tests: `agm/internal/permissionparity/agygate/*_test.go`
 - Installed-AGY check (opt-in, `AGM_LIVE_AGY=1`): `live_agy_integration_test.go` in the same package
 - Launch wiring: `agm/internal/harnessexec/agy_gate.go`
+- Resume: `agm/internal/ops/agy_gate_resume_test.go`
 - Surface record: `agm/internal/permissionparity/SPEC.md` (APP-08, APP-17 to APP-19)
 - BDD: `agm/test/bdd/features/permission_parity.feature`

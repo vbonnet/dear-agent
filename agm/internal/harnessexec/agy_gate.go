@@ -13,9 +13,11 @@ const agyGateSessionEnv = agygate.SessionEnv
 // installAgyPermissionGate writes the session's gate policy for every AGY
 // launch and, when the launch bypasses AGY's prompts, registers AGM's
 // PreToolUse gate in AGY's user-level hooks. Any failure stops the launch, so
-// AGM never starts AGY without prompts and without the gate.
-func installAgyPermissionGate(launch AgyLaunch, executable string) error {
-	root, err := agygate.DefaultRoot()
+// AGM never starts AGY without prompts and without the gate. environ is the
+// environment AGY will get, which is where its hook looks for both files.
+func installAgyPermissionGate(launch AgyLaunch, executable string, environ []string) error {
+	getenv := lookupIn(environ)
+	root, err := agygate.InstallRoot(getenv)
 	if err != nil {
 		return err
 	}
@@ -29,7 +31,7 @@ func installAgyPermissionGate(launch AgyLaunch, executable string) error {
 	if !agygate.BypassMode(launch.Permission) {
 		return nil
 	}
-	hooksFile, err := agygate.UserHooksPath()
+	hooksFile, err := agygate.InstallHooksPath(getenv)
 	if err != nil {
 		return err
 	}
@@ -57,8 +59,7 @@ func guardAgyBypassLaunch(sessionName, mode string, environ []string) error {
 // before exec, that the gate the preparer installed is still in place for
 // this exact session, mode and agm binary.
 func verifyAgyPermissionGate(sessionName, mode string, environ []string) error {
-	values := environmentMap(environ)
-	getenv := func(name string) string { return values[name] }
+	getenv := lookupIn(environ)
 	root, err := agygate.RootIn(getenv)
 	if err != nil {
 		return err
@@ -79,4 +80,9 @@ func verifyAgyPermissionGate(sessionName, mode string, environ []string) error {
 		return err
 	}
 	return agygate.VerifyUserHook(hooksFile, executable)
+}
+
+func lookupIn(environ []string) func(string) string {
+	values := environmentMap(environ)
+	return func(name string) string { return values[name] }
 }

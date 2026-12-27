@@ -59,7 +59,7 @@ func TestPrepareAgyCommandInstallsGateForBypassModes(t *testing.T) {
 			prepared, err := PrepareAgyCommand(AgyLaunch{
 				SessionName: "agy-worker", WorkDir: t.TempDir(), Permission: mode,
 				PermissionAllow: []string{"Bash(git:*)"},
-			}, nil)
+			}, os.Environ())
 			if err != nil {
 				t.Fatalf("PrepareAgyCommand() error = %v", err)
 			}
@@ -82,7 +82,7 @@ func TestPrepareAgyCommandLeavesHooksAloneWithPrompts(t *testing.T) {
 	root, hooksFile := isolateAgyGate(t)
 	prepared, err := PrepareAgyCommand(AgyLaunch{
 		SessionName: "agy-default", WorkDir: t.TempDir(), Permission: "default",
-	}, nil)
+	}, os.Environ())
 	if err != nil {
 		t.Fatalf("PrepareAgyCommand() error = %v", err)
 	}
@@ -112,9 +112,35 @@ func TestPrepareAgyCommandStopsWhenGateCannotInstall(t *testing.T) {
 	}
 	_, err := PrepareAgyCommand(AgyLaunch{
 		SessionName: "agy-worker", WorkDir: t.TempDir(), Permission: "auto",
-	}, nil)
+	}, os.Environ())
 	if err == nil || !strings.Contains(err.Error(), "AGY permission gate") {
 		t.Fatalf("PrepareAgyCommand() error = %v, want gate failure", err)
+	}
+}
+
+// The caller hands over the environment AGY will run with. The gate belongs
+// there, not where the preparing process happens to look.
+func TestPrepareAgyCommandInstallsTheGateWhereAgyWillRun(t *testing.T) {
+	ownRoot, ownHooks := isolateAgyGate(t)
+	dir := t.TempDir()
+	root, hooksFile := filepath.Join(dir, "agy"), filepath.Join(dir, "hooks.json")
+	prepared, err := PrepareAgyCommand(AgyLaunch{
+		SessionName: "agy-worker", WorkDir: t.TempDir(), Permission: "auto",
+	}, []string{"HOME=" + dir, "AGM_AGY_GATE_ROOT=" + root, "AGM_AGY_HOOKS_FILE=" + hooksFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = prepared.Cancel() })
+	if _, err := agygate.LoadPolicy(root, "agy-worker"); err != nil {
+		t.Errorf("no policy where AGY's hook looks: %v", err)
+	}
+	if err := agygate.VerifyUserHook(hooksFile, "/opt/agm/bin/agm"); err != nil {
+		t.Errorf("gate not registered in the hooks AGY reads: %v", err)
+	}
+	for _, path := range []string{ownRoot, ownHooks} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was touched (stat err = %v)", path, err)
+		}
 	}
 }
 
@@ -200,7 +226,7 @@ func TestRunAgyRefusesBypassWithoutGate(t *testing.T) {
 		t.Fatalf("agy was executed without a gate: %v", execed)
 	}
 
-	if err := installAgyPermissionGate(AgyLaunch{SessionName: "agy-worker", Permission: "auto"}, "/opt/agm/bin/agm"); err != nil {
+	if err := installAgyPermissionGate(AgyLaunch{SessionName: "agy-worker", Permission: "auto"}, "/opt/agm/bin/agm", os.Environ()); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run(AgyProtocol, args); err == nil || !strings.Contains(err.Error(), "fixture exec returned") {
@@ -223,7 +249,7 @@ func TestRunAgyRefusesBypassWithoutGate(t *testing.T) {
 	}
 
 	// A policy written for a different mode does not cover a bypass launch.
-	if err := installAgyPermissionGate(AgyLaunch{SessionName: "agy-worker", Permission: "default"}, "/opt/agm/bin/agm"); err != nil {
+	if err := installAgyPermissionGate(AgyLaunch{SessionName: "agy-worker", Permission: "default"}, "/opt/agm/bin/agm", os.Environ()); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run(AgyProtocol, args); err == nil || !strings.Contains(err.Error(), "refusing to launch AGY without prompts") {

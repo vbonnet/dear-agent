@@ -56,12 +56,13 @@ const SessionEnv = "AGM_AGY_GATE_SESSION"
 // rootEnv overrides where the gate policies live.
 const rootEnv = "AGM_AGY_GATE_ROOT"
 
-// DefaultRoot is AGM's private storage for AGY gate policies.
-func DefaultRoot() (string, error) {
-	if os.Getenv(rootEnv) == "" && testing.Testing() {
+// InstallRoot is RootIn for a caller that writes there: tests must name a root,
+// so that none of them writes under the real home.
+func InstallRoot(getenv func(string) string) (string, error) {
+	if getenv(rootEnv) == "" && testing.Testing() {
 		return "", errors.New("tests must set AGM_AGY_GATE_ROOT; refusing to write AGY gate policies under the real home")
 	}
-	return RootIn(os.Getenv)
+	return RootIn(getenv)
 }
 
 // RootIn resolves the policy root in the environment AGY will run with, which
