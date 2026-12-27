@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -463,12 +464,20 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 	// Keep the live log and a bounded diagnostic for the audit record.
 	// A descendant can retain the pipe after the direct child exits.
 	cmd.WaitDelay = time.Second
+	// A signaled child has no exit code. Distinguish its own signal from
+	// cancellation by the command context while the child was still alive.
+	var stoppedByContext atomic.Bool
+	stopChild := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := stopChild()
+		stoppedByContext.Store(err == nil)
+		return err
+	}
 	var diagnostic stderrCapture
 	cmd.Stderr = io.MultiWriter(os.Stderr, &diagnostic)
 	if err := cmd.Run(); err != nil {
-		// The deadline can expire while a descendant still holds stderr.
-		// A normal exit already supplied the direct child's actual status.
-		if cctx.Err() != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
+		// A deadline reached just while draining stderr is not a timeout.
+		if cctx.Err() != nil && (cmd.ProcessState == nil || stoppedByContext.Load()) {
 			return fmt.Errorf("%s timed out after %s", name, timeout)
 		}
 		// ErrWaitDelay means the child succeeded but an inherited pipe

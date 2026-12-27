@@ -92,6 +92,17 @@ func TestFailedRebaseWithInheritedStderr(t *testing.T) {
 	}
 }
 
+func TestSignaledRebaseWithInheritedStderr(t *testing.T) {
+	// The shell terminates itself well before the deadline. Its background
+	// child keeps the pipe open while the command context expires.
+	err := runStreaming(t.Context(), 800*time.Millisecond, "sh", "-c",
+		`printf 'interrupted\n' >&2; sleep 2 & kill -TERM "$$"`)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.Exited() || !strings.Contains(err.Error(), "interrupted") {
+		t.Fatalf("lost signal or diagnostic: %v", err)
+	}
+}
+
 func TestRebaseTimeoutWhileChildIsRunning(t *testing.T) {
 	err := runStreaming(t.Context(), 100*time.Millisecond, "sh", "-c", "exec sleep 5")
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
