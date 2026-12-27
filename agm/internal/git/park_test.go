@@ -203,6 +203,12 @@ func TestParkWorktree_RefusesWhatGitWouldNotSave(t *testing.T) {
 			r.git(r.wt, "update-index", "--assume-unchanged", "tracked.txt")
 			r.write("tracked.txt", "hidden edit\n")
 		}, "tracked.txt"},
+		{"a deletion hidden by assume-unchanged", func(r parkRepo) {
+			r.git(r.wt, "update-index", "--assume-unchanged", "tracked.txt")
+			if err := os.Remove(filepath.Join(r.wt, "tracked.txt")); err != nil {
+				r.t.Fatal(err)
+			}
+		}, "tracked.txt"},
 		{"an edit hidden by skip-worktree", func(r parkRepo) {
 			r.git(r.wt, "update-index", "--skip-worktree", "tracked.txt")
 			r.write("tracked.txt", "hidden edit\n")
@@ -442,6 +448,13 @@ func TestParkWorktree_IgnoresTheRepositoryOfAHook(t *testing.T) {
 	}
 	for name, value := range hook {
 		t.Setenv(name, value)
+	}
+
+	if dirty, err := HasUncommittedChanges(r.wt); err != nil || !dirty {
+		t.Errorf("local edit hidden by the hook environment: dirty=%v, err=%v", dirty, err)
+	}
+	if dirty, err := HasUncommittedChanges(other.repo); err != nil || dirty {
+		t.Errorf("unrelated checkout: dirty=%v, err=%v", dirty, err)
 	}
 
 	ref, err := ParkWorktree(r.wt, "wt")

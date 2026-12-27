@@ -464,6 +464,10 @@ func checkGitState(worktreePath string) error {
 		return err
 	}
 
+	return checkHiddenChanges(worktreePath)
+}
+
+func checkHiddenChanges(worktreePath string) error {
 	// -v marks assume-unchanged files in lower case and skip-worktree ones with
 	// an S. Git reports neither as changed, whatever is on disk.
 	tagged, err := gitOutput(worktreePath, nil, "ls-files", "-v", "-z")
@@ -475,9 +479,16 @@ func checkGitState(worktreePath string) error {
 		if tag != "S" && tag == strings.ToUpper(tag) {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(worktreePath, name)); err == nil {
-			return fmt.Errorf("%w: git was told not to look at changes to %s", ErrCannotPark, name)
+		// An absent skip-worktree entry is normal in a sparse checkout.
+		// A missing assume-unchanged file can be an unrecorded deletion.
+		_, err := os.Lstat(filepath.Join(worktreePath, name))
+		if tag == "S" && errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: inspect hidden path %s: %w", ErrCannotPark, name, err)
+		}
+		return fmt.Errorf("%w: git was told not to look at changes to %s", ErrCannotPark, name)
 	}
 	return nil
 }
