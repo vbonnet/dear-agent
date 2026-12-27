@@ -107,6 +107,34 @@ func TestAntigravityReminderStateFailureYieldsForEitherSequenceOrigin(t *testing
 	}
 }
 
+func TestTerminalFeedbackUnavailableStateMatchesDiagnostic(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(stateFile, []byte("unavailable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(reminderStateEnv, stateFile)
+	root := stagedContractRepository(t)
+	for _, provider := range []string{"claude", "codex"} {
+		for _, active := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/active=%t", provider, active), func(t *testing.T) {
+				body := fmt.Sprintf(`{"session_id":"native","turn_id":"first","stop_hook_active":%t}`, active)
+				var output, stderr bytes.Buffer
+				if code := run([]string{"--root", root, "--provider", provider, "--event", "Stop"}, strings.NewReader(body), &output, &stderr); code != 0 {
+					t.Fatalf("exit %d: %s", code, stderr.String())
+				}
+				response := decodeResponse(t, output.Bytes())
+				if active {
+					if response.Decision != "" || response.SystemMessage == "" || !strings.Contains(stderr.String(), "yielding") {
+						t.Fatalf("continuation should yield: %#v, diagnostic %q", response, stderr.String())
+					}
+				} else if response.Decision != "block" || response.Reason == "" || !strings.Contains(stderr.String(), "blocking") {
+					t.Fatalf("initial feedback should block: %#v, diagnostic %q", response, stderr.String())
+				}
+			})
+		}
+	}
+}
+
 func TestReminderMarkerStoreIsStrictlyBounded(t *testing.T) {
 	requirePersistentReminderState(t)
 	directory := t.TempDir()

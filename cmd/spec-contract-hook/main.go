@@ -188,7 +188,11 @@ func run(args []string, input io.Reader, output, stderr io.Writer) int {
 			// documented sequence origin, so unavailable state yields immediately.
 			alreadyClaimed = protocol == protocolAntigravity || terminalStopHookActive(payload)
 			claimUnavailable = alreadyClaimed
-			_, _ = fmt.Fprintf(stderr, "spec-contract-hook: per-adapter feedback state unavailable; yielding cooperative feedback: %.256s\n", claimErr.Error())
+			action := "blocking for initial feedback"
+			if alreadyClaimed {
+				action = "yielding cooperative feedback"
+			}
+			_, _ = fmt.Fprintf(stderr, "spec-contract-hook: per-adapter feedback state unavailable; %s: %.256s\n", action, claimErr.Error())
 		}
 	}
 	return emitJSON(output, responseFor(protocol, *event, result, alreadyClaimed, claimUnavailable, feedbackID))
