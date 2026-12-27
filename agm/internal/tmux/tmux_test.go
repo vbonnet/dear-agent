@@ -431,6 +431,21 @@ func TestNewSessionWithIdentityReturnsIDWhenQueuedInitializationFails(t *testing
 	}
 }
 
+// Keep a second session on the private socket. If the provisional session
+// were the last one, tmux could exit and the strict probe would correctly
+// return an operational error instead of proving that the target is gone.
+func keepCleanupWitness(t *testing.T, socketPath string) {
+	t.Helper()
+	const witness = "cleanup-witness"
+	out, err := exec.Command("tmux", "-S", socketPath, "new-session", "-d", "-s", witness).CombinedOutput()
+	require.NoError(t, err, "create unrelated session: %s", out)
+	t.Cleanup(func() {
+		exists, err := HasSessionStrict(witness)
+		require.NoError(t, err)
+		require.True(t, exists, "cleanup removed an unrelated session")
+	})
+}
+
 func TestSessionIdentityCleansCreationBeforeTokenWrite(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping tmux integration test in short mode (uses global lock)")
@@ -438,6 +453,7 @@ func TestSessionIdentityCleansCreationBeforeTokenWrite(t *testing.T) {
 	skipIfNoTmux(t)
 	socketPath, cleanup := setupTestSocket(t)
 	defer cleanup()
+	keepCleanupWitness(t, socketPath)
 
 	identity, err := newSessionIdentity()
 	if err != nil {
@@ -468,6 +484,7 @@ func TestSessionIdentityCleansCreationWhenSessionIDOutputIsLost(t *testing.T) {
 	skipIfNoTmux(t)
 	socketPath, cleanup := setupTestSocket(t)
 	defer cleanup()
+	keepCleanupWitness(t, socketPath)
 
 	identity, err := newSessionIdentity()
 	if err != nil {
