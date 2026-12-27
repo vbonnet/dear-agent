@@ -117,10 +117,20 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		{"update-ref", "refs/remotes/contributor/patch", "topic"},
 		{"remote", "add", "contributor", "https://github.com/Someone/dear-agent.git"},
 	}
+	// The change is already on origin/main, so only the other host's branch
+	// gives the right answer.
+	enterprise := [][]string{
+		{"remote", "add", "work", "https://github.example.com/vbonnet/dear-agent"},
+		{"update-ref", "refs/remotes/work/trunk", "main"},
+		{"symbolic-ref", "refs/remotes/work/HEAD", "refs/remotes/work/trunk"},
+		{"update-ref", "refs/remotes/origin/main", "topic"},
+		{"config", "remote.origin.gh-resolved", "base"},
+	}
 	cases := map[string]struct {
 		setup   [][]string
 		subdir  string
 		args    []string
+		ghHost  string
 		wantErr string // empty means both sides of the rename are listed
 	}{
 		"current branch":           {},
@@ -144,6 +154,8 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		"unknown fork":               {setup: contributor[:3], args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at github.com/someone/dear-agent"},
 		"fork's other repo":          {setup: append(contributor[:3:3], []string{"remote", "add", "contributor", "https://github.com/someone/other.git"}), args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at github.com/someone/dear-agent"},
 		"named host":                 {setup: append(trunk("work"), []string{"remote", "add", "work", "https://github.example.com/vbonnet/dear-agent"}), args: []string{"-R", "github.example.com/vbonnet/dear-agent", "-Btrunk"}},
+		"host from environment":      {setup: enterprise, ghHost: "GitHub.example.com"},
+		"no remote on that host":     {setup: enterprise, ghHost: "other.example.com", wantErr: "GH_HOST other.example.com"},
 		"default elsewhere":          {setup: append(trunk("work"), []string{"remote", "add", "work", "ssh://git@ssh.github.com:443/Other/Fork.git"}, []string{"config", "remote.origin.gh-resolved", "other/fork"}), args: []string{"-Btrunk"}},
 		"only remote":                {setup: [][]string{{"remote", "rename", "origin", "work"}}},
 		"no clear remote":            {setup: [][]string{{"remote", "rename", "origin", "work"}, {"remote", "add", "home", "https://github.com/other/fork"}}, wantErr: "gh repo set-default"},
@@ -155,7 +167,7 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("GH_REPO", "")
-			t.Setenv("GH_HOST", "")
+			t.Setenv("GH_HOST", tc.ghHost)
 			dir, want := renameRepo(t)
 			for _, args := range tc.setup {
 				gittest.Run(t, dir, args...)

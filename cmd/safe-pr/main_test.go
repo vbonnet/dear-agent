@@ -336,6 +336,8 @@ func TestRequestsDraft(t *testing.T) {
 		{args: []string{"-fd=false"}, want: false},
 		{args: []string{"-fd=true"}, want: true},
 		{args: []string{"-df=false"}, want: true},
+		{args: []string{"--draft", "-fd=false"}, want: false},
+		{args: []string{"--draft", "-dd=false"}, want: false},
 		{args: []string{"-dt", "title", "--draft=false"}, want: false},
 		{args: []string{"-td"}, want: false},
 		{args: []string{"-Rfoo/docs"}, want: false},

@@ -74,7 +74,10 @@ func gitSetting(ctx context.Context, dir string, args ...string) string {
 	return strings.TrimSpace(out)
 }
 
-type prTarget struct{ repo, base, head string }
+type prTarget struct {
+	repo, base, head string
+	draft            bool
+}
 
 // parsePRTarget reads the arguments meant for gh pr create with the flag
 // library gh uses, so -B x, -Bx, -dBx and --base=x all mean the same here as
@@ -92,8 +95,9 @@ func parsePRTarget(args []string) (prTarget, error) {
 	} {
 		flags.StringP(name, short, "", "")
 	}
+	flags.BoolVarP(&target.draft, "draft", "d", false, "")
 	for name, short := range map[string]string{
-		"draft": "d", "dry-run": "", "editor": "e", "fill": "f", "fill-first": "",
+		"dry-run": "", "editor": "e", "fill": "f", "fill-first": "",
 		"fill-verbose": "", "no-maintainer-edit": "", "web": "w",
 	} {
 		flags.BoolP(name, short, false, "")
@@ -144,10 +148,20 @@ func listRemotes(ctx context.Context, dir string) (gitRemotes, error) {
 
 // base returns the remote gh opens the pull request in: the repository named
 // by the caller, else the one set with gh repo set-default, else the first of
-// upstream, github and origin, else the only remote there is.
+// upstream, github and origin, else the only remote there is. Without a named
+// repository, GH_HOST leaves only the remotes on that host.
 func (r gitRemotes) base(repo string) (string, error) {
 	if repo != "" {
 		return r.pointingAt(repo)
+	}
+	if host := os.Getenv("GH_HOST"); host != "" {
+		r = slices.DeleteFunc(slices.Clone(r), func(remote gitRemote) bool {
+			on, _, _ := strings.Cut(repoID(remote.url), "/")
+			return on != strings.ToLower(host)
+		})
+		if len(r) == 0 {
+			return "", fmt.Errorf("no Git remote here is on GH_HOST %s", host)
+		}
 	}
 	for _, remote := range r {
 		if remote.resolved == "base" {
