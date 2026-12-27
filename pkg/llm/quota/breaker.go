@@ -26,6 +26,18 @@ const (
 // Allowed reports whether the state permits new work at all.
 func (s BreakerState) Allowed() bool { return s != BreakerOpen }
 
+// severity orders the states by how much work they hold back.
+func (s BreakerState) severity() int {
+	switch s {
+	case BreakerOpen:
+		return 2
+	case BreakerThrottled:
+		return 1
+	case BreakerClosed:
+	}
+	return 0
+}
+
 // Breaker guardrail defaults. Halting is deliberately reserved for the
 // last few percent, or for a confirmed overspend that will not survive to
 // the window reset — a breaker that trips early is a breaker an operator
@@ -42,11 +54,11 @@ const (
 type BreakerPolicy struct {
 	// HaltBelowRemainingPercent opens the breaker on remaining quota
 	// alone. Zero uses the default; negative disables.
-	HaltBelowRemainingPercent float64
+	HaltBelowRemainingPercent float64 `json:"haltBelowRemainingPercent,omitzero"`
 
 	// ThrottleBelowRemainingPercent throttles rather than halts. Zero
 	// uses the default; negative disables.
-	ThrottleBelowRemainingPercent float64
+	ThrottleBelowRemainingPercent float64 `json:"throttleBelowRemainingPercent,omitzero"`
 
 	// SpikeHaltBelowRemainingPercent is the headroom under which a
 	// confirmed overspend — the meter reporting the burn will not last to
@@ -54,16 +66,16 @@ type BreakerPolicy struct {
 	// Above this much headroom a spike only throttles, because there is
 	// still room to correct. Zero uses the default; negative ignores
 	// burn rate altogether, leaving raw headroom as the only signal.
-	SpikeHaltBelowRemainingPercent float64
+	SpikeHaltBelowRemainingPercent float64 `json:"spikeHaltBelowRemainingPercent,omitzero"`
 
 	// ThrottledSpawnsPerHour caps admissions per family while throttled.
 	// Zero uses the default; negative means "throttled behaves as closed".
-	ThrottledSpawnsPerHour int
+	ThrottledSpawnsPerHour int `json:"throttledSpawnsPerHour,omitzero"`
 
 	// Cooldown is how long an open breaker waits before re-reading state.
 	// The breaker also closes as soon as a fresh reading shows recovery or
 	// the constraining window has reset. Zero uses the default.
-	Cooldown time.Duration
+	Cooldown time.Duration `json:"cooldown,omitzero"`
 }
 
 func (p BreakerPolicy) haltBelow() float64 {
@@ -188,12 +200,30 @@ func (b *Breaker) Evaluate(family string) Verdict {
 			Reason:  "quota guardrail disabled",
 		}
 	}
-	decision := b.meter.DecisionFor(family)
+	verdict := b.verdictFor(b.meter.DecisionFor(family), nil)
 	snapshot, _ := b.meter.Snapshot()
-	provider, _ := snapshot.Provider(family)
-	verdict := b.verdictFor(decision, b.meter.livePace(provider))
-	verdict.ResetsAt = decision.ResetsAt
+	if snapshot == nil {
+		return verdict
+	}
+	// Any source of the family can add a burn rate, and with it stop work that
+	// the headroom alone would allow.
+	for _, p := range snapshot.Providers {
+		if p.Family != family {
+			continue
+		}
+		if v := b.verdictOn(p, b.meter.DecisionForSource(p, snapshot.GeneratedAt)); v.State.severity() > verdict.State.severity() {
+			verdict = v
+		}
+	}
 	return verdict
+}
+
+// verdictOn is the position for one source of a family.
+func (b *Breaker) verdictOn(p ProviderQuota, d Decision) Verdict {
+	if b == nil || !b.meter.Enabled() {
+		return (&Breaker{}).verdictFor(d, nil)
+	}
+	return b.verdictFor(d, p.livePace(b.meter.now()))
 }
 
 // Admit is Evaluate plus throttle accounting: when the breaker is
@@ -247,6 +277,7 @@ func (b *Breaker) verdictFor(d Decision, pace *Pace) Verdict {
 		Allowed:          true,
 		RemainingPercent: d.RemainingPercent,
 		Window:           d.ConstrainedWindow,
+		ResetsAt:         d.ResetsAt,
 	}
 
 	// No usable reading is never grounds to stop work.

@@ -168,7 +168,10 @@ would switch the guardrail off between runs.
 
 Plans are published independently. One that cannot be read does not hold back
 the others, and its last fresh exhaustion is carried over with its original
-sample time, so a failed read can neither lift it nor prolong it.
+sample time, so a failed read can neither lift it nor prolong it. The same goes
+for sources that feed one family, such as the Gemini CLI and Antigravity: each
+has an entry of its own, and the family goes by the one that holds back the most
+work.
 
 ## Alternatives
 

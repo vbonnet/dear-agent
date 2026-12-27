@@ -68,7 +68,8 @@ type Snapshot struct {
 	// meter itself publishes rather than guessing.
 	StaleAfter time.Duration
 
-	// Providers is one entry per provider family the source reported.
+	// Providers is one entry per budget the source reported. Several can feed
+	// one provider family.
 	Providers []ProviderQuota
 }
 
@@ -180,13 +181,6 @@ type Window struct {
 	// ResetAt is when the window refills. Zero when the source did not
 	// report one.
 	ResetAt time.Time
-
-	// UpdatedAt is when this window was sampled, in a family that two sources
-	// feed. Zero means the provider's own UpdatedAt.
-	UpdatedAt time.Time
-
-	// source is the SourceID this window came from, in such a family.
-	source string
 }
 
 // Age reports how old the snapshot is relative to now. A zero
@@ -203,18 +197,26 @@ func (s *Snapshot) Age(now time.Time) time.Duration {
 	return age
 }
 
-// Provider returns the reading for one family. The second result is
-// false when the snapshot does not mention that family at all.
+// Provider returns the reading that binds one family, as of the snapshot's own
+// time. Several sources can feed a family, such as the Gemini CLI and
+// Antigravity, each with a budget of its own. The second result is false when
+// the snapshot does not mention that family at all.
 func (s *Snapshot) Provider(family string) (ProviderQuota, bool) {
 	if s == nil {
 		return ProviderQuota{}, false
 	}
+	var binding ProviderQuota
+	var verdict Decision
+	found := false
 	for _, p := range s.Providers {
-		if p.Family == family {
-			return p, true
+		if p.Family != family {
+			continue
+		}
+		if d := evaluateSource(p, s.GeneratedAt, Policy{MaxSnapshotAge: -1}); !found || d.binds(verdict) {
+			binding, verdict, found = p, d, true
 		}
 	}
-	return ProviderQuota{}, false
+	return binding, found
 }
 
 // MostConstrained returns the window with the least remaining quota —
@@ -261,32 +263,19 @@ func (p ProviderQuota) MostConstrainedActive(now time.Time) (Window, bool) {
 	return worst, found
 }
 
-// recent drops the windows sampled longer than maxAge ago, or in the future,
-// where no later sample could ever replace them. The caller has
-// already judged the provider's own UpdatedAt, which covers undated windows.
-func (p ProviderQuota) recent(now time.Time, maxAge time.Duration) ProviderQuota {
-	p.Windows = slices.DeleteFunc(slices.Clone(p.Windows), func(w Window) bool { return !w.recent(now, maxAge) })
-	return p
-}
-
-func (w Window) recent(now time.Time, maxAge time.Duration) bool {
-	return maxAge <= 0 || w.UpdatedAt.IsZero() || now.Sub(w.UpdatedAt) <= maxAge && !w.UpdatedAt.After(now)
-}
-
-// livePace drops each burn rate once the window it was measured on has reset or
-// that window's sample has run out. That needn't be the window with the least
-// left. A burn rate that names no window in the reading can't be checked, and
-// stays.
-func (p ProviderQuota) livePace(now time.Time, maxAge time.Duration) *Pace {
+// livePace drops each burn rate once the window it was measured on has reset.
+// That needn't be the window with the least left. A burn rate that names no
+// window in the reading can't be checked, and stays.
+func (p ProviderQuota) livePace(now time.Time) *Pace {
 	return p.Pace.only(func(rung *Pace) bool {
 		w, ok := p.window(rung.Window)
-		return !ok || w.recent(now, maxAge) && (w.ResetAt.IsZero() || now.Before(w.ResetAt))
+		return !ok || w.ResetAt.IsZero() || now.Before(w.ResetAt)
 	})
 }
 
 // paceEnded reports whether the burn rate a verdict rests on no longer counts.
-func (p ProviderQuota) paceEnded(now time.Time, maxAge time.Duration) bool {
-	live := p.livePace(now, maxAge)
+func (p ProviderQuota) paceEnded(now time.Time) bool {
+	live := p.livePace(now)
 	return p.Pace != nil && (live == nil || live.Window != p.Pace.Window)
 }
 
@@ -316,19 +305,4 @@ func (p *Pace) only(keep func(*Pace) bool) *Pace {
 		}
 	}
 	return kept
-}
-
-// sampledBy returns the family's newest sample time that isn't after now. After
-// a join, UpdatedAt can come from a source whose clock is wrong.
-func (p ProviderQuota) sampledBy(now time.Time) time.Time {
-	if !p.UpdatedAt.After(now) {
-		return p.UpdatedAt
-	}
-	var newest time.Time
-	for _, w := range p.Windows {
-		if w.UpdatedAt.After(newest) && !w.UpdatedAt.After(now) {
-			newest = w.UpdatedAt
-		}
-	}
-	return firstTime(newest, p.UpdatedAt)
 }

@@ -96,13 +96,13 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-40** When a published reading is consulted, the system shall treat a provider whose own sample is past the gating age as unreadable, whatever the age of the reading around it.
 
-**LLM-QUOTA-41** When the window behind a published verdict has reset, the system shall judge the provider by its windows that are still running, and shall treat it as unreadable when there are none.
+**LLM-QUOTA-41** When the window behind a published verdict has reset, the system shall judge the provider by its windows that are still running and the guardrail policy it was published with, and shall treat it as unreadable when there are none.
 
-**LLM-QUOTA-42** When several sources report usable readings for one provider family, the system shall keep the windows of each with that source's own sample time, or the dashboard's where it has none, and shall date the family by its newest sample that is not in the future.
+**LLM-QUOTA-42** When several sources feed one provider family, the system shall judge and publish each source's budget as an entry of its own, and shall go by the entry that holds back the most work, then by the one with the least left.
 
-**LLM-QUOTA-43** When a new reading has no usable sample for a provider whose published guardrail is open, the system shall carry that provider's entry over with its original sample time and shall publish the other providers' new readings. When several sources feed the provider, only a newer sample from the source that ran out shall lift the exhaustion.
+**LLM-QUOTA-43** When a new reading has no newer sample from a source whose published guardrail is open, the system shall carry that source's entry over with its original sample time and shall publish the new readings of the others.
 
-**LLM-QUOTA-45** When the window a burn rate was measured on has reset or its sample is past the age limit, the system shall judge the provider by its other overspent windows, if any, and otherwise without a burn rate, both when publishing and when a published reading is consulted, even while the constrained window is still running.
+**LLM-QUOTA-45** When the window a burn rate was measured on has reset, the system shall judge the provider by its other overspent windows, if any, and otherwise without a burn rate, both when publishing and when a published reading is consulted, even while the constrained window is still running.
 
 **LLM-QUOTA-46** When a provider has no usable reading, the system shall publish its windows for diagnosis and no burn-rate warning or reset time for it.
 

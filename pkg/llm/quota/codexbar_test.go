@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,15 +304,10 @@ func TestParseCodexBarDashboardTakesMostConstrainedWhenBothSourcesReadable(t *te
 	}
 }
 
-// mergeFamily must exclude each source's expired windows from the
-// most-constrained comparison, the same way Evaluate and Breaker do for a
-// single source's own windows. Otherwise a stale exhausted window from
-// one aliased source (gemini here) can beat the other source's active
-// reading (antigravity) purely because MostConstrained ignores reset
-// times — silently discarding the actually-binding source and leaving
-// the guardrail closed on data that has already reset (codex review on
-// #1218, fourth pass).
-func TestParseCodexBarDashboardMergeExcludesExpiredWindows(t *testing.T) {
+// An exhausted window that has already reset says nothing about the period that
+// is running, so its source must not bind the family on the strength of it
+// (codex review on #1218, fourth pass).
+func TestExpiredWindowsDoNotDecideWhichSourceBinds(t *testing.T) {
 	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","providers":[
 	  {"id":"gemini","enabled":true,"windows":[
 	    {"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100,"resetAt":"2025-12-31T00:00:00Z"},
@@ -329,7 +323,7 @@ func TestParseCodexBarDashboardMergeExcludesExpiredWindows(t *testing.T) {
 	}
 	gemini, ok := snapshot.Provider("gemini")
 	if !ok {
-		t.Fatal("no merged gemini entry")
+		t.Fatal("no gemini entry")
 	}
 	worst, ok := gemini.MostConstrainedActive(snapshot.GeneratedAt)
 	if !ok {
@@ -343,7 +337,7 @@ func TestParseCodexBarDashboardMergeExcludesExpiredWindows(t *testing.T) {
 
 // Both sources bind the family, so when the tighter one's window resets the
 // other one's limit is what counts (codex review on #1720).
-func TestParseCodexBarDashboardKeepsTheOtherSourcesLimits(t *testing.T) {
+func TestTheOtherSourcesLimitCountsAfterAReset(t *testing.T) {
 	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","providers":[
 	  {"id":"gemini","enabled":true,"updatedAt":"2026-01-01T00:00:00Z","windows":[
 	    {"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100,"resetAt":"2026-01-01T00:01:00Z"},
@@ -357,16 +351,10 @@ func TestParseCodexBarDashboardKeepsTheOtherSourcesLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	gemini, _ := snapshot.Provider("gemini")
-	if worst, _ := gemini.MostConstrainedActive(snapshot.GeneratedAt); worst.RemainingPercent != 0 {
-		t.Errorf("before the reset: %.1f%% left, want 0", worst.RemainingPercent)
-	}
-	worst, ok := gemini.MostConstrainedActive(snapshot.GeneratedAt.Add(2 * time.Minute))
-	if !ok || worst.RemainingPercent != 10 || worst.Label != "antigravity weekly" {
-		t.Errorf("after the reset: %+v, want antigravity's 10%%", worst)
-	}
-	if want := snapshot.GeneratedAt.Add(-2 * time.Minute); !worst.UpdatedAt.Equal(want) {
-		t.Errorf("sampled %s, want antigravity's own time %s", worst.UpdatedAt, want)
+	for after, want := range map[time.Duration]float64{0: 0, 2 * time.Minute: 10} {
+		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt.Add(after), quota.Policy{}); !d.Known() || d.RemainingPercent != want {
+			t.Errorf("after %s: %+v, want %.0f%%", after, d, want)
+		}
 	}
 }
 
@@ -389,9 +377,9 @@ func TestParseCodexBarDashboardPrefersTheSourceThatIsUpToDate(t *testing.T) {
 	}
 }
 
-// Vertex AI makes three sources for one family. Folding in the last one must not
-// make an old window look new, whatever order CodexBar lists them in.
-func TestParseCodexBarDashboardKeepsSampleTimesAcrossThreeSources(t *testing.T) {
+// Vertex AI makes three sources for one family. The freshest must not make an
+// old one look new, whatever order CodexBar lists them in.
+func TestEachSourceKeepsItsOwnSampleTime(t *testing.T) {
 	sources := []string{
 		`{"id":"gemini","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100}]}`,
 		`{"id":"antigravity","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":40,"usedPercent":60}]}`,
@@ -406,35 +394,6 @@ func TestParseCodexBarDashboardKeepsSampleTimesAcrossThreeSources(t *testing.T) 
 		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{}); !d.Known() || d.RemainingPercent != 40 {
 			t.Errorf("order %v: %+v, want antigravity's 40%%", order, d)
 		}
-		if p, _ := snapshot.Provider("gemini"); len(p.Windows) != 3 {
-			t.Errorf("order %v: %d windows, want all three", order, len(p.Windows))
-		}
-	}
-}
-
-// A window's name says which source it is from, once, whichever source turns out
-// to be the tightest and whenever it arrives.
-func TestParseCodexBarDashboardNamesEachSourceOnce(t *testing.T) {
-	sources := []string{
-		`{"id":"gemini","enabled":true,"windows":[{"kind":"daily","label":"Daily","remainingPercent":40,"usedPercent":60}]}`,
-		`{"id":"antigravity","enabled":true,"windows":[{"kind":"weekly","label":"Weekly","remainingPercent":70,"usedPercent":30}]}`,
-		`{"id":"vertexai","enabled":true,"windows":[{"kind":"weekly","label":"Weekly","remainingPercent":10,"usedPercent":90}]}`,
-	}
-	want := map[string]string{"weekly": "Weekly", "gemini-daily": "gemini Daily", "antigravity-weekly": "antigravity Weekly"}
-	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
-		payload := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[%s,%s,%s]}`, sources[order[0]], sources[order[1]], sources[order[2]])
-		snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		p, _ := snapshot.Provider("gemini")
-		got := map[string]string{}
-		for _, w := range p.Windows {
-			got[w.ID] = w.Label
-		}
-		if p.SourceID != "vertexai" || !maps.Equal(got, want) {
-			t.Errorf("order %v: %s with %v, want vertexai with %v", order, p.SourceID, got, want)
-		}
 	}
 }
 
@@ -446,7 +405,7 @@ func TestParseCodexBarDashboardDatesAFamilyByItsUsableSource(t *testing.T) {
 		undated = `{"id":"codex","enabled":true,"windows":[{"kind":"weekly","label":"weekly","remainingPercent":30,"usedPercent":70}]}`
 		old     = `{"id":"openai","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":0,"usedPercent":100}]}`
 		fresh   = `{"id":"codex","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":20,"usedPercent":80}]}`
-		future  = `{"id":"openai","enabled":true,"updatedAt":"2026-01-01T13:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":60,"usedPercent":40}]}`
+		future  = `{"id":"openai","enabled":true,"updatedAt":"2026-01-01T13:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":0,"usedPercent":100}]}`
 	)
 	for name, tc := range map[string]struct {
 		first, second string

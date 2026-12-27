@@ -54,7 +54,8 @@ func MeetsMinCodexBarVersion(installed string) bool {
 // provider families. Several source ids can feed one family: Gemini
 // quota is reported under "gemini" when the Gemini CLI is signed in and
 // under "antigravity" when the Antigravity CLI holds the Google
-// subscription. First reading with usable windows wins; see mergeFamily.
+// subscription. Each keeps a budget of its own; Snapshot.Provider picks the one
+// that binds the family.
 //
 // Operators extend this through CodexBarReader.FamilyAliases rather than
 // editing the table, so a new CodexBar provider does not need a release.
@@ -240,28 +241,12 @@ func ParseCodexBarDashboard(data []byte, aliases map[string]string) (*Snapshot, 
 		StaleAfter:    time.Duration(payload.StaleAfterSeconds) * time.Second,
 	}
 
-	byFamily := make(map[string]ProviderQuota, len(payload.Providers))
-	order := make([]string, 0, len(payload.Providers))
-	add := func(quota ProviderQuota) {
-		existing, seen := byFamily[quota.Family]
-		if !seen {
-			order = append(order, quota.Family)
-			byFamily[quota.Family] = quota
-			return
-		}
-		byFamily[quota.Family] = mergeFamily(existing, quota, snapshot.GeneratedAt)
-	}
 	for _, p := range payload.Providers {
-		quota := convertProvider(p, aliases)
-		add(quota)
-		if partner := partnerBudget(p, quota); len(partner.Windows) > 0 {
-			add(partner)
+		own := convertProvider(p, aliases)
+		snapshot.Providers = append(snapshot.Providers, own)
+		if partner := partnerBudget(p, own); len(partner.Windows) > 0 {
+			snapshot.Providers = append(snapshot.Providers, partner)
 		}
-	}
-
-	snapshot.Providers = make([]ProviderQuota, 0, len(order))
-	for _, family := range order {
-		snapshot.Providers = append(snapshot.Providers, nameBySource(byFamily[family]))
 	}
 	sort.SliceStable(snapshot.Providers, func(i, j int) bool {
 		return snapshot.Providers[i].Family < snapshot.Providers[j].Family
@@ -401,77 +386,6 @@ func classifyAuthFailure(message string) bool {
 		}
 	}
 	return false
-}
-
-// mergeFamily folds a second source id into a family that already has a
-// reading. A readable entry always beats an unreadable one, so Gemini resolves
-// to whichever of gemini/antigravity is actually signed in. When both are
-// readable, both budgets bind the family, so the result keeps the windows of
-// both. Keeping only the tighter source would forget the other one's limits,
-// and they are what counts once the tight window resets.
-//
-// now excludes each source's expired windows from that comparison — an aliased
-// source's stale exhausted window must not beat the other source's active
-// reading, or this silently discards the actually-binding source and leaves the
-// guardrail closed (codex review on #1218, fourth pass).
-func mergeFamily(existing, incoming ProviderQuota, now time.Time) ProviderQuota {
-	switch {
-	case existing.Availability.Known() && !incoming.Availability.Known():
-		return existing
-	case !existing.Availability.Known() && incoming.Availability.Known():
-		return incoming
-	case !existing.Availability.Known() && !incoming.Availability.Known():
-		// Neither is usable: keep the more actionable classification.
-		if existing.Availability == AvailabilityAuthRequired {
-			return existing
-		}
-		return incoming
-	}
-
-	existingWorst, existingOK := existing.MostConstrainedActive(now)
-	incomingWorst, incomingOK := incoming.MostConstrainedActive(now)
-	switch {
-	case !incomingOK:
-		return existing
-	case !existingOK:
-		return incoming
-	case incomingWorst.RemainingPercent < existingWorst.RemainingPercent:
-		return joinSources(incoming, existing, now)
-	}
-	return joinSources(existing, incoming, now)
-}
-
-// joinSources adds the looser source's windows to the tighter source's entry.
-// Each window keeps its own source and sample time, because only the policy that
-// reads the snapshot knows how old is too old. A source without a time is as old
-// as the dashboard. With three sources, an entry can be joined already.
-func joinSources(tight, loose ProviderQuota, generated time.Time) ProviderQuota {
-	windows := make([]Window, 0, len(tight.Windows)+len(loose.Windows))
-	for _, p := range []*ProviderQuota{&tight, &loose} {
-		p.UpdatedAt = firstTime(p.UpdatedAt, generated)
-		for _, w := range p.Windows {
-			if w.source == "" {
-				w.source, w.UpdatedAt = p.SourceID, p.UpdatedAt
-			}
-			windows = append(windows, w)
-		}
-	}
-	tight.Windows = windows
-	if loose.UpdatedAt.After(tight.UpdatedAt) {
-		tight.UpdatedAt = loose.UpdatedAt
-	}
-	return tight
-}
-
-// nameBySource marks the windows that a joined entry got from another source.
-// Which source is the entry's own is only known after the last join.
-func nameBySource(p ProviderQuota) ProviderQuota {
-	for i, w := range p.Windows {
-		if w.source != "" && w.source != p.SourceID {
-			p.Windows[i].ID, p.Windows[i].Label = w.source+"-"+w.ID, w.source+" "+windowName(w)
-		}
-	}
-	return p
 }
 
 // parseTime accepts RFC3339 and returns the zero time for anything else,

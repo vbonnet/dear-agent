@@ -201,13 +201,15 @@ func (m *Meter) DecisionFor(family string) Decision {
 	return decision
 }
 
-// livePace is the provider's burn rate, if it still counts under this meter's
-// own age limit.
-func (m *Meter) livePace(p ProviderQuota) *Pace {
+// DecisionForSource is DecisionFor one source of a family, in a snapshot from
+// generatedAt.
+func (m *Meter) DecisionForSource(p ProviderQuota, generatedAt time.Time) Decision {
 	if !m.Enabled() {
-		return nil
+		d := disabledDecision()
+		d.Family = p.Family
+		return d
 	}
-	return p.livePace(m.now(), m.policy.maxAge())
+	return Evaluate(&Snapshot{GeneratedAt: generatedAt, Providers: []ProviderQuota{p}}, p.Family, m.now(), m.policy)
 }
 
 // DecisionForModel resolves a model id to its family and returns that

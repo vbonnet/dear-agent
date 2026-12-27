@@ -459,7 +459,6 @@ func TestSpawnGateForgetsABurnRateWithItsWindow(t *testing.T) {
 		allowed bool
 	}{
 		"its window resets":        {quota.Window{ResetAt: now.Add(time.Minute)}, "session", true},
-		"its sample runs out":      {quota.Window{ResetAt: now.Add(time.Hour), UpdatedAt: now.Add(-14 * time.Minute)}, "session", true},
 		"its window still runs":    {quota.Window{ResetAt: now.Add(time.Hour)}, "session", false},
 		"it was the week's":        {quota.Window{ResetAt: now.Add(time.Minute)}, "weekly", false},
 		"nobody said whose it was": {quota.Window{ResetAt: now.Add(time.Minute)}, "", false},
@@ -517,13 +516,13 @@ func TestSpawnGateFallsBackToTheFresherSource(t *testing.T) {
 		remaining float64
 		allowed   bool
 	}{{40, true}, {1, false}} {
-		path := publish(t, now, quota.ProviderQuota{
-			Family: "gemini", SourceID: "gemini", Availability: quota.AvailabilityOK, UpdatedAt: now,
-			Windows: []quota.Window{
-				{ID: "daily", Label: "Gemini daily", RemainingPercent: 0, ResetAt: reset, UpdatedAt: now.Add(-14 * time.Minute)},
-				{ID: "antigravity-weekly", Label: "antigravity weekly", RemainingPercent: tc.remaining, ResetAt: reset, UpdatedAt: now},
-			},
-		})
+		source := func(id string, age time.Duration, remaining float64) quota.ProviderQuota {
+			return quota.ProviderQuota{
+				Family: "gemini", SourceID: id, Availability: quota.AvailabilityOK, UpdatedAt: now.Add(-age),
+				Windows: []quota.Window{{ID: "weekly", Label: id + " weekly", RemainingPercent: remaining, ResetAt: reset}},
+			}
+		}
+		path := publish(t, now, source("gemini", 14*time.Minute, 0), source("antigravity", 0, tc.remaining))
 		at := now
 		gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return at }, Warn: func(string) {}}
 		if got := gate.AllowSpawn("gemini-3"); got.Allowed {
@@ -532,6 +531,31 @@ func TestSpawnGateFallsBackToTheFresherSource(t *testing.T) {
 		at = now.Add(2 * time.Minute)
 		if got := gate.AllowSpawn("gemini-3"); got.Allowed != tc.allowed || !got.Evaluated {
 			t.Errorf("%.0f%% on the fresher source: allowed %t, evaluated %t (%s)", tc.remaining, got.Allowed, got.Evaluated, got.Reason)
+		}
+	}
+}
+
+// A verdict that is judged again keeps to the floors it was published with.
+func TestSpawnGateRejudgesByThePublishedPolicy(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for floor, allowed := range map[float64]bool{0: true, 10: false} {
+		p := quota.ProviderQuota{Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, UpdatedAt: now, Windows: []quota.Window{
+			{ID: "session", Label: "Session", RemainingPercent: 0, ResetAt: now.Add(time.Minute)},
+			{ID: "weekly", Label: "Weekly", RemainingPercent: 8, ResetAt: now.Add(72 * time.Hour)},
+		}}
+		snapshot := snapshotAt(now, p)
+		meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snapshot}, RefreshInterval: -1, Now: func() time.Time { return now }})
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "latest.json")
+		breaker := quota.NewBreaker(meter, quota.BreakerPolicy{HaltBelowRemainingPercent: floor})
+		if err := quota.WriteStateFile(path, quota.BuildState(snapshot, meter, breaker, now)); err != nil {
+			t.Fatal(err)
+		}
+		gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return now.Add(2 * time.Minute) }, Warn: func(string) {}}
+		if got := gate.AllowSpawn("gpt-6"); got.Allowed != allowed || !got.Evaluated {
+			t.Errorf("halt floor %.0f%%: allowed %t, evaluated %t (%s)", floor, got.Allowed, got.Evaluated, got.Reason)
 		}
 	}
 }

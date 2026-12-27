@@ -83,18 +83,26 @@ func printQuotaReading(out io.Writer, state *quota.State, asJSON bool) error {
 	for _, p := range state.Providers {
 		switch {
 		case p.Readable:
-			fmt.Fprintf(out, "%s: %.1f%% left (%s)\n", p.Family, p.RemainingPercent, p.BreakerState)
+			fmt.Fprintf(out, "%s: %.1f%% left (%s)\n", planName(p), p.RemainingPercent, p.BreakerState)
 		case p.Availability != string(quota.AvailabilityDisabled):
-			fmt.Fprintf(out, "%s: no reading (%s)\n", p.Family, p.Reason)
+			fmt.Fprintf(out, "%s: no reading (%s)\n", planName(p), p.Reason)
 		}
 	}
 	return nil
 }
 
+// planName adds the source, which tells apart the plans that feed one family.
+func planName(p quota.ProviderState) string {
+	if p.SourceID == "" || p.SourceID == p.Family {
+		return p.Family
+	}
+	return fmt.Sprintf("%s (%s)", p.Family, p.SourceID)
+}
+
 func exhaustedPlan(state *quota.State) error {
 	for _, p := range state.Providers {
 		if p.BreakerState == string(quota.BreakerOpen) {
-			return &exitError{code: ExitStateConflict, msg: fmt.Sprintf("%s quota exhausted: %s", p.Family, p.Reason)}
+			return &exitError{code: ExitStateConflict, msg: fmt.Sprintf("%s quota exhausted: %s", planName(p), p.Reason)}
 		}
 	}
 	return nil
@@ -191,24 +199,42 @@ func publishQuotaReading(path string, next *quota.State) error {
 	return quota.WriteStateFile(path, next)
 }
 
-// keepEarlierPlans carries a plan's published entry over into next when the new
-// one says less about that plan. Each plan is settled on its own, so one that
-// can't be read never holds back a newer reading of the others. A carried entry
-// keeps its sample time and runs out when that sample would have.
+// keepEarlierPlans carries a published entry over into next when the new one
+// from the same source says less about its plan. Each entry is settled on its
+// own, so one that can't be read never holds back a newer reading of the others,
+// and only the source that ran out can say that it has room again. A carried
+// entry keeps its sample time and runs out when that sample would have.
 func keepEarlierPlans(prev, next *quota.State, now time.Time) {
 	for _, old := range prev.At(now, quota.DefaultMaxSnapshotAge).Providers {
 		if old.UpdatedAt.IsZero() {
 			old.UpdatedAt = prev.GeneratedAt
 		}
-		i := slices.IndexFunc(next.Providers, func(p quota.ProviderState) bool { return p.Family == old.Family })
+		i := slices.IndexFunc(next.Providers, func(p quota.ProviderState) bool {
+			return p.Family == old.Family && p.SourceID == old.SourceID
+		})
 		switch {
 		case !old.Readable:
 		case i >= 0:
-			if old.StandsAgainst(next.Providers[i], now) {
+			if earlierStands(old, next.Providers[i]) {
 				next.Providers[i] = old
 			}
 		case old.BreakerState == string(quota.BreakerOpen):
 			next.Providers = append(next.Providers, old)
 		}
 	}
+}
+
+// earlierStands reports whether a readable published entry outranks a new one
+// from the same source.
+func earlierStands(old, p quota.ProviderState) bool {
+	exhausted := old.BreakerState == string(quota.BreakerOpen)
+	if !p.Readable {
+		// A failed read must not lift a fresh exhaustion. A plan that had room
+		// only turns unknown, which admits work either way.
+		return exhausted
+	}
+	if p.UpdatedAt.Before(old.UpdatedAt) {
+		return true
+	}
+	return p.UpdatedAt.Equal(old.UpdatedAt) && exhausted && p.BreakerState != old.BreakerState
 }

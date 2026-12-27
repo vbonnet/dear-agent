@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -251,7 +252,7 @@ func TestQuotaPublicationSurvivesOneSignedOutPlan(t *testing.T) {
 			t.Errorf("%s: published %t, readable %t, want readable %t", family, ok, p.Readable, readable)
 		}
 	}
-	if !strings.Contains(out.String(), "anthropic: no reading") {
+	if !strings.Contains(out.String(), "anthropic (claude): no reading") {
 		t.Errorf("the plan without a reading is not named:\n%s", out.String())
 	}
 }
@@ -460,52 +461,90 @@ func TestPublicationKeepsAGoodReadingOverAnExpiredOne(t *testing.T) {
 	}
 }
 
-// When two sources feed one plan, a fresh sample from one says nothing about
-// the other. Only the source that ran out can say that it has room again.
-func TestExhaustionIsLiftedOnlyByItsOwnSource(t *testing.T) {
+// When two sources feed one plan, each has a budget of its own. What one says
+// never replaces, lifts or hides what the other said.
+func TestEachSourceSpeaksOnlyForItself(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	dashboard := func(at time.Time, providers ...string) *quota.State {
+	const day = 24 * time.Hour
+	// A source sampled that long ago, with what it has left until that reset.
+	type sample struct {
+		id     string
+		age    time.Duration
+		left   float64
+		resets time.Duration
+		weekly float64
+	}
+	dashboard := func(at time.Time, samples []sample) *quota.State {
 		t.Helper()
-		snapshot, err := quota.ParseCodexBarDashboard(fmt.Appendf(nil, `{"schemaVersion":1,"generatedAt":%q,"providers":[%s]}`, at.Format(time.RFC3339), strings.Join(providers, ",")), nil)
-		if err != nil {
-			t.Fatal(err)
+		snapshot := &quota.Snapshot{GeneratedAt: at}
+		for _, s := range samples {
+			snapshot.Providers = append(snapshot.Providers, quota.ProviderQuota{
+				Family: "gemini", SourceID: s.id, Availability: quota.AvailabilityOK, UpdatedAt: now.Add(-s.age),
+				Windows: []quota.Window{
+					{ID: "session", RemainingPercent: s.left, ResetAt: now.Add(s.resets)},
+					{ID: "weekly", RemainingPercent: s.weekly, ResetAt: now.Add(7 * day)},
+				},
+			})
 		}
-		meter := quota.New(quota.Options{Reader: snapshotReader{snapshot}, RefreshInterval: -1})
+		// Built when it was read, before any of its windows reset.
+		meter := quota.New(quota.Options{Reader: snapshotReader{snapshot}, RefreshInterval: -1, Now: func() time.Time { return at }})
 		if _, err := meter.Refresh(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		return quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
-	}
-	source := func(id string, age time.Duration, remaining int) string {
-		return fmt.Sprintf(`{"id":%q,"enabled":true,"updatedAt":%q,"windows":[{"kind":"weekly","label":"Weekly","remainingPercent":%d}]}`, id, now.Add(-age).Format(time.RFC3339), remaining)
+		return quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), at)
 	}
 	const minute = time.Minute
+	gemini := func(age time.Duration, left float64) sample {
+		return sample{id: "gemini", age: age, left: left, resets: day, weekly: 80}
+	}
+	antigravity := func(age time.Duration, left float64) sample {
+		return sample{id: "antigravity", age: age, left: left, resets: day, weekly: 80}
+	}
+	hasReset := func(s sample) sample { s.resets = -minute; return s }
+	soon := func(s sample) sample { s.resets = minute; return s }
 	for name, tc := range map[string]struct {
-		first, second []string
+		first, second []sample
 		open          bool
 	}{
-		"an older sample beside a fresh source": {[]string{source("gemini", 2*minute, 0)}, []string{source("gemini", 4*minute, 80), source("antigravity", 0, 90)}, true},
-		"no sample beside a fresh source":       {[]string{source("gemini", 2*minute, 0)}, []string{source("antigravity", 0, 90)}, true},
-		"a newer sample":                        {[]string{source("gemini", 2*minute, 0)}, []string{source("gemini", minute, 80), source("antigravity", 5*minute, 90)}, false},
-		"a sample from the future":              {[]string{source("gemini", 2*minute, 0)}, []string{source("gemini", -time.Hour, 80), source("antigravity", 0, 90)}, true},
-		"the looser source ran out later":       {[]string{source("antigravity", 3*minute, 0), source("gemini", 2*minute, 50)}, []string{source("antigravity", minute, 70), source("gemini", 2*minute, 50)}, false},
+		"an older sample beside a fresh source":       {[]sample{gemini(2*minute, 0)}, []sample{gemini(4*minute, 80), antigravity(0, 90)}, true},
+		"no sample beside a fresh source":             {[]sample{gemini(2*minute, 0)}, []sample{antigravity(0, 90)}, true},
+		"a newer sample":                              {[]sample{gemini(2*minute, 0)}, []sample{gemini(minute, 80), antigravity(5*minute, 90)}, false},
+		"a sample from the future":                    {[]sample{gemini(2*minute, 0)}, []sample{gemini(-time.Hour, 80), antigravity(0, 90)}, true},
+		"the looser source ran out later":             {[]sample{antigravity(3*minute, 0), gemini(2*minute, 50)}, []sample{antigravity(minute, 70), gemini(2*minute, 50)}, false},
+		"both ran out, one recovers":                  {[]sample{gemini(2*minute, 0), antigravity(2*minute, 0)}, []sample{gemini(0, 80), antigravity(2*minute, 0)}, true},
+		"both ran out, one answers, with room":        {[]sample{gemini(2*minute, 0), antigravity(2*minute, 0)}, []sample{gemini(0, 80)}, true},
+		"both ran out, both recover":                  {[]sample{gemini(2*minute, 0), antigravity(2*minute, 0)}, []sample{gemini(0, 80), antigravity(0, 80)}, false},
+		"one reset, and it is the one that answers":   {[]sample{hasReset(gemini(2*minute, 0)), antigravity(2*minute, 0)}, []sample{gemini(0, 80)}, true},
+		"one reset, and the other answers, with room": {[]sample{hasReset(gemini(2*minute, 0)), antigravity(2*minute, 0)}, []sample{antigravity(0, 80)}, false},
+		"the other runs out behind a carried one":     {[]sample{soon(gemini(2*minute, 0)), antigravity(2*minute, 80)}, []sample{soon(gemini(4*minute, 80)), antigravity(0, 0)}, true},
+		"the other runs out, and this one goes quiet": {[]sample{soon(gemini(2*minute, 0)), antigravity(2*minute, 80)}, []sample{antigravity(0, 0)}, true},
+		"a carried one resets with nothing behind it": {[]sample{soon(gemini(2*minute, 0)), antigravity(2*minute, 80)}, []sample{antigravity(0, 70)}, false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "latest.json")
-			if err := publishQuotaReading(path, dashboard(now.Add(-2*minute), tc.first...)); err != nil {
-				t.Fatal(err)
-			}
-			if err := publishQuotaReading(path, dashboard(now, tc.second...)); err != nil {
-				t.Fatal(err)
-			}
-			s, err := quota.ReadStateFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if p, _ := s.Provider("gemini"); (p.BreakerState == string(quota.BreakerOpen)) != tc.open {
-				t.Errorf("breaker %s with %.0f%% left", p.BreakerState, p.RemainingPercent)
-			}
-		})
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, reversed %t", name, reversed), func(t *testing.T) {
+				first, second := slices.Clone(tc.first), slices.Clone(tc.second)
+				if reversed {
+					slices.Reverse(first)
+					slices.Reverse(second)
+				}
+				path := filepath.Join(t.TempDir(), "latest.json")
+				if err := quota.WriteStateFile(path, dashboard(now.Add(-2*minute), first)); err != nil {
+					t.Fatal(err)
+				}
+				if err := publishQuotaReading(path, dashboard(now, second)); err != nil {
+					t.Fatal(err)
+				}
+				s, err := quota.ReadStateFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Late enough for the windows that reset soon.
+				p, _ := s.At(now.Add(2*minute), quota.DefaultMaxSnapshotAge).Provider("gemini")
+				if !p.Readable || (p.BreakerState == string(quota.BreakerOpen)) != tc.open {
+					t.Errorf("breaker %s with %.0f%% left at %s (%s)", p.BreakerState, p.RemainingPercent, p.SourceID, p.Reason)
+				}
+			})
+		}
 	}
 }
 

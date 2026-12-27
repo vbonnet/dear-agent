@@ -287,3 +287,32 @@ func TestBreakerNegativeThrottleAllowanceBehavesAsClosed(t *testing.T) {
 		}
 	}
 }
+
+// The source with the least left isn't always the one that stops the family:
+// another can be burning too fast to reach its reset.
+func TestBreakerHeedsTheBurnRateOfEverySource(t *testing.T) {
+	now := time.Now()
+	source := func(id string, left float64, pace *quota.Pace) quota.ProviderQuota {
+		p := readable("gemini", quota.Window{ID: "weekly", Label: id, RemainingPercent: left, ResetAt: now.Add(time.Hour)})
+		p.SourceID, p.Pace = id, pace
+		return p
+	}
+	burning := &quota.Pace{DeltaPercent: 40, Window: "weekly"}
+	for _, sources := range [][]quota.ProviderQuota{
+		{source("gemini", 18, burning), source("antigravity", 16, nil)},
+		{source("antigravity", 16, nil), source("gemini", 18, burning)},
+	} {
+		snap := snapshotAt(now, sources...)
+		meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		breaker := quota.NewBreaker(meter, quota.BreakerPolicy{})
+		if v := breaker.Evaluate("gemini"); v.State != quota.BreakerOpen || v.Window != "gemini" || !v.ResetsAt.Equal(now.Add(time.Hour)) {
+			t.Errorf("breaker: %+v", v)
+		}
+		if p, _ := quota.BuildState(snap, meter, breaker, now).Provider("gemini"); p.BreakerState != string(quota.BreakerOpen) || p.SourceID != "gemini" {
+			t.Errorf("published: %+v", p)
+		}
+	}
+}

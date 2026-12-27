@@ -1,7 +1,6 @@
 package quota
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,24 +42,27 @@ type State struct {
 	Source        string `json:"source"`
 	SourceVersion string `json:"sourceVersion,omitempty"`
 
-	// Providers is one entry per provider family.
+	// Guardrail is the policy behind the verdicts, left out when it is the
+	// default. A verdict whose evidence runs out is judged by it again.
+	Guardrail BreakerPolicy `json:"guardrail,omitzero"`
+
+	// Providers is one entry per budget. Several sources can feed a family, so
+	// ask Provider for the one that binds it.
 	Providers []ProviderState `json:"providers"`
 }
 
-// ProviderState is the published reading for one provider family.
+// ProviderState is the published reading of one source's budget for a provider
+// family.
 type ProviderState struct {
 	// UpdatedAt is when this plan was last sampled. It can be earlier than the
 	// dashboard, and each plan expires on its own clock.
 	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 
-	// SampledAt is when the window behind the verdict was read, when another
-	// source of the same family has a newer sample.
-	SampledAt time.Time `json:"sampledAt,omitzero"`
-
 	// Family is the dear-agent provider family, the key callers join on.
 	Family string `json:"family"`
 
-	// SourceID is the meter's own provider name, for diagnostics.
+	// SourceID is the meter's own provider name. Only a newer reading from the
+	// same source can take back what this one says.
 	SourceID string `json:"sourceId"`
 
 	// Plan is the subscription tier, when reported.
@@ -126,13 +128,6 @@ type WindowState struct {
 	RemainingPercent float64    `json:"remainingPercent"`
 	UsedPercent      float64    `json:"usedPercent"`
 	ResetAt          *time.Time `json:"resetAt,omitempty"`
-
-	// UpdatedAt is set when a window's sample differs from the plan's.
-	UpdatedAt time.Time `json:"updatedAt,omitzero"`
-
-	// Source is the meter's name for where a window came from, when that isn't
-	// the plan's own SourceID.
-	Source string `json:"source,omitempty"`
 }
 
 // Age reports how stale the reading is. Consumers decide their own
@@ -147,17 +142,34 @@ func (s *State) Age(now time.Time) time.Duration {
 	return 0
 }
 
-// Provider returns one family's published reading.
+// Provider returns the published reading that binds one family.
 func (s *State) Provider(family string) (ProviderState, bool) {
 	if s == nil {
 		return ProviderState{}, false
 	}
+	var binding ProviderState
+	found := false
 	for _, p := range s.Providers {
-		if p.Family == family {
-			return p, true
+		if p.Family == family && (!found || p.binds(binding)) {
+			binding, found = p, true
 		}
 	}
-	return ProviderState{}, false
+	return binding, found
+}
+
+// binds reports whether p, rather than other, is what their family goes by: the
+// one that holds back the most work, then the one with the least left.
+func (p ProviderState) binds(other ProviderState) bool {
+	if p.Readable != other.Readable {
+		return p.Readable
+	}
+	if !p.Readable {
+		return p.Availability == string(AvailabilityAuthRequired) && other.Availability != p.Availability
+	}
+	if a, b := BreakerState(p.BreakerState).severity(), BreakerState(other.BreakerState).severity(); a != b {
+		return a > b
+	}
+	return p.RemainingPercent < other.RemainingPercent
 }
 
 // At returns the reading as it stands now. The file fixes each verdict when it
@@ -172,44 +184,42 @@ func (s *State) At(now time.Time, maxAge time.Duration) *State {
 	current := *s
 	current.Providers = make([]ProviderState, 0, len(s.Providers))
 	for _, p := range s.Providers {
-		current.Providers = append(current.Providers, p.at(now, s.GeneratedAt, maxAge))
+		current.Providers = append(current.Providers, p.at(now, s.GeneratedAt, maxAge, s.Guardrail))
 	}
 	return &current
 }
 
-func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) ProviderState {
+func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration, guardrail BreakerPolicy) ProviderState {
 	if !p.Readable {
 		return p
 	}
-	sampled := firstTime(p.SampledAt, p.UpdatedAt, generatedAt)
-	age := now.Sub(sampled)
-	dated := maxAge > 0 && !sampled.IsZero()
-	tooOld, future := dated && age > maxAge, dated && age < 0
+	if sampled := firstTime(p.UpdatedAt, generatedAt); maxAge > 0 && !sampled.IsZero() {
+		switch age := now.Sub(sampled); {
+		case age > maxAge:
+			return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
+		case age < 0:
+			return p.unreadable(p.Family + " reading is dated in the future")
+		}
+	}
 	reset := p.ResetsAt != nil && !now.Before(*p.ResetsAt)
-	q := p.quota(firstTime(p.UpdatedAt, generatedAt))
-	if !tooOld && !future && !reset && !q.paceEnded(now, maxAge) {
+	q := p.quota()
+	if !reset && !q.paceEnded(now) {
 		return p
 	}
-	if current, ok := p.rejudge(q, now, maxAge); ok {
+	if current, ok := p.rejudge(q, now, guardrail); ok {
 		return current
 	}
-	switch {
-	case tooOld:
-		return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
-	case future:
-		return p.unreadable(p.Family + " reading is dated in the future")
-	case reset:
+	if reset {
 		return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
 	}
 	return p.unreadable(p.Family + " has no window still running")
 }
 
-// quota turns a published entry back into the reading it came from. Windows
-// without a sample time of their own get sampled.
-func (p ProviderState) quota(sampled time.Time) ProviderQuota {
+// quota turns a published entry back into the reading it came from.
+func (p ProviderState) quota() ProviderQuota {
 	q := ProviderQuota{Family: p.Family, Availability: AvailabilityOK}
 	for _, w := range p.Windows {
-		window := Window{ID: w.ID, Label: w.Label, RemainingPercent: w.RemainingPercent, UsedPercent: w.UsedPercent, UpdatedAt: firstTime(w.UpdatedAt, sampled)}
+		window := Window{ID: w.ID, Label: w.Label, RemainingPercent: w.RemainingPercent, UsedPercent: w.UsedPercent}
 		if w.ResetAt != nil {
 			window.ResetAt = *w.ResetAt
 		}
@@ -225,23 +235,22 @@ func (p ProviderState) quota(sampled time.Time) ProviderQuota {
 }
 
 // rejudge replaces a verdict whose own evidence has run out, going by the
-// windows that are still running and recent enough. It reports false when none
-// are.
-func (p ProviderState) rejudge(q ProviderQuota, now time.Time, maxAge time.Duration) (ProviderState, bool) {
+// windows that are still running. It reports false when none are.
+func (p ProviderState) rejudge(q ProviderQuota, now time.Time, guardrail BreakerPolicy) (ProviderState, bool) {
 	// A burn rate that names no window belonged to the verdict that just ended,
 	// as far as anyone knows.
-	pace := q.livePace(now, maxAge).only(func(rung *Pace) bool {
+	pace := q.livePace(now).only(func(rung *Pace) bool {
 		_, named := q.window(rung.Window)
 		return named
 	})
-	decision := Evaluate(&Snapshot{Providers: []ProviderQuota{q.recent(now, maxAge)}}, p.Family, now, Policy{MaxSnapshotAge: -1})
+	decision := evaluateSource(q, now, Policy{MaxSnapshotAge: -1})
 	if !decision.Known() {
 		return p, false
 	}
 	p.setPace(pace)
-	verdict := (&Breaker{}).verdictFor(decision, pace)
+	verdict := (&Breaker{policy: guardrail}).verdictFor(decision, pace)
 	p.RoutingClass, p.BreakerState, p.Reason = string(decision.Class), string(verdict.State), verdict.Reason
-	p.RemainingPercent, p.ConstrainedWindow, p.SampledAt = decision.RemainingPercent, decision.ConstrainedWindow, decision.SampledAt
+	p.RemainingPercent, p.ConstrainedWindow = decision.RemainingPercent, decision.ConstrainedWindow
 	p.ResetsAt = nil
 	if !decision.ResetsAt.IsZero() {
 		p.ResetsAt = &decision.ResetsAt
@@ -258,47 +267,6 @@ func (p *ProviderState) setPace(pace *Pace) {
 	for _, other := range pace.Others {
 		p.OtherPaces = append(p.OtherPaces, PaceState{Window: other.Window, Summary: other.Summary})
 	}
-}
-
-// StandsAgainst reports whether p, already published, outranks a new entry for
-// the same plan.
-func (p ProviderState) StandsAgainst(next ProviderState, now time.Time) bool {
-	exhausted := p.BreakerState == string(BreakerOpen)
-	switch {
-	case !next.Readable:
-		// A failed read must not lift a fresh exhaustion. A plan that had room
-		// only turns unknown, which admits work either way.
-		return exhausted
-	case !exhausted:
-		return next.UpdatedAt.Before(p.UpdatedAt)
-	}
-	// Of the sources that can feed a plan, only the one that ran out can say
-	// that it has room again.
-	sampled, source := firstTime(p.SampledAt, p.UpdatedAt), p.SourceID
-	for _, w := range p.Windows {
-		if w.RemainingPercent == p.RemainingPercent && firstTime(w.UpdatedAt, p.UpdatedAt).Equal(sampled) {
-			source = cmp.Or(w.Source, source)
-			break
-		}
-	}
-	latest := next.sampleFrom(source, now)
-	return latest.Before(sampled) || latest.Equal(sampled) && next.BreakerState != p.BreakerState
-}
-
-// sampleFrom returns the newest sample that source gave this plan, or the zero
-// time. An unnamed source stands for whichever there is.
-func (p ProviderState) sampleFrom(source string, now time.Time) time.Time {
-	if source == "" {
-		return p.UpdatedAt
-	}
-	var newest time.Time
-	for _, w := range p.Windows {
-		at := firstTime(w.UpdatedAt, p.UpdatedAt)
-		if cmp.Or(w.Source, p.SourceID) == source && at.After(newest) && !at.After(now) {
-			newest = at
-		}
-	}
-	return newest
 }
 
 func (p ProviderState) unreadable(reason string) ProviderState {
@@ -336,10 +304,13 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 	state.GeneratedAt = snapshot.GeneratedAt
 	state.Source = snapshot.Source
 	state.SourceVersion = snapshot.SourceVersion
+	if breaker != nil {
+		state.Guardrail = breaker.policy
+	}
 
 	for _, p := range snapshot.Providers {
-		decision := meter.DecisionFor(p.Family)
-		verdict := breaker.Evaluate(p.Family)
+		decision := meter.DecisionForSource(p, snapshot.GeneratedAt)
+		verdict := breaker.verdictOn(p, decision)
 		entry := ProviderState{
 			Family:            p.Family,
 			SourceID:          p.SourceID,
@@ -353,10 +324,7 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			Reason:            verdict.Reason,
 		}
 		// An undated plan is as old as the dashboard that carried it.
-		entry.UpdatedAt = firstTime(p.sampledBy(now), snapshot.GeneratedAt)
-		if !decision.SampledAt.Equal(entry.UpdatedAt) {
-			entry.SampledAt = decision.SampledAt
-		}
+		entry.UpdatedAt = firstTime(p.UpdatedAt, snapshot.GeneratedAt)
 		if p.Availability.Known() && !decision.Known() {
 			// Windows arrived, but they are stale or already reset. That is
 			// no usable reading, and a consumer must not see it as one.
@@ -365,7 +333,7 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 		// A plan nobody could read keeps its windows for diagnosis, but a
 		// burn-rate warning or a reset time beside them would look current.
 		if entry.Readable {
-			entry.setPace(meter.livePace(p))
+			entry.setPace(p.livePace(now))
 		}
 		if entry.Readable && !verdict.ResetsAt.IsZero() {
 			resets := verdict.ResetsAt
@@ -381,12 +349,6 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			if !w.ResetAt.IsZero() {
 				reset := w.ResetAt
 				ws.ResetAt = &reset
-			}
-			if !w.UpdatedAt.Equal(entry.UpdatedAt) {
-				ws.UpdatedAt = w.UpdatedAt
-			}
-			if w.source != p.SourceID {
-				ws.Source = w.source
 			}
 			entry.Windows = append(entry.Windows, ws)
 		}
