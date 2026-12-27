@@ -69,11 +69,28 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		return 2, fmt.Errorf("--max-age: %w", err)
 	}
 
-	paths, err := resolvePaths(*targets, fs.Args())
-	if err != nil {
-		return 2, err
+	var paths []string
+	failed := false
+	if *targets == "" && fs.NArg() == 0 {
+		home, err := absoluteHome()
+		if err != nil {
+			return 2, err
+		}
+		paths, err = defaultPaths(home)
+		if err != nil {
+			fmt.Fprintf(stderr, "log-rotate: discover: %v\n", err)
+			failed = true
+		}
+	} else {
+		paths, err = resolvePaths(*targets, fs.Args())
+		if err != nil {
+			return 2, err
+		}
 	}
 	if len(paths) == 0 {
+		if failed {
+			return 1, nil
+		}
 		fmt.Fprintln(stdout, "log-rotate: no matching log files")
 		return 0, nil
 	}
@@ -86,8 +103,8 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		DryRun:       *dryRun,
 	})
 
-	// Rotate every file, then prune each distinct directory once.
-	failed := false
+	// Keep history for a failed log. Apply retention only after its
+	// rotation succeeds, including a successful under-threshold check.
 	dirs := map[string][]string{}
 	for _, p := range paths {
 		if err := r.Rotate(p); err != nil {
@@ -112,12 +129,8 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	return 0, nil
 }
 
-// resolvePaths keeps the default home literal. Only user-supplied patterns
-// are expanded as globs. Discovery never treats a directory as a live log.
+// resolvePaths expands explicit globs and excludes directories and links.
 func resolvePaths(targets string, positional []string) ([]string, error) {
-	if targets == "" && len(positional) == 0 {
-		return defaultPaths()
-	}
 	patterns := positional
 	if targets != "" {
 		patterns = nil
@@ -149,7 +162,10 @@ func resolvePaths(targets string, positional []string) ([]string, error) {
 
 func absoluteHome() (string, error) {
 	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	if !filepath.IsAbs(home) {
 		return "", errors.New("log rotation requires an absolute home directory")
 	}
 	return filepath.Clean(home), nil
@@ -174,46 +190,44 @@ func expandHome(pattern string) (string, error) {
 
 // Restrict automatic selection to the two original log locations. A
 // directory link below HOME is not a new destination for unattended work.
-func defaultPaths() ([]string, error) {
-	home, err := absoluteHome()
-	if err != nil {
-		return nil, err
-	}
+func defaultPaths(home string) ([]string, error) {
 	var paths []string
-	for _, subdir := range []string{".agm/vroom", ".local/state/dear-agent"} {
-		dir, ok, err := logDirectory(home, subdir)
+	var failures []error
+	consider := func(path string) {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return
+		}
 		if err != nil {
-			return nil, err
+			failures = append(failures, err)
+			return
 		}
-		if !ok {
-			continue
+		if info.Mode().IsRegular() && singleLogFile(path, info) {
+			paths = append(paths, path)
 		}
+	}
+
+	// The VROOM trail has one fixed name. Its siblings need no inspection.
+	if dir, ok, err := logDirectory(home, ".agm/vroom"); err != nil {
+		failures = append(failures, err)
+	} else if ok {
+		consider(filepath.Join(dir, "trail.jsonl"))
+	}
+	if dir, ok, err := logDirectory(home, ".local/state/dear-agent"); err != nil {
+		failures = append(failures, err)
+	} else if ok {
 		files, err := os.ReadDir(dir)
 		if err != nil {
-			return nil, err
+			failures = append(failures, err)
 		}
 		for _, file := range files {
 			name := file.Name()
-			if subdir == ".agm/vroom" && name != "trail.jsonl" {
-				continue
-			}
-			if !strings.HasSuffix(name, ".log") && !strings.HasSuffix(name, ".jsonl") {
-				continue
-			}
-			info, err := file.Info()
-			if os.IsNotExist(err) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			path := filepath.Join(dir, name)
-			if info.Mode().IsRegular() && singleLogFile(path, info) {
-				paths = append(paths, path)
+			if strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".jsonl") {
+				consider(filepath.Join(dir, name))
 			}
 		}
 	}
-	return paths, nil
+	return paths, errors.Join(failures...)
 }
 
 func logDirectory(home, relative string) (string, bool, error) {
@@ -282,7 +296,7 @@ func parseDuration(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
-// sortedKeys returns the keys of a set sorted lexicographically.
+// sortedKeys returns map keys in lexical order.
 func sortedKeys[T any](m map[string]T) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

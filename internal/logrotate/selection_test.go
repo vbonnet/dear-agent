@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSelectedRetentionRequiresALiveName(t *testing.T) {
@@ -33,5 +34,45 @@ func TestSelectedRetentionRequiresALiveName(t *testing.T) {
 	}
 	if _, err := os.Readlink(link); err != nil {
 		t.Errorf("linked entry changed: %v", err)
+	}
+}
+
+func TestEmptySelectionNeedsNoDirectoryAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range [][]string{nil, {}} {
+		if err := New(Config{}).PruneSelected(path, names); err != nil {
+			t.Errorf("no logs selected: %v", err)
+		}
+	}
+}
+
+func TestSelectedRetentionLimitsEachLiveName(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
+	rotator := New(Config{MaxFiles: 1, now: func() time.Time { return now }})
+	old := ".20260104-100000.gz"
+	newer := ".20260105-100000"
+	names := []string{"first.log", "second.log", "untouched.log"}
+	for _, name := range names {
+		for _, suffix := range []string{old, newer} {
+			if err := os.WriteFile(filepath.Join(dir, name+suffix), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := rotator.PruneSelected(dir, names[:2]); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(dir, name+newer)); err != nil {
+			t.Error(err)
+		}
+		_, err := os.Stat(filepath.Join(dir, name+old))
+		if name == "untouched.log" && err != nil || name != "untouched.log" && !os.IsNotExist(err) {
+			t.Errorf("unexpected retention for %s: %v", name, err)
+		}
 	}
 }

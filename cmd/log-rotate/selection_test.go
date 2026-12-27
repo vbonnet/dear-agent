@@ -111,6 +111,7 @@ func TestRotationPrunesOnlySelectedHistory(t *testing.T) {
 	}
 	wantLog(t, unrelated, testLogContent)
 }
+
 func TestHomeGlobUsesOnlyTheRequestedDirectory(t *testing.T) {
 	root := t.TempDir()
 	setLogHome(t, filepath.Join(root, "home[1]"))
@@ -174,4 +175,81 @@ func TestExplicitSymlinkCannotRotateItsReferent(t *testing.T) {
 	if _, err := os.Readlink(alias); err != nil {
 		t.Errorf("link changed: %v", err)
 	}
+}
+
+func TestDefaultRotationContinuesAfterDiscoveryFailure(t *testing.T) {
+	for _, blocked := range []string{".agm", ".local"} {
+		t.Run(blocked, func(t *testing.T) {
+			home := t.TempDir()
+			setLogHome(t, home)
+			trail := filepath.Join(home, ".agm", "vroom", "trail.jsonl")
+			other := filepath.Join(home, ".agm", "vroom", "other.log")
+			state := filepath.Join(home, ".local", "state", "dear-agent", "run.log")
+			for _, path := range []string{trail, other, state} {
+				putLog(t, path)
+			}
+			dir := filepath.Join(home, blocked)
+			if err := os.Chmod(dir, 0000); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Chmod(dir, 0700)
+			if _, err := os.ReadDir(dir); !os.IsPermission(err) {
+				t.Skipf("need an inaccessible directory, got %v", err)
+			}
+			var out, stderr bytes.Buffer
+			code, err := run([]string{"--max-size", "1B"}, &out, &stderr)
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte(dir)) {
+				t.Errorf("want runtime failure for %s, got %d, %v, %s", dir, code, err, stderr.String())
+			}
+			wantLog(t, other, testLogContent)
+			if blocked == ".agm" {
+				wantLog(t, trail, testLogContent)
+				wantLog(t, state, "")
+			} else {
+				wantLog(t, trail, "")
+				wantLog(t, state, testLogContent)
+			}
+		})
+	}
+}
+
+func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.log")
+	good := filepath.Join(dir, "good.log")
+	const suffix = ".20000101-000000.gz"
+	for _, path := range []string{bad, good, bad + suffix, good + suffix} {
+		putLog(t, path)
+	}
+	if err := os.Chmod(bad, 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(bad, 0600)
+	if _, err := os.ReadFile(bad); !os.IsPermission(err) {
+		t.Skipf("need an unreadable log, got %v", err)
+	}
+	var stderr bytes.Buffer
+	code, err := run([]string{"--max-size", "1B", bad, good}, io.Discard, &stderr)
+	if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte(bad)) {
+		t.Fatalf("want failed rotation of %s, got %d, %v, %s", bad, code, err, stderr.String())
+	}
+	wantLog(t, good, "")
+	wantLog(t, bad+suffix, testLogContent)
+	if _, err := os.Stat(good + suffix); !os.IsNotExist(err) {
+		t.Errorf("successful log kept expired history: %v", err)
+	}
+}
+
+func TestExplicitHomePatternRejectsRelativeHome(t *testing.T) {
+	t.Chdir(t.TempDir())
+	setLogHome(t, "relative")
+	live := filepath.Join("relative", "run.log")
+	putLog(t, live)
+	if code, err := run([]string{"--max-size", "1B", "~/*.log"}, io.Discard, io.Discard); code != 2 || err == nil {
+		t.Fatalf("invalid home: exit %d, err %v", code, err)
+	}
+	wantLog(t, live, testLogContent)
 }

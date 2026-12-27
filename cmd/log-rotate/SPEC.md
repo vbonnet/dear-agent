@@ -15,13 +15,13 @@ size, age, count, and optional compression.
 
 **LRC-03** When a live log exceeds the configured size, the command shall rotate it through the shared log-rotation implementation.
 
-**LRC-04** When rotated siblings exceed age or count limits, the command shall apply retention only to the selected live log basenames and leave unrelated history intact.
+**LRC-04** When rotated siblings exceed age or count limits, the command shall apply retention only to selected logs processed without error and leave the history of failed and unselected logs intact.
 
 **LRC-05** When dry-run mode is selected, the command shall report intended rotation and pruning without changing files.
 
 **LRC-06** When no files match scheduled patterns, the command shall report no matches and exit successfully.
 
-**LRC-07** When one target fails, the command shall continue processing other files and directories and shall return the runtime-failure exit code.
+**LRC-07** When discovery or rotation fails for a target, the command shall report the error, continue processing other files and directories and return exit code 1 even if no target succeeded.
 
 **LRC-08** When size, duration, or glob syntax is invalid, the command shall return the usage exit code without rotating files.
 

@@ -43,7 +43,7 @@ const timestampLayout = "20060102-150405"
 type Config struct {
 	MaxSizeBytes int64         // rotate when the live file exceeds this (default 10MB)
 	MaxAge       time.Duration // prune rotated files older than this (default 7 days)
-	MaxFiles     int           // keep at most N rotated files per directory (default 10)
+	MaxFiles     int           // keep at most N rotated files per log (default 10)
 	Compress     bool          // gzip rotated files
 	DryRun       bool          // report intended actions to stderr, change nothing
 
@@ -145,20 +145,23 @@ func (r *Rotator) Rotate(path string) error {
 // can't evict another log's history. Files past MaxAge go first; then, if a
 // group still exceeds MaxFiles, the oldest extras are removed.
 func (r *Rotator) Prune(dir string) error {
-	return r.prune(dir, nil)
+	return r.prune(dir, func(string) bool { return true })
 }
 
 // PruneSelected applies retention only to rotated siblings of the given
 // live basenames. Selecting no logs never authorizes directory-wide pruning.
 func (r *Rotator) PruneSelected(dir string, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
 	selected := make(map[string]bool, len(names))
 	for _, name := range names {
 		selected[name] = true
 	}
-	return r.prune(dir, selected)
+	return r.prune(dir, func(base string) bool { return selected[base] })
 }
 
-func (r *Rotator) prune(dir string, selected map[string]bool) error {
+func (r *Rotator) prune(dir string, selected func(string) bool) error {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil
@@ -200,7 +203,7 @@ func (r *Rotator) prune(dir string, selected map[string]bool) error {
 	return firstErr
 }
 
-func selectedHistory(dir string, entries []os.DirEntry, selected map[string]bool) map[string][]rotatedFile {
+func selectedHistory(dir string, entries []os.DirEntry, selected func(string) bool) map[string][]rotatedFile {
 	// Group rotated files by their base log name.
 	groups := map[string][]rotatedFile{}
 	for _, e := range entries {
@@ -208,7 +211,7 @@ func selectedHistory(dir string, entries []os.DirEntry, selected map[string]bool
 			continue
 		}
 		base, ts, ok := parseRotatedName(e.Name())
-		if !ok || (selected != nil && !selected[base]) {
+		if !ok || !selected(base) {
 			continue
 		}
 		groups[base] = append(groups[base], rotatedFile{
