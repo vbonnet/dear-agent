@@ -51,11 +51,11 @@ file and decides each call with the same matching rules as `piadapter`.
   prompt-free AGY session on an APFS-clone sandbox still runs with the user's
   full file-system and credential access for every allowed call.
 
-## Traceability
+## BDD Traceability
 
+- Feature: `agm/test/bdd/features/permission_parity.feature`
 - Package tests: `agm/internal/permissionparity/agygate/*_test.go`
 - Installed-AGY check (opt-in, `AGM_LIVE_AGY=1`): `live_agy_integration_test.go` in the same package
 - Launch wiring: `agm/internal/harnessexec/agy_gate.go`
 - Resume: `agm/internal/ops/agy_gate_resume_test.go`
 - Surface record: `agm/internal/permissionparity/SPEC.md` (APP-08, APP-17 to APP-19)
-- BDD: `agm/test/bdd/features/permission_parity.feature`
