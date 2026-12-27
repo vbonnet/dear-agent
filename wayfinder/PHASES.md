@@ -45,8 +45,10 @@ change between HEAD and its merge base with `Base:`; this
 session's own Wayfinder documents do not count. The build, test and Gate 9
 checks then run in the owning project of each changed code file (defined
 below), or in `Repo:` when that project is above it, in each module a changed
-`go.work` uses, and in `Repo:` when it is a Go module or a project of a
-language one of those is built in, for its consumers, each with the
+`go.work` uses, in the directory of a changed `Makefile` that is a project,
+and in `Repo:` when it is a Go module, inside one while a Go project changed,
+or a project of a language one of those is built in, for its consumers, each
+with the
 toolchain its own manifest names, and never as Go where the go command builds
 no module (a root that is only a `go.work`, or a directory outside every
 module the active `go.work` uses); the

@@ -53,9 +53,12 @@ project, or in the repository when that project is above it, as when `Repo`
 is a package inside a module. A nested Go module or Rust crate a change
 touches is thus built in its own directory, because `go build ./...` and
 `cargo build` from the root do not build it. The repository stays a target
-whenever it is a Go module, or a project of a language a selected directory is
+whenever it is a Go module, a directory inside a module when a selected
+directory is built with Go, or a project of a language a selected directory is
 built in, so a root that uses a changed nested module or crate, through a
-replace directive, the workspace or a path dependency, is compiled against it. A changed
+replace directive, the workspace or a path dependency, is compiled against it.
+A changed `Makefile`, which no one language owns, selects its own directory
+when that directory is a project. A changed
 `go.work` selects the modules it uses, since a root that is only a workspace is
 no place `go build ./...` can run, and the members' builds count as building
 the `go.work` itself. No directory where the go command builds no module is
@@ -63,7 +66,9 @@ ever a Go target (`goWithoutModule`): one with no `go.mod` at or above it, or,
 with a `go.work` active there (`GOWORK`, else the nearest `go.work` above),
 one in no module that `go.work` uses; a `go.work` the go command cannot
 parse excludes nothing, so the build runs and reports it. A deleted `go.work`
-belongs to the module around it, whose build shows it is not needed. A Go file whose project is such a
+belongs to the module around it, whose build shows it is not needed; a deleted
+`go.work.sum` beside a `go.work` that stays is built by that workspace's
+members. A Go file whose project is such a
 directory selects nothing and stays unbuilt, a deleted one of a removed module
 needs no build, and a directory that is still a target, for a `Makefile`
 change or a `No code change:` line, gets a recorded skip from the build,

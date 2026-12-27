@@ -1,7 +1,9 @@
 package validator
 
 import (
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -73,14 +75,51 @@ func buildDirs(root, dir string, files []string) []string {
 
 // consumes reports whether the repository dir is a project that may use the
 // changed projects: a Go module, always, since a replace directive or the
-// workspace can reach any module, or a project with a manifest for one of the
+// workspace can reach any module, a directory inside a module when a Go
+// project changed, for the same reason, or a project with a manifest for one of the
 // languages the change picked, such as a crate with a path dependency on a
 // nested crate. Building it catches a nested API change that breaks it.
 func consumes(dir string, languages []string) bool {
-	if fileExists(filepath.Join(dir, "go.mod")) && goWithoutModule(dir) == "" {
+	if goWithoutModule(dir) == "" && (fileExists(filepath.Join(dir, "go.mod")) || slices.Contains(languages, "go")) {
 		return true
 	}
 	return slices.ContainsFunc(languages, func(language string) bool { return language != "go" && hasManifest(dir, language) })
+}
+
+// fileTargets returns where one changed file is built, from root, and the
+// languages it is built in there: its owning project, or repo when that
+// project is above repo; the modules a live go.work uses, or repo when it
+// cannot be read; and, for a build script no one language owns, such as a
+// Makefile, the projects of its own directory. Nothing for a file no project
+// holds.
+func fileTargets(root, repo, file string) ([]string, []string) {
+	language := codeLanguage(root, file)
+	if language == "" {
+		dir := path.Dir(file)
+		if !isBuildInput(file) || !within(repo, dir) {
+			return nil, nil
+		}
+		return []string{dir}, projectLanguages(filepath.Join(root, filepath.FromSlash(dir)))
+	}
+	owner, checkers, owned := owningProject(root, repo, file, language)
+	switch {
+	case !owned:
+		return nil, nil
+	case isLiveWorkspaceFile(root, repo, file):
+		members, readable := workspaceMembers(root, repo, owner)
+		if !readable {
+			return []string{repo}, checkers
+		}
+		return members, checkers
+	case within(repo, owner):
+		return []string{owner}, checkers
+	}
+	return []string{repo}, checkers
+}
+
+// projectLanguages are the languages dir holds a project manifest for.
+func projectLanguages(dir string) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(projectManifests)), func(language string) bool { return !hasManifest(dir, language) })
 }
 
 // changedProjects returns the directories, from root, where the changed
@@ -89,6 +128,9 @@ func consumes(dir string, languages []string) bool {
 // the languages they are built in.
 func changedProjects(root, repo string, files []string) (picked, languages []string) {
 	pick := func(project string, checkers []string) {
+		if len(checkers) == 0 {
+			return
+		}
 		if slices.Equal(checkers, []string{"go"}) && goWithoutModule(filepath.Join(root, filepath.FromSlash(project))) != "" {
 			return
 		}
@@ -102,25 +144,9 @@ func changedProjects(root, repo string, files []string) (picked, languages []str
 		}
 	}
 	for _, file := range files {
-		language := codeLanguage(root, file)
-		if language == "" {
-			continue
-		}
-		owner, checkers, owned := owningProject(root, repo, file, language)
-		switch {
-		case !owned:
-		case isLiveWorkspaceFile(root, repo, file):
-			members, readable := workspaceMembers(root, repo, owner)
-			if !readable {
-				pick(repo, checkers)
-			}
-			for _, member := range members {
-				pick(member, checkers)
-			}
-		case within(repo, owner):
-			pick(owner, checkers)
-		default:
-			pick(repo, checkers)
+		dirs, checkers := fileTargets(root, repo, file)
+		for _, dir := range dirs {
+			pick(dir, checkers)
 		}
 	}
 	return picked, languages

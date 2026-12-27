@@ -190,10 +190,16 @@ func isFixtureDir(repo, dir string) bool {
 
 // isLiveWorkspaceFile reports whether a changed path is a go.work or
 // go.work.sum that a go command reads: one outside any testdata directory
-// below repo that still exists. A deleted one belongs to the module around
+// below repo whose go.work still exists. A deleted go.work belongs to the module around
 // it, whose build shows whether it builds without the workspace.
 func isLiveWorkspaceFile(root, repo, file string) bool {
-	return isWorkspaceFile(file) && !isFixtureDir(repo, path.Dir(file)) && pathExists(filepath.Join(root, filepath.FromSlash(file)))
+	if !isWorkspaceFile(file) || isFixtureDir(repo, path.Dir(file)) {
+		return false
+	}
+	// A deleted go.work.sum beside a go.work that stays is still read
+	// through that go.work.
+	return pathExists(filepath.Join(root, filepath.FromSlash(file))) ||
+		path.Base(file) == "go.work.sum" && pathExists(filepath.Join(root, filepath.FromSlash(path.Dir(file)), "go.work"))
 }
 
 // isWorkspaceFile reports whether a changed path is a go.work or its

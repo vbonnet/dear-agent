@@ -113,14 +113,14 @@ func TestBuildDirs(t *testing.T) {
 	}{
 		{name: "the root module", dir: ".", files: []string{"a/inner/x.go"}, want: []string{"."}},
 		{name: "a nested module, beside the root module", dir: ".", files: []string{"b/x.go"}, want: []string{".", "b"}},
-		{name: "a nested module of a Repo that is no module", dir: "tools", files: []string{"tools/gen/x.go"}, want: []string{"tools/gen"}},
+		{name: "a Repo inside a module stays, as a consumer of its nested module", dir: "tools", files: []string{"tools/gen/x.go"}, want: []string{"tools", "tools/gen"}},
 		{name: "a module under testdata is the owning module's fixture", dir: ".", files: []string{"b/testdata/m/go.mod", "b/testdata/m/x.go"}, want: []string{".", "b"}},
 		{name: "both, deduplicated", dir: ".", files: []string{"b/x.go", "b/y_test.go", "a/inner/x.go", "tools/gen/go.sum"}, want: []string{".", "b", "tools/gen"}},
 		{name: "code no project holds adds nothing", dir: ".", files: []string{"b/x.go", "web/app.ts"}, want: []string{".", "b"}},
 		{name: "C beside Go source is its module's", dir: ".", files: []string{"b/helper.c"}, want: []string{".", "b"}},
 		{name: "a nested crate is its own project", dir: ".", files: []string{"crates/c/src/lib.rs"}, want: []string{".", "crates/c"}},
 		{name: "a Repo inside a module stays beside a nested one", dir: "a", files: []string{"a/inner/x.go", "a/inner/sub/y.go"}, want: []string{"a", "a/inner/sub"}},
-		{name: "documentation adds nothing", dir: "tools", files: []string{"tools/gen/x.go", "tools/gen/README.md"}, want: []string{"tools/gen"}},
+		{name: "documentation adds nothing", dir: "tools/gen", files: []string{"tools/gen/x.go", "tools/gen/README.md"}, want: []string{"tools/gen"}},
 		{name: "a module above the Repo stays the Repo", dir: "a", files: []string{"a/inner/x.go"}, want: []string{"a"}},
 		{name: "no code", dir: ".", files: []string{"README.md"}, want: []string{"."}},
 	}

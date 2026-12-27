@@ -74,7 +74,7 @@ func TestCodeChange_RejectionNamesTheOwningProject(t *testing.T) {
 	}, map[string]string{"client/tools/tool.go": "package tools\n\nconst Tool = 2\n", "client/native/lib.c": "int lib(void) { return 1; }\n"})
 	_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(filepath.Join(repo.dir, "client"), commit)), feature())
 	wantRejection(t, err, "client/native/lib.c (c++), which no c++ project holds")
-	wantRejection(t, err, "BUILD builds and tests go in "+filepath.Join(repo.dir, "client", "tools"))
+	wantRejection(t, err, "go in "+filepath.Join(repo.dir, "client", "tools"))
 	if strings.Contains(err.Error(), "tool.go") || strings.Contains(err.Error(), "go build") {
 		t.Errorf("error = %v\nwant only the unbuilt file, and no word about go build", err)
 	}

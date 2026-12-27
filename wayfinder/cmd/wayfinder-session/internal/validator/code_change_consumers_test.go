@@ -2,6 +2,8 @@ package validator
 
 import (
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
@@ -59,4 +61,51 @@ func TestCanCompletePhase_BrokenWorkspaceIsBuilt(t *testing.T) {
 	}, map[string]string{"go.work": "go 1.26\n\nuse (\n"})
 	_, err := buildIn(t, repo, ".", "", status.ProjectTypeInfrastructure)
 	wantRejection(t, err, "build failed")
+}
+
+// A Repo inside a module that uses a changed nested module through the
+// ancestor's replace directive is built too, though only the nested module
+// changed.
+func TestCanCompletePhase_KeepsARepoInsideAModuleAsConsumer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	repo := repoWithChange(t, map[string]string{
+		"go.mod":           "module example.com/root\n\ngo 1.26\n\nrequire example.com/sub v0.0.0\n\nreplace example.com/sub => ./pkg/sub\n",
+		"pkg/item.go":      "package pkg\n\nimport \"example.com/sub\"\n\nfunc Item() int { return sub.Sub() }\n",
+		"pkg/item_test.go": "package pkg\n\nimport \"testing\"\n\nfunc TestItem(t *testing.T) {\n\tif Item() != 1 {\n\t\tt.Fatal(Item())\n\t}\n}\n",
+		"pkg/sub/go.mod":   subGoMod, "pkg/sub/sub.go": subWorking, "pkg/sub/sub_test.go": subTest,
+	}, map[string]string{"pkg/sub/sub.go": subChangedSig, "pkg/sub/sub_test.go": subChangedSigTest})
+	_, err := buildIn(t, repo, "pkg", "off", status.ProjectTypeFeature)
+	wantRejection(t, err, "build failed")
+}
+
+// Deleting go.work.sum beside a go.work that stays is built by the members
+// that go.work uses.
+func TestCanCompletePhase_RemovedWorkspaceSumIsBuiltByTheMembers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	repo := repoWithChange(t, workspaceRepo(map[string]string{"go.work.sum": ""}), map[string]string{"README.md": "# workspace\n"})
+	repo.run(t, "rm", "--quiet", "go.work.sum")
+	repo.run(t, "commit", "--quiet", "-m", "drop the checksum file")
+	stamp, err := buildIn(t, repo, ".", "", status.ProjectTypeFeature)
+	if err != nil {
+		t.Fatalf("removing go.work.sum was rejected: %v", err)
+	}
+	wantGates(t, stamp, "build=passed", "tests=passed")
+}
+
+// A changed Makefile is built where it is a project's manifest: a C++ root
+// beside a nested Go module runs its own build too.
+func TestBuildDirs_MakefileSelectsItsProject(t *testing.T) {
+	root := canonicalTempDir(t)
+	for name, content := range map[string]string{"Makefile": "build:\n\tc++ -c a.cpp\n", "a.cpp": "int a() { return 1; }\n", "sub/go.mod": subGoMod, "sub/sub.go": subWorking} {
+		mustMkdir(t, filepath.Dir(filepath.Join(root, name)))
+		mustWrite(t, filepath.Join(root, name), content)
+	}
+	got := buildDirs(root, root, []string{"Makefile", "sub/sub.go"})
+	if want := []string{root, filepath.Join(root, "sub")}; !slices.Equal(got, want) {
+		t.Errorf("buildDirs = %v, want %v", got, want)
+	}
 }
