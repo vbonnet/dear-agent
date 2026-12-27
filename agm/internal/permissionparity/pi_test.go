@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -280,24 +279,7 @@ func TestPiHookSupervisorKillsTermIgnoringDescendantAfterHookExit(t *testing.T) 
 		t.Fatal(err)
 	}
 	childPIDPath := filepath.Join(t.TempDir(), "completed-hook-child.pid")
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		raw, readErr := os.ReadFile(childPIDPath)
-		if readErr != nil {
-			return
-		}
-		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if parseErr != nil || pid <= 1 {
-			return
-		}
-		process, findErr := os.FindProcess(pid)
-		if findErr == nil {
-			_ = process.Kill()
-		}
-	})
-	const hooks = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"(trap '' HUP TERM; while :; do sleep 1; done) & child=$!; printf '%s' \"$child\" > \"$PI_CHILD_PID_FILE\"; printf '{\"hookSpecificOutput\":{\"additionalContext\":\"completed hook output\"}}\\n'","timeout":2}]}]}}`
+	const hooks = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"(trap '' HUP TERM; while test -d \"${PI_CHILD_PID_FILE%/*}\"; do sleep 0.1; done) & child=$!; printf '%s' \"$child\" > \"$PI_CHILD_PID_FILE\"; printf '{\"hookSpecificOutput\":{\"additionalContext\":\"completed hook output\"}}\\n'","timeout":2}]}]}}`
 	if err := os.WriteFile(filepath.Join(project, ".pi", "hooks.json"), []byte(hooks), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -346,26 +328,14 @@ func TestPiHookSupervisorSettlesEscapedSessionWithoutStaleGroupSignal(t *testing
 	if err := os.MkdirAll(filepath.Join(project, ".pi"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The child watches its private fixture directory and exits when the test
+	// removes it. Never send a cleanup signal to a potentially recycled PID.
 	childPIDPath := filepath.Join(t.TempDir(), "escaped-child.pid")
-	t.Cleanup(func() {
-		raw, readErr := os.ReadFile(childPIDPath)
-		if readErr != nil {
-			return
-		}
-		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if parseErr != nil || pid <= 1 {
-			return
-		}
-		process, findErr := os.FindProcess(pid)
-		if findErr == nil {
-			_ = process.Kill()
-		}
-	})
 	escapeHelperPath := filepath.Join(t.TempDir(), "escape-hook-pipes.mjs")
 	const escapeHelper = `
 import {spawn} from "node:child_process";
 import {writeFileSync} from "node:fs";
-const escaped = spawn(process.execPath, ["--input-type=module", "-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], {
+const escaped = spawn(process.execPath, ["--input-type=module", "-e", "import {existsSync} from 'node:fs'; import {dirname} from 'node:path'; process.on('SIGTERM', () => {}); setInterval(() => { if (!existsSync(dirname(process.env.PI_CHILD_PID_FILE))) process.exit(0); }, 50); setTimeout(() => process.exit(1), 10000);"], {
   detached: true,
   stdio: ["ignore", "inherit", "inherit"],
 });
@@ -403,13 +373,6 @@ try {
   if (parentSignals.length !== 0) throw new Error("escaped-pipe cleanup used a parent numeric signal: " + JSON.stringify(parentSignals));
 } finally {
   process.kill = originalKill;
-  if (childPID > 1) {
-    try {
-      originalKill(childPID, "SIGKILL");
-    } catch (error) {
-      if (error?.code !== "ESRCH") throw error;
-    }
-  }
 }
 `
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -547,25 +510,6 @@ func TestPiHookSupervisorRejectsAcknowledgedUnexpectedExitWithoutParentSignal(t 
 		filepath.Join(t.TempDir(), "signal-exit-child.pid"),
 		filepath.Join(t.TempDir(), "channel-loss-child.pid"),
 	}
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		for _, path := range pidPaths {
-			raw, readErr := os.ReadFile(path)
-			if readErr != nil {
-				continue
-			}
-			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
-			if parseErr != nil || pid <= 1 {
-				continue
-			}
-			process, findErr := os.FindProcess(pid)
-			if findErr == nil {
-				_ = process.Kill()
-			}
-		}
-	})
 	escapeHelperPath := filepath.Join(t.TempDir(), "escape-unexpected-exit-child.mjs")
 	const escapeHelper = `
 import {spawn} from "node:child_process";
@@ -573,7 +517,9 @@ import {writeFileSync} from "node:fs";
 const childSource = [
   'for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) process.on(signal, () => {});',
   'if (typeof process.send === "function") process.send({type: "ready"});',
-  'setInterval(() => {}, 60000);',
+  'import {existsSync} from "node:fs"; import {dirname} from "node:path";',
+  'setInterval(() => { if (!existsSync(dirname(process.env.PI_CHILD_PID_FILE))) process.exit(0); }, 50);',
+  'setTimeout(() => process.exit(1), 10000);',
 ].join("\n");
 const escaped = spawn(process.execPath, ["--input-type=module", "-e", childSource], {
   detached: true,
@@ -640,13 +586,6 @@ for (const [index, name, replacements, want] of [
     if (parentSignals.length !== 0) throw new Error(name + " cleanup used a parent numeric signal: " + JSON.stringify(parentSignals));
   } finally {
     process.kill = originalKill;
-    if (childPID > 1) {
-      try {
-        originalKill(childPID, "SIGKILL");
-      } catch (error) {
-        if (error?.code !== "ESRCH") throw error;
-      }
-    }
   }
 }
 `

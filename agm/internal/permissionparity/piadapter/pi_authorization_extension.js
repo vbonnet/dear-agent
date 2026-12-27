@@ -185,7 +185,7 @@ function posixHookSupervisorMain() {
 	process.on("disconnect", terminateOwnGroup);
 	if (!process.connected) terminateOwnGroup();
 
-	const send = (message) => {
+	const send = (message, flushed) => {
 		if (!process.connected || typeof process.send !== "function") {
 			terminateOwnGroup();
 			return;
@@ -193,6 +193,7 @@ function posixHookSupervisorMain() {
 		try {
 			process.send({protocol, ...message}, undefined, undefined, (error) => {
 				if (error) terminateOwnGroup();
+				else flushed?.();
 			});
 		} catch {
 			terminateOwnGroup();
@@ -209,14 +210,19 @@ function posixHookSupervisorMain() {
 	};
 	const startCleanup = (graceMs) => {
 		cleanupStarted = true;
-		send({type: "cleanup-started", token: controlToken});
+		// Flush the acknowledgement before terminating our own IPC channel.
+		// The parent still disconnects a stalled supervisor on its deadline.
+		const deadline = Date.now() + graceMs;
+		send({type: "cleanup-started", token: controlToken}, () => {
+			graceMs = Math.max(0, deadline - Date.now());
+			setTimeout(terminateOwnGroup, graceMs);
+		});
 		try {
 			process.kill(0, "SIGTERM");
 		} catch {
 			terminateOwnGroup();
 			return;
 		}
-		setTimeout(terminateOwnGroup, graceMs);
 	};
 
 	process.on("message", (message) => {
