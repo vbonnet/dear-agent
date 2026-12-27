@@ -47,6 +47,7 @@ type report struct {
 	Roots            []diskledger.RootVerdict `json:"roots"`
 	Health           diskledger.ReclaimHealth `json:"reclaim_health"`
 	UnverifiedOwners int                      `json:"unverified_owners,omitempty"`
+	UnverifiedGrowth []diskledger.Record      `json:"unverified_growth,omitempty"`
 	Leaks            []diskledger.Record      `json:"leaks,omitempty"`
 	LeakedBytes      int64                    `json:"leaked_bytes_total"`
 	Exit             int                      `json:"exit"`
@@ -70,7 +71,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		window      = fs.Duration("window", 24*time.Hour, "Window for the bytes-reclaimed check")
 		reclaimed   = fs.Int64("bytes-reclaimed", -1, "Measured bytes returned for --reclaim-root in the window (default unobserved)")
 		reclaimRoot = fs.String("reclaim-root", "", "Tracked root name for --bytes-reclaimed")
-		heartbeat   = fs.String("heartbeat", "", "Write a heartbeat file here after a successful check")
+		heartbeat   = fs.String("heartbeat", "", "Write each verdict here, with healthy_at only on success")
 	)
 	if perr := fs.Parse(args); perr != nil {
 		// Usage errors are already rendered to stderr by the flag package;
@@ -108,14 +109,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 
 	health := diskledger.CheckReclaimHealth(roots, observed, *window)
 
-	rep := report{At: time.Now(), Roots: roots, Health: health, Leaks: leaks, UnverifiedOwners: unverified}
-	for _, l := range leaks {
-		rep.LeakedBytes += l.LeakedBytes
-	}
-	rep.Exit = exitFor(health, leaks)
-	if rep.UnverifiedOwners > 0 {
-		rep.Exit = max(rep.Exit, exitDegraded)
-	}
+	rep := buildReport(roots, health, leaks, unverified)
 
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -136,6 +130,23 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		}
 	}
 	return rep.Exit, nil
+}
+
+func buildReport(roots []diskledger.RootVerdict, health diskledger.ReclaimHealth, records []diskledger.Record, unverified int) report {
+	rep := report{At: time.Now(), Roots: roots, Health: health, UnverifiedOwners: unverified}
+	for _, rec := range records {
+		if rec.Usage.Partial {
+			rep.UnverifiedGrowth = append(rep.UnverifiedGrowth, rec)
+			continue
+		}
+		rep.Leaks = append(rep.Leaks, rec)
+		rep.LeakedBytes += rec.LeakedBytes
+	}
+	rep.Exit = exitFor(health, rep.Leaks)
+	if rep.UnverifiedOwners > 0 || len(rep.UnverifiedGrowth) > 0 {
+		rep.Exit = max(rep.Exit, exitDegraded)
+	}
+	return rep
 }
 
 func validArguments(extra int, grace, window time.Duration, reclaimed int64) bool {
@@ -239,6 +250,9 @@ func writeText(w io.Writer, rep report) {
 	if rep.UnverifiedOwners > 0 {
 		fmt.Fprintf(w, "  owners with unknown liveness: %d\n", rep.UnverifiedOwners)
 	}
+	for _, rec := range rep.UnverifiedGrowth {
+		fmt.Fprintf(w, "  unknown growth for %s: %s\n", rec.RunID, rec.Path)
+	}
 	if len(rep.Leaks) > 0 {
 		fmt.Fprintf(w, "  attributable leaks: %d run(s), %s\n", len(rep.Leaks), gib(rep.LeakedBytes))
 		for _, l := range rep.Leaks {
@@ -254,7 +268,7 @@ func writeText(w io.Writer, rep report) {
 
 func (rep report) status() string {
 	if rep.Health.Status == diskledger.StatusOK {
-		if rep.UnverifiedOwners > 0 {
+		if rep.UnverifiedOwners > 0 || len(rep.UnverifiedGrowth) > 0 {
 			return "unknown"
 		}
 		if len(rep.Leaks) > 0 {
@@ -292,6 +306,7 @@ func writeHeartbeat(path string, rep report) error {
 		"exit":               rep.Exit,
 		"status":             rep.status(),
 		"unverified_owners":  rep.UnverifiedOwners,
+		"unverified_growth":  len(rep.UnverifiedGrowth),
 		"leaked_bytes_total": rep.LeakedBytes,
 	}
 	if rep.Exit == exitHealthy {

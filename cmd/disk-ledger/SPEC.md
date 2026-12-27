@@ -28,7 +28,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-08** When reporting an over-budget root without matching evidence, the system shall apply DL-25 and report degraded health unless another root establishes a down verdict.
 
-**CMD-DISK-LEDGER-09** When the json flag is given, the system shall emit the roots, the health verdict, the leaks, and the exit code as JSON.
+**CMD-DISK-LEDGER-09** When the json flag is given, the system shall emit the roots, the health verdict, the leaks, and the exit code as JSON. Incomplete growth evidence shall appear separately under `unverified_growth` and degrade health without contributing to attributed leaks.
 
 **CMD-DISK-LEDGER-10** When the heartbeat flag names a path, the system shall atomically publish each verdict with its observation time and include a healthy timestamp only on exit 0.
 

@@ -10,6 +10,48 @@ import (
 	"github.com/vbonnet/dear-agent/pkg/diskledger"
 )
 
+func TestUnverifiedGrowthDoesNotClaimALeak(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	path := filepath.Join(home, "history.jsonl")
+	ledger, err := diskledger.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(home, "parent")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(blocker, "tree")
+	if err := ledger.Open(diskledger.Run{RunID: "uncertain", Path: target}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(blocker, blocker+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "unattributed"), []byte("present"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Close("uncertain"); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	code, err := run([]string{"--json", "--ledger", path}, &out, &stderr)
+	var result struct {
+		Leaks      []json.RawMessage `json:"leaks"`
+		Unverified []struct {
+			RunID string `json:"run_id"`
+		} `json:"unverified_growth"`
+	}
+	if err != nil || code != 1 || json.Unmarshal(out.Bytes(), &result) != nil || len(result.Leaks) != 0 || len(result.Unverified) != 1 || result.Unverified[0].RunID != "uncertain" {
+		t.Fatalf("expected unknown growth without a leak, exit=%d, err=%v: %s", code, err, out.String())
+	}
+}
+
 func TestExitForSilentGCIsDown(t *testing.T) {
 	h := diskledger.ReclaimHealth{Status: diskledger.StatusSilentGC}
 	if got := exitFor(h, nil); got != exitDown {
