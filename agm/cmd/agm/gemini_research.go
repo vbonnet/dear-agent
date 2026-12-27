@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/agm/internal/cli"
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 )
 
 // gemini-research is an off-Claude Gemini research channel (ce-ta3tg, ce-px7ai).
@@ -47,6 +48,7 @@ var geminiResearchScrubbedEnvVars = map[string]bool{
 	"CLAUDE_CODE_OAUTH_TOKEN":             true,
 	"AWS_SECRET_ACCESS_KEY":               true,
 	"AWS_SESSION_TOKEN":                   true,
+	agygate.SessionEnv:                    true, // the one-shot runs in plan mode, not under a parent AGY's gate
 	"CLAUDE_CODE_ENABLE_TELEMETRY":        true,
 	"CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": true,
 	"OTEL_EXPORTER_OTLP_ENDPOINT":         true,

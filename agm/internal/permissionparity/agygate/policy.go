@@ -47,17 +47,32 @@ func BypassMode(mode string) bool {
 	}
 }
 
+// SessionEnv names the gated session to the hook. Only AGM's own AGY launch
+// sets it. AGM_SESSION_NAME cannot serve: every harness AGM starts carries it,
+// so an AGY someone runs from inside a Claude or Codex session would look like
+// a gated session whose policy is missing.
+const SessionEnv = "AGM_AGY_GATE_SESSION"
+
+// rootEnv overrides where the gate policies live.
+const rootEnv = "AGM_AGY_GATE_ROOT"
+
 // DefaultRoot is AGM's private storage for AGY gate policies.
 func DefaultRoot() (string, error) {
-	if root := os.Getenv("AGM_AGY_GATE_ROOT"); root != "" {
-		return root, nil
-	}
-	if testing.Testing() {
+	if os.Getenv(rootEnv) == "" && testing.Testing() {
 		return "", errors.New("tests must set AGM_AGY_GATE_ROOT; refusing to write AGY gate policies under the real home")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve home for AGY permission gate: %w", err)
+	return RootIn(os.Getenv)
+}
+
+// RootIn resolves the policy root in the environment AGY will run with, which
+// is where the hook looks for it.
+func RootIn(getenv func(string) string) (string, error) {
+	if root := getenv(rootEnv); root != "" {
+		return root, nil
+	}
+	home := getenv("HOME")
+	if home == "" {
+		return "", errors.New("cannot locate the AGM permission policy (HOME is unset)")
 	}
 	return filepath.Join(home, ".agm", "agy"), nil
 }

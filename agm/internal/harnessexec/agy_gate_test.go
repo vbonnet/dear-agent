@@ -93,6 +93,39 @@ func TestPrepareAgyCommandStopsWhenGateCannotInstall(t *testing.T) {
 	}
 }
 
+func TestAgyGateIsVerifiedInTheLaunchEnvironment(t *testing.T) {
+	isolateAgyGate(t)
+	launch := AgyEnvironment(os.Environ(), "agy-worker")
+	if err := installAgyPermissionGate(AgyLaunch{SessionName: "agy-worker", Permission: "auto"}, "/opt/agm/bin/agm"); err != nil {
+		t.Fatal(err)
+	}
+	if got := environmentMap(launch)[agygate.SessionEnv]; got != "agy-worker" {
+		t.Fatalf("gated session in the launch environment = %q", got)
+	}
+
+	// The pane's tmux server was started before these were set, or with others.
+	t.Setenv("AGM_AGY_GATE_ROOT", t.TempDir())
+	t.Setenv("AGM_AGY_HOOKS_FILE", filepath.Join(t.TempDir(), "hooks.json"))
+	if err := guardAgyBypassLaunch("agy-worker", "auto", launch); err != nil {
+		t.Fatalf("the gate installed for this launch was not found: %v", err)
+	}
+	if err := guardAgyBypassLaunch("agy-worker", "auto", os.Environ()); err == nil {
+		t.Fatal("a launch whose environment has no gate was accepted")
+	}
+}
+
+func TestOnlyAgyLaunchesCarryTheGatedSession(t *testing.T) {
+	parent := []string{"HOME=/home/op", agygate.SessionEnv + "=agy-parent"}
+	for name, environ := range map[string][]string{
+		"claude": ClaudeEnvironment(parent, ClaudeLaunch{SessionName: "child"}, ""),
+		"codex":  CodexEnvironment(parent, "child"),
+	} {
+		if got, ok := environmentMap(environ)[agygate.SessionEnv]; ok {
+			t.Errorf("%s inherited the gated session %q", name, got)
+		}
+	}
+}
+
 func TestRunAgyRefusesBypassWithoutGate(t *testing.T) {
 	_, hooksFile := isolateAgyGate(t)
 	workDir := t.TempDir()

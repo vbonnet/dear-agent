@@ -7,18 +7,15 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/rbac"
 )
 
-// Seams for tests: the real gate writes under the user's home directory.
-var (
-	agyGateRoot      = agygate.DefaultRoot
-	agyUserHooksPath = agygate.UserHooksPath
-)
+// agyGateSessionEnv marks an AGY process as launched, and gated, by AGM.
+const agyGateSessionEnv = agygate.SessionEnv
 
 // installAgyPermissionGate writes the session's gate policy for every AGY
 // launch and, when the launch bypasses AGY's prompts, registers AGM's
 // PreToolUse gate in AGY's user-level hooks. Any failure stops the launch, so
 // AGM never starts AGY without prompts and without the gate.
 func installAgyPermissionGate(launch AgyLaunch, executable string) error {
-	root, err := agyGateRoot()
+	root, err := agygate.DefaultRoot()
 	if err != nil {
 		return err
 	}
@@ -32,7 +29,7 @@ func installAgyPermissionGate(launch AgyLaunch, executable string) error {
 	if !agygate.BypassMode(launch.Permission) {
 		return nil
 	}
-	hooksFile, err := agyUserHooksPath()
+	hooksFile, err := agygate.UserHooksPath()
 	if err != nil {
 		return err
 	}
@@ -44,11 +41,13 @@ func installAgyPermissionGate(launch AgyLaunch, executable string) error {
 
 // guardAgyBypassLaunch refuses an AGY launch that skips AGY's own prompts
 // unless AGM's permission gate is in place for it. Other modes pass through.
-func guardAgyBypassLaunch(sessionName, mode string) error {
+// environ is the environment AGY will get: the executor's own can come from an
+// older tmux server and name another policy root.
+func guardAgyBypassLaunch(sessionName, mode string, environ []string) error {
 	if !agygate.BypassMode(mode) {
 		return nil
 	}
-	if err := verifyAgyPermissionGate(sessionName, mode); err != nil {
+	if err := verifyAgyPermissionGate(sessionName, mode, environ); err != nil {
 		return fmt.Errorf("refusing to launch AGY without prompts: %w", err)
 	}
 	return nil
@@ -57,8 +56,10 @@ func guardAgyBypassLaunch(sessionName, mode string) error {
 // verifyAgyPermissionGate re-checks, inside the private executor and right
 // before exec, that the gate the preparer installed is still in place for
 // this exact session, mode and agm binary.
-func verifyAgyPermissionGate(sessionName, mode string) error {
-	root, err := agyGateRoot()
+func verifyAgyPermissionGate(sessionName, mode string, environ []string) error {
+	values := environmentMap(environ)
+	getenv := func(name string) string { return values[name] }
+	root, err := agygate.RootIn(getenv)
 	if err != nil {
 		return err
 	}
@@ -73,7 +74,7 @@ func verifyAgyPermissionGate(sessionName, mode string) error {
 	if err != nil {
 		return fmt.Errorf("resolve AGM private executor: %w", err)
 	}
-	hooksFile, err := agyUserHooksPath()
+	hooksFile, err := agygate.UserHooksPathIn(getenv)
 	if err != nil {
 		return err
 	}

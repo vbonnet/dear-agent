@@ -228,7 +228,7 @@ var agyAllowedEnvironment = []string{
 	"CLOUDSDK_CONFIG", "GEMINI_API_KEY", "GOOGLE_API_KEY",
 	"AGM_HOME", "AGM_CONFIG_DIR", "AGM_DB_PATH", "AGM_SESSIONS_DIR",
 	"AGM_STATE_DIR", "AGM_TMUX_SOCKET", "AGM_BUS_SOCKET", "AGM_TEAM",
-	"WORKSPACE", "AGM_AUTONOMOUS", "AGM_AGY_GATE_ROOT",
+	"WORKSPACE", "AGM_AUTONOMOUS", "AGM_AGY_GATE_ROOT", "AGM_AGY_HOOKS_FILE",
 }
 
 // paneRuntimeEnvironment names terminal state that belongs to the target pane,
@@ -769,7 +769,7 @@ func runAgy(args []string) error {
 		return fmt.Errorf("enter AGY working directory: %w", err)
 	}
 	environ = overlayEnvironment(environ, []string{"PWD=" + request.WorkDir})
-	if err := guardAgyBypassLaunch(request.SessionName, request.Permission); err != nil {
+	if err := guardAgyBypassLaunch(request.SessionName, request.Permission, environ); err != nil {
 		return err
 	}
 	path, err := lookPathInEnvironment("agy", environ)
@@ -1201,6 +1201,7 @@ func ClaudeEnvironment(parent []string, launch ClaudeLaunch, oauthToken string) 
 	remove := map[string]bool{
 		"CLAUDECODE":                          true,
 		"AGM_SESSION_NAME":                    true,
+		agyGateSessionEnv:                     true,
 		"ENGRAM_SESSION_ID":                   true,
 		"CLAUDE_CODE_ENABLE_TELEMETRY":        true,
 		"CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": true,
@@ -1249,7 +1250,7 @@ func AgyEnvironment(parent []string, sessionName string) []string {
 			env = append(env, name+"="+value)
 		}
 	}
-	env = append(env, "AGM_SESSION_NAME="+sessionName)
+	env = append(env, "AGM_SESSION_NAME="+sessionName, agyGateSessionEnv+"="+sessionName)
 	return env
 }
 

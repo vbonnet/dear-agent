@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 )
 
 func TestBuildGeminiResearchArgs(t *testing.T) {
@@ -30,6 +32,16 @@ func TestBuildGeminiResearchArgs(t *testing.T) {
 	// The prompt must be the final argument (after -p), never interpreted as a flag.
 	if args[len(args)-1] != "what is RAG?" || args[len(args)-2] != "-p" {
 		t.Errorf("prompt must trail as `-p <prompt>`, got %v", args)
+	}
+}
+
+func TestGeminiResearchRunsOutsideAParentGate(t *testing.T) {
+	t.Setenv(agygate.SessionEnv, "agy-parent")
+	t.Setenv("GH_TOKEN", "secret")
+	for _, entry := range geminiResearchEnv() {
+		if strings.HasPrefix(entry, agygate.SessionEnv+"=") || strings.HasPrefix(entry, "GH_TOKEN=") {
+			t.Errorf("the one-shot inherited %s", entry)
+		}
 	}
 }
 

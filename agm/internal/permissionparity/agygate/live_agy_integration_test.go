@@ -42,7 +42,7 @@ type liveCall struct {
 
 // TestLiveAgyObeysThePermissionGate proves the parts of the gate only a real
 // AGY can prove: that it runs user hooks under --dangerously-skip-permissions,
-// sends the payload the gate parses, passes AGM_SESSION_NAME on, and does not
+// sends the payload the gate parses, passes the gate's variables on, and does not
 // run a tool the gate denies. Run it after an AGY upgrade:
 //
 //	AGM_LIVE_AGY=1 go test -tags=integration -count=1 -timeout 30m -v \
@@ -216,7 +216,7 @@ func (p *liveProbe) run(t *testing.T, dir, session, prompt string, flags ...stri
 		return strings.HasPrefix(entry, "AGM_")
 	}), "AGM_AGY_GATE_ROOT="+p.root)
 	if session != "" {
-		cmd.Env = append(cmd.Env, "AGM_SESSION_NAME="+session)
+		cmd.Env = append(cmd.Env, "AGM_SESSION_NAME="+session, SessionEnv+"="+session)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

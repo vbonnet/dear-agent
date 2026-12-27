@@ -78,7 +78,7 @@ func agyRequestsTool(ctx context.Context, tool, input string) error {
 	if err != nil {
 		return err
 	}
-	env := map[string]string{"AGM_SESSION_NAME": session, "AGM_AGY_GATE_ROOT": root}
+	env := map[string]string{agygate.SessionEnv: session, "AGM_AGY_GATE_ROOT": root}
 	var stdout, stderr strings.Builder
 	state.exit = agygate.RunHook(strings.NewReader(string(payload)), &stdout, &stderr, func(key string) string { return env[key] })
 	state.stderr = stderr.String()

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 )
 
 // HookProtocol is the argument AGY's user-level PreToolUse hook passes to the
@@ -42,8 +41,8 @@ type hookOutput struct {
 // a call. It always prints a decision because AGY builds have denied headless
 // calls when a hook printed none.
 //
-// Outside an AGM session (no AGM_SESSION_NAME) it answers "allow", so the
-// user's own AGY permissions decide. Inside one it fails closed: a missing or
+// Outside an AGY session that AGM launched (no SessionEnv) it answers "allow",
+// so the user's own AGY permissions decide. Inside one it fails closed: a missing or
 // unreadable policy, a payload it cannot parse, or a panic denies the call.
 func RunHook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) (code int) {
 	defer func() {
@@ -51,17 +50,13 @@ func RunHook(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) stri
 			code = deny(stdout, stderr, fmt.Sprintf("the gate crashed: %v", recovered))
 		}
 	}()
-	sessionName := getenv("AGM_SESSION_NAME")
+	sessionName := getenv(SessionEnv)
 	if sessionName == "" {
 		return allow(stdout, stderr)
 	}
-	root := getenv("AGM_AGY_GATE_ROOT")
-	if root == "" {
-		home := getenv("HOME")
-		if home == "" {
-			return deny(stdout, stderr, "cannot locate the AGM permission policy (HOME is unset)")
-		}
-		root = filepath.Join(home, ".agm", "agy")
+	root, err := RootIn(getenv)
+	if err != nil {
+		return deny(stdout, stderr, err.Error())
 	}
 	policy, err := LoadPolicy(root, sessionName)
 	if err != nil {

@@ -97,7 +97,7 @@ func (r IsolatedRunner) Run(ctx context.Context, name string, args []string, std
 	return runCommand(ctx, name, args, stdin, dir, providerEnv(os.Environ()))
 }
 
-// scrubbedProviderVars are environment variables that carry credentials the
+// scrubbedProviderVars are environment variables, mostly credentials, that the
 // providers do not need. Providers authenticate from their own configuration,
 // so removing these keeps an unrelated token out of a process that reads
 // contributor-controlled text. Kept in line with the scrub list used by the
@@ -114,6 +114,9 @@ var scrubbedProviderVars = []string{
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"AWS_SECRET_ACCESS_KEY",
 	"AWS_SESSION_TOKEN",
+	// Not a credential: agygate.SessionEnv, which would put the one-shot AGY
+	// reviewer under the permission gate of an AGY session that started it.
+	"AGM_AGY_GATE_SESSION",
 }
 
 // providerEnv removes the scrubbed credentials from an environment listing.

@@ -54,7 +54,7 @@ func TestMainRoutesAgyPermissionGateBeforeCobra(t *testing.T) {
 		}
 		return 0, string(out)
 	}
-	session := []string{"AGM_SESSION_NAME=worker", "AGM_AGY_GATE_ROOT=" + root}
+	session := []string{agygate.SessionEnv + "=worker", "AGM_AGY_GATE_ROOT=" + root}
 	call := func(command string) string {
 		return `{"toolCall":{"name":"run_command","args":{"CommandLine":"` + command + `"}}}`
 	}

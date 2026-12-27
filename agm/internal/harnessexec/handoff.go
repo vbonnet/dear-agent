@@ -1592,7 +1592,7 @@ func handoffEnvironmentAllowlist(protocol string) map[string]bool {
 		for _, name := range agyAllowedEnvironment {
 			allowed[name] = true
 		}
-		allowed["AGM_SESSION_NAME"] = true
+		allowed["AGM_SESSION_NAME"], allowed[agyGateSessionEnv] = true, true
 	case ClaudeProtocol:
 		for _, name := range []string{
 			auth.OAuthEnvVar, "ANTHROPIC_API_KEY",

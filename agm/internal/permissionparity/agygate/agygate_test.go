@@ -179,7 +179,7 @@ func TestRunHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := func(session string) map[string]string {
-		return map[string]string{"AGM_SESSION_NAME": session, "AGM_AGY_GATE_ROOT": root}
+		return map[string]string{SessionEnv: session, "AGM_AGY_GATE_ROOT": root}
 	}
 	// The payload shape Google documents, with the fields the gate ignores.
 	call := func(command string) string {
@@ -192,11 +192,12 @@ func TestRunHook(t *testing.T) {
 		want  string
 	}{
 		{"not an AGM session", map[string]string{}, strings.NewReader(call("rm -rf ~")), "allow"},
+		{"AGY run by hand inside another AGM harness", map[string]string{"AGM_SESSION_NAME": "claude-worker", "AGM_AGY_GATE_ROOT": root}, strings.NewReader(call("rm -rf ~")), "allow"},
 		{"ungated mode", env("prompted"), strings.NewReader(call("rm -rf ~")), "allow"},
 		{"allowed call", env("gated"), strings.NewReader(call("git status")), "allow"},
 		{"denied call", env("gated"), strings.NewReader(call("rm -rf ~")), "deny"},
 		{"missing policy fails closed", env("unknown"), strings.NewReader(call("git status")), "deny"},
-		{"no home fails closed", map[string]string{"AGM_SESSION_NAME": "gated"}, strings.NewReader(call("git status")), "deny"},
+		{"no home fails closed", map[string]string{SessionEnv: "gated"}, strings.NewReader(call("git status")), "deny"},
 		{"garbage payload fails closed", env("gated"), strings.NewReader("not json"), "deny"},
 		{"another harness's payload fails closed", env("gated"), strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"git status"}}`), "deny"},
 		{"oversized payload fails closed", env("gated"), strings.NewReader(call("git " + strings.Repeat("a", maxHookInputBytes))), "deny"},

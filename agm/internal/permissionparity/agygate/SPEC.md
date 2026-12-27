@@ -15,7 +15,7 @@ file and decides each call with the same matching rules as `piadapter`.
 
 **AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as its own named hook matching every tool in AGY's user-level hooks file, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written.
 
-**AGY-GATE-03** When the private AGY executor is about to start a prompt-free launch, the system shall re-check that the session's policy is gated for that exact mode and that the registered gate is unchanged, enabled and points at the running agm binary, and shall refuse to start AGY otherwise.
+**AGY-GATE-03** When the private AGY executor is about to start a prompt-free launch, the system shall re-check, in the environment AGY will run with, that the session's policy is gated for that exact mode and that the registered gate is unchanged, enabled and points at the running agm binary, and shall refuse to start AGY otherwise.
 
 **AGY-GATE-04** When the gate receives a tool call in a gated session, the system shall allow read-only tools (read, grep, glob, list), allow a call whose mapped category and target match an allowlist entry, and block everything else.
 
@@ -23,9 +23,9 @@ file and decides each call with the same matching rules as `piadapter`.
 
 **AGY-GATE-06** When the gate receives an MCP call or another unmapped tool, the system shall name an MCP call `mcp__<server>__<tool>` from its arguments and allow the tool only for an allowlist entry naming that exact tool or its `mcp__<server>` prefix.
 
-**AGY-GATE-07** When the gate runs with `AGM_SESSION_NAME` set but the policy is missing, unreadable, group- or world-accessible, written for another session, the payload cannot be parsed, or the gate panics, the system shall deny the call.
+**AGY-GATE-07** When the gate runs with `AGM_AGY_GATE_SESSION` set but the policy is missing, unreadable, group- or world-accessible, written for another session, the payload cannot be parsed, or the gate panics, the system shall deny the call.
 
-**AGY-GATE-08** When the gate runs without `AGM_SESSION_NAME`, or the session's mode leaves authorization to AGY, the system shall answer `allow`, which leaves AGY's own permission layer in charge.
+**AGY-GATE-08** When the gate runs without `AGM_AGY_GATE_SESSION`, which only an AGY launched by AGM carries, or the session's mode leaves authorization to AGY, the system shall answer `allow`, which leaves AGY's own permission layer in charge.
 
 **AGY-GATE-09** When the gate denies a call, the system shall print a `deny` decision on stdout and exit with status 0, because AGY ignores a user hook that exits non-zero and runs the tool, and the reason shall tell the agent to escalate through `agm escalate ask` instead of working around the block.
 

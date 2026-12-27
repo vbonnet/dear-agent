@@ -21,18 +21,26 @@ const hookName = "agm-permission-gate"
 // times out.
 const hookTimeoutSeconds = 60
 
+const hooksFileEnv = "AGM_AGY_HOOKS_FILE"
+
 // UserHooksPath returns AGY's user-level hooks file. AGM_AGY_HOOKS_FILE
 // overrides it for tests and for an AGY install that keeps hooks elsewhere.
 func UserHooksPath() (string, error) {
-	if path := os.Getenv("AGM_AGY_HOOKS_FILE"); path != "" {
-		return path, nil
-	}
-	if testing.Testing() {
+	if os.Getenv(hooksFileEnv) == "" && testing.Testing() {
 		return "", errors.New("tests must set AGM_AGY_HOOKS_FILE; refusing to edit the real AGY hooks file")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve home for AGY hooks: %w", err)
+	return UserHooksPathIn(os.Getenv)
+}
+
+// UserHooksPathIn resolves AGY's hooks file in the environment AGY will run
+// with, because AGY finds the file through its own HOME.
+func UserHooksPathIn(getenv func(string) string) (string, error) {
+	if path := getenv(hooksFileEnv); path != "" {
+		return path, nil
+	}
+	home := getenv("HOME")
+	if home == "" {
+		return "", errors.New("cannot locate AGY's hooks file (HOME is unset)")
 	}
 	return filepath.Join(home, ".gemini", "config", "hooks.json"), nil
 }
