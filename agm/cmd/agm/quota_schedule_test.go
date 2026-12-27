@@ -275,6 +275,7 @@ func TestQuotaScheduleActivationFailure(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	for _, name := range []string{"systemctl", "codexbar"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
 			t.Fatal(err)
