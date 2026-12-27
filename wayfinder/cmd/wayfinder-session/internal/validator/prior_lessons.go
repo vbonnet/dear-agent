@@ -72,7 +72,14 @@ func priorLessonSections(data []byte) [][]string {
 			return ast.WalkContinue, nil
 		}
 		switch node := n.(type) {
-		case *ast.Blockquote:
+		case *ast.HTMLBlock, *ast.FencedCodeBlock, *ast.CodeBlock, *ast.Blockquote, *ast.ThematicBreak:
+			// Comments add no rendered content. Other blocks, including a
+			// standalone <lesson> tag, end a field's continuation. Otherwise
+			// an unrelated paragraph could complete an empty answer.
+			htmlBlock, ok := node.(*ast.HTMLBlock)
+			if level > 0 && (!ok || htmlBlock.HTMLBlockType != ast.HTMLBlockType2) {
+				sections = append(sections, nil)
+			}
 			return ast.WalkSkipChildren, nil
 		case *ast.Heading:
 			if level == 0 {
@@ -170,7 +177,7 @@ func lessonFieldAnswered(value string, following []string) bool {
 		}
 	}
 	text := strings.Trim(strings.TrimSpace(value), " \t*_`")
-	return text != "" && !strings.HasPrefix(text, "<") && !lessonPlaceholderRe.MatchString(text)
+	return text != "" && !lessonPlaceholderRe.MatchString(text)
 }
 
 func priorLessonsError(op, problem string) error {
