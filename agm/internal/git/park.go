@@ -645,10 +645,17 @@ func gitLine(dir string, env []string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func gitOutput(dir string, env []string, args ...string) ([]byte, error) {
-	// Optional locks would rewrite the index of a worktree this only reads.
+// repositoryCommand uses the repository at dir even when called from a hook
+// in another checkout. Optional locks could rewrite an index we only read.
+func repositoryCommand(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", append([]string{"--no-optional-locks", "-C", dir}, args...)...)
-	cmd.Env = append(withoutRepository(os.Environ()), env...)
+	cmd.Env = withoutRepository(os.Environ())
+	return cmd
+}
+
+func gitOutput(dir string, env []string, args ...string) ([]byte, error) {
+	cmd := repositoryCommand(dir, args...)
+	cmd.Env = append(cmd.Env, env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

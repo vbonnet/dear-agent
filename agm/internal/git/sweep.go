@@ -30,7 +30,7 @@ func IsAncestor(repoPath, ref, base string) (bool, error) {
 	if ref == "" || base == "" {
 		return false, fmt.Errorf("ref and base must both be set (ref=%q base=%q)", ref, base)
 	}
-	err = exec.Command("git", "-C", gitRoot,
+	err = repositoryCommand(gitRoot,
 		"merge-base", "--is-ancestor", ref, base).Run()
 	if err == nil {
 		return true, nil

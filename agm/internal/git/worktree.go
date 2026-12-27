@@ -143,14 +143,14 @@ func ResolveBaseRef(repoPath string) string {
 	if err != nil {
 		return ""
 	}
-	if out, err := exec.Command("git", "-C", gitRoot,
+	if out, err := repositoryCommand(gitRoot,
 		"symbolic-ref", "--short", "refs/remotes/origin/HEAD").Output(); err == nil {
 		if ref := strings.TrimSpace(string(out)); ref != "" {
 			return ref
 		}
 	}
 	for _, ref := range []string{"origin/main", "main"} {
-		if exec.Command("git", "-C", gitRoot,
+		if repositoryCommand(gitRoot,
 			"rev-parse", "--verify", "--quiet", ref).Run() == nil {
 			return ref
 		}
