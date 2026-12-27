@@ -48,9 +48,11 @@ var ErrProbeTimedOut = errors.New("git probe timed out")
 var ErrProbeOutputTruncated = errors.New("git probe output exceeded the capture limit")
 
 // Probe runs a read-only Git command in dir under ProbeTimeout and returns its
-// combined output. A timeout is reported as ErrProbeTimedOut and output too
-// large to keep whole as ErrProbeOutputTruncated; any other failure keeps the
-// *exec.ExitError so callers can inspect the exit code.
+// standard output alone, because callers parse it: Git can warn on stderr and
+// still succeed, and a warning must not read as a path. A timeout is reported
+// as ErrProbeTimedOut and output too large to keep whole as
+// ErrProbeOutputTruncated; any other failure carries what Git wrote to stderr
+// and keeps the *exec.ExitError so callers can inspect the exit code.
 func Probe(dir string, args ...string) (string, error) {
 	res := boundedexec.Command{
 		Dir:     dir,
@@ -59,6 +61,8 @@ func Probe(dir string, args ...string) (string, error) {
 		Args:    args,
 		Timeout: ProbeTimeout,
 		Quiet:   true,
+
+		SplitStderr: true,
 	}.Run()
 	if res.TimedOut {
 		return res.Output, fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
@@ -66,6 +70,9 @@ func Probe(dir string, args ...string) (string, error) {
 	if res.Truncated {
 		return "", fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
 			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
+	}
+	if reason := strings.TrimSpace(res.Stderr); res.Err != nil && reason != "" {
+		return res.Output, fmt.Errorf("%w: %s", res.Err, reason)
 	}
 	return res.Output, res.Err
 }
@@ -81,18 +88,18 @@ func (g *GitIntegrator) SetVerificationStamp(stamp string) {
 // or (false, error) if git probe failed due to an error (e.g., missing git, unsafe repo, permissions,
 // or ErrProbeTimedOut).
 func (g *GitIntegrator) CheckGitRepo() (bool, error) {
-	output, err := Probe(g.projectDir, "rev-parse", "--git-dir")
+	_, err := Probe(g.projectDir, "rev-parse", "--git-dir")
 	if err == nil {
 		return true, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 {
-		outStr := strings.ToLower(string(output))
-		if strings.Contains(outStr, "not a git repository") || strings.Contains(outStr, "must be run in a work tree") {
+		reason := strings.ToLower(err.Error())
+		if strings.Contains(reason, "not a git repository") || strings.Contains(reason, "must be run in a work tree") {
 			return false, nil
 		}
 	}
-	return false, fmt.Errorf("git repository check failed: %w (output: %s)", err, strings.TrimSpace(string(output)))
+	return false, fmt.Errorf("git repository check failed: %w", err)
 }
 
 // IsGitRepo checks if the project directory is within a git repository
@@ -448,19 +455,25 @@ var bookkeepingExclusions = []string{
 //   - -z, so names with spaces or non-ASCII characters arrive unquoted.
 //
 // Returns empty list if:
-//   - No git repo found (not an error)
+//   - The project is confirmed not to be in a git repo (not an error)
 //   - No uncommitted files in project directory
 //   - Only Wayfinder bookkeeping files are uncommitted
+//
+// A repository check that failed, by a stalled, missing or refusing Git, is an
+// error: an empty list would tell the caller that the tree is clean.
 func (g *GitIntegrator) GetUncommittedFilesInProjectDir() ([]string, error) {
-	// Check if git repo exists
-	if !g.IsGitRepo() {
+	isRepo, err := g.CheckGitRepo()
+	if err != nil {
+		return nil, err
+	}
+	if !isRepo {
 		return []string{}, nil // Not an error - return empty list
 	}
 
 	args := []string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal", "--", "."}
 	output, err := Probe(g.projectDir, append(args, bookkeepingExclusions...)...)
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, output)
+		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 
 	var uncommittedFiles []string
@@ -504,7 +517,7 @@ func (g *GitIntegrator) GetModifiedSourceFiles(projectDir string) ([]string, err
 	// Execute git status --porcelain
 	output, err := Probe(projectDir, "status", "--porcelain")
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, output)
+		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 
 	// Parse output

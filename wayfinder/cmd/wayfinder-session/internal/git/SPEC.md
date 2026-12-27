@@ -26,8 +26,13 @@
 
 **WAYFINDER-GIT-09** When a worktree lifecycle is exercised, the system shall prevent conflicting paths and preserve repository integrity.
 
+**WAYFINDER-GIT-10** When Git writes a diagnostic while answering a query, the system shall keep it out of the reported paths and include it in the error if the query fails.
+
+**WAYFINDER-GIT-11** When uncommitted files are queried and Git cannot tell whether the project is in a repository, the system shall return an error rather than an empty list.
+
 ## BDD Traceability
 
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/git/*_test.go`
 - Feature: `agm/test/bdd/features/wayfinder_internal_package_guardrails.feature`
 - Dirty check before start-phase (WAYFINDER-GIT-05): `git_bookkeeping_test.go`, and `TestRunStartPhaseDirtyCheckIgnoresWayfinderBookkeeping` in `wayfinder/cmd/wayfinder-session/commands`
+- Git diagnostics and failed repository checks (WAYFINDER-GIT-10, WAYFINDER-GIT-11): `probe_test.go`

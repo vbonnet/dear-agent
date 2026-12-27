@@ -563,3 +563,31 @@ func TestRunReportsTruncation(t *testing.T) {
 		}
 	}
 }
+
+// TestRunSplitsStderrOnRequest covers both capture modes. Gates quote one
+// combined transcript; callers that parse stdout need stderr kept out of it.
+func TestRunSplitsStderrOnRequest(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		split               bool
+		wantOut, wantStderr string
+	}{
+		{split: false, wantOut: "one\ntwo\nthree\n"},
+		{split: true, wantOut: "one\nthree\n", wantStderr: "two\n"},
+	} {
+		res := Command{
+			Label:       "stderr capture",
+			Name:        "sh",
+			Args:        []string{"-c", "echo one; echo two >&2; echo three"},
+			Timeout:     60 * time.Second,
+			Heartbeat:   time.Hour,
+			Progress:    &bytes.Buffer{},
+			SplitStderr: tc.split,
+		}.Run()
+		if res.Err != nil || res.Output != tc.wantOut || res.Stderr != tc.wantStderr {
+			t.Errorf("SplitStderr=%v: Output %q, Stderr %q, Err %v; want %q, %q, nil",
+				tc.split, res.Output, res.Stderr, res.Err, tc.wantOut, tc.wantStderr)
+		}
+	}
+}

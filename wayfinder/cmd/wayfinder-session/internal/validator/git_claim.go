@@ -120,7 +120,7 @@ func shouldValidateGitCommit(phaseName string) bool {
 func getUncommittedFilesInProjectDir(projectDir string) ([]string, error) {
 	output, err := git.Probe(projectDir, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".")
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, output)
+		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 	return uncommittedPaths(string(output)), nil
 }

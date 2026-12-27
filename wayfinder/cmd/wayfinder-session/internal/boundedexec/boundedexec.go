@@ -72,11 +72,18 @@ type Command struct {
 	// which would otherwise flood the progress output. Heartbeats and timeouts
 	// are still reported, so a stalled probe is never silent.
 	Quiet bool
+
+	// SplitStderr captures stderr in Result.Stderr instead of mixing it into
+	// Result.Output. It is for commands whose stdout is parsed, where a warning
+	// from a command that succeeded would otherwise read as data. Gates that
+	// quote their output leave it off, which keeps the two streams in order.
+	SplitStderr bool
 }
 
 // Result is the outcome of one Command.
 type Result struct {
 	Output   string        // combined stdout and stderr; beyond MaxOutputBytes the middle is dropped
+	Stderr   string        // stderr alone, under the same limit; empty unless SplitStderr moved it out of Output
 	Elapsed  time.Duration // how long the command actually ran
 	TimedOut bool          // the wall-clock bound expired
 	// Truncated reports that the middle of Output was dropped to stay within
@@ -152,8 +159,12 @@ func (c Command) Run() Result {
 	cmd.WaitDelay = waitDelay
 
 	out := &cappedWriter{limit: MaxOutputBytes}
+	errOut := out
+	if c.SplitStderr {
+		errOut = &cappedWriter{limit: MaxOutputBytes}
+	}
 	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stderr = errOut
 
 	sink := newProgressSink(progress)
 	defer sink.close()
@@ -223,7 +234,11 @@ func (c Command) Run() Result {
 	signal.Stop(arrived)
 	endIfInterrupted(cmd, arrived, interrupted)
 
-	return Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Truncated: out.dropped > 0, Err: err}
+	result := Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Truncated: out.dropped > 0, Err: err}
+	if c.SplitStderr {
+		result.Stderr = errOut.String()
+	}
+	return result
 }
 
 // endIfInterrupted ends Wayfinder with the signal that arrived, if one did,

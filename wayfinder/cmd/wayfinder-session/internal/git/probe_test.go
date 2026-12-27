@@ -5,22 +5,32 @@ package git
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
+
+// installGit puts a shell script named `git` first on PATH.
+func installGit(t *testing.T, script string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
 
 // installStalledGit puts a `git` on PATH that never answers, standing in for a
 // Git blocked on filesystem access or an fsmonitor integration, and shortens
 // ProbeTimeout so the test observes the bound quickly.
 func installStalledGit(t *testing.T) {
 	t.Helper()
-	bin := t.TempDir()
-	script := "#!/bin/sh\nexec sleep 600\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatalf("write stalled git: %v", err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installGit(t, "exec sleep 600\n")
 	previous := ProbeTimeout
 	ProbeTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { ProbeTimeout = previous })
@@ -60,12 +70,7 @@ func TestGetModifiedSourceFilesIsBoundedWhenGitStalls(t *testing.T) {
 // as the full inventory could hide an uncommitted source file there and pass
 // the BUILD Git gate. The probe must fail instead.
 func TestProbeRejectsTruncatedOutput(t *testing.T) {
-	bin := t.TempDir()
-	script := "#!/bin/sh\nhead -c 9437184 /dev/zero | tr '\\000' x\necho\necho '?? middle.go'\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatalf("write noisy git: %v", err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installGit(t, "head -c 9437184 /dev/zero | tr '\\000' x\necho\necho '?? middle.go'\n")
 
 	out, err := Probe(t.TempDir(), "status", "--porcelain")
 	if !errors.Is(err, ErrProbeOutputTruncated) {
@@ -73,5 +78,81 @@ func TestProbeRejectsTruncatedOutput(t *testing.T) {
 	}
 	if out != "" {
 		t.Fatalf("Probe() returned %d bytes of partial output alongside the error", len(out))
+	}
+}
+
+// TestQueriesIgnoreGitWarnings runs the real Git behind a wrapper that warns on
+// stderr first, as Git does for an unreadable directory or a bad config value
+// while still exiting 0. The warning is not a path: it must neither make a
+// clean tree look dirty nor become part of the first reported name.
+func TestQueriesIgnoreGitWarnings(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		dirty []string
+	}{
+		{name: "clean tree"},
+		{name: "one new file", dirty: []string{"main.go"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := setupGitRepo(t)
+			writeRepoFile(t, repo, "README.md", "# Test\n")
+			gittest.Run(t, repo, "add", ".")
+			gittest.Run(t, repo, "commit", "-m", "Initial")
+			for _, name := range tc.dirty {
+				writeRepoFile(t, repo, name, "package main\n")
+			}
+			installGit(t, "echo 'warning: synthetic status message' >&2\nexec '"+realGit+"' \"$@\"\n")
+
+			uncommitted, err := New(repo).GetUncommittedFilesInProjectDir()
+			if err != nil || !slices.Equal(uncommitted, tc.dirty) {
+				t.Errorf("GetUncommittedFilesInProjectDir() = %q, %v; want %q", uncommitted, err, tc.dirty)
+			}
+		})
+	}
+}
+
+// TestProbeFailureCarriesGitDiagnostic keeps the reason Git gave, which it
+// writes to stderr, in the error of a failed probe.
+func TestProbeFailureCarriesGitDiagnostic(t *testing.T) {
+	installGit(t, "echo partial\necho 'fatal: synthetic failure' >&2\nexit 3\n")
+
+	out, err := Probe(t.TempDir(), "status")
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || !strings.Contains(err.Error(), "fatal: synthetic failure") {
+		t.Errorf("Probe() error = %v, want exit code 3 with Git's message", err)
+	}
+	if out != "partial\n" {
+		t.Errorf("Probe() output = %q, want stdout alone", out)
+	}
+}
+
+// TestGetUncommittedFilesInProjectDirReportsFailedRepoCheck covers a Git that
+// cannot say whether the project is in a repository. An empty list would read
+// as a clean tree and let start-phase run over uncommitted work.
+func TestGetUncommittedFilesInProjectDirReportsFailedRepoCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		install func(t *testing.T)
+		check   func(err error) bool
+	}{
+		{"stalled", installStalledGit, func(err error) bool { return errors.Is(err, ErrProbeTimedOut) }},
+		{"refusing", func(t *testing.T) {
+			installGit(t, "echo 'fatal: detected dubious ownership in repository' >&2\nexit 128\n")
+		}, func(err error) bool { return err != nil && strings.Contains(err.Error(), "dubious ownership") }},
+		{"missing", func(t *testing.T) { t.Setenv("PATH", t.TempDir()) },
+			func(err error) bool { return errors.Is(err, exec.ErrNotFound) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.install(t)
+			files, err := New(dir).GetUncommittedFilesInProjectDir()
+			if !tc.check(err) || len(files) != 0 {
+				t.Errorf("GetUncommittedFilesInProjectDir() = %q, %v; want the failed check as an error", files, err)
+			}
+		})
 	}
 }
