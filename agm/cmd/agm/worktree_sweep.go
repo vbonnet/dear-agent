@@ -90,8 +90,8 @@ restore it with git:
   git for-each-ref refs/agm/parked
   git worktree add --detach <folder> <ref>
 
-A worktree stays when git could not save all of it: another repository inside,
-local settings or keys that git ignores, or too much uncommitted data.
+A worktree stays when its work cannot be saved: another repository inside, an
+ignored file that may hold secrets, an unresolved merge, or too much data.
 
 Examples:
   agm worktree sweep

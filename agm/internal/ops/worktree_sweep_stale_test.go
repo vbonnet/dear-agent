@@ -94,6 +94,10 @@ func TestSweep_StaleKeepsWhatIsNotSafeToRemove(t *testing.T) {
 		{"a process works in it", func(f *fakeSweepDeps) {
 			f.processDirs = []string{wt}
 		}, ClassActive},
+		{"it is detached and a process works in it", func(f *fakeSweepDeps) {
+			f.discovered[0].Branch = ""
+			f.processDirs = []string{wt + "/pkg"}
+		}, ClassActive},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

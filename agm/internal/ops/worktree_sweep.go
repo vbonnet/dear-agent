@@ -428,7 +428,7 @@ func (u worktreeUse) verdict(opts SweepOptions, path string) (Classification, st
 // has nothing to say about a detached checkout, a folder with one stray file in
 // it, or a branch nobody pushed, and those are what piles up.
 func staleOr(opts SweepOptions, deps SweepDeps, use worktreeUse, st WorktreeStatus) WorktreeStatus {
-	unfinished := st.Class == ClassDirty || st.Class == ClassOrphaned || st.Reason == "detached-head"
+	unfinished := st.Class == ClassDirty || st.Class == ClassOrphaned || st.Reason == detachedHead
 	if opts.StaleAfter <= 0 || !unfinished || use.activityErr[st.Path] != nil {
 		return st
 	}
@@ -511,9 +511,13 @@ func isLockedError(err error) bool {
 	return strings.Contains(msg, "locked") || strings.Contains(msg, "unlock first")
 }
 
+// detachedHead is the reason given for a worktree that has no branch to reason
+// about.
+const detachedHead = "detached-head"
+
 // ownershipClass returns a terminal class (and ok=true) when a worktree must
-// not even be evaluated for merge: it is owned by something live, or it is a
-// detached HEAD with no branch to reason about. ok=false means "keep going".
+// not even be evaluated for merge because it is owned by something live or
+// marked to be preserved. ok=false means "keep going".
 func ownershipClass(opts SweepOptions, dw DiscoveredWorktree, selfPath string) (Classification, string, bool) {
 	switch {
 	case dw.Outside:
@@ -530,8 +534,22 @@ func ownershipClass(opts SweepOptions, dw DiscoveredWorktree, selfPath string) (
 		return ClassActive, "locked-active-session", true
 	case dw.Locked && gitpkg.IsExplicitPreserve(dw.LockReason):
 		return ClassUnknown, "locked-preserved:" + dw.LockReason, true
-	case dw.Branch == "":
-		return ClassUnknown, "detached-head", true
+	}
+	return "", "", false
+}
+
+// useOrOwnership returns a terminal class when the worktree belongs to something
+// live, may be in use, or has no branch. The branch comes last: a detached
+// worktree can go once it is stale, so its use has to be known first.
+func useOrOwnership(opts SweepOptions, dw DiscoveredWorktree, selfPath string, use worktreeUse) (Classification, string, bool) {
+	if c, reason, ok := ownershipClass(opts, dw, selfPath); ok {
+		return c, reason, true
+	}
+	if c, reason, ok := use.verdict(opts, dw.Path); ok {
+		return c, reason, true
+	}
+	if dw.Branch == "" {
+		return ClassUnknown, detachedHead, true
 	}
 	return "", "", false
 }
@@ -572,11 +590,7 @@ func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath
 		st.LastCommit, st.Subject = when, subj
 	}
 
-	c, reason, ok := ownershipClass(opts, dw, selfPath)
-	if !ok {
-		c, reason, ok = use.verdict(opts, dw.Path)
-	}
-	if ok {
+	if c, reason, ok := useOrOwnership(opts, dw, selfPath, use); ok {
 		return setClass(st, c, reason)
 	}
 

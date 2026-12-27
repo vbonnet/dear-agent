@@ -178,6 +178,66 @@ func TestParkWorktree_RefusesWhatGitWouldNotSave(t *testing.T) {
 	}
 }
 
+// Ignored does not mean unwanted: settings and notes are ignored too.
+func TestParkWorktree_SavesIgnoredFilesThatAreNotBuildOutput(t *testing.T) {
+	r := newParkRepo(t)
+	commitFile(t, r.wt, ".gitignore", "*.local.json\n*.log\n/tool\nnode_modules/\n*odd*\n", "ignore more")
+	r.write(".claude/settings.local.json", `{"permissions":{}}`)
+	r.write("notes *odd* [1].md", "literal name")
+	r.write("tool", "\x7fELF-program")
+	r.write("run.log", "noise")
+	r.write("node_modules/a/index.js", "x")
+	r.write("node_modules/b/index.js", "x")
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := r.git(r.repo, "-c", "core.quotePath=false", "diff", "--name-only", "feature", ref)
+	if saved != ".claude/settings.local.json\nnotes *odd* [1].md" {
+		t.Errorf("saved:\n%s", saved)
+	}
+	msg := r.git(r.repo, "log", "-1", "--format=%B", ref)
+	for _, dropped := range []string{"  tool", "  run.log", "  node_modules/"} {
+		if strings.Count(msg, dropped+"\n")+strings.Count(msg+"\n", dropped+"\n") == 0 {
+			t.Errorf("message does not name%s:\n%s", dropped, msg)
+		}
+	}
+	if strings.Contains(msg, "index.js") {
+		t.Errorf("a dropped folder is listed file by file:\n%s", msg)
+	}
+}
+
+func TestParkWorktree_KeepsStagedContentThatTheFileNoLongerHas(t *testing.T) {
+	r := newParkRepo(t)
+	r.write("tracked.txt", "staged version\n")
+	r.git(r.wt, "add", "tracked.txt")
+	r.write("tracked.txt", "version on disk\n")
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.git(r.repo, "show", ref+":tracked.txt"); got != "version on disk" {
+		t.Errorf("saved file = %q", got)
+	}
+	if got := r.git(r.repo, "show", ref+"^2:tracked.txt"); got != "staged version" {
+		t.Errorf("saved index = %q", got)
+	}
+}
+
+func TestParkWorktree_RefusesAnUnresolvedMerge(t *testing.T) {
+	r := newParkRepo(t)
+	commitFile(t, r.wt, "tracked.txt", "ours\n", "ours")
+	commitFile(t, r.repo, "tracked.txt", "theirs\n", "theirs")
+	if out, err := exec.Command("git", "-C", r.wt, "merge", "main").CombinedOutput(); err == nil {
+		t.Fatalf("the merge was meant to conflict: %s", out)
+	}
+	if ref, err := ParkWorktree(r.wt, "wt"); !errors.Is(err, ErrCannotPark) || ref != "" {
+		t.Errorf("ParkWorktree = %q, %v; want a refusal", ref, err)
+	}
+}
+
 func TestCheckParkable_AllowsWhatAnInstallBringsBack(t *testing.T) {
 	r := newParkRepo(t)
 	r.write("node_modules/pkg/test/fixture.pem", "x")
@@ -200,10 +260,15 @@ func TestUncommittedActivity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Remove(filepath.Join(r.wt, "gone.txt")); err != nil {
-		t.Fatal(err)
-	}
 	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(recent) {
 		t.Errorf("UncommittedActivity = %v, %v; want %v", got, err, recent)
+	}
+
+	// Deleting is an edit too, and only the folder remembers when.
+	if err := os.RemoveAll(filepath.Join(r.wt, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := UncommittedActivity(r.wt); err != nil || time.Since(got) > time.Minute {
+		t.Errorf("after deleting a folder: %v, %v; want just now", got, err)
 	}
 }

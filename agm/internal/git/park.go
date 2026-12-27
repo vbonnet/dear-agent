@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -39,10 +40,7 @@ func UncommittedActivity(worktreePath string) (time.Time, error) {
 	}
 	var latest time.Time
 	for _, f := range files {
-		info, err := os.Lstat(filepath.Join(worktreePath, f))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // a deleted file has no time of its own
-		}
+		info, err := lstatOrParent(worktreePath, f)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("stat %s: %w", f, err)
 		}
@@ -53,20 +51,35 @@ func UncommittedActivity(worktreePath string) (time.Time, error) {
 	return latest, nil
 }
 
+// lstatOrParent describes a file, or the nearest folder that is left where a
+// deleted file was. Deleting an entry updates its folder's time, and that is the
+// only trace of when it happened.
+func lstatOrParent(root, name string) (fs.FileInfo, error) {
+	for {
+		info, err := os.Lstat(filepath.Join(root, name))
+		if !errors.Is(err, fs.ErrNotExist) || name == "." {
+			return info, err
+		}
+		name = filepath.Dir(name)
+	}
+}
+
 // ParkWorktree saves everything in a worktree that exists nowhere else, so that
 // its folder can be removed without losing work. It changes neither the
 // worktree nor its index.
 //
-// Uncommitted and untracked files become one commit on top of HEAD. A detached
-// HEAD is kept as it is. The result is stored under ParkedRefPrefix and
+// Uncommitted and untracked files become one commit on top of HEAD, together
+// with ignored files that are neither build output nor secrets. Staged content
+// that differs from the file on disk is kept as that commit's second parent, the
+// way git stash does it. A detached HEAD is kept as it is. The result is stored under ParkedRefPrefix and
 // returned; ref is empty when there was nothing to save, because the checked-out
 // branch already keeps its commits. To get the work back:
 //
 //	git worktree add --detach <folder> <ref>
 //
-// It refuses, with ErrCannotPark, whatever git would not save in full: another
-// repository inside the folder, local settings or keys that git ignores, and
-// more than MaxParkedBytes.
+// It refuses, with ErrCannotPark, whatever should not or cannot be saved:
+// another repository inside the folder, ignored files that hold secrets, an
+// unresolved merge, and more than MaxParkedBytes.
 func ParkWorktree(worktreePath, name string) (ref string, err error) {
 	if err := CheckParkable(worktreePath); err != nil {
 		return "", err
@@ -79,9 +92,13 @@ func ParkWorktree(worktreePath, name string) (ref string, err error) {
 	if err != nil {
 		return "", err
 	}
+	ignored, err := sortIgnored(worktreePath)
+	if err != nil {
+		return "", err
+	}
 	keep := head
-	if len(files) > 0 {
-		if keep, err = commitUncommitted(worktreePath, head, name); err != nil {
+	if len(files)+len(ignored.save) > 0 {
+		if keep, err = commitUncommitted(worktreePath, head, name, ignored); err != nil {
 			return "", err
 		}
 	} else if kept, err := headIsKept(worktreePath); err != nil || kept {
@@ -111,98 +128,139 @@ func headIsKept(worktreePath string) (bool, error) {
 
 // commitUncommitted writes the working tree as a commit through an index of its
 // own, then checks the result against the files on disk.
-func commitUncommitted(worktreePath, head, name string) (string, error) {
+func commitUncommitted(worktreePath, head, name string, ignored ignoredFiles) (string, error) {
 	tmp, err := os.MkdirTemp("", "agm-park-")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	// Start from a copy of the worktree's own index, which knows the files a
-	// sparse checkout leaves out. An empty index would record them as deleted.
-	index, err := gitLine(worktreePath, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
-	if err != nil {
-		return "", err
-	}
-	content, err := os.ReadFile(index)
-	if err != nil {
-		return "", fmt.Errorf("read worktree index: %w", err)
-	}
 	private := filepath.Join(tmp, "index")
-	if err := os.WriteFile(private, content, 0o600); err != nil { //nolint:gosec // inside the folder made above
+	if err := copyIndex(worktreePath, private); err != nil {
 		return "", err
 	}
 	env := []string{"GIT_INDEX_FILE=" + private}
+	// Taken before the files on disk go in, which replaces what was staged.
+	staged, err := gitLine(worktreePath, env, "write-tree")
+	if err != nil {
+		return "", fmt.Errorf("%w: its index cannot be saved, as during an unresolved merge: %w", ErrCannotPark, err)
+	}
 	if _, err := gitLine(worktreePath, env, "add", "--all"); err != nil {
+		return "", err
+	}
+	if err := addIgnored(worktreePath, env, ignored.save); err != nil {
 		return "", err
 	}
 	tree, err := gitLine(worktreePath, env, "write-tree")
 	if err != nil {
 		return "", err
 	}
+	if err := verifySaved(worktreePath, env, head); err != nil {
+		return "", err
+	}
+
+	parents := []string{"-p", head}
+	headTree, err := gitLine(worktreePath, nil, "rev-parse", head+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	if staged != headTree && staged != tree {
+		index, err := commitTree(worktreePath, staged, "Staged content of the worktree "+name, "-p", head)
+		if err != nil {
+			return "", err
+		}
+		parents = append(parents, "-p", index)
+	}
+	return commitTree(worktreePath, tree, parkedMessage(name, ignored.drop), parents...)
+}
+
+// copyIndex starts the saved index from the worktree's own, which knows the
+// files a sparse checkout leaves out. An empty index would record them as
+// deleted.
+func copyIndex(worktreePath, to string) error {
+	index, err := gitLine(worktreePath, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	content, err := os.ReadFile(index)
+	if err != nil {
+		return fmt.Errorf("read worktree index: %w", err)
+	}
+	return os.WriteFile(to, content, 0o600) //nolint:gosec // inside a private temporary folder
+}
+
+// verifySaved compares the index in env with the files on disk.
+func verifySaved(worktreePath string, env []string, head string) error {
 	// A repository inside the folder is recorded as a bare pointer to a commit
 	// that only that repository has.
 	added, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "-z", head)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if bytes.Contains(added, []byte(" 160000 ")) {
-		return "", fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
+		return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
 	}
 	// Something may have written to the folder in the meantime.
 	if _, err := gitLine(worktreePath, env, "diff-files", "--quiet"); err != nil {
-		return "", fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
+		return fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
 	}
-	if rest, err := gitOutput(worktreePath, env, "ls-files", "--others", "--exclude-standard", "-z"); err != nil {
-		return "", err
-	} else if len(rest) > 0 {
-		return "", fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
-	}
-
-	message, err := parkedMessage(worktreePath, name)
+	rest, err := gitOutput(worktreePath, env, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
-		return "", err
+		return err
 	}
+	if len(rest) > 0 {
+		return fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
+	}
+	return nil
+}
+
+func commitTree(worktreePath, tree, message string, parents ...string) (string, error) {
 	identity := []string{
 		"GIT_AUTHOR_NAME=agm", "GIT_AUTHOR_EMAIL=agm@localhost",
 		"GIT_COMMITTER_NAME=agm", "GIT_COMMITTER_EMAIL=agm@localhost",
 	}
-	return gitLine(worktreePath, identity, "-c", "commit.gpgSign=false",
-		"commit-tree", tree, "-p", head, "-m", message)
+	args := append([]string{"-c", "commit.gpgSign=false", "commit-tree", tree, "-m", message}, parents...)
+	return gitLine(worktreePath, identity, args...)
 }
 
-func parkedMessage(worktreePath, name string) (string, error) {
-	ignored, err := ignoredPaths(worktreePath)
-	if err != nil {
-		return "", err
+// addIgnored stages ignored files by their literal names.
+func addIgnored(worktreePath string, env, files []string) error {
+	if len(files) == 0 {
+		return nil
 	}
+	list, err := os.CreateTemp("", "agm-park-paths-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(list.Name()) }()
+	_, err = list.WriteString(strings.Join(files, "\x00"))
+	if err := errors.Join(err, list.Close()); err != nil {
+		return err
+	}
+	_, err = gitLine(worktreePath, env, "--literal-pathspecs", "add", "--force",
+		"--pathspec-from-file="+list.Name(), "--pathspec-file-nul")
+	return err
+}
+
+func parkedMessage(name string, dropped []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Uncommitted work from the worktree %s\n\nSaved by agm before it removed the folder.\n", name)
-	if len(ignored) == 0 {
-		return b.String(), nil
+	if len(dropped) == 0 {
+		return b.String()
 	}
-	b.WriteString("\nNot saved, because the repository ignores them:\n")
-	for i, p := range ignored {
+	b.WriteString("\nNot saved, because they are ignored build output:\n")
+	for i, p := range dropped {
 		if i == maxDroppedPaths {
-			fmt.Fprintf(&b, "  and %d more\n", len(ignored)-i)
+			fmt.Fprintf(&b, "  and %d more\n", len(dropped)-i)
 			break
 		}
 		fmt.Fprintf(&b, "  %s\n", p)
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // CheckParkable returns why ParkWorktree would refuse this worktree, or nil. It
 // changes nothing.
 func CheckParkable(worktreePath string) error {
-	ignored, err := gitOutput(worktreePath, nil, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
-	if err != nil {
-		return err
-	}
-	for _, p := range splitNUL(ignored) {
-		if isLocalSecretOrSetting(p) {
-			return fmt.Errorf("%w: it holds %s, which git ignores and cannot save", ErrCannotPark, p)
-		}
-	}
 	nested, err := hasNestedRepository(worktreePath)
 	if err != nil {
 		return err
@@ -210,13 +268,19 @@ func CheckParkable(worktreePath string) error {
 	if nested != "" {
 		return fmt.Errorf("%w: it holds another repository, %s", ErrCannotPark, nested)
 	}
-
+	ignored, err := sortIgnored(worktreePath)
+	if err != nil {
+		return err
+	}
+	if ignored.secret != "" {
+		return fmt.Errorf("%w: it holds %s, an ignored file that may have secrets in it", ErrCannotPark, ignored.secret)
+	}
 	files, err := uncommittedFiles(worktreePath)
 	if err != nil {
 		return err
 	}
 	var total int64
-	for _, f := range files {
+	for _, f := range slices.Concat(files, ignored.save) {
 		if info, err := os.Lstat(filepath.Join(worktreePath, f)); err == nil && info.Mode().IsRegular() {
 			total += info.Size()
 		}
@@ -228,23 +292,63 @@ func CheckParkable(worktreePath string) error {
 	return nil
 }
 
-// rebuiltFolders are filled by package managers and build tools. The keys and
-// settings in them are fixtures that come back with the next install.
-var rebuiltFolders = []string{
-	"node_modules", "vendor", ".venv", "venv", "site-packages", "__pycache__", "target", ".cache",
+// ignoredFiles divides what git ignores in a worktree by what parking does with
+// it. Anything not known to be build output is saved, because "ignored" only
+// says that it does not belong in the repository, not that nobody wants it.
+type ignoredFiles struct {
+	save   []string
+	drop   []string // build output; folders of it are named once
+	secret string   // the first file that may hold secrets, which git must not store
 }
 
-// isLocalSecretOrSetting reports whether an ignored path is the kind a person
-// makes by hand and cannot rebuild. Ignored files are otherwise build output
-// and caches.
-func isLocalSecretOrSetting(path string) bool {
-	parts := strings.Split(filepath.ToSlash(path), "/")
-	base := parts[len(parts)-1]
-	for _, folder := range parts[:len(parts)-1] {
-		if slices.Contains(rebuiltFolders, folder) {
-			return false
+func sortIgnored(worktreePath string) (ignoredFiles, error) {
+	out, err := gitOutput(worktreePath, nil, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+	if err != nil {
+		return ignoredFiles{}, err
+	}
+	var files ignoredFiles
+	for _, p := range splitNUL(out) {
+		folder := rebuiltFolder(p)
+		switch {
+		case folder != "":
+			if !slices.Contains(files.drop, folder) {
+				files.drop = append(files.drop, folder)
+			}
+		case mayHoldSecrets(p):
+			if files.secret == "" {
+				files.secret = p
+			}
+		case isBuildOutput(filepath.Join(worktreePath, p)):
+			files.drop = append(files.drop, p)
+		default:
+			files.save = append(files.save, p)
 		}
 	}
+	return files, nil
+}
+
+// rebuiltFolders are filled by package managers and build tools. Keys and
+// settings in them are fixtures that come back with the next install.
+var rebuiltFolders = []string{
+	"node_modules", "vendor", ".venv", "venv", "site-packages", "__pycache__", "target",
+	".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", "bin", "dist", "build",
+	"coverage",
+}
+
+// rebuiltFolder returns the outermost rebuilt folder that holds path, with a
+// trailing slash, or "".
+func rebuiltFolder(path string) string {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	for i, folder := range parts[:len(parts)-1] {
+		if slices.Contains(rebuiltFolders, folder) {
+			return strings.Join(parts[:i+1], "/") + "/"
+		}
+	}
+	return ""
+}
+
+func mayHoldSecrets(path string) bool {
+	base := filepath.Base(path)
 	if base == ".env" || base == ".envrc" || strings.HasPrefix(base, ".env.") {
 		return true
 	}
@@ -254,6 +358,29 @@ func isLocalSecretOrSetting(path string) bool {
 	}
 	return strings.HasPrefix(base, "credentials") || strings.HasPrefix(base, "id_rsa") ||
 		strings.HasPrefix(base, "id_ed25519")
+}
+
+// isBuildOutput recognizes what compilers, test runners and loggers write, by
+// extension and, for a program with no extension, by its first bytes.
+func isBuildOutput(path string) bool {
+	switch filepath.Ext(path) {
+	case ".log", ".out", ".test", ".prof", ".pyc", ".o", ".a", ".so", ".dylib", ".class", ".tmp":
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	magic := make([]byte, 4)
+	if _, err := io.ReadFull(f, magic); err != nil {
+		return false
+	}
+	switch string(magic) {
+	case "\x7fELF", "\xcf\xfa\xed\xfe", "\xce\xfa\xed\xfe", "\xca\xfe\xba\xbe": // ELF and Mach-O
+		return true
+	}
+	return false
 }
 
 // hasNestedRepository returns the first folder below the root that has git
@@ -292,14 +419,6 @@ func uncommittedFiles(worktreePath string) ([]string, error) {
 		return nil, err
 	}
 	return append(splitNUL(changed), splitNUL(untracked)...), nil
-}
-
-func ignoredPaths(worktreePath string) ([]string, error) {
-	out, err := gitOutput(worktreePath, nil, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
-	if err != nil {
-		return nil, err
-	}
-	return splitNUL(out), nil
 }
 
 func splitNUL(out []byte) []string {
