@@ -22,6 +22,8 @@ name: Gemini PR Review
 #   must name the single GitHub login allowed to attest an interactive Gemini
 #   review. An explicit login remains valid if the repository moves between a
 #   personal account and an organization; an unset value fails closed.
+#   For Agy reviews, set GEMINI_AGY_MODEL to the exact Gemini ID from
+#   `agy models`. Use that ID in the review as "Reviewer: <id> via Agy".
 #
 # The job no-ops cleanly until GEMINI_API_KEY is present, skips PRs from forks
 # (which have no access to repo secrets), and skips drafts until GitHub emits
@@ -198,6 +200,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REVIEWER: ${{ vars.GEMINI_FALLBACK_REVIEWER }}
+          AGY_MODEL: ${{ vars.GEMINI_AGY_MODEL }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if gh api --paginate \
@@ -205,6 +208,7 @@ jobs:
             jq --slurp --exit-status \
               --arg base "$BASE_SHA" \
               --arg head "$HEAD_SHA" \
+              --arg agy "$AGY_MODEL" \
               --arg reviewer "$REVIEWER" '
               add | any(.[];
                 ($reviewer | length) > 0
@@ -212,21 +216,20 @@ jobs:
                 and .commit_id == $head
                 and .state == "COMMENTED"
                 and (
-                  ((.body // "") | startswith(
-                    "Reviewed head: " + $head
-                    + "\n\nGemini quota fallback attestation"
-                    + "\nReviewer: Gemini Flash-Lite web"
-                    + "\nInput: complete exact diff"
-                    + "\nBase SHA: " + $base
-                  ))
-                  or
-                  ((.body // "") | startswith(
-                    "Reviewed head: " + $head
-                    + "\n\nGemini quota fallback attestation"
-                    + "\nReviewer: Gemini 3.6 Flash High via Agy"
-                    + "\nInput: complete exact diff"
-                    + "\nBase SHA: " + $base
-                  ))
+                  ((.body // "") | split("\n")) as $lines
+                  | $lines[0] == ("Reviewed head: " + $head)
+                  and $lines[1] == ""
+                  and $lines[2] == "Gemini quota fallback attestation"
+                  and (
+                    $lines[3] == "Reviewer: Gemini Flash-Lite web"
+                    or (
+                      ($agy | test("^gemini-[a-z0-9][a-z0-9.-]*\\z"))
+                      and $lines[3] == ("Reviewer: " + $agy + " via Agy")
+                    )
+                  )
+                  and $lines[4] == "Input: complete exact diff"
+                  and $lines[5] == ("Base SHA: " + $base)
+                  and ($lines[6:] | any(test("\\S")))
                 )
               )
             ' >/dev/null

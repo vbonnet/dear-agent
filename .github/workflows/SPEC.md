@@ -22,6 +22,8 @@
 
 **DECL-WORKFLOW-09** When a workflow creates an issue carrying a label, the workflow shall first ensure that the label exists in the repository, so a missing label cannot stop the alert from being filed. It shall leave an existing label as it is, and a failure to create the label shall not stop the step from updating an existing issue.
 
+**DECL-WORKFLOW-10** When a Gemini quota fallback is claimed, the system shall accept only a nonempty review from the configured reviewer on the exact head that attests to the complete diff against the exact base and names the supported web reviewer or the configured Gemini model in Agy.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/declarative_runtime_guardrails.feature`
@@ -36,3 +38,4 @@
   harness; deterministic Bats fixtures and workflow-source checks exercise the
   observable result protocol.
 - Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.
+- Gemini fallback (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` exercises the review step with paginated GitHub responses.
