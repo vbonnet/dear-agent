@@ -112,10 +112,16 @@ func TestRebuild_UnverifiableOwnerStays(t *testing.T) {
 	local := rebuildClone(t)
 	root := realTempDir(t)
 	// An out-of-range PID cannot give positive evidence that an owner exited.
-	wt := filepath.Join(root, "dear-agent-post-merge.99999999999999999999999.abc123", "build")
-	git(t, local, "worktree", "add", "--quiet", "--detach", wt)
+	var want []string
+	for _, pid := range []string{"2147483648", "99999999999999999999999"} {
+		wt := filepath.Join(root, "dear-agent-post-merge."+pid+".abc123", "build")
+		git(t, local, "worktree", "add", "--quiet", "--detach", wt)
+		want = append(want, wt)
+	}
 	runRebuildRecord(t, local, "TMPDIR="+root)
-	if got := linkedWorktrees(t, local); !slices.Equal(got, []string{wt}) {
-		t.Fatalf("unverifiable checkout disappeared: %v", got)
+	got := linkedWorktrees(t, local)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("want both unverifiable checkouts %v, got %v", want, got)
 	}
 }
