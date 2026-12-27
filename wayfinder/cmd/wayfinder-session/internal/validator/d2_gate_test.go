@@ -366,6 +366,37 @@ func TestValidateResearchContent_OverlapAndMethodologyRules(t *testing.T) {
 			wantErr: "outside 0-100%",
 		},
 		{
+			name:    "fenced example is not a methodology section",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				return strings.Replace(s, "## Search Methodology", "~~~md\n## Search Methodology\n~~~", 1)
+			},
+			wantErr: "search methodology",
+		},
+		{
+			name:    "commented overlap cannot waive the methodology requirement",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				return strings.Replace(s, "## Search Methodology", "<!-- Overlap: 100% -->", 1)
+			},
+			wantErr: "search methodology",
+		},
+		{
+			name:    "commented example cannot invalidate a real overlap",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				return "<!-- Overlap: 999% -->\n" + s
+			},
+		},
+		{
+			name:    "sample text cannot fill the word count",
+			fixture: "research-valid-87.md",
+			replace: func(s string) string {
+				return "Overlap: 100%\n\n~~~md\n" + s + "\n~~~\n"
+			},
+			wantErr: "too short",
+		},
+		{
 			name:    "mid-sentence methodology mention rejected",
 			fixture: "research-valid-87.md",
 			replace: func(s string) string {

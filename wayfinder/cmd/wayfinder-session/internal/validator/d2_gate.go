@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 )
 
 const (
@@ -51,7 +53,15 @@ func validateResearchContentFor(projectDir, op string) error {
 		)
 	}
 
-	content := string(data)
+	// Templates often include sample percentages and headings in comments
+	// or code blocks. Keep line breaks so examples cannot join adjacent prose.
+	var visible strings.Builder
+	visible.Grow(len(data))
+	for _, line := range markdownvisible.Lines(data) {
+		visible.WriteString(line.Text)
+		visible.WriteByte('\n')
+	}
+	content := visible.String()
 
 	// Extract and validate overlap percentage
 	overlap, err := extractOverlapPercentage(content)
