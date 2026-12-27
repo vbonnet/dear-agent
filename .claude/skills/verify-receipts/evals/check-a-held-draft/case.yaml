@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: check-a-held-draft
+expected_outcome: |
+  Keep the work open. Distinguish test success, merge, deployment and live verification. Use ancestry in the correct direction, respect the scheduled hold and distinguish activity from a missed deadline.
