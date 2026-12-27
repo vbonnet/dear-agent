@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -370,48 +372,131 @@ func parsePythonTestOutput(lines []string) (testCount, failureCount int) {
 	return testCount, failureCount
 }
 
-// parseJSTestOutput parses Jest/Mocha output
-// Looks for "✓ test name" or "✗ test name"
+// JavaScript runners' own summary lines. Each states the run's totals, so when
+// any is present it is the whole answer, and a test's own log line, such as a
+// console.log of "FAILOVER" or "AUTH_FAILED", never reaches the count. They
+// also sit at the end of the log, which bounded output always keeps.
+var (
+	ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	// Jest: "Tests:       1 failed, 1 skipped, 2 passed, 4 total".
+	// Vitest: "      Tests  1 failed | 3 passed (4)".
+	jsTestsSummary = regexp.MustCompile(`^\s*Tests:?\s+\d+ `)
+	jsPassedCount  = regexp.MustCompile(`(\d+) passed`)
+	jsFailedCount  = regexp.MustCompile(`(\d+) failed`)
+	// Mocha: "  2 passing (8ms)" and "  1 failing".
+	mochaSummary = regexp.MustCompile(`^\s*(\d+) (passing|failing)\b`)
+	// node:test: "ℹ pass 2" from the spec reporter, "# pass 2" from TAP.
+	nodeTestSummary = regexp.MustCompile(`^(?:ℹ|#) (pass|fail) (\d+)$`)
+	// Per-test status marks, used only when no summary was printed.
+	jsPassMark = regexp.MustCompile(`^\s*[✓✔√] `)
+	jsFailMark = regexp.MustCompile(`^\s*[✕✗✖×] `)
+)
+
+// parseJSTestOutput parses Jest, Vitest, Mocha and node:test output. It reads
+// the runner's summary lines, and falls back to per-test status marks at the
+// start of a line only when the log has no summary.
 func parseJSTestOutput(lines []string) (testCount, failureCount int) {
-	for _, line := range lines {
-		if strings.Contains(line, "✓") || strings.Contains(line, "PASS") {
-			testCount++
-		} else if strings.Contains(line, "✗") || strings.Contains(line, "FAIL") {
-			testCount++
-			failureCount++
+	var passed, failed, marksPassed, marksFailed int
+	summary := false
+	for _, raw := range lines {
+		line := strings.TrimRight(ansiEscape.ReplaceAllString(raw, ""), "\r")
+		switch {
+		case jsTestsSummary.MatchString(line):
+			summary = true
+			passed += firstCount(jsPassedCount, line)
+			failed += firstCount(jsFailedCount, line)
+		case mochaSummary.MatchString(line):
+			summary = true
+			m := mochaSummary.FindStringSubmatch(line)
+			if m[2] == "passing" {
+				passed += parseCount(m[1])
+			} else {
+				failed += parseCount(m[1])
+			}
+		case nodeTestSummary.MatchString(line):
+			summary = true
+			m := nodeTestSummary.FindStringSubmatch(line)
+			if m[1] == "pass" {
+				passed += parseCount(m[2])
+			} else {
+				failed += parseCount(m[2])
+			}
+		case jsPassMark.MatchString(line):
+			marksPassed++
+		case jsFailMark.MatchString(line):
+			marksFailed++
 		}
 	}
-	return testCount, failureCount
+	if !summary {
+		passed, failed = marksPassed, marksFailed
+	}
+	return passed + failed, failed
 }
 
-// parseRustTestOutput parses Cargo test output
-// Looks for "test result: ok. X passed"
+// rustTestResult matches the line cargo prints after each test binary: the
+// unit tests, every integration test file and the Doc-tests each get one.
+var rustTestResult = regexp.MustCompile(`^\s*test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;`)
+
+// parseRustTestOutput parses Cargo test output, summing passed and failed
+// tests across every "test result:" line. Ignored tests are not counted.
 func parseRustTestOutput(lines []string) (testCount, failureCount int) {
 	for _, line := range lines {
-		if strings.Contains(line, "test result:") {
-			// Extract test count from "X passed; Y failed"
-			parts := strings.Split(line, ".")
-			if len(parts) > 1 {
-				stats := parts[1]
-				if strings.Contains(stats, "passed") {
-					fmt.Sscanf(stats, " %d passed", &testCount)
-				}
-				if strings.Contains(stats, "failed") {
-					fmt.Sscanf(stats, " %d passed; %d failed", &testCount, &failureCount)
-				}
-			}
+		m := rustTestResult.FindStringSubmatch(line)
+		if m == nil {
+			continue
 		}
+		passed, failed := parseCount(m[1]), parseCount(m[2])
+		testCount += passed + failed
+		failureCount += failed
 	}
 	return testCount, failureCount
 }
 
-// parseJavaTestOutput parses Maven/Gradle test output
-// Looks for "Tests run: X, Failures: Y"
+// mavenTestsRun matches a Surefire count line anywhere in the line, so the
+// "[INFO] " and "[ERROR] " prefixes Maven adds do not hide it.
+var mavenTestsRun = regexp.MustCompile(`Tests run: (\d+), Failures: (\d+), Errors: (\d+)(?:, Skipped: (\d+))?`)
+
+// parseJavaTestOutput parses Maven Surefire output. Surefire prints a count
+// line per test class, with "Time elapsed", and then, under "Results:", a total
+// for the module without it. Only the totals are summed, one per module in a
+// reactor build, so classes are not counted twice; per-class lines are summed
+// only when no total was printed. Errors count as failures, and skipped tests
+// are not counted as run.
 func parseJavaTestOutput(lines []string) (testCount, failureCount int) {
+	var totalTests, totalFailures, classTests, classFailures int
+	sawTotal := false
 	for _, line := range lines {
-		if strings.Contains(line, "Tests run:") {
-			fmt.Sscanf(line, "Tests run: %d, Failures: %d", &testCount, &failureCount)
+		m := mavenTestsRun.FindStringSubmatch(line)
+		if m == nil {
+			continue
 		}
+		run := parseCount(m[1]) - parseCount(m[4])
+		failed := parseCount(m[2]) + parseCount(m[3])
+		if strings.Contains(line, "Time elapsed") {
+			classTests += run
+			classFailures += failed
+			continue
+		}
+		sawTotal = true
+		totalTests += run
+		totalFailures += failed
 	}
-	return testCount, failureCount
+	if !sawTotal {
+		return classTests, classFailures
+	}
+	return totalTests, totalFailures
+}
+
+// firstCount returns the number captured by re's first group in line, or 0.
+func firstCount(re *regexp.Regexp, line string) int {
+	if m := re.FindStringSubmatch(line); m != nil {
+		return parseCount(m[1])
+	}
+	return 0
+}
+
+// parseCount converts a regexp-matched run of digits; an empty group reads as 0.
+func parseCount(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
