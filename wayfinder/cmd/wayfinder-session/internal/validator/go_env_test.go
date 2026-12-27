@@ -232,7 +232,7 @@ func TestGoGateEnvChangesOnlyGoFlags(t *testing.T) {
 		t.Fatalf("env in the child: %v\n%s", res.Err, res.Output)
 	}
 	seen := map[string]string{}
-	for _, line := range strings.Split(res.Output, "\n") {
+	for line := range strings.SplitSeq(res.Output, "\n") {
 		if name, value, ok := strings.Cut(line, "="); ok {
 			seen[name] = value
 		}
