@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
@@ -104,5 +105,32 @@ func TestKillTmuxAndProcessGroup_ReportsOnlyWhatItCouldNotEstablish(t *testing.T
 	t.Setenv("AGM_TMUX_SOCKET", filepath.Join(t.TempDir(), strings.Repeat("x", 200)))
 	if err := killTmuxAndProcessGroup(workSession()); err == nil {
 		t.Error("tmux could not reach its socket, and nobody hears about it")
+	}
+}
+
+// A group is signalled as a whole, and a pid that tmux did not report must not
+// turn into "every process of the user" (0 and 1 mean that to kill).
+func TestTerminateGroup(t *testing.T) {
+	for _, pid := range []int{-5, 0, 1} {
+		if err := terminateGroup(pid); err == nil {
+			t.Errorf("terminateGroup(%d) was not refused", pid)
+		}
+	}
+
+	leader := exec.Command("sh", "-c", "sleep 300 & wait")
+	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	bystander := exec.Command("sleep", "300")
+	for _, cmd := range []*exec.Cmd{leader, bystander} {
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	}
+	if err := terminateGroup(leader.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	_ = leader.Wait() // ended by the signal
+	if err := bystander.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Errorf("a process outside the group was signalled too: %v", err)
 	}
 }

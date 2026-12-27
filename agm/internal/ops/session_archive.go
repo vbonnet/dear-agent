@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/cleanup"
@@ -515,8 +517,7 @@ func killTmuxAndProcessGroup(m *manifest.Manifest) error {
 	// display-message takes a pane, so the exact session needs a trailing colon.
 	pane := inttmux.FormatSessionTarget(name) + ":"
 	if pidOut, err := exec.Command("tmux", "-S", inttmux.GetSocketPath(), "display-message", "-t", pane, "-p", "#{pane_pid}").Output(); err == nil {
-		if pid := strings.TrimSpace(string(pidOut)); pid != "" {
-			exec.Command("kill", "-TERM", "-"+pid).Run()
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(pidOut))); err == nil && terminateGroup(pid) == nil {
 			time.Sleep(contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration)
 			slog.Info("Killed process group during archive", "session", m.SessionID, "pane_pid", pid)
 		}
@@ -527,6 +528,18 @@ func killTmuxAndProcessGroup(m *manifest.Manifest) error {
 	}
 	slog.Info("Tmux session is stopped", "session", m.SessionID, "tmux", name)
 	return nil
+}
+
+// terminateGroup sends SIGTERM to the process group that leader leads.
+//
+// It asks the kernel instead of running kill(1). The one in Ubuntu 24.04 (procps
+// 4.0.4) reads only the first digit of a negative PID after the signal, so
+// `kill -TERM -1234` becomes a signal to -1: every process of the user.
+func terminateGroup(leader int) error {
+	if leader <= 1 {
+		return fmt.Errorf("%d does not lead a process group of a session", leader)
+	}
+	return syscall.Kill(-leader, syscall.SIGTERM)
 }
 
 // cleanupSandboxDir unmounts and removes the sandbox directory for a session.
