@@ -158,6 +158,8 @@ Native Codex aliases:
 
 | Alias | Full model |
 | --- | --- |
+| `6.2-sol` (default) | `gpt-6.2-sol` |
+| `6-luna` | `gpt-6-luna` |
 | `5.5` | `gpt-5.5` |
 | `5.6` | `gpt-5.6` |
 | `5.4` | `gpt-5.4` |
@@ -166,8 +168,13 @@ Native Codex aliases:
 | `5.3-codex-spark` | `gpt-5.3-codex-spark` |
 
 Cross-harness tier aliases are accepted where configured. For example, `opus`
-and `sonnet` map to Codex's default frontier tier, and `haiku` maps to
-`5.4-mini`.
+and `sonnet` map to Codex's default model, `6.2-sol`, and `haiku` maps to
+`6-luna`.
+
+`5.5`, `5.4`, `5.4-mini` and `5.3-codex-spark` stay registered so that older
+session records still resolve, but Codex no longer runs them with a ChatGPT
+sign-in. The [Codex models page](https://learn.chatgpt.com/docs/models) lists
+what is retired.
 
 ## Parity Contract
 

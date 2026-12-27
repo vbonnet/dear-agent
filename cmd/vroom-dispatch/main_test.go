@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +109,17 @@ func TestSessionNewArgsPinModelAndMode(t *testing.T) {
 	}
 	if supervisorMode != "auto" {
 		t.Errorf("supervisorMode = %q, want auto (plan mode can't execute when detached)", supervisorMode)
+	}
+}
+
+// The dispatcher sits outside agm/ and can't read AGM's Codex default, so it
+// names a model of its own. Codex refuses these with a ChatGPT sign-in.
+func TestCodexSupervisorsAvoidRetiredModels(t *testing.T) {
+	retired := []string{"gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra"}
+	for _, sup := range supervisors {
+		if sup.Harness == "codex-cli" && slices.Contains(retired, sup.Model) {
+			t.Errorf("%s launches retired model %q", sup.Name, sup.Model)
+		}
 	}
 }
 
