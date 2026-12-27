@@ -125,7 +125,7 @@ func expectedREADMEToolDomain(name string) (string, bool) {
 		return readmeSchemaDomain, true
 	case name == "agm_get_quota_status", strings.Contains(name, "completion_relay_target"):
 		return readmeDispatchDomain, true
-	case strings.Contains(name, "_session"), strings.HasSuffix(name, "_message"):
+	case strings.Contains(name, "_session"), strings.HasSuffix(name, "_message"), strings.HasSuffix(name, "_result"):
 		return readmeSessionDomain, true
 	default:
 		return "", false

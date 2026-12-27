@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/statusread"
 )
 
 // Coordinator manages concurrent execution of wayfinder projects
@@ -44,7 +46,7 @@ type ProjectExecution struct {
 	SandboxID   string
 	Status      ExecutionStatus
 	StartedAt   time.Time
-	CompletedAt time.Time
+	CompletedAt time.Time // when the coordinator finished with the project
 	Error       error
 	Process     *exec.Cmd
 	mu          sync.RWMutex
@@ -55,11 +57,14 @@ type ExecutionStatus string
 
 // Project execution status values.
 const (
-	StatusQueued    ExecutionStatus = "queued"
-	StatusRunning   ExecutionStatus = "running"
-	StatusCompleted ExecutionStatus = "completed"
-	StatusFailed    ExecutionStatus = "failed"
-	StatusCancelled ExecutionStatus = "cancelled"
+	StatusQueued  ExecutionStatus = "queued"
+	StatusRunning ExecutionStatus = "running"
+	// StatusInitialized means `wayfinder session start` succeeded, so the
+	// project has a canonical session, but its phases have not been run.
+	StatusInitialized ExecutionStatus = "initialized"
+	StatusCompleted   ExecutionStatus = "completed"
+	StatusFailed      ExecutionStatus = "failed"
+	StatusCancelled   ExecutionStatus = "cancelled"
 )
 
 // Config holds coordinator configuration
@@ -325,6 +330,13 @@ func (c *Coordinator) runProject(ctx context.Context, projectDir string) error {
 		return err
 	}
 
+	// `session start` only initializes a session. Report completion only
+	// when the canonical status itself says the project is completed.
+	if !lifecycleCompleted(sessionDir) {
+		c.updateProjectStatus(absDir, StatusInitialized, nil)
+		return nil
+	}
+
 	c.updateProjectStatus(absDir, StatusCompleted, nil)
 	c.monitor.Emit(Event{
 		Type:       EventProjectCompleted,
@@ -333,6 +345,13 @@ func (c *Coordinator) runProject(ctx context.Context, projectDir string) error {
 	})
 
 	return nil
+}
+
+// lifecycleCompleted reports whether dir holds a valid canonical status whose
+// lifecycle status is completed. A missing or invalid status is not complete.
+func lifecycleCompleted(dir string) bool {
+	summary, err := statusread.ParseFromDir(dir)
+	return err == nil && summary.Completed()
 }
 
 // getOrCreateSandbox hybrid sandbox integration (internal)
@@ -370,7 +389,7 @@ func (c *Coordinator) updateProjectStatus(projectDir string, status ExecutionSta
 		proj.mu.Lock()
 		proj.Status = status
 		proj.Error = err
-		if status == StatusCompleted || status == StatusFailed || status == StatusCancelled {
+		if status == StatusInitialized || status == StatusCompleted || status == StatusFailed || status == StatusCancelled {
 			proj.CompletedAt = time.Now()
 		}
 		proj.mu.Unlock()

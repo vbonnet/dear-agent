@@ -15,7 +15,7 @@ var NextPhaseCmd = &cobra.Command{
 
 Works with the canonical sequence (CHARTER through RETRO).
 Returns the current phase if it is not yet completed.
-Returns an error if already at the final phase.
+Returns an error only once the final phase (RETRO) is completed.
 
 Example:
   wayfinder session next-phase

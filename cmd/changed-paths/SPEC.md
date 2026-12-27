@@ -28,7 +28,7 @@ excludes a relevant job must turn CI red, not silently absent.
 
 **CHANGED-PATHS-04** When a changed path's extension is not in the documentation extension set, the system shall classify `go` as true.
 
-**CHANGED-PATHS-05** When a changed path has a documentation extension but sits under a `//go:embed`-discovered root or a hash/skill-verified root (`agm/agm-plugin/commands`, `skills`), the system shall still classify `go` as true.
+**CHANGED-PATHS-05** When a changed path has a documentation extension but sits under a `//go:embed`-discovered root or a hash/skill-verified root (`agm/agm-plugin/commands`, `skills`), or is a `SKILL.md` or `commands/*.md` file in any directory, the system shall still classify `go` as true.
 
 **CHANGED-PATHS-06** When `$GITHUB_OUTPUT` is unset, the system shall skip writing outputs without error; when it is set to a non-absolute or non-clean path, the system shall return an error.
 

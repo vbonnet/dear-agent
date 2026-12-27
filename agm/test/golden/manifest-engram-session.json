@@ -62,5 +62,6 @@
   "CostTracking": null,
   "Resources": null,
   "FinalOutput": "",
-  "FinalOutputAt": "0001-01-01T00:00:00Z"
+  "FinalOutputAt": "0001-01-01T00:00:00Z",
+  "WorkerResult": null
 }

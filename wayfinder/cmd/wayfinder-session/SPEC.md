@@ -13,7 +13,7 @@
 
 **WFSESSION-03** When any normal lifecycle command reads state, the system shall parse only canonical status.
 
-**WFSESSION-04** When `next-phase` runs, the system shall return the next non-skipped phase from the named sequence.
+**WFSESSION-04** When `next-phase` runs, the system shall return the current phase while it is not completed, including RETRO, and otherwise the next non-skipped phase from the named sequence; it shall report the final waypoint only once RETRO is completed.
 
 **WFSESSION-05** When `start-phase` runs, the system shall enforce ordering and phase-specific start gates.
 
