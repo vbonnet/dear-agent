@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/diskledger"
 )
@@ -40,15 +39,6 @@ func TestExitForCleanIsHealthy(t *testing.T) {
 	}
 }
 
-// An absent gc.jsonl must read as "reclaimed nothing", not as "reclaim is
-// fine". Assuming success from a missing log is how a dead collector stays
-// invisible.
-func TestReclaimedFromMissingGCLogIsZero(t *testing.T) {
-	if got := reclaimedFromGCLog("/nonexistent/gc.jsonl", time.Hour); got != 0 {
-		t.Errorf("reclaimedFromGCLog(missing) = %d, want 0", got)
-	}
-}
-
 // A run that closed normally while leaving bytes behind has no open entry
 // left, so a report built from open-entry reconciliation alone called it
 // healthy. The close record is the evidence and must reach the report.
@@ -72,7 +62,7 @@ func TestRunReportsLeakLeftByANormalClose(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	code, err := run([]string{"--json", "--ledger", ledgerPath, "--bytes-reclaimed", "0"}, &out, &errOut)
+	code, err := run([]string{"--json", "--ledger", ledgerPath}, &out, &errOut)
 	if err != nil {
 		t.Fatalf("run: %v (stderr %s)", err, errOut.String())
 	}

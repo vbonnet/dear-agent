@@ -67,7 +67,7 @@ func EvaluateRoots(budgets []RootBudget) []RootVerdict {
 type ReclaimStatus string
 
 const (
-	// StatusUnknown means a partial measurement cannot establish healthy usage.
+	// StatusUnknown means usage or root-specific reclaim evidence is incomplete.
 	StatusUnknown ReclaimStatus = "unknown"
 	// StatusOK means every root was accounted for and none is over budget.
 	StatusOK ReclaimStatus = "ok"
@@ -84,11 +84,11 @@ const (
 
 // ReclaimHealth is the verdict on whether reclaim is actually happening.
 type ReclaimHealth struct {
-	Status         ReclaimStatus `json:"status"`
-	OverBudget     []RootVerdict `json:"over_budget,omitempty"`
-	BytesReclaimed int64         `json:"bytes_reclaimed"`
-	Window         time.Duration `json:"window"`
-	Detail         string        `json:"detail,omitempty"`
+	Status          ReclaimStatus    `json:"status"`
+	OverBudget      []RootVerdict    `json:"over_budget,omitempty"`
+	ReclaimedByRoot map[string]int64 `json:"bytes_reclaimed_by_root,omitempty"`
+	Window          time.Duration    `json:"window"`
+	Detail          string           `json:"detail,omitempty"`
 }
 
 // Alarming reports whether this health state should raise an alarm.
@@ -96,33 +96,37 @@ func (h ReclaimHealth) Alarming() bool {
 	return h.Status == StatusSilentGC || h.Status == StatusPressure || h.Status == StatusUnknown
 }
 
-// CheckReclaimHealth decides whether the reclaim path is working.
-//
-// bytesReclaimed is what the GC actually returned over the window. The
-// combination that matters is (over budget) AND (reclaimed nothing): either
-// half alone is normal. An idle host reclaims nothing and is fine; a busy host
-// can be over budget while the reaper chews through it.
-func CheckReclaimHealth(verdicts []RootVerdict, bytesReclaimed int64, window time.Duration) ReclaimHealth {
-	h := ReclaimHealth{Status: StatusOK, BytesReclaimed: bytesReclaimed, Window: window}
+// CheckReclaimHealth accepts measurements keyed by tracked root name for
+// the same window. A root missing from the map has no measured result.
+// In particular, the sandbox GC total is not evidence for a shared cache.
+func CheckReclaimHealth(verdicts []RootVerdict, observed map[string]int64, window time.Duration) ReclaimHealth {
+	h := ReclaimHealth{Status: StatusOK, Window: window, ReclaimedByRoot: make(map[string]int64)}
+	var silent, incomplete bool
 	for _, v := range verdicts {
-		if v.Partial {
-			h.Status = StatusUnknown
-			h.Detail = "one or more tracked roots could not be measured completely"
+		incomplete = incomplete || v.Partial
+		if !v.OverBudget {
+			continue
 		}
-		if v.OverBudget {
-			h.OverBudget = append(h.OverBudget, v)
+		h.OverBudget = append(h.OverBudget, v)
+		n, ok := observed[v.Name]
+		if !ok || n < 0 {
+			incomplete = true
+			continue
 		}
+		h.ReclaimedByRoot[v.Name] = n
+		silent = silent || n == 0
 	}
-	if len(h.OverBudget) == 0 {
-		return h
-	}
-	if bytesReclaimed <= 0 {
+	switch {
+	case silent:
 		h.Status = StatusSilentGC
-		h.Detail = "tracked roots exceed budget and nothing was reclaimed: check collector activity and the reclaim log"
-		return h
+		h.Detail = "an over-budget root has measured zero reclaim"
+	case incomplete:
+		h.Status = StatusUnknown
+		h.Detail = "incomplete root measurement or missing reclaim evidence for an over-budget root"
+	case len(h.OverBudget) > 0:
+		h.Status = StatusPressure
+		h.Detail = "every over-budget root has positive reclaim in the window"
 	}
-	h.Status = StatusPressure
-	h.Detail = "tracked roots exceed budget while the collector is reclaiming: growth is outpacing reclaim"
 	return h
 }
 

@@ -3,7 +3,7 @@
 <!--
   launchd agent for the disk ledger check.
 
-  This is the dead-man's-switch for reclaim. disk-watchdog already alarms on
+  This job checks growth and per-root usage. disk-watchdog already alarms on
   LOW FREE SPACE, which is a lagging indicator: by the time free space is low,
   the leak has been running for days and the run that caused it is gone. On
   2026-09-08 the watchdog reported
@@ -22,7 +22,7 @@
 
   Exit codes (the *-health contract, so absence-alarm can consume them):
     0 healthy   1 degraded (over budget, or leaks with dead owners)
-    2 down      (silent_gc: over budget AND nothing reclaimed)
+    2 down      (silent_gc requires measured zero reclaim for that root)
     3 usage
 
   absence-alarm watches the heartbeat this job writes (pulse
@@ -54,9 +54,9 @@
   <array>
     <string>__HOME__/go/bin/disk-ledger</string>
     <!--
-      A 24h reclaim window matches the sandbox-GC hourly cadence with ample
-      slack: a collector that reclaimed nothing across 24 consecutive ticks
-      while roots sit over budget is broken, not merely idle.
+      Sandbox GC totals cannot establish reclaim for a shared cache.
+      Until a producer supplies per-root measurements, an over-budget root
+      is degraded with unknown reclaim. This job supplies no manual samples.
     -->
     <string>--window</string>
     <string>24h</string>

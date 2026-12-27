@@ -55,9 +55,9 @@ had roughly 70 GiB free.
 
 **DL-17** If a budgeted root does not exist, then the system shall not report it as over budget.
 
-**DL-18** When at least one tracked root is over budget and nothing was reclaimed in the window, the system shall report silent_gc.
+**DL-18** When an over-budget root has a measured zero reclaim in the window, the system shall report silent_gc even if another root reclaimed bytes.
 
-**DL-19** When at least one tracked root is over budget and bytes were reclaimed in the window, the system shall report pressure rather than silent_gc.
+**DL-19** When one or more roots exceed their budgets, every such root has positive measured reclaim in the window and all measurements are complete, the system shall report pressure.
 
 **DL-20** While every tracked root is fully measured or confirmed absent and none is over budget, the system shall report ok even when nothing was reclaimed.
 
@@ -71,7 +71,7 @@ had roughly 70 GiB free.
 
 **DL-24** When leaks are attributable to dead owners, the system shall exit at least 1 even when every tracked root is within budget.
 
-**DL-25** If the reclaim log is absent or unreadable, then the system shall treat bytes reclaimed as zero rather than assuming reclaim succeeded.
+**DL-25** If any over-budget root lacks a valid reclaim observation for that same root and window and no root qualifies for silent_gc, then the system shall report unknown and exclude unrelated reclaim totals.
 
 **DL-26** The system shall not delete anything, because remediation belongs to the existing reapers and a defect in a detector must not destroy data.
 
@@ -93,5 +93,5 @@ had roughly 70 GiB free.
 
 - Feature: `agm/test/bdd/features/disk_ledger_guardrails.feature`
 - Test consequence: the feature enforces that both disk-ledger packages keep co-located SPEC coverage; a package that drops its SPEC fails the scenario.
-- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `ledger_recovery_test.go`, `budget_test.go`, `attribution_test.go`, `devkey_linux_test.go`
+- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `ledger_recovery_test.go`, `budget_test.go`, `attribution_test.go`, `root_evidence_test.go`, `devkey_linux_test.go`
 - Command tests: `cmd/disk-ledger/main_test.go`

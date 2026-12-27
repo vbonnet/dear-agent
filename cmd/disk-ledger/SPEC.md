@@ -18,7 +18,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-03** While an open ledger entry is younger than the grace period, the system shall not report that entry.
 
-**CMD-DISK-LEDGER-04** When at least one tracked root is over budget and nothing was reclaimed in the window, the system shall exit 2.
+**CMD-DISK-LEDGER-04** When a tracked root exceeds its budget and has an explicit zero reclaim measurement in the window, the system shall exit 2.
 
 **CMD-DISK-LEDGER-05** When a leak is attributable or a root is over budget while reclaim is working, the system shall exit 1.
 
@@ -26,7 +26,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-07** If arguments are invalid, then the system shall exit 3 and shall not print a report.
 
-**CMD-DISK-LEDGER-08** The system shall read reclaim evidence only through the library contract DL-25, so an absent or unreadable reclaim log is interpreted by exactly one owner.
+**CMD-DISK-LEDGER-08** When reporting an over-budget root without matching evidence, the system shall apply DL-25 and report degraded health unless another root establishes a down verdict.
 
 **CMD-DISK-LEDGER-09** When the json flag is given, the system shall emit the roots, the health verdict, the leaks, and the exit code as JSON.
 
@@ -45,6 +45,8 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 **CMD-DISK-LEDGER-16** If arguments include a positional value, a negative grace period, a nonpositive window or a reclaim value below the default sentinel of -1, then the system shall exit 3 before writing a report or heartbeat.
 
 **CMD-DISK-LEDGER-17** If the latest scheduled report is missing, unhealthy or older than one hour, then the registered absence alarm shall report a missing or undetermined health signal.
+
+**CMD-DISK-LEDGER-18** If a caller supplies a reclaim observation without both a known root name and its nonnegative byte count for the selected window, then the system shall reject the invocation with exit 3.
 
 ## BDD Traceability
 

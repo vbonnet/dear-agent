@@ -64,12 +64,13 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("disk-ledger", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		asJSON    = fs.Bool("json", false, "Emit the report as JSON")
-		ledgerP   = fs.String("ledger", "", "Ledger JSONL path (default ~/.agm/logs/diskledger.jsonl)")
-		grace     = fs.Duration("grace", time.Hour, "Ignore open entries younger than this")
-		window    = fs.Duration("window", 24*time.Hour, "Window for the bytes-reclaimed check")
-		reclaimed = fs.Int64("bytes-reclaimed", -1, "Bytes reclaimed in the window; -1 reads the gc log")
-		heartbeat = fs.String("heartbeat", "", "Write a heartbeat file here after a successful check")
+		asJSON      = fs.Bool("json", false, "Emit the report as JSON")
+		ledgerP     = fs.String("ledger", "", "Ledger JSONL path (default ~/.agm/logs/diskledger.jsonl)")
+		grace       = fs.Duration("grace", time.Hour, "Ignore open entries younger than this")
+		window      = fs.Duration("window", 24*time.Hour, "Window for the bytes-reclaimed check")
+		reclaimed   = fs.Int64("bytes-reclaimed", -1, "Measured bytes returned for --reclaim-root in the window (default unobserved)")
+		reclaimRoot = fs.String("reclaim-root", "", "Tracked root name for --bytes-reclaimed")
+		heartbeat   = fs.String("heartbeat", "", "Write a heartbeat file here after a successful check")
 	)
 	if perr := fs.Parse(args); perr != nil {
 		// Usage errors are already rendered to stderr by the flag package;
@@ -86,7 +87,12 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		return exitUsage, fmt.Errorf("resolve home: %w", err)
 	}
 
-	roots := diskledger.EvaluateRoots(diskledger.DefaultRootBudgets(home))
+	budgets := diskledger.DefaultRootBudgets(home)
+	observed, err := reclaimEvidence(budgets, *reclaimRoot, *reclaimed)
+	if err != nil {
+		return exitUsage, err
+	}
+	roots := diskledger.EvaluateRoots(budgets)
 
 	ledgerPath := *ledgerP
 	if ledgerPath == "" {
@@ -100,12 +106,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	leaks, unverified := reconcileRuns(recs, *grace)
 
-	bytesReclaimed := *reclaimed
-	if bytesReclaimed < 0 {
-		bytesReclaimed = reclaimedFromGCLog(filepath.Join(home, ".agm", "logs", "gc.jsonl"), *window)
-	}
-
-	health := diskledger.CheckReclaimHealth(roots, bytesReclaimed, *window)
+	health := diskledger.CheckReclaimHealth(roots, observed, *window)
 
 	rep := report{At: time.Now(), Roots: roots, Health: health, Leaks: leaks, UnverifiedOwners: unverified}
 	for _, l := range leaks {
@@ -228,7 +229,13 @@ func writeText(w io.Writer, rep report) {
 		}
 		fmt.Fprintf(w, "  %-16s %10s  [budget %8s]  %s\n", r.Name, gib(r.AllocatedBytes), gib(r.BudgetBytes), state)
 	}
-	fmt.Fprintf(w, "  reclaimed in %s: %s\n", rep.Health.Window, gib(rep.Health.BytesReclaimed))
+	for _, root := range rep.Health.OverBudget {
+		if n, ok := rep.Health.ReclaimedByRoot[root.Name]; ok {
+			fmt.Fprintf(w, "  %s reclaimed in %s: %d bytes\n", root.Name, rep.Health.Window, n)
+		} else {
+			fmt.Fprintf(w, "  %s reclaim in %s: unobserved\n", root.Name, rep.Health.Window)
+		}
+	}
 	if rep.UnverifiedOwners > 0 {
 		fmt.Fprintf(w, "  owners with unknown liveness: %d\n", rep.UnverifiedOwners)
 	}
@@ -264,33 +271,16 @@ func gib(b int64) string {
 	return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30))
 }
 
-// reclaimedFromGCLog sums bytes_reclaimed from gc.jsonl over the window.
-// An unreadable or absent log yields 0, which is the conservative answer: it
-// makes an over-budget host report a silent GC rather than assume reclaim it
-// cannot prove.
-func reclaimedFromGCLog(path string, window time.Duration) int64 {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0
+func reclaimEvidence(budgets []diskledger.RootBudget, name string, n int64) (map[string]int64, error) {
+	if name == "" && n == -1 {
+		return nil, nil
 	}
-	defer f.Close()
-
-	cutoff := time.Now().Add(-window)
-	var total int64
-	dec := json.NewDecoder(f)
-	for dec.More() {
-		var e struct {
-			Timestamp      time.Time `json:"timestamp"`
-			BytesReclaimed int64     `json:"bytes_reclaimed"`
-		}
-		if err := dec.Decode(&e); err != nil {
-			break
-		}
-		if e.Timestamp.After(cutoff) {
-			total += e.BytesReclaimed
+	for _, root := range budgets {
+		if name == root.Name && n >= 0 {
+			return map[string]int64{name: n}, nil
 		}
 	}
-	return total
+	return nil, fmt.Errorf("supply both a tracked --reclaim-root and nonnegative --bytes-reclaimed")
 }
 
 func writeHeartbeat(path string, rep report) error {

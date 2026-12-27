@@ -62,7 +62,7 @@ func TestPartialRootCannotProduceHealthyVerdict(t *testing.T) {
 		t.Fatalf("expected a failed measurement, got %+v", roots)
 	}
 	for _, reclaimed := range []int64{0, 2048} {
-		health := CheckReclaimHealth(roots, reclaimed, time.Hour)
+		health := CheckReclaimHealth(roots, map[string]int64{"cache": reclaimed}, time.Hour)
 		if health.Status != "unknown" || !health.Alarming() {
 			t.Errorf("unreadable cache reported %+v", health)
 		}

@@ -47,7 +47,7 @@ func TestEvaluateRootsIgnoresMissingPaths(t *testing.T) {
 func TestReclaimHealthAlarmsOnOverBudgetWithZeroReclaim(t *testing.T) {
 	verdicts := []RootVerdict{{Name: "gocache", OverBudget: true, AllocatedBytes: 44 << 30, BudgetBytes: 10 << 30}}
 
-	h := CheckReclaimHealth(verdicts, 0, time.Hour)
+	h := CheckReclaimHealth(verdicts, map[string]int64{"gocache": 0}, time.Hour)
 	if !h.Alarming() {
 		t.Fatalf("over-budget root with zero reclaim must alarm, got %+v", h)
 	}
@@ -58,7 +58,7 @@ func TestReclaimHealthAlarmsOnOverBudgetWithZeroReclaim(t *testing.T) {
 
 func TestReclaimHealthOKWhenNothingOverBudget(t *testing.T) {
 	verdicts := []RootVerdict{{Name: "gocache", OverBudget: false, AllocatedBytes: 1 << 30, BudgetBytes: 10 << 30}}
-	h := CheckReclaimHealth(verdicts, 0, time.Hour)
+	h := CheckReclaimHealth(verdicts, nil, time.Hour)
 	if h.Alarming() {
 		t.Errorf("zero reclaim with nothing over budget is healthy, got %+v", h)
 	}
@@ -69,7 +69,7 @@ func TestReclaimHealthOKWhenNothingOverBudget(t *testing.T) {
 // from "reaper is running and losing the race".
 func TestReclaimHealthDistinguishesWorkingGCFromSilentGC(t *testing.T) {
 	verdicts := []RootVerdict{{Name: "gocache", OverBudget: true, AllocatedBytes: 44 << 30, BudgetBytes: 10 << 30}}
-	h := CheckReclaimHealth(verdicts, 5<<30, time.Hour)
+	h := CheckReclaimHealth(verdicts, map[string]int64{"gocache": 5 << 30}, time.Hour)
 	if h.Status == StatusSilentGC {
 		t.Errorf("reclaiming 5GiB is not a silent GC, got %+v", h)
 	}

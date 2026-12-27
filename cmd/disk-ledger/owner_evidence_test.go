@@ -67,6 +67,26 @@ func TestOpenRunNeedsPositiveOwnerEvidence(t *testing.T) {
 	}
 }
 
+func TestUnscopedReclaimCannotChangeTheReport(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	for _, args := range [][]string{
+		{"--bytes-reclaimed=256"},
+		{"--reclaim-root=untracked", "--bytes-reclaimed=1"},
+		{"--reclaim-root=gomodcache"},
+	} {
+		var out, stderr bytes.Buffer
+		if exit, _ := run(args, &out, &stderr); exit != 3 || out.Len() != 0 {
+			t.Errorf("invalid observation %v: exit=%d report length=%d", args, exit, out.Len())
+		}
+	}
+	var out, stderr bytes.Buffer
+	if exit, err := run([]string{"--reclaim-root=gomodcache", "--bytes-reclaimed=0"}, &out, &stderr); exit != 0 || err != nil {
+		t.Errorf("valid measured zero: exit=%d err=%v stderr=%s", exit, err, stderr.String())
+	}
+}
+
 func TestInvalidArgumentsLeaveNoReportOrHeartbeat(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
