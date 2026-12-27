@@ -594,8 +594,9 @@ func validateWorkspaceRoot(s string) error {
 	}
 	// A trailing separator names the requested root, not its parent.
 	// Preserve filesystem resolution of symlinks followed by "..".
-	if trimmed := strings.TrimRight(expanded, string(filepath.Separator)); trimmed != "" {
-		expanded = trimmed
+	rootLen := len(filepath.VolumeName(expanded)) + 1
+	for len(expanded) > rootLen && os.IsPathSeparator(expanded[len(expanded)-1]) {
+		expanded = expanded[:len(expanded)-1]
 	}
 	info, err := os.Stat(expanded)
 	if err == nil {
@@ -615,7 +616,10 @@ func validateWorkspaceRoot(s string) error {
 
 	// Probe only a new, exclusively created file. A predictable name can
 	// belong to the user or be a link to an unrelated file.
-	parent, _ := filepath.Split(expanded)
+	parent, leaf := filepath.Split(expanded)
+	if parent == "" || leaf == "" {
+		return fmt.Errorf("workspace volume root is unavailable: %s", expanded)
+	}
 	f, err := os.CreateTemp(parent, ".agm-test-*")
 	if err != nil {
 		return fmt.Errorf("cannot create workspace under %s: %w", parent, err)

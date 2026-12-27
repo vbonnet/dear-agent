@@ -56,3 +56,23 @@ func TestWorkspaceRootValidationRequiresDirectory(t *testing.T) {
 	require.Error(t, validateWorkspaceRoot(dangling+string(filepath.Separator)))
 	require.NoError(t, validateWorkspaceRoot(filepath.Join(parent, "new")+string(filepath.Separator)))
 }
+
+func TestWorkspaceRootValidationUsesResolvedParent(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	actual := filepath.Join(dir, "other")
+	nested := filepath.Join(actual, "nested")
+	require.NoError(t, os.MkdirAll(nested, 0700))
+	require.NoError(t, os.Symlink(nested, link))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sample"), nil, 0600))
+	// filepath.Join would discard the link before the OS can resolve it.
+	candidate := link + "/../sample/"
+	require.NoError(t, validateWorkspaceRoot(candidate))
+	require.NoFileExists(t, filepath.Join(actual, "sample"))
+	if os.Geteuid() == 0 {
+		t.Skip("root can write through directory permissions")
+	}
+	require.NoError(t, os.Chmod(actual, 0500))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(actual, 0700)) })
+	require.Error(t, validateWorkspaceRoot(candidate))
+}
