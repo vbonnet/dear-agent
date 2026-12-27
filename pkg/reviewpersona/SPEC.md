@@ -38,6 +38,8 @@ Subscription logins keep review costs down, and the API path stays supported.
 
 **REVIEWPERSONA-13** When the system calls the Anthropic API for a review, the system shall use the API key and the public API endpoint explicitly, so a bearer token or base URL set for another tool cannot redirect the call.
 
+**REVIEWPERSONA-17** If the API backend is called directly while its API key is empty or blank, then the system shall report refused credentials without sending a request, unless the caller has already given up, in which case it shall report the cancellation.
+
 **REVIEWPERSONA-14** If the caller's context is cancelled or past its deadline, then the system shall not start the review and shall report the cancellation.
 
 **REVIEWPERSONA-15** If `CLAUDE_CODE_USE_VERTEX` is `1` during automatic resolution and the Claude Code CLI, the Vertex project or the region is missing, then the system shall return a configuration error instead of selecting another backend.

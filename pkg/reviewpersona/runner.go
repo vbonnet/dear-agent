@@ -310,11 +310,20 @@ func ExecCLI(ctx context.Context, args, env []string, stdin string) (string, err
 // CallMessagesAPI is the default API backend. It reads ANTHROPIC_API_KEY.
 // A 401 or 403 is reported as ErrCredentials; anything else is a failure.
 func CallMessagesAPI(ctx context.Context, model, system, user string) (string, error) {
+	// A direct caller may skip Resolve, so apply its rule here too: a blank
+	// key is a missing login, found before any request goes out.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	key := os.Getenv(APIKeyEnv)
+	if strings.TrimSpace(key) == "" {
+		return "", fmt.Errorf("%w: %s is not set", ErrCredentials, APIKeyEnv)
+	}
 	// Name the key and endpoint explicitly, so a base URL left in the
 	// environment for another tool cannot redirect the call. An explicit key
 	// also keeps the SDK from reaching for a bearer token or a profile.
 	return callMessagesAPI(ctx, model, system, user,
-		option.WithAPIKey(os.Getenv(APIKeyEnv)),
+		option.WithAPIKey(key),
 		option.WithBaseURL(messagesAPIBaseURL))
 }
 

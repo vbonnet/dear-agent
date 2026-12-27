@@ -88,6 +88,38 @@ func TestCallMessagesAPIUsesOnlyTheKeyAndEndpointItNames(t *testing.T) {
 	}
 }
 
+// TestCallMessagesAPIWithoutAKeySendsNothing: called directly with an
+// empty or blank key, the wrapper reports refused credentials before any
+// request; a caller that already gave up gets its cancellation instead
+// (REVIEWPERSONA-17).
+func TestCallMessagesAPIWithoutAKeySendsNothing(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(message("end_turn", "answer")))
+	}))
+	t.Cleanup(srv.Close)
+	old := messagesAPIBaseURL
+	messagesAPIBaseURL = srv.URL + "/"
+	t.Cleanup(func() { messagesAPIBaseURL = old })
+
+	for _, key := range []string{"", "  \t"} {
+		t.Setenv(APIKeyEnv, key)
+		if _, err := CallMessagesAPI(context.Background(), "m", "s", "u"); !errors.Is(err, ErrCredentials) {
+			t.Errorf("key %q gave %v, want ErrCredentials", key, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := CallMessagesAPI(ctx, "m", "s", "u"); !errors.Is(err, context.Canceled) || errors.Is(err, ErrCredentials) {
+			t.Errorf("cancelled call with key %q gave %v, want only the cancellation", key, err)
+		}
+	}
+	if hits != 0 {
+		t.Errorf("%d requests went out without a key", hits)
+	}
+}
+
 // TestAPIReviewCancelledAsItAnswersIsNotRead: the caller cancels just as the
 // API backend returns. Neither a good answer nor a refusal is read: the
 // review is cancelled, never a pass and never a missing login, and the error
