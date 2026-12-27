@@ -28,13 +28,9 @@ func TestResumedAgySessionKeepsTheGateItWasCreatedWith(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("AGM_STATE_DIR", t.TempDir())
-			root, err := agygate.InstallRoot(os.Getenv)
-			if err != nil {
-				t.Fatal(err)
-			}
 			assertGate := func(step string) {
 				t.Helper()
-				gate, err := agygate.LoadPolicy(root, name)
+				gate, err := agygate.LoadPolicy(os.Getenv("AGM_AGY_GATE_ROOT"), name)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -44,6 +40,7 @@ func TestResumedAgySessionKeepsTheGateItWasCreatedWith(t *testing.T) {
 			}
 
 			workDir := t.TempDir()
+			t.Setenv("AGM_AGY_GATE_ROOT", t.TempDir())
 			created, err := PrepareHarnessLaunchCommand(HarnessLaunchSpec{
 				Harness: "agy", SessionName: name, WorkDir: workDir, PermissionMode: "auto",
 				PermissionAllow: tt.policy.AllowList(),
@@ -72,6 +69,8 @@ func TestResumedAgySessionKeepsTheGateItWasCreatedWith(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A root of its own, so this cannot pass on the gate written above.
+			t.Setenv("AGM_AGY_GATE_ROOT", t.TempDir())
 			resumed, _, _, err := prepareResumeLaunch(adapter, stored, "agy", ResumeSessionHealth{
 				TmuxSessionName: name, WorktreePath: workDir,
 			})

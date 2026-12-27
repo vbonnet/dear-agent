@@ -36,7 +36,7 @@
 
 **DOLTR-18** If a stored worker result cannot be decoded, then the storage adapter shall load the session without a result instead of failing the read.
 
-**DOLTR-19** When AGM stores a session with a resolved permission policy, the storage adapter shall round-trip the whole policy through the session metadata document, keeping a missing policy distinct from a policy without entries, and shall fail the read when it cannot decode the policy, because resume rebuilds the harness permission gate from it.
+**DOLTR-19** When AGM stores a session with a resolved permission policy, the storage adapter shall round-trip the whole policy through the session metadata document, keeping a missing policy distinct from a policy without entries, and shall fail the read when the stored policy is null or cannot be decoded, because resume rebuilds the harness permission gate from it.
 
 ## BDD Traceability
 

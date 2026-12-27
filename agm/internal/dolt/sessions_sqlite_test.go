@@ -261,9 +261,11 @@ func TestSQLitePermissionPolicyRoundTrips(t *testing.T) {
 }
 
 func TestUnreadablePermissionPolicyFailsTheRead(t *testing.T) {
-	var session manifest.Manifest
-	if err := unmarshalSessionMetadata(&session, []byte(`{"permission_policy":{"allow":"Bash(*)"}}`)); err == nil {
-		t.Fatalf("unreadable policy was accepted as %#v", session.PermissionPolicy)
+	for _, record := range []string{`null`, `"Bash(*)"`, `[]`, `{"allow":"Bash(*)"}`} {
+		var session manifest.Manifest
+		if err := unmarshalSessionMetadata(&session, []byte(`{"permission_policy":`+record+`}`)); err == nil {
+			t.Errorf("record %s was accepted as %#v", record, session.PermissionPolicy)
+		}
 	}
 }
 

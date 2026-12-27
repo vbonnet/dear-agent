@@ -2,6 +2,7 @@ package dolt
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
@@ -29,9 +30,12 @@ func applyPermissionPolicyMetadata(session *manifest.Manifest, metadata map[stri
 	if err != nil {
 		return fmt.Errorf("failed to marshal permission policy metadata: %w", err)
 	}
-	policy := &manifest.PermissionPolicy{}
-	if err := json.Unmarshal(encoded, policy); err != nil {
+	var policy *manifest.PermissionPolicy
+	if err := json.Unmarshal(encoded, &policy); err != nil {
 		return fmt.Errorf("failed to unmarshal permission policy metadata: %w", err)
+	}
+	if policy == nil {
+		return errors.New("permission policy metadata is null, which AGM never writes")
 	}
 	session.PermissionPolicy = policy
 	return nil
