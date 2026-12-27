@@ -64,13 +64,11 @@ func runBenchmarkCompare(cmd *cobra.Command, _ []string) error {
 func printBenchmarkDelta(baseline, test *benchmarks.Results, d *benchmarks.Delta) {
 	fmt.Printf("Suite: %s\n", d.Suite)
 	fmt.Printf("Baseline: %s  (mode=%s model=%s)\n", baseline.RunID, baseline.Mode, baseline.Model)
-	fmt.Printf("    %d/%d solved (%.1f%%)  $%.4f total  $%.4f per solved\n",
-		baseline.Summary.Solved, baseline.Summary.Total, baseline.Summary.SolveRate*100,
-		baseline.Summary.TotalCostUSD, baseline.Summary.CostPerSolved)
+	fmt.Printf("    %d/%d solved (%.1f%%)  %s\n",
+		baseline.Summary.Solved, baseline.Summary.Total, baseline.Summary.SolveRate*100, describeCost(baseline.Summary))
 	fmt.Printf("Test:     %s  (mode=%s model=%s)\n", test.RunID, test.Mode, test.Model)
-	fmt.Printf("    %d/%d solved (%.1f%%)  $%.4f total  $%.4f per solved\n",
-		test.Summary.Solved, test.Summary.Total, test.Summary.SolveRate*100,
-		test.Summary.TotalCostUSD, test.Summary.CostPerSolved)
+	fmt.Printf("    %d/%d solved (%.1f%%)  %s\n",
+		test.Summary.Solved, test.Summary.Total, test.Summary.SolveRate*100, describeCost(test.Summary))
 
 	verdict := "improved"
 	if d.IsRegression {

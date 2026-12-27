@@ -247,7 +247,7 @@ func codexLogged(settings fs.FS) (total codexTokens, known bool) {
 // log says how the session ended: Codex writes that after a last total when it
 // finishes, fails or is interrupted, and can't when it is killed.
 func codexSession(log io.Reader) (total codexTokens, complete bool, err error) {
-	counted := false
+	counted := false // since the last task started
 	err = eachJSONLine(log, func(line []byte) {
 		var event struct {
 			Payload struct {
@@ -262,7 +262,7 @@ func codexSession(log io.Reader) (total codexTokens, complete bool, err error) {
 		}
 		switch event.Payload.Type {
 		case "task_started":
-			complete = false
+			complete, counted = false, false
 		case "token_count":
 			if latest := event.Payload.Info.Total; latest != nil {
 				total, counted = *latest, true
@@ -270,7 +270,7 @@ func codexSession(log io.Reader) (total codexTokens, complete bool, err error) {
 		case "task_complete":
 			complete = true
 		case "turn_aborted":
-			complete = counted // or its first request was under way
+			complete = counted // if not, its first request was under way
 		}
 	})
 	return total, complete, err

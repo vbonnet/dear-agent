@@ -75,6 +75,21 @@ func TestReportSaysWhenACostIsUnknown(t *testing.T) {
 	}
 }
 
+func TestCostIsNamedOnlyWhereItIsKnown(t *testing.T) {
+	solved := benchmarks.TaskResult{Solved: true, CostUSD: 0.25}
+	partly := solved
+	partly.CostUnknown = true
+	for want, tasks := range map[string][]benchmarks.TaskResult{
+		"$0.2500 total, $0.2500 per solved":                              {solved},
+		"$0.5000 recorded, and more that is unknown for 1 of 2 attempts": {solved, partly},
+		"$0.0000 total": {{}},
+	} {
+		if got := describeCost(benchmarks.ComputeSummary(tasks)); got != want {
+			t.Errorf("cost = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestReportCoversOneSuite(t *testing.T) {
 	dir := t.TempDir()
 	write := func(suite benchmarks.Suite) string {

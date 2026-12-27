@@ -307,6 +307,8 @@ func TestUsageOfACodexTurnThatDidNotFinish(t *testing.T) {
 		"interrupted in its first":       {cut, []string{started + empty + event("turn_aborted", "")}, 0, true},
 		"killed":                         {cut, []string{started + count(1)}, 1, true},
 		"killed in its second task":      {cut, []string{started + count(1) + event("task_complete", "") + started}, 1, true},
+		"interrupted in its second task": {cut, []string{started + count(2) + event("task_complete", "") + started + count(5) + event("turn_aborted", "")}, 5, false},
+		"the same, before it counted":    {cut, []string{started + count(2) + event("task_complete", "") + started + event("turn_aborted", "")}, 2, true},
 		"usage limit":                    {failed, []string{started + count(2) + event("task_complete", "")}, 2, false},
 		"usage limit before it started":  {failed, []string{started + empty + event("task_complete", "")}, 0, false},
 		"started another, which ran on":  {cut, []string{started + count(2) + event("turn_aborted", ""), started + count(4)}, 6, true},

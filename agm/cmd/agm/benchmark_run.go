@@ -154,17 +154,28 @@ func printBenchmarkResults(r *benchmarks.Results) {
 		if len(errMsg) > 60 {
 			errMsg = errMsg[:60] + "..."
 		}
-		fmt.Printf("  %-40s  %s  $%.4f  %dt/%dt  %s\n",
-			t.TaskID, status, t.CostUSD, t.TokensIn, t.TokensOut, errMsg)
+		more := ""
+		if t.CostUnknown {
+			more = "+"
+		}
+		fmt.Printf("  %-40s  %s  $%.4f%s  %dt/%dt  %s\n",
+			t.TaskID, status, t.CostUSD, more, t.TokensIn, t.TokensOut, errMsg)
 	}
 
 	s := r.Summary
 	fmt.Printf("\nSummary: %d/%d solved (%.1f%%) | failed=%d errored=%d\n",
 		s.Solved, s.Total, s.SolveRate*100, s.Failed, s.Errored)
-	fmt.Printf("Cost: $%.4f total | $%.4f per solved | %d/%d tokens (in/out)\n",
-		s.TotalCostUSD, s.CostPerSolved, s.TotalTokensIn, s.TotalTokensOut)
-	if s.CostUnknown > 0 {
-		fmt.Printf("Cost unknown for %d attempts, so the real total is higher\n", s.CostUnknown)
-	}
+	fmt.Printf("Cost: %s | %d/%d tokens (in/out)\n", describeCost(s), s.TotalTokensIn, s.TotalTokensOut)
 	fmt.Printf("Wall: %s avg per task\n", s.AvgDuration)
+}
+
+// describeCost names a price per solved task only where there is one.
+func describeCost(s benchmarks.Summary) string {
+	switch {
+	case s.CostUnknown > 0:
+		return fmt.Sprintf("$%.4f recorded, and more that is unknown for %d of %d attempts", s.TotalCostUSD, s.CostUnknown, s.Total)
+	case s.Solved == 0:
+		return fmt.Sprintf("$%.4f total", s.TotalCostUSD)
+	}
+	return fmt.Sprintf("$%.4f total, $%.4f per solved", s.TotalCostUSD, s.CostPerSolved)
 }
