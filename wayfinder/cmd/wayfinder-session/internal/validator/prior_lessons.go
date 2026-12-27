@@ -166,17 +166,18 @@ func lessonInlineText(raw []byte) string {
 // or in the lines that follow it up to the next field. An unfilled
 // "<placeholder>" is not an answer.
 func lessonFieldAnswered(value string, following []string) bool {
-	if strings.TrimSpace(value) == "" {
-		for _, line := range following {
-			if researchFieldRe.MatchString(line) || lessonFieldRe.MatchString(line) {
-				return false
-			}
-			if value = strings.TrimLeft(line, " \t-*+"); strings.TrimSpace(value) != "" {
-				break
-			}
+	// A template can wrap after a meaningful prefix or even inside the
+	// placeholder itself. Validate the complete answer up to the next field.
+	var answer strings.Builder
+	answer.WriteString(value)
+	for _, line := range following {
+		if researchFieldRe.MatchString(line) || lessonFieldRe.MatchString(line) {
+			break
 		}
+		answer.WriteByte(' ')
+		answer.WriteString(strings.TrimLeft(line, " \t-*+"))
 	}
-	text := strings.Trim(strings.TrimSpace(value), " \t*_`")
+	text := strings.Trim(strings.TrimSpace(answer.String()), " \t*_`")
 	return text != "" && !lessonPlaceholderRe.MatchString(text)
 }
 
