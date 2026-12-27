@@ -33,7 +33,7 @@ import (
 // that trusts either number alone will be wrong on one of those shapes, so the
 // ledger records both and leaves the interpretation explicit.
 type Usage struct {
-	// AllocatedBytes counts referenced file blocks. Other trees can share them.
+	// AllocatedBytes counts referenced file and directory blocks. Other trees can share them.
 	AllocatedBytes int64 `json:"allocated_bytes"`
 	// ApparentBytes is the sum of file lengths over distinct inodes.
 	ApparentBytes int64 `json:"apparent_bytes"`
@@ -67,7 +67,8 @@ const blockSize = 512
 func Measure(path string) (Usage, error) {
 	var u Usage
 
-	if _, err := os.Lstat(path); err != nil {
+	root, err := os.Lstat(path)
+	if err != nil {
 		if os.IsNotExist(err) {
 			u.Missing = true
 			return u, nil
@@ -75,11 +76,15 @@ func Measure(path string) (Usage, error) {
 		return u, err
 	}
 
+	rootKey, _, haveDevice := statUsage(root)
+	if !haveDevice {
+		u.Partial = true
+	}
 	// Inodes already counted, so a hardlink or a second reference to the same
 	// file does not get charged twice.
 	seen := make(map[inodeKey]struct{})
 
-	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// Best-effort: an unreadable subtree must not abort the whole
 			// measurement, but it must be visible in the result.
@@ -87,40 +92,49 @@ func Measure(path string) (Usage, error) {
 			//nolint:nilerr // deliberate: surfaced via u.Partial, not by aborting the walk
 			return nil
 		}
-		if d.IsDir() {
-			u.Dirs++
-			return nil
-		}
-		// Only regular files consume blocks. Symlinks, sockets, devices and
-		// fifos are skipped; d.Type() is the un-followed type from lstat.
-		if d.Type() != 0 {
-			return nil
+		if !d.IsDir() && d.Type() != 0 {
+			return nil // Do not follow symlinks or inspect special files.
 		}
 		info, ierr := d.Info()
 		if ierr != nil {
 			u.Partial = true
-			return nil //nolint:nilerr // recorded via u.Partial; aborting the walk would report a shrinking tree
+			return skipEntry(d)
 		}
 		key, alloc, ok := statUsage(info)
 		if !ok {
 			// No syscall-level stat available: fall back to apparent size
 			// only, and mark the result partial so the gap is not silent.
 			u.Partial = true
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			u.ApparentBytes += info.Size()
 			u.Files++
 			return nil
 		}
-		if _, dup := seen[key]; dup {
-			return nil
+		if _, dup := seen[key]; dup || !haveDevice || key.dev != rootKey.dev {
+			return skipEntry(d)
 		}
 		seen[key] = struct{}{}
-		u.Files++
-		u.ApparentBytes += info.Size()
 		u.AllocatedBytes += alloc
+		if d.IsDir() {
+			u.Dirs++
+		} else {
+			u.Files++
+			u.ApparentBytes += info.Size()
+		}
 		return nil
 	})
 
 	return u, err
+}
+
+// SkipDir on a file would also skip every remaining sibling.
+func skipEntry(d fs.DirEntry) error {
+	if d.IsDir() {
+		return filepath.SkipDir
+	}
+	return nil
 }
 
 // inodeKey identifies an inode uniquely across devices.

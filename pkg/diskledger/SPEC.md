@@ -15,7 +15,7 @@ had roughly 70 GiB free.
 
 ### Measurement
 
-**DL-01** When measuring a path, the system shall report allocated bytes as the sum of st_blocks times 512 over distinct inodes.
+**DL-01** When measuring a path, the system shall report allocated bytes as the sum of st_blocks times 512 over distinct file and directory inodes on the root device, skipping subtrees on other devices.
 
 **DL-02** When a tree contains several links to one inode, the system shall count that inode once within the tree and describe allocated bytes as referenced blocks, since external links and copy-on-write clones may retain those blocks.
 
@@ -31,11 +31,11 @@ had roughly 70 GiB free.
 
 **DL-07** When a run opens an entry, the system shall record the run id, the owner, the kind, the path, and the usage measured at that moment.
 
-**DL-08** When a run closes an entry, the system shall charge only positive growth in referenced blocks since the opening measurement.
+**DL-08** When a run closes an entry, the system shall charge only positive growth in referenced blocks since a complete opening measurement. If the baseline is incomplete, the system shall identify growth as unknown and charge zero.
 
 **DL-09** When a run closes after removing everything it created, the system shall record zero leaked bytes.
 
-**DL-10** If a close names a run that was never opened, then the system shall report an error and shall not write a close record.
+**DL-10** If an open reuses a run ID or a close has no matching open run, then the system shall report an error and leave the durable history unchanged, including when independent writers race.
 
 **DL-11** The system shall write leaked bytes on every close record including zero, so a reader can distinguish nothing-leaked from nothing-ran.
 
@@ -81,7 +81,7 @@ had roughly 70 GiB free.
 
 **DL-28** When a close names a run whose open record was written by another process, the system shall take the baseline from that durable open record.
 
-**DL-29** If a close record cannot be written, then the system shall keep the run closable so the close can be retried.
+**DL-29** If the closing measurement is incomplete or the close record cannot be written, then the system shall keep the run closable so the close can be retried.
 
 **DL-30** If a ledger line is malformed, then the system shall skip that line and keep every valid record after it.
 

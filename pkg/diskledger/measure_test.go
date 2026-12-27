@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 )
 
@@ -72,8 +73,20 @@ func TestMeasureDeduplicatesHardlinks(t *testing.T) {
 	if got.Files != 1 {
 		t.Errorf("Files = %d, want 1 (hardlink must not double-count)", got.Files)
 	}
-	if got.AllocatedBytes > 2*65536 {
-		t.Errorf("AllocatedBytes = %d, want ~65536 (hardlink double-counted)", got.AllocatedBytes)
+	var want int64
+	for _, name := range []string{dir, orig} {
+		info, err := os.Lstat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatal("no block accounting available")
+		}
+		want += int64(stat.Blocks) * 512
+	}
+	if got.AllocatedBytes != want || got.ApparentBytes != 65536 || got.Dirs != 1 {
+		t.Errorf("usage = %+v, want one directory plus one file (%d allocated bytes)", got, want)
 	}
 }
 
