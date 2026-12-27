@@ -204,6 +204,9 @@ func TestTrailerStatesRiskTierAndPlannedLevel(t *testing.T) {
 	for _, tc := range cases {
 		s := sess()
 		s.RiskLevel = tc.level
+		if got, want := s.PlannedBelowCritical(), tc.level == "S" || tc.level == "M"; got != want {
+			t.Errorf("PlannedBelowCritical() at %q = %v, want %v", tc.level, got, want)
+		}
 		r := Request{Verb: "create", Session: s, RiskTier: tc.tier, RiskReason: tc.reason}
 		if got := r.Trailer(); !strings.HasSuffix(got, tc.want) {
 			t.Errorf("%s at %q: trailer = %q, want it to end %q", tc.tier, tc.level, got, tc.want)

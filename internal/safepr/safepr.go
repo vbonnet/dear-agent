@@ -56,9 +56,10 @@ type Session struct {
 
 // PlannedBelowCritical reports whether the session was planned at a level that
 // asks for less than a critical change needs: below L, no rollback plan is
-// required, and XS and S also skip DESIGN, SPEC and PLAN.
+// required, and XS and S also skip DESIGN, SPEC and PLAN. It is false when the
+// session names no level.
 func (s *Session) PlannedBelowCritical() bool {
-	return s.RiskLevel != "L" && s.RiskLevel != "XL"
+	return s.RiskLevel != "" && s.RiskLevel != "L" && s.RiskLevel != "XL"
 }
 
 // ResolveSessionDir picks the wayfinder project directory: the --wayfinder

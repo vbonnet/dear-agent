@@ -71,10 +71,14 @@ func TestRun_CreateRiskTier(t *testing.T) {
 	}
 }
 
-func TestChangedPathsListsBothSidesOfARename(t *testing.T) {
-	dir := t.TempDir()
+// renameRepo builds a repository whose topic branch moves a file out of auth/,
+// while main gains an unrelated commit afterwards.
+func renameRepo(t *testing.T) (dir string, want []string) {
+	t.Helper()
+	dir = t.TempDir()
 	gittest.Run(t, dir, "init", "-q", "-b", "main")
-	write := func(name, content string) {
+	gittest.Run(t, dir, "remote", "add", "origin", "git@github.com:vbonnet/dear-agent.git")
+	commitFile := func(name, content string) {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -82,53 +86,68 @@ func TestChangedPathsListsBothSidesOfARename(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	commit := func(message string) {
 		gittest.Run(t, dir, "add", "-A")
-		gittest.Run(t, dir, "commit", "-q", "-m", message)
+		gittest.Run(t, dir, "commit", "-q", "-m", name)
 	}
-	write("auth/token.go", strings.Repeat("package auth\n", 20))
-	commit("base")
-	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	commitFile("auth/token.go", strings.Repeat("package auth\n", 20))
 	gittest.Run(t, dir, "checkout", "-q", "-b", "topic")
 	gittest.Run(t, dir, "mv", "auth/token.go", "plain name.go")
-	commit("move it")
+	gittest.Run(t, dir, "commit", "-q", "-m", "move it")
 	gittest.Run(t, dir, "checkout", "-q", "main")
-	write("later.go", "package later\n")
-	commit("main moved on")
-	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
-
-	want := []string{"auth/token.go", "plain name.go"}
-	got, err := changedPaths(t.Context(), dir, []string{"--title", "--head", "--head", "vbonnet:topic"})
-	if err != nil || !slices.Equal(got, want) {
-		t.Errorf("changedPaths() = %q, %v, want %q", got, err, want)
-	}
-	gittest.Run(t, dir, "update-ref", "-d", "refs/remotes/origin/main")
-	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/trunk", "main")
-	gittest.Run(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-	if got, err := changedPaths(t.Context(), dir, []string{"--head", "topic"}); err != nil || !slices.Equal(got, want) {
-		t.Errorf("default branch trunk: changedPaths() = %q, %v, want %q", got, err, want)
-	}
-	if _, err := changedPaths(t.Context(), dir, []string{"-B", "absent"}); err == nil || !strings.Contains(err.Error(), "origin/absent") {
-		t.Errorf("missing base: err = %v, want it named", err)
-	}
+	commitFile("docs/later.md", "later\n")
+	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/main", "main")
+	gittest.Run(t, dir, "checkout", "-q", "topic")
+	return dir, []string{"auth/token.go", "plain name.go"}
 }
 
-func TestFlagValue(t *testing.T) {
+func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
+	trunk := func(remote string) [][]string {
+		prefix := "refs/remotes/" + remote + "/"
+		return [][]string{
+			{"update-ref", "-d", "refs/remotes/origin/main"},
+			{"update-ref", prefix + "trunk", "main"},
+		}
+	}
+	upstream := append(trunk("fork"), []string{"remote", "add", "fork", "https://github.com/Other/Fork.git"})
 	cases := map[string]struct {
-		args []string
-		want string
+		setup   [][]string
+		subdir  string
+		args    []string
+		wantErr string // empty means both sides of the rename are listed
 	}{
-		"absent":              {[]string{"--title", "t"}, ""},
-		"split":               {[]string{"--base", "develop"}, "develop"},
-		"short":               {[]string{"-B", "develop"}, "develop"},
-		"inline":              {[]string{"--base=develop"}, "develop"},
-		"last wins":           {[]string{"--base", "a", "--base=b"}, "b"},
-		"another flag's text": {[]string{"--body", "--base", "x"}, ""},
+		"current branch":           {},
+		"head after another value": {args: []string{"--title", "--head", "--head", "vbonnet:topic"}},
+		"relative diffs, subdirectory": {
+			setup: [][]string{{"config", "diff.relative", "true"}, {"checkout", "-q", "main"}}, subdir: "docs", args: []string{"-Htopic"},
+		},
+		"default branch":    {setup: append(trunk("origin"), []string{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"})},
+		"base in one word":  {setup: trunk("origin"), args: []string{"-dBtrunk"}},
+		"base with equals":  {setup: trunk("origin"), args: []string{"-B=trunk"}},
+		"configured base":   {setup: append(trunk("origin"), []string{"config", "branch.topic.gh-merge-base", "trunk"})},
+		"named repository":  {setup: upstream, args: []string{"-Rother/fork", "--base", "trunk"}},
+		"default repo":      {setup: append(upstream, []string{"config", "remote.fork.gh-resolved", "base"}), args: []string{"--base", "trunk"}},
+		"head as published": {setup: [][]string{{"update-ref", "refs/remotes/origin/topic", "topic"}, {"branch", "-f", "stale", "main"}, {"update-ref", "refs/remotes/origin/stale", "topic"}}, args: []string{"--head", "stale"}},
+		"missing base":      {args: []string{"-B", "absent"}, wantErr: "origin/absent"},
+		"unknown repo":      {args: []string{"--repo", "other/fork"}, wantErr: "no Git remote here points at other/fork"},
+		"unknown flag":      {args: []string{"--surprise"}, wantErr: "--surprise"},
 	}
 	for name, tc := range cases {
-		if got := flagValue(tc.args, "--base", "-B"); got != tc.want {
-			t.Errorf("%s: flagValue(%q) = %q, want %q", name, tc.args, got, tc.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GH_REPO", "")
+			dir, want := renameRepo(t)
+			for _, args := range tc.setup {
+				gittest.Run(t, dir, args...)
+			}
+			got, err := changedPaths(t.Context(), filepath.Join(dir, tc.subdir), tc.args)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("err = %v, want it to name %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("changedPaths(%q) = %q, %v, want %q", tc.args, got, err, want)
+			}
+		})
 	}
 }
