@@ -16,6 +16,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/internal/earslint"
 )
 
 // Requirement is a single EARS requirement extracted from a SPEC.md line.
@@ -87,7 +89,9 @@ func extract(name string, r io.Reader, detect *regexp.Regexp) ([]Requirement, er
 			continue
 		}
 
-		if !detect.MatchString(trimmed) {
+		// Detect on the line as the SPEC gate normalizes it, so emphasis such
+		// as _shall_ cannot hide a requirement the gate accepted.
+		if !detect.MatchString(earslint.NormalizeRequirementLine(trimmed)) {
 			continue
 		}
 
@@ -96,7 +100,7 @@ func extract(name string, r io.Reader, detect *regexp.Regexp) ([]Requirement, er
 			id = m[1]
 		}
 
-		clean := stripMarkdown(trimmed)
+		clean := earslint.NormalizeRequirementLine(stripMarkdown(trimmed))
 		if clean == "" {
 			continue
 		}

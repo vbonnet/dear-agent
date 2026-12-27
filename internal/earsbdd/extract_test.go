@@ -179,3 +179,14 @@ func TestExtractKeywordUsesConfiguredRequirementWord(t *testing.T) {
 		t.Fatalf("expected one must-requirement REQ-1, got %+v", reqs)
 	}
 }
+
+func TestExtractDetectsKeywordInsideMarkdownEmphasis(t *testing.T) {
+	spec := "**REQ-1** The system shall persist the record.\n\n**REQ-2** The system _shall_ persist all state.\n"
+	reqs, err := Extract("SPEC.md", strings.NewReader(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reqs) != 2 || reqs[1].ID != "REQ-2" || reqs[1].Action != "persist all state" {
+		t.Fatalf("expected REQ-2 found with its action, got %+v", reqs)
+	}
+}
