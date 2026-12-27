@@ -10,7 +10,7 @@ to determine whether a cleanup actually returned space.
 
 **DL-02** When a tree contains several links to one inode, the system shall count that inode once within the tree and describe allocated bytes as referenced blocks, since external links and copy-on-write clones may retain those blocks.
 
-**DL-03** The system shall not follow symbolic links, so bytes owned by another tree are never charged to the tree that points at them.
+**DL-03** The system shall skip symbolic links at the measurement root and within the walk, including a root link supplied with trailing separators or a final dot.
 
 **DL-04** When measuring a path, the system shall report the sum of distinct regular file lengths alongside allocated bytes. A sparse hole contributes to length without requiring allocated blocks.
 
@@ -18,9 +18,6 @@ to determine whether a cleanup actually returned space.
 
 **DL-06** If part of a tree is unreadable, then the system shall return the partial total marked partial. A child that disappears during enumeration shall contribute zero without making the remaining inventory partial.
 
-## Test coverage
+## BDD traceability
 
-The file and directory contracts are verified directly by
-`pkg/diskledger/measure_test.go` using real filesystem entries.
-`pkg/diskledger/devkey_linux_test.go` covers full-width device numbers.
-These measurements have no command or workflow in this package.
+- No BDD change, with reason: deterministic filesystem tests in `pkg/diskledger/measure_test.go` verify byte counts, aliases and incomplete walks. `pkg/diskledger/devkey_linux_test.go` verifies device boundaries. This slice has no command or workflow.

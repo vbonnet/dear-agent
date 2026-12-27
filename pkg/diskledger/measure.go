@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -19,8 +20,10 @@ type Usage struct {
 	AllocatedBytes int64 `json:"allocated_bytes"`
 	// ApparentBytes sums regular file lengths, including sparse regions.
 	ApparentBytes int64 `json:"apparent_bytes"`
-	Files         int64 `json:"files"`
-	Dirs          int64 `json:"dirs"`
+	// Files counts distinct regular files.
+	Files int64 `json:"files"`
+	// Dirs counts distinct directories, including the root.
+	Dirs int64 `json:"dirs"`
 	// Missing is a confirmed absent root.
 	Missing bool `json:"missing,omitempty"`
 	// Partial indicates an incomplete walk.
@@ -34,10 +37,15 @@ func Measure(path string) (Usage, error) {
 	return MeasureContext(context.Background(), path)
 }
 
-// MeasureContext checks cancellation before lookup and between entries.
+// MeasureContext is Measure with cancellation before lookup and between entries.
 func MeasureContext(ctx context.Context, path string) (Usage, error) {
 	if err := ctx.Err(); err != nil {
 		return Usage{}, err
+	}
+	// A final slash or /. asks Unix to follow even a root symlink.
+	// Preserve the root, an empty input and the caller's parent traversal.
+	for len(path) > 1 && (strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.")) {
+		path = path[:len(path)-1]
 	}
 	root, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {

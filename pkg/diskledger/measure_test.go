@@ -154,8 +154,10 @@ func TestMeasureIgnoresSymlinkTargets(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := Measure(link); err != nil || got != (Usage{}) {
-			t.Errorf("root symlink: %+v, %v", got, err)
+		for _, spelling := range []string{link, link + "/", link + "/.//"} {
+			if got, err := Measure(spelling); err != nil || got != (Usage{}) {
+				t.Errorf("root symlink %q: %+v, %v", spelling, got, err)
+			}
 		}
 	}
 	got, err := Measure(dir)
