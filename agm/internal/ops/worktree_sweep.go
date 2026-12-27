@@ -328,7 +328,7 @@ func reap(w *WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
 	w.ParkedRef = ref
 	if w.Locked {
 		if err := deps.UnlockWorktree(w.MainRepo, w.Path); err != nil {
-			return fmt.Errorf("unlock: %w", err)
+			return withParkedRef(w, fmt.Errorf("unlock: %w", err))
 		}
 	}
 	// Force is only for changes the sweep knew of and has just saved. In any
@@ -473,8 +473,12 @@ func stillThere(w *WorktreeStatus, deps SweepDeps, err error) error {
 			err = fmt.Errorf("%w; its lock is gone: %w", err, lockErr)
 		}
 	}
+	return withParkedRef(w, err)
+}
+
+func withParkedRef(w *WorktreeStatus, err error) error {
 	if w.ParkedRef != "" {
-		err = fmt.Errorf("%w; its work is also saved as %s", err, w.ParkedRef)
+		return fmt.Errorf("%w; its work is also saved as %s", err, w.ParkedRef)
 	}
 	return err
 }

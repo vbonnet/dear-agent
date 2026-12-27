@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -858,7 +859,9 @@ func TestSweep_UnlockFailurePreservesWorktree(t *testing.T) {
 	if len(f.delBranch) != 0 {
 		t.Fatalf("Deleted branches = %v, want none", f.delBranch)
 	}
-	if res.Failed["/wt/locked-fail"] == "" {
-		t.Fatalf("Expected failure recorded in res.Failed, got %+v", res.Failed)
+	const path = "/wt/locked-fail"
+	ref := f.parked[path]
+	if got := res.Failed[path]; ref == "" || !strings.Contains(got, ref) || !strings.Contains(got, "permission denied") {
+		t.Fatalf("unlock failure %q must identify the saved work at %q and retain the cause", got, ref)
 	}
 }
