@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -47,6 +48,16 @@ func Search(root string, terms []string) (Report, error) {
 	if len(terms) == 0 {
 		return Report{}, errors.New("name at least one search term")
 	}
+	// Resolve the operator's chosen root once. WalkDir still skips symlinks
+	// inside the archive, so they cannot pull unrelated trees into the search.
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return Report{}, fmt.Errorf("locate the archive root: %w", err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return Report{}, fmt.Errorf("resolve the archive root: %w", err)
+	}
 	info, err := os.Stat(root)
 	if err != nil {
 		return Report{}, fmt.Errorf("read the archive root: %w", err)
@@ -78,6 +89,9 @@ type search struct {
 
 func (s *search) visit(path string, d fs.DirEntry, walkErr error) error {
 	if walkErr != nil {
+		if path == s.root {
+			return walkErr
+		}
 		s.report.Unreadable++
 		if d != nil && d.IsDir() {
 			return filepath.SkipDir
@@ -94,7 +108,7 @@ func (s *search) visit(path string, d fs.DirEntry, walkErr error) error {
 	if err != nil {
 		return err
 	}
-	if d.Type().IsRegular() && isRetrospective(rel) {
+	if d.Type().IsRegular() && isRetrospective(path) {
 		s.read(path, rel)
 	}
 	return nil
@@ -130,11 +144,11 @@ func normalizeTerms(terms []string) []string {
 	return out
 }
 
-// isRetrospective reports whether a path relative to the root names a
+// isRetrospective includes the root directory itself when identifying a
 // retrospective: a Markdown file with "retro" in its name, or any Markdown
 // file under a directory named retrospectives.
-func isRetrospective(rel string) bool {
-	rel = strings.ToLower(filepath.ToSlash(rel))
+func isRetrospective(path string) bool {
+	rel := strings.ToLower(filepath.ToSlash(path))
 	if !strings.HasSuffix(rel, ".md") {
 		return false
 	}
@@ -189,15 +203,34 @@ func matchTerms(content string, terms []string) (Match, bool) {
 	lines = lines[:min(len(lines), maxExcerpts)]
 	slices.SortFunc(lines, func(a, b scored) int { return cmp.Compare(a.index, b.index) })
 	for _, line := range lines {
-		match.Excerpts = append(match.Excerpts, excerpt(line.text))
+		match.Excerpts = append(match.Excerpts, excerpt(line.text, match.Terms))
 	}
 	return match, true
 }
 
-func excerpt(line string) string {
-	runes := []rune(strings.TrimSpace(line))
+func excerpt(line string, terms []string) string {
+	line = strings.TrimSpace(line)
+	runes := []rune(line)
 	if len(runes) <= maxExcerptRunes {
 		return string(runes)
 	}
-	return strings.TrimSpace(string(runes[:maxExcerptRunes])) + "..."
+	// Keep the first matching term visible even on a long Unicode line.
+	lower := strings.ToLower(line)
+	first, width := len(lower), 0
+	for _, term := range terms {
+		if pos := strings.Index(lower, term); pos >= 0 && pos < first {
+			first, width = pos, utf8.RuneCountInString(term)
+		}
+	}
+	offset := utf8.RuneCountInString(lower[:first])
+	start := max(0, offset-(maxExcerptRunes-min(width, maxExcerptRunes))/2)
+	start = min(start, len(runes)-maxExcerptRunes)
+	text := strings.TrimSpace(string(runes[start : start+maxExcerptRunes]))
+	if start > 0 {
+		text = "..." + text
+	}
+	if start+maxExcerptRunes < len(runes) {
+		text += "..."
+	}
+	return text
 }

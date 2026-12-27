@@ -95,7 +95,9 @@ authoritative gate contract.
 
 Before deciding in RESEARCH, look up what earlier sessions learned:
 `wayfinder session lessons <root> <term>...` ranks the retrospectives under an
-archive by how many of the terms they mention.
+archive by how many of the terms they mention. Each additional term can add
+matches. Use specific phrases. Record any unreadable entries as coverage gaps
+and check the source before relying on an excerpt.
 
 ## Rewind and close
 

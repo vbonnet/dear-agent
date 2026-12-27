@@ -45,6 +45,17 @@ func TestLessonsCmdRecordsWhatItSearched(t *testing.T) {
 	}
 }
 
+func TestLessonsCmdReportsIncompleteCoverage(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "RETRO-large.md"), make([]byte, 2<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runLessons(t, root, "missing")
+	if !strings.Contains(got, "Not searched: 1") {
+		t.Errorf("incomplete archive reported as an empty search: %s", got)
+	}
+}
+
 func TestLessonsCmdRejectsBadInput(t *testing.T) {
 	if err := LessonsCmd.Args(LessonsCmd, []string{t.TempDir()}); err == nil {
 		t.Error("expected an argument error without a term")

@@ -60,7 +60,7 @@ func writeLessons(w io.Writer, root string, terms []string, r lessons.Report, li
 		}
 	}
 	if hidden := len(r.Matches) - limit; hidden > 0 {
-		fmt.Fprintf(&b, "\n%d more matched. Add a term to narrow the search, or raise --limit.\n", hidden)
+		fmt.Fprintf(&b, "\n%d more matched. Use a more specific phrase or raise --limit.\n", hidden)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

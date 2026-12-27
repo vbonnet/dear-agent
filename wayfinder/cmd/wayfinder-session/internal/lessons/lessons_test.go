@@ -104,6 +104,63 @@ func TestSearchReportsWhatItCouldNotRead(t *testing.T) {
 	}
 }
 
+func TestSearchHandlesArchiveEntryPoints(t *testing.T) {
+	root := writeArchive(t, map[string]string{"retrospectives/nested/decision.md": "retry later"})
+	dir := filepath.Join(root, "retrospectives")
+	link := filepath.Join(root, "archive-link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{dir, link} {
+		report, err := Search(entry, []string{"retry"})
+		if err != nil || report.Searched != 1 || len(report.Matches) != 1 || report.Matches[0].Path != filepath.Join("nested", "decision.md") {
+			t.Errorf("search %q lost a retrospective: %+v, %v", entry, report, err)
+		}
+	}
+}
+
+func TestSearchShowsLateMatchOnLongLine(t *testing.T) {
+	root := writeArchive(t, map[string]string{"RETRO-a.md": strings.Repeat("é", 240) + " retry later"})
+	report, err := Search(root, []string{"RETRY"})
+	if err != nil || len(report.Matches) != 1 || len(report.Matches[0].Excerpts) != 1 {
+		t.Fatalf("search: %+v, %v", report, err)
+	}
+	excerpt := report.Matches[0].Excerpts[0]
+	if !strings.Contains(excerpt, "retry") || len([]rune(excerpt)) > maxExcerptRunes+6 {
+		t.Errorf("expected a bounded excerpt showing the matching term, got %q", excerpt)
+	}
+}
+
+func TestSearchCountsUnreadableChildAndContinues(t *testing.T) {
+	root := writeArchive(t, map[string]string{"RETRO-a.md": "retry", "hidden/RETRO-b.md": "retry later"})
+	dir := filepath.Join(root, "hidden")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("runner can read directories without permission")
+	}
+	report, err := Search(root, []string{"retry"})
+	if err != nil || report.Unreadable != 1 || report.Searched != 1 || len(report.Matches) != 1 {
+		t.Errorf("expected partial coverage with one match, got %+v, %v", report, err)
+	}
+}
+
+func TestSearchRejectsUnreadableRoot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("runner can read directories without permission")
+	}
+	if _, err := Search(dir, []string{"retry"}); err == nil {
+		t.Error("unreadable root reported a successful empty search")
+	}
+}
+
 func TestSearchRejectsBadInput(t *testing.T) {
 	root := writeArchive(t, map[string]string{"RETRO-a.md": "stale\n"})
 	cases := map[string]struct {

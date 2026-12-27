@@ -7,7 +7,7 @@
 
 ## EARS requirements
 
-**WFLESSONS-01** When an archive is searched, the system shall read Markdown files whose name contains `retro` or that sit under a directory named `retrospectives`, and shall skip Git internals and `node_modules`.
+**WFLESSONS-01** When an archive is searched, the system shall search Markdown files named with `retro` or under a `retrospectives` directory, including when that directory is the archive root, and shall skip Git internals and `node_modules`.
 
 **WFLESSONS-02** When matches are ranked, the system shall order them by distinct terms mentioned, then by matching lines, then by path, so the same archive and terms always give the same order.
 
