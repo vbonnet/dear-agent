@@ -85,11 +85,21 @@ func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory permissions")
 	}
-	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1, Trim: true})
-	if res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 || len(res.Trimmed) != 1 || res.Trimmed[0] != root {
+	other := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	ageTrimEntries(t, other)
+	skipped := t.TempDir()
+	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root, other, skipped}, MaxBytes: 1, Trim: true})
+	if res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 || len(res.Trimmed) != 2 {
 		t.Fatalf("partial trim lost evidence: %+v", res)
 	}
-	obs, ok := readTrimReceipt(t, res).Volumes[root]
+	report := readTrimReceipt(t, res)
+	if _, found := report.Volumes[skipped]; found || res.Skipped[skipped] == "" || len(report.Volumes) != 2 {
+		t.Fatalf("skipped root received an observation: %+v", res)
+	}
+	if sample := report.Volumes[other]; sample.Delta == nil || sample.Error != "" || nonEmptyShards(t, other) != 0 {
+		t.Fatalf("failure in the first root affected the second: %+v", sample)
+	}
+	obs, ok := report.Volumes[root]
 	if !ok || obs.Error == "" || obs.Delta != nil {
 		t.Fatalf("failed trim should have no measured result: %+v", obs)
 	}

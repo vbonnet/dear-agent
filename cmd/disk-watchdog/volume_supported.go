@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,7 +15,9 @@ import (
 // replaced. Bavail excludes space reserved for privileged writers.
 func availableBytes(dir *os.File) (int64, error) {
 	var stat unix.Statfs_t
-	if err := unix.Fstatfs(int(dir.Fd()), &stat); err != nil {
+	err := unix.Fstatfs(int(dir.Fd()), &stat)
+	runtime.KeepAlive(dir)
+	if err != nil {
 		return 0, err
 	}
 	return checkedAvailable(stat.Bavail, volumeUnit(&stat))
