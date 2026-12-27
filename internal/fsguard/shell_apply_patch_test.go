@@ -31,6 +31,7 @@ func TestInspectCommand_ApplyPatchThroughShell(t *testing.T) {
 		"sudo -n timeout 30 apply_patch < change.patch",
 		"while apply_patch < change.patch; do :; done",
 		"/opt/codex/apply_patch < change.patch",
+		"\\apply_patch < change.patch",
 		"LANG=C exec apply_patch 0< change.patch",
 		"/usr/bin/env apply_patch < change.patch",
 		"command -p -- apply_patch < change.patch",
@@ -38,6 +39,12 @@ func TestInspectCommand_ApplyPatchThroughShell(t *testing.T) {
 		"if true; then apply_patch < change.patch; fi",
 		"echo ready\napply_patch $(cat change.patch)",
 		"bash -c 'apply_patch < change.patch'",
+		// The quotes that hold a substitution don't pair with a later quote.
+		"echo \"$(date)\"; apply_patch < change.patch; echo \"done\"",
+		"echo \"`date`\"; apply_patch < change.patch; echo \"done\"",
+		"echo \"it's\"; apply_patch < change.patch; echo \"it's done\"",
+		"echo \"$(cat \"a b.patch\" | apply_patch 2>&1)\"",
+		"echo \\\"; apply_patch < change.patch; echo \\\"",
 	} {
 		allowed, message := g.InspectCommand(command, worktree)
 		if allowed || !strings.Contains(message, "apply_patch tool") {
@@ -53,6 +60,8 @@ func TestInspectCommand_ApplyPatchThroughShell(t *testing.T) {
 		"cat apply_patch.md",
 		"echo 'Example: run setup; apply_patch \"$PATCH\"'",
 		"git commit -m \"Explain the tool\n\napply_patch < change.patch isn't checked.\"",
+		"git commit -m \"Notes of $(date)\" -m \"Example: run setup; apply_patch < change.patch\"",
+		"git commit -m \"Notes of $(date \"+%B (%Y)\")\" -m \"Example: run setup; apply_patch < change.patch\"",
 		"command -v apply_patch",
 		"if command -v apply_patch >/dev/null 2>&1; then echo ok; fi",
 		"type apply_patch",

@@ -629,11 +629,7 @@ func (g *Guard) checkGit(args []string, currentDir string) (allowed bool, messag
 var applyPatchCall = regexp.MustCompile("(?m)(?:^|[;&|(){`!])\\s*" +
 	`(?:command(?:\s+(?:-p|--))*\s+|` + // `command -v` only looks the program up
 	`(?:\w+=\S*|(?:\S*/)?(?:do|elif|else|env|exec|if|nice|nohup|sudo|then|time|timeout|until|while))\s+(?:-\S+\s+|\d\S*\s+)*)*` +
-	`(?:\S*/)?apply_?patch(?:$|[<>;&]|\s+(?:$|\d*[<>]|["'$;&|)#\\]|` + "`))")
-
-// quotedText matches a quoted argument, which can't start a program. A double
-// quote that holds a command substitution doesn't match, because that can.
-var quotedText = regexp.MustCompile("'[^']*'|\"(?:[^\"\\\\`$]|\\\\.|\\$[^(\"])*\"")
+	`(?:\S*/)?\\?apply_?patch(?:$|[<>;&]|\s+(?:$|\d*[<>]|["'$;&|)#\\]|` + "`))")
 
 var applyPatchName = regexp.MustCompile(`\bapply_?patch\b`)
 
@@ -642,8 +638,70 @@ var applyPatchName = regexp.MustCompile(`\bapply_?patch\b`)
 // a patch stops tokenize. A command that holds a whole patch and names the
 // program counts however the two are joined.
 func runsApplyPatch(command string) bool {
-	return applyPatchCall.MatchString(quotedText.ReplaceAllString(command, `""`)) ||
+	return applyPatchCall.MatchString(dropQuotedText(command)) ||
 		strings.Contains(command, "*** Begin Patch") && applyPatchName.MatchString(command)
+}
+
+// dropQuotedText empties each quoted argument, which can't start a program. It
+// keeps a double quote that holds a command substitution, because that can. When
+// a quote never ends, as after an apostrophe in a heredoc, it can't tell what is
+// quoted and returns the whole command.
+func dropQuotedText(command string) string {
+	type span struct {
+		end   byte // the character that closes it
+		start int  // where its text starts in kept
+		keep  bool // is a command substitution, or a quote that holds one
+	}
+	var open []span
+	kept := make([]byte, 0, len(command))
+	for i := 0; i < len(command); {
+		var in span
+		if len(open) > 0 {
+			in = open[len(open)-1]
+		}
+		end, width := opensSpan(command[i:], in.end)
+		switch {
+		case command[i] == '\\' && in.end != '\'' && i+1 < len(command):
+			width = 2
+		case in.end != 0 && command[i] == in.end:
+			open = open[:len(open)-1]
+			if !in.keep {
+				kept = kept[:in.start]
+			}
+		case end != 0:
+			isCode := end == ')' || end == '`'
+			if isCode {
+				open[len(open)-1].keep = true
+			}
+			open = append(open, span{end: end, start: len(kept) + 1, keep: isCode})
+		}
+		kept = append(kept, command[i:i+width]...)
+		i += width
+	}
+	if len(open) > 0 {
+		return command
+	}
+	return string(kept)
+}
+
+// opensSpan returns the character that closes the quote or command substitution
+// that rest starts with, or 0 if it starts with neither, and how much text to step
+// over. in is the character that closes the span around it, or 0. A substitution
+// counts only inside a double quote, since anywhere else it is kept anyway.
+func opensSpan(rest string, in byte) (end byte, width int) {
+	switch {
+	case in == '\'':
+		return 0, 1
+	case in == '"' && rest[0] == '`':
+		return '`', 1
+	case in == '"' && strings.HasPrefix(rest, "$("):
+		return ')', 2
+	case in == ')' && rest[0] == '(':
+		return ')', 1
+	case in != '"' && (rest[0] == '"' || rest[0] == '\''):
+		return rest[0], 1
+	}
+	return 0, 1
 }
 
 // InspectCommand parses a Bash command for filesystem-mutating operations and
