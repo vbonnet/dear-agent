@@ -21,7 +21,6 @@ func TestForwardAuthProjectionExactAllowlist(t *testing.T) {
 		relativePath string
 		data         string
 	}{
-		{filepath.Join(".claude", ".credentials.json"), "claude-auth"},
 		{filepath.Join(".codex", "auth.json"), "codex-auth"},
 		{filepath.Join(".local", "share", "opencode", "auth.json"), "opencode-auth"},
 		{filepath.Join(".config", "gcloud", "application_default_credentials.json"), "gcloud-auth"},
@@ -121,7 +120,7 @@ func TestForwardAuthProjectionRejectsUnsafeSourcesBeforeMutation(t *testing.T) {
 			setup: func(t *testing.T, hostHome string) {
 				target := filepath.Join(t.TempDir(), "credential")
 				require.NoError(t, os.WriteFile(target, []byte("do-not-leak-secret"), 0600))
-				destination := filepath.Join(hostHome, ".claude", ".credentials.json")
+				destination := filepath.Join(hostHome, ".codex", "auth.json")
 				require.NoError(t, os.MkdirAll(filepath.Dir(destination), 0700))
 				require.NoError(t, os.Symlink(target, destination))
 			},
@@ -143,7 +142,7 @@ func TestForwardAuthProjectionRejectsUnsafeSourcesBeforeMutation(t *testing.T) {
 		{
 			name: "credential fifo",
 			setup: func(t *testing.T, hostHome string) {
-				path := filepath.Join(hostHome, ".claude", ".credentials.json")
+				path := filepath.Join(hostHome, ".codex", "auth.json")
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 				require.NoError(t, unix.Mkfifo(path, 0600))
 			},
@@ -167,15 +166,15 @@ func TestForwardAuthProjectionRejectsUnsafeSourcesBeforeMutation(t *testing.T) {
 			name: "redirected provider directory",
 			setup: func(t *testing.T, hostHome string) {
 				target := t.TempDir()
-				require.NoError(t, os.WriteFile(filepath.Join(target, ".credentials.json"), []byte("do-not-leak-secret"), 0600))
-				require.NoError(t, os.Symlink(target, filepath.Join(hostHome, ".claude")))
+				require.NoError(t, os.WriteFile(filepath.Join(target, "auth.json"), []byte("do-not-leak-secret"), 0600))
+				require.NoError(t, os.Symlink(target, filepath.Join(hostHome, ".codex")))
 			},
 		},
 		{
 			name: "writable provider directory",
 			setup: func(t *testing.T, hostHome string) {
 				path := writeAuthProjectionFixture(
-					t, hostHome, filepath.Join(".claude", ".credentials.json"), "do-not-leak-secret", 0600,
+					t, hostHome, filepath.Join(".codex", "auth.json"), "do-not-leak-secret", 0600,
 				)
 				require.NoError(t, os.Chmod(filepath.Dir(path), 0770))
 			},
@@ -267,7 +266,7 @@ func TestForwardAuthProjectionRejectsUnsafeDestinationsBeforeMutation(t *testing
 		data, readErr := os.ReadFile(sentinel)
 		require.NoError(t, readErr)
 		assert.Equal(t, "outside", string(data))
-		_, statErr := os.Lstat(filepath.Join(tc.HomeDir, ".claude"))
+		_, statErr := os.Lstat(filepath.Join(tc.HomeDir, ".local"))
 		require.ErrorIs(t, statErr, os.ErrNotExist)
 	})
 
@@ -275,7 +274,7 @@ func TestForwardAuthProjectionRejectsUnsafeDestinationsBeforeMutation(t *testing
 		tc := newAuthProjectionContext(t)
 		hostHome := t.TempDir()
 		writeAuthProjectionFixture(
-			t, hostHome, filepath.Join(".claude", ".credentials.json"), "claude-auth", 0600,
+			t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600,
 		)
 		conflict := filepath.Join(tc.HomeDir, ".config", "opencode", "tui.jsonc")
 		require.NoError(t, os.MkdirAll(filepath.Dir(conflict), 0700))
@@ -283,7 +282,7 @@ func TestForwardAuthProjectionRejectsUnsafeDestinationsBeforeMutation(t *testing
 
 		err := tc.ForwardAuth(hostHome, AuthModeInherit)
 		require.ErrorContains(t, err, "already exists")
-		_, statErr := os.Lstat(filepath.Join(tc.HomeDir, ".claude"))
+		_, statErr := os.Lstat(filepath.Join(tc.HomeDir, ".codex"))
 		require.ErrorIs(t, statErr, os.ErrNotExist, "preflight created an earlier namespace")
 		data, readErr := os.ReadFile(conflict)
 		require.NoError(t, readErr)
@@ -424,20 +423,20 @@ func TestForwardAuthProjectionRollback(t *testing.T) {
 	hostHome := t.TempDir()
 	selectedHome := privateTempDir(t)
 	writeAuthProjectionFixture(
-		t, hostHome, filepath.Join(".claude", ".credentials.json"), "claude-auth", 0600,
+		t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600,
 	)
-	writeAuthProjectionFixture(t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600)
+	writeAuthProjectionFixture(t, hostHome, filepath.Join(".local", "share", "opencode", "auth.json"), "opencode-auth", 0600)
 	sentinel := filepath.Join(selectedHome, "preserve")
 	require.NoError(t, os.WriteFile(sentinel, []byte("selected"), 0600))
 
 	err := projectInheritedAuthWithHook(hostHome, selectedHome, func(relativePath string) error {
-		if relativePath == filepath.Join(".codex", "auth.json") {
+		if relativePath == filepath.Join(".local", "share", "opencode", "auth.json") {
 			return errors.New("injected apply failure")
 		}
 		return nil
 	})
 	require.ErrorContains(t, err, "injected apply failure")
-	for _, relativePath := range []string{".claude", ".codex"} {
+	for _, relativePath := range []string{".codex", ".local"} {
 		_, statErr := os.Lstat(filepath.Join(selectedHome, relativePath))
 		require.ErrorIs(t, statErr, os.ErrNotExist, relativePath)
 	}
@@ -450,16 +449,16 @@ func TestForwardAuthProjectionRollbackPreservesPreexistingDirectory(t *testing.T
 	hostHome := t.TempDir()
 	selectedHome := privateTempDir(t)
 	writeAuthProjectionFixture(
-		t, hostHome, filepath.Join(".claude", ".credentials.json"), "claude-auth", 0600,
+		t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600,
 	)
-	writeAuthProjectionFixture(t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600)
-	preexisting := filepath.Join(selectedHome, ".claude")
+	writeAuthProjectionFixture(t, hostHome, filepath.Join(".local", "share", "opencode", "auth.json"), "opencode-auth", 0600)
+	preexisting := filepath.Join(selectedHome, ".codex")
 	require.NoError(t, os.Mkdir(preexisting, 0700))
 	preexistingInfo, err := os.Lstat(preexisting)
 	require.NoError(t, err)
 
 	err = projectInheritedAuthWithHook(hostHome, selectedHome, func(relativePath string) error {
-		if relativePath == filepath.Join(".codex", "auth.json") {
+		if relativePath == filepath.Join(".local", "share", "opencode", "auth.json") {
 			return errors.New("injected apply failure")
 		}
 		return nil
@@ -472,20 +471,20 @@ func TestForwardAuthProjectionRollbackPreservesPreexistingDirectory(t *testing.T
 	entries, readErr := os.ReadDir(preexisting)
 	require.NoError(t, readErr)
 	assert.Empty(t, entries)
-	_, statErr = os.Lstat(filepath.Join(selectedHome, ".codex"))
+	_, statErr = os.Lstat(filepath.Join(selectedHome, ".local"))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
 func TestForwardAuthProjectionRollbackPreservesChangedNodes(t *testing.T) {
 	hostHome := t.TempDir()
 	selectedHome := privateTempDir(t)
-	firstRelative := filepath.Join(".claude", ".credentials.json")
-	writeAuthProjectionFixture(t, hostHome, firstRelative, "claude-auth", 0600)
-	writeAuthProjectionFixture(t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600)
+	firstRelative := filepath.Join(".codex", "auth.json")
+	writeAuthProjectionFixture(t, hostHome, firstRelative, "codex-auth", 0600)
+	writeAuthProjectionFixture(t, hostHome, filepath.Join(".local", "share", "opencode", "auth.json"), "opencode-auth", 0600)
 	replacement := filepath.Join(selectedHome, firstRelative)
 
 	err := projectInheritedAuthWithHook(hostHome, selectedHome, func(relativePath string) error {
-		if relativePath != filepath.Join(".codex", "auth.json") {
+		if relativePath != filepath.Join(".local", "share", "opencode", "auth.json") {
 			return nil
 		}
 		require.NoError(t, os.Remove(replacement))
@@ -503,7 +502,7 @@ func TestAuthProjectionTransactionRetainsAndClosesCreatedIdentities(t *testing.T
 	hostHome := t.TempDir()
 	selectedHome := privateTempDir(t)
 	writeAuthProjectionFixture(
-		t, hostHome, filepath.Join(".claude", ".credentials.json"), "claude-auth", 0600,
+		t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600,
 	)
 	writeAuthProjectionFixture(
 		t, hostHome, filepath.Join(".config", "opencode", "opencode.json"), "opencode-config", 0600,
@@ -553,15 +552,15 @@ func TestAuthProjectionTransactionRetainsAndClosesCreatedIdentities(t *testing.T
 func TestForwardAuthProjectionRollbackPreservesReplacedCredentialLink(t *testing.T) {
 	hostHome := t.TempDir()
 	selectedHome := privateTempDir(t)
-	firstRelative := filepath.Join(".claude", ".credentials.json")
-	writeAuthProjectionFixture(t, hostHome, firstRelative, "claude-auth", 0600)
-	writeAuthProjectionFixture(t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600)
+	firstRelative := filepath.Join(".codex", "auth.json")
+	writeAuthProjectionFixture(t, hostHome, firstRelative, "codex-auth", 0600)
+	writeAuthProjectionFixture(t, hostHome, filepath.Join(".local", "share", "opencode", "auth.json"), "opencode-auth", 0600)
 	replacement := filepath.Join(selectedHome, firstRelative)
 	replacementTarget := filepath.Join(t.TempDir(), "replacement-auth")
 	require.NoError(t, os.WriteFile(replacementTarget, []byte("replacement"), 0600))
 
 	err := projectInheritedAuthWithHook(hostHome, selectedHome, func(relativePath string) error {
-		if relativePath != filepath.Join(".codex", "auth.json") {
+		if relativePath != filepath.Join(".local", "share", "opencode", "auth.json") {
 			return nil
 		}
 		require.NoError(t, os.Remove(replacement))
@@ -602,9 +601,9 @@ func TestForwardAuthProjectionRollbackPreservesReplacedConfigSnapshot(t *testing
 func TestForwardAuthProjectionRollbackPreservesReplacedDirectory(t *testing.T) {
 	hostHome := t.TempDir()
 	selectedHome := privateTempDir(t)
-	relativePath := filepath.Join(".claude", ".credentials.json")
-	writeAuthProjectionFixture(t, hostHome, relativePath, "claude-auth", 0600)
-	replacement := filepath.Join(selectedHome, ".claude")
+	relativePath := filepath.Join(".codex", "auth.json")
+	writeAuthProjectionFixture(t, hostHome, relativePath, "codex-auth", 0600)
+	replacement := filepath.Join(selectedHome, ".codex")
 	var replacementInfo os.FileInfo
 
 	err := projectInheritedAuthWithHook(hostHome, selectedHome, func(string) error {
@@ -626,7 +625,7 @@ func TestForwardAuthProjectionRollbackPreservesReplacedDirectory(t *testing.T) {
 func TestForwardAuthProjectionReauthenticatesCredentialBeforeLink(t *testing.T) {
 	hostHome := t.TempDir()
 	selectedHome := privateTempDir(t)
-	relativePath := filepath.Join(".claude", ".credentials.json")
+	relativePath := filepath.Join(".codex", "auth.json")
 	source := writeAuthProjectionFixture(t, hostHome, relativePath, "original", 0600)
 
 	err := projectInheritedAuthWithHook(hostHome, selectedHome, func(string) error {
@@ -644,7 +643,7 @@ func TestForwardAuthProjectionReauthenticatesCredentialBeforeLink(t *testing.T) 
 func TestForwardAuthProjectionKeepsWritesInsideOpenedSelectedHome(t *testing.T) {
 	hostHome := t.TempDir()
 	writeAuthProjectionFixture(
-		t, hostHome, filepath.Join(".claude", ".credentials.json"), "claude-auth", 0600,
+		t, hostHome, filepath.Join(".codex", "auth.json"), "codex-auth", 0600,
 	)
 
 	root := t.TempDir()
@@ -670,7 +669,7 @@ func TestForwardAuthProjectionKeepsWritesInsideOpenedSelectedHome(t *testing.T) 
 	require.NoError(t, readErr)
 	require.Len(t, entries, 1)
 	assert.Equal(t, "sentinel", entries[0].Name())
-	_, statErr := os.Lstat(filepath.Join(movedHome, ".claude"))
+	_, statErr := os.Lstat(filepath.Join(movedHome, ".codex"))
 	require.ErrorIs(t, statErr, os.ErrNotExist, "rollback should use the retained selected-home root")
 }
 

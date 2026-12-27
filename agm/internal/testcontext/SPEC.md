@@ -32,7 +32,6 @@
 
 The approved credential leaves are exactly:
 
-- `.claude/.credentials.json`
 - `.codex/auth.json`
 - `.local/share/opencode/auth.json`
 - `.config/gcloud/application_default_credentials.json`
@@ -75,7 +74,7 @@ The approved compatibility configuration leaves are exactly:
 
 **TCTX-27** The transaction's concurrency guarantee applies to cooperating inherited-authentication projectors. Arbitrary mutation by another process running as the same Unix user is outside that serialization boundary, but replacement of the selected-home pathname shall not redirect transaction writes outside the opened selected home.
 
-**TCTX-28** When dear-agent's managed OAuth resolver refreshes a projected Claude credential under the selected home, the system shall serialize with other cooperating managed-resolver refreshes of that host credential, persist the rotation to the host leaf, and preserve the selected-home credential link's identity.
+**TCTX-28** While inherited authentication is selected, the system shall leave the host Claude sign-in namespace uninspected and unprojected, even when the namespace is a dangling link (LLM-AUTH-14 and LLM-AUTH-15).
 
 ## BDD Traceability
 

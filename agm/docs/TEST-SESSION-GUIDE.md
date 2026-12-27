@@ -224,7 +224,6 @@ present approved leaf, AGM creates the needed real private provider directories
 in the selected test home and makes only these credential files available as
 exact symbolic links to the host:
 
-- `.claude/.credentials.json`
 - `.codex/auth.json`
 - `.local/share/opencode/auth.json`
 - `.config/gcloud/application_default_credentials.json`
@@ -235,10 +234,11 @@ sibling file or directory becomes reachable through the link. The link is not
 read-only: ordinary reads and writes that follow it reach that exact host
 credential leaf. A provider that replaces the selected-home pathname instead
 can replace the link itself, so that behavior is provider-specific rather than
-a generic promise of the projection. Dear-agent's managed Claude OAuth resolver
-canonicalizes the link before taking its sibling lock, writing its backup, and
-atomically replacing the credential; the synthetic integration test verifies
-those operations remain beside the host leaf and preserve the selected link.
+a generic promise of the projection.
+
+AGM never inspects or projects the host Claude sign-in directory. A missing
+or redirected Claude directory has no bearing on inherited authentication
+(LLM-AUTH-14 and LLM-AUTH-15).
 
 The following optional compatibility configuration files are copied once as
 detached `0600` snapshots. AGM accepts at most 1 MiB of content per snapshot;

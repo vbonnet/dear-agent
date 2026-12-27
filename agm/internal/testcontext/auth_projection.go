@@ -12,7 +12,6 @@ import (
 const maxAuthConfigBytes int64 = 1 << 20
 
 var credentialProjectionPaths = [...]string{
-	filepath.Join(".claude", ".credentials.json"),
 	filepath.Join(".codex", "auth.json"),
 	filepath.Join(".local", "share", "opencode", "auth.json"),
 	filepath.Join(".config", "gcloud", "application_default_credentials.json"),
@@ -29,7 +28,6 @@ var configSnapshotProjectionPaths = [...]string{
 // authNamespacePaths is shallow-to-deep so apply never relies on recursive
 // creation and rollback can remove exact current-call directories in reverse.
 var authNamespacePaths = [...]string{
-	".claude",
 	".codex",
 	".config",
 	".local",
