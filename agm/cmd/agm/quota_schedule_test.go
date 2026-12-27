@@ -818,65 +818,75 @@ func TestScheduledRefreshKeepsARefusalOnBurnRate(t *testing.T) {
 		}
 		return quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
 	}
+	const ages = 13 * time.Minute // when a sample from two minutes ago is at the limit
+	resets := 5 * time.Minute
 	plan := func(family, source string, at time.Time, session, weekly float64, pace *quota.Pace) quota.ProviderQuota {
 		return quota.ProviderQuota{Family: family, SourceID: source, Availability: quota.AvailabilityOK, UpdatedAt: at, Pace: pace, Windows: []quota.Window{
-			{ID: "session", RemainingPercent: session, ResetAt: now.Add(5 * time.Minute)},
+			{ID: "session", RemainingPercent: session, ResetAt: now.Add(resets)},
 			{ID: "weekly", RemainingPercent: weekly, ResetAt: now.Add(48 * time.Hour)},
 		}}
 	}
 	overspent := func(window string, others ...*quota.Pace) *quota.Pace {
 		return &quota.Pace{Window: window, Summary: "private words", Others: others}
 	}
-	for name, tc := range map[string]struct {
+	cases := []struct {
+		name            string
 		session, weekly float64
 		pace            *quota.Pace
-		lasts           int // minutes
+		untilReset      bool // over with the session, and otherwise with the sample
 	}{
-		"on the session":               {18, 60, overspent("session"), 5},
-		"on the week":                  {60, 18, overspent("weekly"), 13},
-		"on the session, for the week": {60, 18, overspent("session"), 5},
-		"on both":                      {17, 18, overspent("session", overspent("weekly")), 13},
-		"on a window nobody named":     {60, 18, overspent(""), 13},
-		"empty, and then on the week":  {0, 18, overspent("weekly"), 13},
-		"empty, with no burn rate":     {0, 60, nil, 5},
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "latest.json")
-			sampled := now.Add(-150 * time.Second)
-			manual := reading(plan("gemini", "gemini", sampled, tc.session, tc.weekly, tc.pace))
-			if err := publishQuotaReading(path, manual); err != nil {
-				t.Fatal(err)
-			}
-			// It is carried again each time that no newer sample comes, whoever
-			// asked for the reading.
-			formats := []func(string, *quota.State) error{quota.WriteScheduledState, quota.WriteScheduledState, quota.WriteStateFile}
-			for i := range 1 + len(formats) {
-				if i > 0 {
-					if err := publishQuotaWith(path, reading(plan("openai", "codex", now, 90, 90, nil)), formats[i-1]); err != nil {
+		{"on the session", 18, 60, overspent("session"), true},
+		{"on the week", 60, 18, overspent("weekly"), false},
+		{"on the session, for the week", 60, 18, overspent("session"), true},
+		{"on both", 17, 18, overspent("session", overspent("weekly")), false},
+		{"on a window nobody named", 60, 18, overspent(""), false},
+		{"empty, and then on the week", 0, 18, overspent("weekly"), false},
+		{"empty, with no burn rate", 0, 60, nil, true},
+	}
+	for _, tc := range cases {
+		for _, resets = range []time.Duration{5 * time.Minute, ages - 1, ages, ages + 1, 20 * time.Minute} {
+			t.Run(fmt.Sprintf("%s, reset in %s", tc.name, resets), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "latest.json")
+				if err := publishQuotaReading(path, reading(plan("gemini", "gemini", now.Add(-2*time.Minute), tc.session, tc.weekly, tc.pace))); err != nil {
+					t.Fatal(err)
+				}
+				ends := ages + 1
+				if tc.untilReset && resets < ends {
+					ends = resets
+				}
+				check := func(label string) {
+					t.Helper()
+					s, err := quota.ReadStateFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, after := range []time.Duration{0, resets - 1, resets, resets + 1, ages - 1, ages, ages + 1, time.Hour} {
+						p, _ := s.At(now.Add(after), quota.DefaultMaxSnapshotAge).Provider("gemini")
+						if refused := p.BreakerState == string(quota.BreakerOpen); refused != (after < ends) || p.Readable != (after <= ages) {
+							t.Errorf("%s, after %s: %s, readable %v (%s)", label, after, p.BreakerState, p.Readable, p.Reason)
+						}
+					}
+				}
+				check("manual")
+				// It is carried again each time that no newer sample comes, whoever
+				// asked for the reading.
+				for i, format := range []func(string, *quota.State) error{quota.WriteScheduledState, quota.WriteScheduledState, quota.WriteStateFile} {
+					if err := publishQuotaWith(path, reading(plan("openai", "codex", now, 90, 90, nil)), format); err != nil {
 						t.Fatal(err)
 					}
 					if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "private") {
 						t.Errorf("stored text (%v):\n%s", err, data)
 					}
+					check(fmt.Sprintf("carried %d", i+1))
 				}
-				s, err := quota.ReadStateFile(path)
-				if err != nil {
+				// Its own newer sample lifts it.
+				if err := publishQuotaWith(path, reading(plan("gemini", "gemini", now, 60, 60, nil)), quota.WriteScheduledState); err != nil {
 					t.Fatal(err)
 				}
-				for minute := range 20 {
-					p, _ := s.At(now.Add(time.Duration(minute)*time.Minute), quota.DefaultMaxSnapshotAge).Provider("gemini")
-					if refused := p.BreakerState == string(quota.BreakerOpen); refused != (minute < tc.lasts) || p.Readable != (minute < 13) {
-						t.Errorf("reading %d, minute %d: %s, readable %v (%s)", i, minute, p.BreakerState, p.Readable, p.Reason)
-					}
+				if s, err := quota.ReadStateFile(path); err != nil || s.Providers[0].BreakerState != "closed" {
+					t.Errorf("still refused: %+v (%v)", s, err)
 				}
-			}
-			// Its own newer sample lifts it.
-			if err := publishQuotaWith(path, reading(plan("gemini", "gemini", now, 60, 60, nil)), quota.WriteScheduledState); err != nil {
-				t.Fatal(err)
-			}
-			if s, err := quota.ReadStateFile(path); err != nil || s.Providers[0].BreakerState != "closed" {
-				t.Errorf("still refused: %+v (%v)", s, err)
-			}
-		})
+			})
+		}
 	}
 }

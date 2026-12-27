@@ -141,7 +141,8 @@ func (s *State) refusalEnd(p ProviderState) *time.Time {
 	if p.BreakerState != string(BreakerOpen) {
 		return nil
 	}
-	end := firstTime(p.UpdatedAt, s.GeneratedAt).Add(DefaultMaxSnapshotAge)
+	// A sample still counts at the age limit itself. A reset ends a window at once.
+	end := firstTime(p.UpdatedAt, s.GeneratedAt).Add(DefaultMaxSnapshotAge + time.Nanosecond)
 	for _, w := range p.Windows {
 		if w.ResetAt != nil && w.ResetAt.Before(end) && p.at(*w.ResetAt, s.GeneratedAt, 0, s.Guardrail).BreakerState != string(BreakerOpen) {
 			end = *w.ResetAt
