@@ -54,10 +54,17 @@ var ErrProbeOutputTruncated = errors.New("git probe output exceeded the capture 
 // ErrProbeOutputTruncated, with no output; any other failure keeps the
 // *exec.ExitError so callers can inspect the exit code. Every failure also
 // carries what Git wrote to stderr, shortened to maxDiagnosticBytes.
+func Probe(dir string, args ...string) (string, error) {
+	output, diagnostic, err := runProbe(dir, args...)
+	return output, withDiagnostic(err, diagnostic)
+}
+
+// runProbe is Probe before the diagnostic is shortened into the error, for a
+// caller that has to recognize a message anywhere in it.
 //
 // Git runs in the C locale, because CheckGitRepo recognizes a missing
 // repository by Git's message, which is otherwise in the user's language.
-func Probe(dir string, args ...string) (string, error) {
+func runProbe(dir string, args ...string) (output, diagnostic string, err error) {
 	res := boundedexec.Command{
 		Dir:     dir,
 		Label:   "git " + strings.Join(args, " "),
@@ -69,7 +76,7 @@ func Probe(dir string, args ...string) (string, error) {
 
 		SplitStderr: true,
 	}.Run()
-	output, err := res.Output, res.Err
+	output, err = res.Output, res.Err
 	switch {
 	case res.TimedOut:
 		err = fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
@@ -78,10 +85,16 @@ func Probe(dir string, args ...string) (string, error) {
 		err = fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
 			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
 	}
-	if reason := shortenDiagnostic(res.Stderr); err != nil && reason != "" {
-		err = fmt.Errorf("%w: %s", err, reason)
+	return output, res.Stderr, err
+}
+
+// withDiagnostic adds the readable part of what Git wrote to stderr to err.
+func withDiagnostic(err error, diagnostic string) error {
+	reason := shortenDiagnostic(diagnostic)
+	if err == nil || reason == "" {
+		return err
 	}
-	return output, err
+	return fmt.Errorf("%w: %s", err, reason)
 }
 
 // maxDiagnosticBytes bounds how much of Git's stderr an error message quotes.
@@ -111,18 +124,18 @@ func (g *GitIntegrator) SetVerificationStamp(stamp string) {
 // or (false, error) if git probe failed due to an error (e.g., missing git, unsafe repo, permissions,
 // or ErrProbeTimedOut).
 func (g *GitIntegrator) CheckGitRepo() (bool, error) {
-	_, err := Probe(g.projectDir, "rev-parse", "--git-dir")
+	_, diagnostic, err := runProbe(g.projectDir, "rev-parse", "--git-dir")
 	if err == nil {
 		return true, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 {
-		reason := strings.ToLower(err.Error())
+		reason := strings.ToLower(diagnostic)
 		if strings.Contains(reason, "not a git repository") || strings.Contains(reason, "must be run in a work tree") {
 			return false, nil
 		}
 	}
-	return false, fmt.Errorf("git repository check failed: %w", err)
+	return false, fmt.Errorf("git repository check failed: %w", withDiagnostic(err, diagnostic))
 }
 
 // IsGitRepo checks if the project directory is within a git repository

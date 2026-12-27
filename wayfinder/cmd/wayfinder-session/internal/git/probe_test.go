@@ -202,3 +202,26 @@ exit 128
 		t.Errorf("GetUncommittedFilesInProjectDir() = %q, %v; want none", files, err)
 	}
 }
+
+// TestCheckGitRepoReadsTheWholeDiagnostic buries the deciding line in the part
+// of a long diagnostic that an error message leaves out. Shortening is for the
+// operator and must not change what the check concludes.
+func TestCheckGitRepoReadsTheWholeDiagnostic(t *testing.T) {
+	padding := strings.Repeat("x", maxDiagnosticBytes)
+	for _, tc := range []struct {
+		reason  string
+		wantErr bool
+	}{
+		{"fatal: not a git repository", false},
+		{"fatal: this operation must be run in a work tree", false},
+		{"fatal: failed to read index", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			installGit(t, "printf '%s\\n' '"+padding+"' '"+tc.reason+"' '"+padding+"' >&2\nexit 128\n")
+			isRepo, err := New(t.TempDir()).CheckGitRepo()
+			if isRepo || (err != nil) != tc.wantErr {
+				t.Errorf("CheckGitRepo() = %v, %.200v; want false with error %v", isRepo, err, tc.wantErr)
+			}
+		})
+	}
+}
