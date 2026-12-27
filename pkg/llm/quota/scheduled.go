@@ -122,7 +122,7 @@ func WriteScheduledState(path string, s *State) error {
 }
 
 func scheduledFamilies() map[string]bool {
-	known := map[string]bool{}
+	known := map[string]bool{PartnerFamily: true}
 	for _, family := range DefaultFamilyAliases() {
 		known[family] = true
 	}

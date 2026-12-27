@@ -82,7 +82,12 @@ func loadQuotaReading(cmd *cobra.Command, path, command string, refresh bool) (*
 		return nil, err
 	}
 	if refresh {
-		return refreshQuotaMeter(cmd, path, command, false)
+		state, err := refreshQuotaMeter(cmd, path, command, false)
+		if err != nil {
+			return nil, err
+		}
+		_, state.Scheduled = quota.ScheduledSince(path)
+		return state, nil
 	}
 	state, err := quota.ReadStateFile(path)
 	if errors.Is(err, quota.ErrNoStateFile) {

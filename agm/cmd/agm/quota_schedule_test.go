@@ -550,7 +550,11 @@ if [ "$2" = stop ]; then exit 5; fi`
 // A reinstall that can't start must leave the job that was there running, on
 // the files it had.
 func TestQuotaScheduleReinstallRollsBack(t *testing.T) {
-	home, calls, run := fakeManager(t, `if [ "$2" = enable ] && [ -e "$HOME/refuse" ]; then rm "$HOME/refuse"; exit 1; fi`)
+	// PATH has only the fakes, so this keeps to what the shell can do itself.
+	home, _, run := fakeManager(t, `case "$2" in
+disable) echo stopped > "$HOME/job" ;;
+enable) if [ -e "$HOME/refuse" ] && [ ! -e "$HOME/refused" ]; then : > "$HOME/refused"; exit 1; fi; echo running > "$HOME/job" ;;
+esac`)
 	base := filepath.Join(home, "config/systemd/user/dear-agent-quota-refresh")
 	if err := run("linux", false); err != nil {
 		t.Fatal(err)
@@ -569,7 +573,6 @@ func TestQuotaScheduleReinstallRollsBack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "refuse"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	calls()
 	if err := run("linux", false); err == nil {
 		t.Fatal("reported success after the manager refused")
 	}
@@ -578,8 +581,8 @@ func TestQuotaScheduleReinstallRollsBack(t *testing.T) {
 			t.Errorf("%s wasn't restored (%v): %s", ext, err, body)
 		}
 	}
-	if got := calls(); !strings.HasSuffix(got, "--user daemon-reload\n--user enable --now dear-agent-quota-refresh.timer\n") {
-		t.Errorf("the earlier job wasn't restarted:\n%s", got)
+	if got, err := os.ReadFile(filepath.Join(home, "job")); err != nil || string(got) != "running\n" {
+		t.Errorf("the earlier job is %q (%v), want it running", got, err)
 	}
 }
 
@@ -703,7 +706,61 @@ func TestScheduledExhaustionIsLiftedOnlyByItsOwnSource(t *testing.T) {
 	if p := publish(time.Minute, 80, "gemini"); p.BreakerState != "closed" {
 		t.Errorf("the source's own recovery was refused: %+v", p)
 	}
+	// Antigravity's budget for Claude and GPT models is a plan the job can name.
+	partner := &quota.State{Version: quota.StateFileVersion, GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{{
+		Family: quota.PartnerFamily, SourceID: "antigravity", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0}},
+	}}}
+	if err := quota.WriteScheduledState(path, partner); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := quota.ReadStateFile(path); err != nil {
+		t.Error(err)
+	} else if p, _ := s.Provider(quota.PartnerFamily); p.BreakerState != string(quota.BreakerOpen) || p.SourceID != "antigravity" {
+		t.Errorf("lost the partner budget: %+v", s.Providers)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if p := publish(0, 80, "someone@example.net"); p.SourceID != "" {
 		t.Errorf("stored a name that isn't CodexBar's own: %q", p.SourceID)
+	}
+}
+
+// CodexBar can hand over an old sample inside a new dashboard. With a job
+// installed, that is reported whoever asked for the refresh.
+func TestManualRefreshWarnsAboutAnOldSample(t *testing.T) {
+	for _, tc := range []struct {
+		installed bool
+		age       time.Duration
+		want      string
+	}{{true, 11 * time.Minute, "overdue"}, {true, 3 * time.Minute, ""}, {false, 11 * time.Minute, ""}} {
+		dir := t.TempDir()
+		path, meter := filepath.Join(dir, "latest.json"), filepath.Join(dir, "codexbar")
+		now := time.Now().UTC()
+		script := fmt.Sprintf(`#!/bin/sh
+[ "$1" = dashboard ] && echo '{"schemaVersion":1,"host":{"codexBarVersion":"0.49.2"},"generatedAt":%q,"providers":[{"id":"codex","updatedAt":%q,"windows":[{"remainingPercent":55}]}]}'
+`, now.Format(time.RFC3339), now.Add(-tc.age).Format(time.RFC3339))
+		if err := os.WriteFile(meter, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if tc.installed {
+			installSchedule(t, path)
+		}
+		for _, args := range [][]string{{"--refresh"}, nil} {
+			var warn bytes.Buffer
+			c := newQuotaMeterCommand()
+			c.SetOut(&bytes.Buffer{})
+			c.SetErr(&warn)
+			c.SetContext(t.Context())
+			if err := c.ParseFlags(append([]string{"--state-file", path, "--command", meter}, args...)); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.RunE(c, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := warn.String(); (got != "") != (tc.want != "") || !strings.Contains(got, tc.want) {
+				t.Errorf("%+v, %v: warning %q", tc, args, got)
+			}
+		}
 	}
 }
