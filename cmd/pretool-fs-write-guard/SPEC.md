@@ -4,8 +4,9 @@
 
 ## Overview
 
-`cmd/pretool-fs-write-guard` adapts Claude edit-tool envelopes to the shared
-worktree-only filesystem policy used by active harness hook manifests.
+`cmd/pretool-fs-write-guard` adapts Claude edit-tool and Codex `apply_patch`
+envelopes to the shared worktree-only filesystem policy used by active harness
+hook manifests.
 
 ## EARS Requirements
 
@@ -22,6 +23,12 @@ worktree-only filesystem policy used by active harness hook manifests.
 **PFW-06** When hook input is malformed, the adapter shall fail open while native harness permission and deny surfaces remain active.
 
 **PFW-07** When filesystem policy configuration is malformed, the command shall continue enforcing safe defaults.
+
+**PFW-08** When a Codex `apply_patch` envelope is received, the command shall check every file the patch adds, updates, deletes, or moves to, and shall block the whole patch when any of them is not allowed.
+
+**PFW-09** When an `apply_patch` path is relative, the command shall resolve it against the envelope's working directory without expanding `~` or `$HOME`, because Codex reads them as ordinary folder names.
+
+**PFW-10** If an `apply_patch` envelope names no readable target, then the command shall return exit code 2 with a reason, because Codex has no deny rules behind this hook.
 
 ## BDD Traceability
 

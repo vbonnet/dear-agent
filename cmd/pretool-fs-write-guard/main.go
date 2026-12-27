@@ -1,11 +1,11 @@
-// Command pretool-fs-write-guard is a Claude Code PreToolUse hook that
-// enforces a worktree-only write policy for the Edit / Write / MultiEdit /
-// NotebookEdit tools.
+// Command pretool-fs-write-guard is a PreToolUse hook that enforces a
+// worktree-only write policy for Claude Code's Edit / Write / MultiEdit /
+// NotebookEdit tools and Codex's apply_patch tool.
 //
 // It reads the PreToolUse JSON envelope from stdin, inspects the target
-// file_path, and either allows the write (exit 0) or blocks it (exit 2) with
-// positive-guidance text on stderr explaining the right way to proceed. See
-// package fsguard for the policy.
+// file_path (or every file an apply_patch names), and either allows the write
+// (exit 0) or blocks it (exit 2) with positive-guidance text on stderr
+// explaining the right way to proceed. See package fsguard for the policy.
 //
 // Graduated enforcement (FSGUARD_ENFORCEMENT=deny|warn|ask|defer):
 //
@@ -16,7 +16,8 @@
 //
 // The hook fails open: any parse error or unexpected input exits 0, so a bug
 // here can never brick the editing tools. The settings.json deny rules are the
-// backstop.
+// backstop. Codex has no such rules, so an apply_patch whose files can't be
+// read is blocked instead.
 package main
 
 import (
@@ -29,13 +30,16 @@ import (
 )
 
 type envelope struct {
-	ToolName  string `json:"tool_name"`
-	CWD       string `json:"cwd"`
-	ToolInput struct {
-		FilePath     string `json:"file_path"`
-		Path         string `json:"path"`
-		NotebookPath string `json:"notebook_path"` // NotebookEdit tool
-	} `json:"tool_input"`
+	ToolName  string          `json:"tool_name"`
+	CWD       string          `json:"cwd"`
+	ToolInput json.RawMessage `json:"tool_input"`
+}
+
+type toolInput struct {
+	FilePath     string `json:"file_path"`
+	Path         string `json:"path"`
+	NotebookPath string `json:"notebook_path"` // NotebookEdit tool
+	Command      string `json:"command"`       // apply_patch tool: the patch text
 }
 
 func main() {
@@ -50,18 +54,27 @@ func run(in io.Reader, out, errOut io.Writer) int {
 		return 0 // unparseable -> fail open
 	}
 
+	var input toolInput
+	inputErr := json.Unmarshal(env.ToolInput, &input)
+
 	switch env.ToolName {
 	case "Edit", "Write", "MultiEdit", "NotebookEdit":
+	case "apply_patch":
+		// An unreadable input leaves no targets, which checkPatch blocks.
+		return checkPatch(input.Command, env.CWD, out, errOut)
 	default:
 		return 0
 	}
+	if inputErr != nil {
+		return 0 // unparseable -> fail open
+	}
 
-	path := env.ToolInput.FilePath
+	path := input.FilePath
 	if path == "" {
-		path = env.ToolInput.Path
+		path = input.Path
 	}
 	if path == "" {
-		path = env.ToolInput.NotebookPath
+		path = input.NotebookPath
 	}
 	if path == "" {
 		return 0
