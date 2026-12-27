@@ -35,15 +35,16 @@ func pullRequestRefs(ctx context.Context, dir string, ghArgs []string) (base, he
 	} else {
 		owner, branch, qualified := strings.Cut(target.head, ":")
 		headRemote := baseRemote
-		if qualified {
-			headRemote = remotes.ownedBy(owner)
-		} else {
+		if !qualified {
 			branch = target.head
+		} else if headRemote, err = remotes.fork(baseRemote, owner); err != nil {
+			return "", "", err
 		}
-		// An explicit head is opened as it was last pushed.
+		// gh opens an explicit head as it stands on GitHub and pushes nothing,
+		// so a local branch of the same name proves nothing about it.
 		headBranch, head = branch, "refs/remotes/"+headRemote+"/"+branch
 		if _, err := gitOutput(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", head); err != nil {
-			head = "refs/heads/" + branch
+			return "", "", fmt.Errorf("%s isn't known here as a pushed branch; push it, or run git fetch %s", target.head, headRemote)
 		}
 	}
 
@@ -161,14 +162,15 @@ func (r gitRemotes) base(repo string) (string, error) {
 	return "origin", nil
 }
 
-// ownedBy returns the remote whose repository belongs to owner, or origin.
-func (r gitRemotes) ownedBy(owner string) string {
-	for _, remote := range r {
-		if o, _ := ownerAndName(remote.url); o == strings.ToLower(owner) {
-			return remote.name
-		}
+// fork returns the remote for owner's copy of the repository that baseRemote
+// points at. Another repository of the same owner doesn't count.
+func (r gitRemotes) fork(baseRemote, owner string) (string, error) {
+	i := slices.IndexFunc(r, func(remote gitRemote) bool { return remote.name == baseRemote })
+	if i < 0 {
+		return "", fmt.Errorf("there is no Git remote named %s", baseRemote)
 	}
-	return "origin"
+	_, name := ownerAndName(r[i].url)
+	return r.base(owner + "/" + name)
 }
 
 // ownerAndName reads the last two parts of OWNER/REPO, HOST/OWNER/REPO or a

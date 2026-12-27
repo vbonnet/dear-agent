@@ -96,6 +96,7 @@ func renameRepo(t *testing.T) (dir string, want []string) {
 	gittest.Run(t, dir, "checkout", "-q", "main")
 	commitFile("docs/later.md", "later\n")
 	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/main", "main")
+	gittest.Run(t, dir, "update-ref", "refs/remotes/origin/topic", "topic")
 	gittest.Run(t, dir, "checkout", "-q", "topic")
 	return dir, []string{"auth/token.go", "plain name.go"}
 }
@@ -109,6 +110,14 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		}
 	}
 	upstream := append(trunk("fork"), []string{"remote", "add", "fork", "https://github.com/Other/Fork.git"})
+	// The local and origin branches named patch change nothing, so only the
+	// contributor's own branch gives the right answer.
+	contributor := [][]string{
+		{"branch", "patch", "main"},
+		{"update-ref", "refs/remotes/origin/patch", "main"},
+		{"update-ref", "refs/remotes/contributor/patch", "topic"},
+		{"remote", "add", "contributor", "https://github.com/Someone/dear-agent.git"},
+	}
 	cases := map[string]struct {
 		setup   [][]string
 		subdir  string
@@ -126,7 +135,11 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		"configured base":   {setup: append(trunk("origin"), []string{"config", "branch.topic.gh-merge-base", "trunk"})},
 		"named repository":  {setup: upstream, args: []string{"-Rother/fork", "--base", "trunk"}},
 		"default repo":      {setup: append(upstream, []string{"config", "remote.fork.gh-resolved", "base"}), args: []string{"--base", "trunk"}},
-		"head as published": {setup: [][]string{{"update-ref", "refs/remotes/origin/topic", "topic"}, {"branch", "-f", "stale", "main"}, {"update-ref", "refs/remotes/origin/stale", "topic"}}, args: []string{"--head", "stale"}},
+		"head as published": {setup: [][]string{{"branch", "stale", "main"}, {"update-ref", "refs/remotes/origin/stale", "topic"}}, args: []string{"--head", "stale"}},
+		"head from a fork":  {setup: contributor, args: []string{"--head", "someone:patch"}},
+		"unpublished head":  {setup: [][]string{{"branch", "local", "main"}}, args: []string{"--head", "local"}, wantErr: "local isn't known here as a pushed branch"},
+		"unknown fork":      {setup: contributor[:3], args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at someone/dear-agent"},
+		"fork's other repo": {setup: append(contributor[:3:3], []string{"remote", "add", "contributor", "https://github.com/someone/other.git"}), args: []string{"--head", "someone:patch"}, wantErr: "no Git remote here points at someone/dear-agent"},
 		"missing base":      {args: []string{"-B", "absent"}, wantErr: "origin/absent"},
 		"unknown repo":      {args: []string{"--repo", "other/fork"}, wantErr: "no Git remote here points at other/fork"},
 		"unknown flag":      {args: []string{"--surprise"}, wantErr: "--surprise"},
