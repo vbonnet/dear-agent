@@ -319,22 +319,25 @@ func verifySaved(worktreePath string, env []string, head string) error {
 	return nil
 }
 
-// repositoryLinkMode is what git records for a folder that is another repository.
-const repositoryLinkMode = "160000"
-
 func checkRepositoryLinks(worktreePath string, env []string, head string) error {
 	changed, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "--no-renames", "-z", head)
 	if err != nil {
 		return err
 	}
-	// Each entry is ":<old mode> <new mode> ..." and then its path, which can read
-	// like anything.
-	fields := strings.Split(string(changed), "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		oldMode, rest, _ := strings.Cut(fields[i], " ")
-		newMode, _, _ := strings.Cut(rest, " ")
-		if oldMode == ":"+repositoryLinkMode || newMode == repositoryLinkMode {
-			return fmt.Errorf("%w: another repository inside it has changes: %s", ErrCannotPark, fields[i+1])
+	// With rename detection off each raw record has one metadata field
+	// and one path. A filename can contain any byte except NUL.
+	for len(changed) > 0 {
+		meta, rest, ok := bytes.Cut(changed, []byte{0})
+		fields := bytes.Fields(meta)
+		if !ok || len(fields) != 5 {
+			return fmt.Errorf("%w: malformed diff metadata", ErrCannotPark)
+		}
+		if bytes.Equal(fields[1], []byte("160000")) {
+			return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
+		}
+		_, changed, ok = bytes.Cut(rest, []byte{0})
+		if !ok {
+			return fmt.Errorf("%w: missing diff path", ErrCannotPark)
 		}
 	}
 	return nil
