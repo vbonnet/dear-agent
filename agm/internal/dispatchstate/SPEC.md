@@ -50,7 +50,7 @@ Consumers: `agm/cmd/agm/completion_surface.go`, `agm/cmd/agm/watch_stalled.go`,
 ### Quota snapshot
 
 - WHEN the quota state file is absent, the system SHALL report the snapshot unavailable with reason `quota state not found` rather than returning an error.
-- WHEN the quota state file is in the refresh job's compact format, the system SHALL report the totals and verdicts that `pkg/llm/quota` derives from its windows.
+- WHEN the quota state file is in the refresh job's compact format, the system SHALL report the totals and verdicts that `pkg/llm/quota` derives from the windows still running, and SHALL report a provider with none unavailable with the reason.
 - WHEN a record names only a provider family, the system SHALL match it to a request for any of that family's CodexBar source names.
 - WHEN the quota state file cannot be parsed, the system SHALL report the snapshot unavailable with a reason naming the parse failure.
 - WHERE a provider is named, the system SHALL select that provider's entry by case-insensitive match on a top-level key of the same name, or on `provider`, `source_id`, `sourceId`, or `family` within a `providers` collection.
