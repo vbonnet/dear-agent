@@ -33,11 +33,11 @@ inspection plus guarded manifest commits and cleanup operations.
 
 **GIT-12** When reporting a worktree's last use, the system shall read only timestamps that creating, checking out or committing changes, so that inspecting a worktree never counts as using it.
 
-**GIT-13** When parking a worktree, the system shall store its uncommitted and untracked files as one commit on top of its HEAD, and an otherwise unreferenced detached HEAD as it is, under `refs/agm/parked/`, without changing the worktree or its index.
+**GIT-13** When parking a worktree, the system shall store its uncommitted, untracked and ignored files other than build output as one commit on top of its HEAD, staged content that the files no longer have as that commit's second parent, and an otherwise unreferenced detached HEAD as it is, under `refs/agm/parked/`, without changing the worktree or its index.
 
-**GIT-14** If a worktree holds another repository, ignored local settings or keys, or more than 200 MiB of uncommitted files, or it changes while it is being saved, then the system shall refuse to park it and shall create no ref.
+**GIT-14** If a worktree holds another repository, an ignored file that may have secrets in it, an unresolved merge, or more than 200 MiB of files to save, or it changes while it is being saved, then the system shall refuse to park it and shall create no ref.
 
-**GIT-15** When parking a worktree that has ignored files, the system shall name them in the saved commit's message.
+**GIT-15** When parking leaves ignored build output out, the system shall name it in the saved commit's message.
 
 ## BDD Traceability
 
