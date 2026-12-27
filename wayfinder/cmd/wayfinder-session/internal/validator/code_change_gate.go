@@ -322,27 +322,20 @@ func isWayfinderDocument(name string) bool {
 }
 
 // requireRecognisedCode requires one of the build directories dirs to hold
-// code the build and test gates can run, unless the project type only needs a
-// change to exist. A Go directory with no go.mod, such as a workspace root,
-// is no such directory: the go command builds only inside a module.
+// code that a build BUILD runs reads, the build and tests gates' or Gate 9's,
+// unless the project type only needs a change to exist. A directory where the
+// go command builds no module, such as a workspace root, has no Go build.
 func requireRecognisedCode(dirs []string, where string, check codeCheck) error {
 	if check == codeChanged {
 		return nil
 	}
 	var noModule string
 	for _, dir := range dirs {
-		files, err := findCodeFiles(dir)
-		if err != nil {
-			return NewValidationError(codeChangeAction, fmt.Sprintf("failed to find code files in %s: %v", dir, err),
-				"Check the directory's permissions")
-		}
-		language, langErr := detectProjectLanguage(dir)
-		switch {
-		case langErr != nil || len(files) == 0:
-		case language == "go" && goWithoutModule(dir) != "":
-			noModule = goWithoutModule(dir)
-		default:
+		if len(builtLanguages(dir)) > 0 {
 			return nil
+		}
+		if language, err := detectProjectLanguage(dir); err == nil && language == "go" && goWithoutModule(dir) != "" {
+			noModule = goWithoutModule(dir)
 		}
 	}
 	if noModule != "" {
@@ -352,5 +345,5 @@ func requireRecognisedCode(dirs []string, where string, check codeCheck) error {
 	}
 	return NewValidationError(codeChangeAction,
 		fmt.Sprintf("BUILD builds and tests the change, and %s has no code it recognises", where),
-		"Set Repo to the directory that holds the project's go.mod, go.work, package.json, Cargo.toml, pom.xml, build.gradle, requirements.txt or setup.py\n\n"+codeChangeFormat)
+		"Set Repo to the directory that holds the project's go.mod, go.work, package.json, Cargo.toml, pyproject.toml, pom.xml, build.gradle, requirements.txt, setup.py or Makefile\n\n"+codeChangeFormat)
 }

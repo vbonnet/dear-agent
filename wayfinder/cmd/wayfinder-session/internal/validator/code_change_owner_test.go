@@ -179,3 +179,20 @@ func TestCodeChange_CgoCPlusPlusSourcesAreCode(t *testing.T) {
 		})
 	}
 }
+
+// Code counts as recognised wherever a build BUILD runs reads it, Gate 9's
+// included: a C++ project with a Makefile, and a Python project with only a
+// pyproject.toml and its sources under src/.
+func TestCodeChange_RecognisedWhereGate9Builds(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"C++ with a Makefile":         {"Makefile": "build:\n\tc++ -c native.cc\n", "native.cc": "int native() { return 1; }\n", "native.cxx": "int other() { return 1; }\n"},
+		"pyproject with src/ sources": {"pyproject.toml": "[project]\nname = \"pkg\"\n", "src/pkg/mod.py": "VALUE = 1\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := repoWithChange(t, map[string]string{"README.md": "# project\n"}, files)
+			if _, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "")), feature()); err != nil || strings.Contains(stamp, "not built") {
+				t.Errorf("got %q, %v; want the project recognised and its files built", stamp, err)
+			}
+		})
+	}
+}
