@@ -19,6 +19,37 @@ func writeFile(t *testing.T, path string, size int) {
 	}
 }
 
+func TestEvictionBetweenListingAndMeasurementPreservesRemainingFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"evicted", "retained"} {
+		writeFile(t, filepath.Join(dir, name), 4096)
+	}
+	root, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "evicted"), filepath.Join(dir, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entries[0].Info(); !os.IsNotExist(err) {
+		t.Fatalf("expected evicted entry, got %v", err)
+	}
+	var usage Usage
+	visit := usage.visitor(dir, root)
+	for _, entry := range entries {
+		if err := visit(filepath.Join(dir, entry.Name()), entry, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if usage.Partial || usage.Files != 1 || usage.ApparentBytes != 4096 {
+		t.Fatalf("eviction lost or degraded the remaining inventory: %+v", usage)
+	}
+}
+
 func TestMeasureCountsRegularFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.bin"), 8192)

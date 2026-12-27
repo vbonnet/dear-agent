@@ -36,7 +36,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-09** When the json flag is given, the system shall emit the roots, the health verdict, the leaks, and the exit code as JSON. Incomplete growth evidence shall appear separately under `unverified_growth` and degrade health without contributing to attributed leaks.
 
-**CMD-DISK-LEDGER-10** When the heartbeat flag names a path, the system shall atomically publish each verdict with its observation time and include a healthy timestamp only on exit 0.
+**CMD-DISK-LEDGER-10** When the heartbeat flag names a path, the system shall atomically publish each verdict with its observation time and include the `healthy_at` timestamp only on exit 0.
 
 **CMD-DISK-LEDGER-11** If the heartbeat cannot be written, then the system shall report that to stderr and shall not change the health verdict.
 

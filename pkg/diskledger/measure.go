@@ -76,6 +76,13 @@ func Measure(path string) (Usage, error) {
 		return u, err
 	}
 
+	err = filepath.WalkDir(path, u.visitor(path, root))
+	return u, err
+}
+
+// visitor processes the entries from one directory listing. The metadata
+// lookup may race a normal eviction between enumeration and accounting.
+func (u *Usage) visitor(path string, root os.FileInfo) fs.WalkDirFunc {
 	rootKey, _, haveDevice := statUsage(root)
 	if !haveDevice {
 		u.Partial = true
@@ -84,7 +91,11 @@ func Measure(path string) (Usage, error) {
 	// file does not get charged twice.
 	seen := make(map[inodeKey]struct{})
 
-	err = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+	return func(name string, d fs.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			u.noteEviction(name == path)
+			return nil
+		}
 		if err != nil {
 			// Best-effort: an unreadable subtree must not abort the whole
 			// measurement, but it must be visible in the result.
@@ -97,6 +108,10 @@ func Measure(path string) (Usage, error) {
 		}
 		info, ierr := d.Info()
 		if ierr != nil {
+			if os.IsNotExist(ierr) {
+				u.noteEviction(name == path)
+				return skipEntry(d)
+			}
 			u.Partial = true
 			return skipEntry(d)
 		}
@@ -124,9 +139,15 @@ func Measure(path string) (Usage, error) {
 			u.ApparentBytes += info.Size()
 		}
 		return nil
-	})
+	}
+}
 
-	return u, err
+// Concurrent cache eviction is routine. A vanished child contributes no
+// bytes. A vanished root has the same meaning as one missing before the walk.
+func (u *Usage) noteEviction(root bool) {
+	if root {
+		*u = Usage{Missing: true}
+	}
 }
 
 // SkipDir on a file would also skip every remaining sibling.

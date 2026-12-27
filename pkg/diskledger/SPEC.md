@@ -25,7 +25,7 @@ had roughly 70 GiB free.
 
 **DL-05** If a path does not exist, then the system shall report zero usage marked missing rather than an error.
 
-**DL-06** If part of a tree is unreadable, then the system shall return the partial total marked partial rather than aborting the walk.
+**DL-06** If part of a tree is unreadable, then the system shall return the partial total marked partial. A child that disappears during enumeration shall contribute zero without making the remaining inventory partial.
 
 ### Ledger
 
