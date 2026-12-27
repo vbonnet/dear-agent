@@ -248,7 +248,21 @@ Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
 			name: "a class skipped as a whole does not subtract from the count",
 			output: `[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0 s -- in com.example.SlowTest
 [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.01 s -- in com.example.AppTest
+`,
+			wantTests: 2,
+		},
+		{
+			name: "a module total of only skipped tests does not subtract from other modules",
+			output: `[INFO] Building core 1.0 [1/2]
 [WARNING] Tests run: 0, Failures: 0, Errors: 0, Skipped: 1
+[INFO] Building api 1.0 [2/2]
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+`,
+			wantTests: 4,
+		},
+		{
+			name: "a lone total of only skipped tests counts none",
+			output: `[WARNING] Tests run: 0, Failures: 0, Errors: 0, Skipped: 1
 `,
 		},
 	})
