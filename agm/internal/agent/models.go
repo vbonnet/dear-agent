@@ -40,7 +40,8 @@ var SupportedModelFamilies = []ModelFamilySpec{
 // HarnessModels defines known models per harness.
 var HarnessModels = map[string][]ModelSpec{
 	"claude-code": {
-		{Alias: "fable", FullName: "claude-fable-5", Description: "Mythos-class, most capable, 1M context, 128k max output (free on Pro/Max/Team through 2026-06-23)"},
+		{Alias: "fable5.1", FullName: "claude-fable-5-1", Description: "Claude Fable 5.1, most capable, 1M context, 128k max output; cache reads at 0.025x input"},
+		{Alias: "fable", FullName: "claude-fable-5", Description: "Claude Fable 5, 1M context, 128k max output (the Pro/Max/Team free window ended 2026-06-23; billed at list since)"},
 		{Alias: "opus", FullName: "claude-opus-4-8[1m]", Description: "Latest Opus, 1M context"},
 		{Alias: "opus5", FullName: "claude-opus-5", Description: "Claude Opus 5, 1M context (default and only context size, no smaller variant), same price as Opus 4.8 ($5/$25 per Mtok)"},
 		{Alias: "sonnet", FullName: "claude-sonnet-4-6[1m]", Description: "Latest Sonnet, 1M context"},
@@ -89,6 +90,10 @@ var HarnessModels = map[string][]ModelSpec{
 		{Alias: "5.3-codex-spark", FullName: "gpt-5.3-codex-spark", Description: "Research preview"},
 	},
 	"agy": {
+		{Alias: "3.8-flash", FullName: "Gemini 3.8 Flash (Medium)", Description: "Balanced Gemini 3.8 Flash reasoning"},
+		{Alias: "3.8-flash-medium", FullName: "Gemini 3.8 Flash (Medium)", Description: "Balanced Gemini 3.8 Flash reasoning"},
+		{Alias: "3.8-flash-high", FullName: "Gemini 3.8 Flash (High)", Description: "Higher-reasoning Gemini 3.8 Flash"},
+		{Alias: "3.8-flash-low", FullName: "Gemini 3.8 Flash (Low)", Description: "Fast, low-reasoning Gemini 3.8 Flash"},
 		{Alias: "3.5-flash", FullName: "Gemini 3.5 Flash (Medium)", Description: "AGY default; balanced Gemini 3.5 Flash reasoning"},
 		{Alias: "3.5-flash-medium", FullName: "Gemini 3.5 Flash (Medium)", Description: "Balanced Gemini 3.5 Flash reasoning"},
 		{Alias: "3.5-flash-high", FullName: "Gemini 3.5 Flash (High)", Description: "Higher-reasoning Gemini 3.5 Flash"},
@@ -100,6 +105,7 @@ var HarnessModels = map[string][]ModelSpec{
 		{Alias: "gpt-oss-120b-medium", FullName: "GPT-OSS 120B (Medium)", Description: "GPT-OSS 120B with medium reasoning"},
 	},
 	"pi-cli": {
+		{Alias: "fable5.1", FullName: "anthropic/claude-fable-5-1", Description: "Claude Fable 5.1 through Pi's Anthropic provider"},
 		{Alias: "fable", FullName: "anthropic/claude-fable-5", Description: "Claude Fable 5 through Pi's Anthropic provider"},
 		{Alias: "sonnet", FullName: "anthropic/claude-sonnet-4-6", Description: "Claude Sonnet 4.6 through Pi's Anthropic provider"},
 		{Alias: "opus", FullName: "anthropic/claude-opus-4-8", Description: "Claude Opus 4.8 through Pi's Anthropic provider"},
@@ -108,6 +114,7 @@ var HarnessModels = map[string][]ModelSpec{
 		{Alias: "gpt-frontier", FullName: "openai/gpt-5.6-sol", Description: "GPT-5.6 Sol through Pi's OpenAI provider"},
 		{Alias: "gpt", FullName: "openai/gpt-5.6-terra", Description: "GPT-5.6 Terra through Pi's OpenAI provider"},
 		{Alias: "gpt-fast", FullName: "openai/gpt-5.6-luna", Description: "GPT-5.6 Luna through Pi's OpenAI provider"},
+		{Alias: "gemini-flash-3.8", FullName: "google/gemini-3.8-flash", Description: "Gemini 3.8 Flash through Pi's Google provider"},
 		{Alias: "gemini-flash", FullName: "google/gemini-3.5-flash", Description: "Gemini 3.5 Flash through Pi's Google provider"},
 		{Alias: "gemini-flash-lite", FullName: "google/gemini-3.1-flash-lite", Description: "Gemini 3.1 Flash Lite through Pi's Google provider"},
 		{Alias: "glm-5.2", FullName: "openrouter/z-ai/glm-5.2", Description: "GLM 5.2 through Pi's OpenRouter provider"},
@@ -164,20 +171,23 @@ var legacyModelAliases = map[string]map[string]string{
 // Only tier names that differ across harnesses need entries.
 var CrossHarnessAliases = map[string]map[string]string{
 	"gemini-cli": {
-		"fable":  "3.1-pro",   // mythos-tier → gemini-3.1-pro-preview (best available)
-		"opus":   "2.5-pro",   // highest-tier → gemini-2.5-pro
-		"sonnet": "3.1-pro",   // mid-tier → gemini-3.1-pro-preview
-		"haiku":  "3.5-flash", // fast-tier → gemini-3.5-flash
+		"fable":    "3.1-pro",   // mythos-tier → gemini-3.1-pro-preview (best available)
+		"fable5.1": "3.1-pro",   // mythos-tier → gemini-3.1-pro-preview (best available)
+		"opus":     "2.5-pro",   // highest-tier → gemini-2.5-pro
+		"sonnet":   "3.1-pro",   // mid-tier → gemini-3.1-pro-preview
+		"haiku":    "3.5-flash", // fast-tier → gemini-3.5-flash
 	},
 	"codex-cli": {
-		"fable":  "5.5",      // mythos-tier → gpt-5.5 (ChatGPT-account supported)
-		"opus":   "5.5",      // highest-tier → gpt-5.5
-		"sonnet": "5.5",      // mid-tier → gpt-5.5 (no direct equivalent)
-		"haiku":  "5.4-mini", // fast-tier → gpt-5.4-mini
+		"fable":    "5.5",      // mythos-tier → gpt-5.5 (ChatGPT-account supported)
+		"fable5.1": "5.5",      // mythos-tier → gpt-5.5 (ChatGPT-account supported)
+		"opus":     "5.5",      // highest-tier → gpt-5.5
+		"sonnet":   "5.5",      // mid-tier → gpt-5.5 (no direct equivalent)
+		"haiku":    "5.4-mini", // fast-tier → gpt-5.4-mini
 	},
 	"claude-code": {
 		"2.5-pro":   "opus",   // gemini alias → claude equivalent
 		"3.1-pro":   "sonnet", // gemini alias → claude equivalent
+		"3.8-flash": "haiku",  // gemini alias → claude equivalent
 		"3.5-flash": "haiku",  // gemini alias → claude equivalent
 		"astra":     "opus",   // codex tier → claude equivalent (frontier)
 		"6-astra":   "opus",   // codex tier → claude equivalent (frontier)
@@ -190,10 +200,11 @@ var CrossHarnessAliases = map[string]map[string]string{
 		"5.4-mini":  "haiku",  // codex alias → claude equivalent
 	},
 	"agy": {
-		"fable":  "claude-opus-4.6-thinking", // mythos-tier → highest available AGY catalog model
-		"opus":   "claude-opus-4.6-thinking", // highest-tier → Claude Opus 4.6 (Thinking)
-		"sonnet": "3.5-flash",                // mid-tier → Gemini 3.5 Flash (Medium)
-		"haiku":  "3.5-flash-low",            // fast-tier → Gemini 3.5 Flash (Low)
+		"fable":    "claude-opus-4.6-thinking", // mythos-tier → highest available AGY catalog model
+		"fable5.1": "claude-opus-4.6-thinking", // mythos-tier → highest available AGY catalog model
+		"opus":     "claude-opus-4.6-thinking", // highest-tier → Claude Opus 4.6 (Thinking)
+		"sonnet":   "3.5-flash",                // mid-tier → Gemini 3.5 Flash (Medium)
+		"haiku":    "3.5-flash-low",            // fast-tier → Gemini 3.5 Flash (Low)
 	},
 }
 

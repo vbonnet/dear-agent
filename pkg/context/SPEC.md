@@ -44,6 +44,8 @@ supported harness has an explicit and visibly estimated fallback.
 
 **CONTEXT-15** When Pi supplies portable exact counters or requires a fallback, the system shall use Pi-specific session, usage, model, and message-count inputs and shall identify the result as `pi-cli`.
 
+**CONTEXT-16** When a model is looked up by an AGY display label such as `Gemini 3.8 Flash (Medium)`, the system shall resolve it to the catalog row for the label's slug form (`gemini-3.8-flash`) before falling back to the `default` row.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/context_management_parity.feature`
