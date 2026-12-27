@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 type hookSettings struct {
@@ -25,6 +27,52 @@ type hookEntry struct {
 	Command string `json:"command"`
 	Type    string `json:"type"`
 	Timeout int    `json:"timeout"`
+}
+
+// Only these three manifests use the grouped PreToolUse schema. OpenCode
+// uses its native plugin and Antigravity uses a named stop hook.
+func TestActiveManifestGuardrails(t *testing.T) {
+	root := repoRoot(t)
+	harnesses := []struct {
+		manifest, scripts string
+		beads             bool
+	}{
+		{".claude/settings.json", ".claude/hooks", false},
+		{".codex/hooks.json", ".codex/hooks", true},
+		{".pi/hooks.json", ".pi/guardrails", true},
+	}
+	for _, harness := range harnesses {
+		t.Run(harness.manifest, func(t *testing.T) {
+			settings := readHookSettings(t, filepath.Join(root, harness.manifest))
+			pre := eventCommands(settings, "PreToolUse")
+			for _, guard := range []string{"pretool-spawn-routing", "pretool-bead-close-guard", "pretool-bypass-guard", "pretool-pr-guard"} {
+				if !hasCommandContaining(pre, "/"+harness.scripts+"/"+guard) {
+					t.Errorf("missing PreToolUse guard %s", guard)
+				}
+			}
+			// Resolve local scripts from the checked-in manifest, regardless
+			// of which environment variable supplies this provider's root.
+			for _, command := range allCommands(settings) {
+				_, script, local := strings.Cut(command, "/"+harness.scripts+"/")
+				if !local {
+					continue
+				}
+				path := filepath.Join(root, harness.scripts, script)
+				info, err := os.Stat(path)
+				if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+					t.Errorf("expected an executable hook at %s, stat error %v", path, err)
+				}
+			}
+			if harness.beads {
+				// Pi uses the Codex lifecycle adapter until Beads publishes pi-hook.
+				for _, event := range []string{"SessionStart", "UserPromptSubmit", "PreCompact", "PostCompact"} {
+					if !eventHasCommandContaining(settings, event, "codex-hook "+event) {
+						t.Errorf("missing Beads lifecycle adapter for %s", event)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestNativeSPECContractTransportsUseTheirProviderSchemas(t *testing.T) {
@@ -256,6 +304,12 @@ func TestOpenCodeHookParserRegressions(t *testing.T) {
 			wantCode: 0,
 		},
 		{
+			name:     "bypass guard allows short force push to feature branch",
+			script:   ".opencode/hooks/pretool-bypass-guard",
+			command:  "git push -f origin feat/harness-model-parity",
+			wantCode: 0,
+		},
+		{
 			// PR #1203 narrowed this guard to the protected branch: a force
 			// push to a PR branch is allowed, and only main is blocked.
 			name:       "bypass guard blocks short force push to main",
@@ -321,7 +375,14 @@ func runHookScript(t *testing.T, script, command string) (int, string) {
 		t.Fatalf("marshal hook input: %v", err)
 	}
 
+	// The policy needs an established default branch, including on detached
+	// CI checkouts. Keep the fixture offline and independent of this checkout.
+	sandbox := gittest.New(t)
+	dir := sandbox.NewRepo(t)
+	sandbox.Run(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 	cmd := exec.Command(script)
+	cmd.Dir = dir
+	cmd.Env = sandbox.Env()
 	cmd.Stdin = strings.NewReader(string(input))
 	output, err := cmd.CombinedOutput()
 	if err == nil {

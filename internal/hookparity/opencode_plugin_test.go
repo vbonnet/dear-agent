@@ -17,6 +17,9 @@ import (
 )
 
 func TestOpenCodeSPECContractPluginUsesIdleEventAndConservativeTransport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
 	root := repoRoot(t)
 	tombstoneData, err := os.ReadFile(filepath.Join(root, ".opencode", "hooks.json"))
 	if err != nil {
