@@ -66,11 +66,10 @@ func TestStackMembership_MalformedOrMismatchedReplyBlocks(t *testing.T) {
 		{"stack number", `{"number":1510,"stack":0}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			payload := tc.payload
-			if stacked, err := parseStackMembership([]byte(payload), 1510); err == nil {
+			if stacked, err := parseStackMembership([]byte(tc.payload), 1510); err == nil {
 				t.Fatalf("parse chose stacked=%v, want a blocking error", stacked)
 			}
-			fakeGHStackProbe(t, payload)
+			fakeGHStackProbe(t, tc.payload)
 			if stacked, err := resolveStackMembership(context.Background(), 1510, "o/r"); err == nil {
 				t.Fatalf("resolve chose stacked=%v, want a blocking error", stacked)
 			}

@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -56,7 +57,7 @@ type stackMembership struct {
 func parseStackMembership(payload []byte, prNum int) (bool, error) {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return false, fmt.Errorf("parsing PR stack membership: payload is not a pull request object")
+		return false, errors.New("parsing PR stack membership: payload is not a pull request object")
 	}
 	var m stackMembership
 	if err := json.Unmarshal(trimmed, &m); err != nil {
@@ -72,7 +73,7 @@ func parseStackMembership(payload []byte, prNum int) (bool, error) {
 	case stack[0] == '{':
 		return true, nil
 	default:
-		return false, fmt.Errorf("parsing PR stack membership: expected an object or null for stack")
+		return false, errors.New("parsing PR stack membership: expected an object or null for stack")
 	}
 }
 
