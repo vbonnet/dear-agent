@@ -19,6 +19,7 @@ var (
 	// lesson identifiers can contain colons too.
 	researchFieldRe       = regexp.MustCompile(`(?i)^[ \t]*(?:decision|overlap|reuse strategy|tools used|repositories searched|keywords used|what it does):`)
 	priorLessonsHeadingRe = regexp.MustCompile(`(?i)^prior lessons\b`)
+	inlineBreaks          = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
 	lessonFieldRe         = regexp.MustCompile(`(?i)^[ \t]*(searched|found):[ \t]*(.*)$`)
 )
 
@@ -107,12 +108,15 @@ func lessonProse(block ast.Node, source []byte) string {
 		}
 		switch inline := n.(type) {
 		case *ast.Text:
-			if _, literal := inline.Parent().(*ast.CodeSpan); literal {
-				out.Write(inline.Value(source))
-			} else {
-				out.WriteString(html.UnescapeString(string(inline.Value(source))))
+			value := string(inline.Value(source))
+			_, literal := inline.Parent().(*ast.CodeSpan)
+			if !literal {
+				value = html.UnescapeString(value)
 			}
-			if inline.SoftLineBreak() || inline.HardLineBreak() {
+			// Only a real paragraph line break starts another field. A
+			// newline inside a code span or an entity stays inline.
+			out.WriteString(inlineBreaks.Replace(value))
+			if !literal && (inline.SoftLineBreak() || inline.HardLineBreak()) {
 				out.WriteByte('\n')
 			}
 		case *ast.RawHTML:
