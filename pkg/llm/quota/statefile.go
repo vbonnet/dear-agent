@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -46,8 +48,8 @@ type State struct {
 	// default. A verdict whose evidence runs out is judged by it again.
 	Guardrail BreakerPolicy `json:"guardrail,omitzero"`
 
-	// Providers is one entry per budget. Several sources can feed a family, so
-	// ask Provider for the one that binds it.
+	// Providers is one entry per budget. Several sources can feed a family; the
+	// one that binds it is written first, for readers that take the first match.
 	Providers []ProviderState `json:"providers"`
 }
 
@@ -186,7 +188,23 @@ func (s *State) At(now time.Time, maxAge time.Duration) *State {
 	for _, p := range s.Providers {
 		current.Providers = append(current.Providers, p.at(now, s.GeneratedAt, maxAge, s.Guardrail))
 	}
+	current.sort()
 	return &current
+}
+
+// sort groups the entries by family, the binding one first.
+func (s *State) sort() {
+	slices.SortStableFunc(s.Providers, func(a, b ProviderState) int {
+		switch {
+		case a.Family != b.Family:
+			return strings.Compare(a.Family, b.Family)
+		case a.binds(b):
+			return -1
+		case b.binds(a):
+			return 1
+		}
+		return 0
+	})
 }
 
 func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration, guardrail BreakerPolicy) ProviderState {
@@ -367,6 +385,7 @@ func WriteStateFile(path string, state *State) error {
 	if state == nil {
 		return errors.New("quota: refusing to write a nil state")
 	}
+	state.sort()
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("quota: create state directory %s: %w", dir, err)

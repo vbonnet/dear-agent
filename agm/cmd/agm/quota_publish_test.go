@@ -538,6 +538,10 @@ func TestEachSourceSpeaksOnlyForItself(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				binding, _ := s.Provider("gemini")
+				if listed := s.Providers[0]; listed.SourceID != binding.SourceID {
+					t.Errorf("listed %s first, but %s binds", listed.SourceID, binding.SourceID)
+				}
 				// Late enough for the windows that reset soon.
 				p, _ := s.At(now.Add(2*minute), quota.DefaultMaxSnapshotAge).Provider("gemini")
 				if !p.Readable || (p.BreakerState == string(quota.BreakerOpen)) != tc.open {
