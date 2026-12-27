@@ -48,6 +48,8 @@ func TestGeminiFallbackAttestation(t *testing.T) {
 		{"current Agy", "owner", head, "COMMENTED", body, agy, true},
 		{"second approved model", "owner", head, "COMMENTED", strings.Replace(body, agy, "gemini-4-neon-medium", 1), agy + ",gemini-4-neon-medium", true},
 		{"model prefix", "owner", head, "COMMENTED", body, agy + "er,gemini-4-neon-medium", false},
+		{"spaced allowlist", "owner", head, "COMMENTED", body, "gemini-4-neon-medium, " + agy + "\n", true},
+		{"web line endings", "owner", head, "COMMENTED", strings.ReplaceAll(strings.Replace(body, model, "Gemini Flash-Lite web", 1), "\n", "\r\n"), "", true},
 		{"web", "owner", head, "COMMENTED", strings.Replace(body, model, "Gemini Flash-Lite web", 1), agy, true},
 		{"unconfigured Agy", "owner", head, "COMMENTED", body, "", false},
 		{"changed Agy model", "owner", head, "COMMENTED", strings.Replace(body, agy, "gemini-4-carbon-high", 1), "gemini-4-carbon-high", true},
