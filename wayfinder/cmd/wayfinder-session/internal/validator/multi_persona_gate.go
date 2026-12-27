@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,9 +14,14 @@ import (
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
-// personaReviewTimeout bounds one provider-backed persona review. The gate is
+// personaReviewTimeout bounds one provider-backed persona review, and
+// gateReviewBudget bounds all of one gate's reviews together, so a slow
+// provider cannot stretch a phase completion past either. The gate is
 // advisory or blocking, never open-ended.
-const personaReviewTimeout = 5 * time.Minute
+const (
+	personaReviewTimeout = 5 * time.Minute
+	gateReviewBudget     = 10 * time.Minute
+)
 
 // GateTier represents the enforcement level of a gate
 type GateTier int
@@ -85,6 +91,13 @@ func NewMultiPersonaGate(projectDir string, st *status.StatusV2) *MultiPersonaGa
 // API key still completes phases. A review that was set up to run and then
 // broke is not a skip; on a blocking gate it holds the phase.
 func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) error {
+	return ValidateGateContext(context.Background(), projectDir, phaseName, st, ledger)
+}
+
+// ValidateGateContext is ValidateGate under the caller's context: its
+// cancellation and deadline, cut to gateReviewBudget, hold across every
+// persona review and the commands they start.
+func ValidateGateContext(ctx context.Context, projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) error {
 	gate := NewMultiPersonaGate(projectDir, st)
 
 	// Get gate configuration for this phase
@@ -95,17 +108,21 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 		return nil
 	}
 
-	backends, err := resolveReviewBackends()
+	sel, err := resolveReviewBackends()
 	if err != nil {
 		return gate.reviewBroken(config, ledger, "review backend misconfigured: "+err.Error())
 	}
-	if len(backends) == 0 {
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate: no review credentials (sign in to Claude Code, set %s or %s, or configure Vertex AI)\n",
-			reviewpersona.OAuthTokenEnv, reviewpersona.APIKeyEnv)
-		ledger.skip(GateReview, "no review model credentials")
+	if len(sel.Backends) == 0 {
+		reason := "no review model credentials"
+		if sel.Explicit {
+			reason = "reviews turned off (" + reviewpersona.BackendEnv + "=none)"
+		}
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate: %s (sign in to Claude Code, set %s or %s, or configure Vertex AI)\n",
+			reason, reviewpersona.OAuthTokenEnv, reviewpersona.APIKeyEnv)
+		ledger.skip(GateReview, reason)
 		return nil
 	}
-	gate.reviewer = newReviewer(backends)
+	gate.reviewer = newReviewer(sel)
 
 	// Check if Lateral Thinking required
 	if config.LateralThinkingRequired {
@@ -115,10 +132,20 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 	}
 
 	// Execute Multi-Persona Review
-	result := gate.executeReview(phaseName, config)
-	if result.Status == statusUnavailable {
+	ctx, cancel := context.WithTimeout(ctx, gateReviewBudget)
+	defer cancel()
+	result := gate.executeReview(ctx, phaseName, config)
+	switch result.Status {
+	case statusUnavailable:
 		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate: %s\n", result.Message)
 		ledger.skip(GateReview, result.Message)
+		return nil
+	case statusIncomplete:
+		// Approvals came in before the login ran out. That cannot block
+		// (the owner's rule for a missing login), but it is not a skip and
+		// not a pass either, so the ledger says what is missing.
+		fmt.Fprintf(os.Stderr, "⚠️  Multi-persona gate incomplete: %s\n", result.Message)
+		ledger.notPassed(GateReview, "incomplete: "+result.Message)
 		return nil
 	}
 
@@ -139,15 +166,20 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 // resolveReviewBackends and newReviewer are seams for tests, which must
 // never reach a real model.
 var (
-	resolveReviewBackends = func() ([]reviewpersona.Backend, error) {
+	resolveReviewBackends = func() (reviewpersona.Selection, error) {
 		return reviewpersona.Resolve(reviewpersona.Env{Getenv: os.Getenv, LookPath: exec.LookPath})
 	}
 	newReviewer = newPersonaReviewer
 )
 
-// statusUnavailable marks a review that never started because every backend
-// turned down its credentials. It is a skip, not a result.
-const statusUnavailable = "UNAVAILABLE"
+// statusUnavailable marks a review that never collected a vote because the
+// login it resolved to turned its credentials down; it is a skip.
+// statusIncomplete marks one that collected only approvals before that
+// happened; it is recorded as not passed, without blocking.
+const (
+	statusUnavailable = "UNAVAILABLE"
+	statusIncomplete  = "INCOMPLETE"
+)
 
 // reviewBroken reports a review that was meant to run and could not. A
 // blocking gate holds the phase; an advisory gate warns and records it.
@@ -230,7 +262,7 @@ func (g *MultiPersonaGate) validateLateralThinking(phaseName string) error {
 }
 
 // executeReview invokes personas to review the deliverable
-func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *GateResult {
+func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, config *GateConfig) *GateResult {
 	// Build deliverable path
 	deliverablePath := filepath.Join(g.projectDir, phaseName+"-"+strings.ToLower(strings.Replace(phaseName, "S", "step", 1))+".md")
 
@@ -262,14 +294,21 @@ func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *
 	broken := false
 
 	for _, persona := range config.RequiredPersonas {
-		vote, err := g.reviewer(persona, filepath.Base(deliverablePath), string(content), phaseName)
+		vote, err := g.reviewer(ctx, persona, filepath.Base(deliverablePath), string(content), phaseName)
 		if errors.Is(err, reviewpersona.ErrNoCredentials) {
-			// Credentials ran out, so the remaining personas cannot run
-			// either. That is a skip only when nothing already collected
-			// argues against the deliverable: a NO-GO from a persona that
-			// can block, or a review that broke, still decides the gate.
+			// The login ran out, so the remaining personas cannot run
+			// either. A NO-GO from a persona that can block, or a review
+			// that broke, still decides the gate; otherwise this is a skip,
+			// or, when approvals came in first, an incomplete review.
 			if !broken && !hasBlockingNoGo(votes) {
-				return &GateResult{Status: statusUnavailable, Message: err.Error()}
+				if len(votes) == 0 {
+					return &GateResult{Status: statusUnavailable, Message: err.Error()}
+				}
+				return &GateResult{
+					Status:  statusIncomplete,
+					Message: fmt.Sprintf("%d of %d personas reviewed before the login ran out: %v", len(votes), len(config.RequiredPersonas), err),
+					Votes:   votes,
+				}
 			}
 			blockers = append(blockers, fmt.Sprintf("%s review could not run: %v", persona, err))
 			break
@@ -293,6 +332,25 @@ func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *
 
 	// Aggregate votes based on gate tier
 	return g.aggregateVotes(votes, blockers, config)
+}
+
+// votedAmong counts the required personas that cast at least one vote.
+func votedAmong(votes []Vote, required map[string]bool) int {
+	seen := map[string]bool{}
+	for _, v := range votes {
+		if required[v.Persona] {
+			seen[v.Persona] = true
+		}
+	}
+	return len(seen)
+}
+
+func distinctIDs(ids []string) map[string]bool {
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out
 }
 
 // hasBlockingNoGo reports whether any collected vote is a NO-GO from a
@@ -373,6 +431,17 @@ func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, confi
 		return aggregateBlocking(votes, blockers, config)
 
 	case GateTierAdvisory:
+		// An advisory review with a persona missing is never a pass: the
+		// gate still lets the phase through, and the ledger shows the gap.
+		required := distinctIDs(config.RequiredPersonas)
+		if voted := votedAmong(votes, required); voted < len(required) {
+			return &GateResult{
+				Status:   "CAUTION",
+				Message:  fmt.Sprintf("Incomplete review: %d of %d personas voted", voted, len(required)),
+				Votes:    votes,
+				Blockers: blockers,
+			}
+		}
 		// Tier 2: Majority GO recommended (tie counts as CAUTION)
 		if noGoCount >= goCount && noGoCount > 0 {
 			return &GateResult{
@@ -420,16 +489,25 @@ func aggregateBlocking(votes []Vote, blockers []string, config *GateConfig) *Gat
 			quorum[id] = true
 		}
 	}
-	approved, blocking := 0, 0
+	// Count each required persona once, whatever the number of votes it
+	// cast: a repeated GO must not stand in for another persona's.
+	goBy, noGoBy := map[string]bool{}, map[string]bool{}
 	for _, vote := range votes {
 		if !quorum[vote.Persona] {
 			continue
 		}
 		switch vote.Verdict {
 		case "GO":
-			approved++
+			goBy[vote.Persona] = true
 		case "NO-GO":
-			blocking++
+			noGoBy[vote.Persona] = true
+		}
+	}
+	blocking := len(noGoBy)
+	approved := 0
+	for id := range goBy {
+		if !noGoBy[id] {
+			approved++
 		}
 	}
 	required := len(quorum)

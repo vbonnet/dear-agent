@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/reviewpersona"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
@@ -12,16 +13,17 @@ import (
 // personaReviewer runs one persona's review of a deliverable and returns its
 // vote. An error wrapping reviewpersona.ErrNoCredentials means the review
 // could not start for want of credentials; any other error is a review that
-// broke.
-type personaReviewer func(persona, artifactName, content, phaseName string) (*Vote, error)
+// broke. The context carries the gate's cancellation and its total deadline.
+type personaReviewer func(ctx context.Context, persona, artifactName, content, phaseName string) (*Vote, error)
 
 // newPersonaReviewer reviews through the shared persona registry and the
-// given backends. The Claude Code CLI runs under the gate's bounded-command
+// selected backends. The Claude Code CLI runs under the gate's bounded-command
 // rules (WFVALID-21 to WFVALID-24); the API backend is bounded by the same
-// timeout through its context.
-func newPersonaReviewer(backends []reviewpersona.Backend) personaReviewer {
+// deadline through its context.
+func newPersonaReviewer(sel reviewpersona.Selection) personaReviewer {
 	runner := reviewpersona.Runner{
-		Backends: backends,
+		Backends: sel.Backends,
+		Explicit: sel.Explicit,
 		RunCLI:   boundedCLI,
 		Model:    os.Getenv(reviewpersona.ModelEnv),
 	}
@@ -29,12 +31,12 @@ func newPersonaReviewer(backends []reviewpersona.Backend) personaReviewer {
 }
 
 func reviewWith(runner reviewpersona.Runner) personaReviewer {
-	return func(persona, artifactName, content, phaseName string) (*Vote, error) {
+	return func(ctx context.Context, persona, artifactName, content, phaseName string) (*Vote, error) {
 		p, err := reviewpersona.Lookup(persona)
 		if err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), personaReviewTimeout)
+		ctx, cancel := context.WithTimeout(ctx, personaReviewTimeout)
 		defer cancel()
 		review, err := runner.Review(ctx, p, phaseName, artifactName, content)
 		if err != nil {
@@ -61,19 +63,34 @@ func toPersonaReview(r reviewpersona.Review) personaReview {
 
 // boundedCLI runs the Claude Code CLI as a bounded gate command from the
 // temporary directory, so the repository's own agent instructions do not load
-// into the review.
-func boundedCLI(_ context.Context, args, env []string) (string, error) {
+// into the review. The prompt goes on standard input. The command gets what
+// is left of the context's deadline, never more than one persona's timeout,
+// and does not start once the context is done.
+func boundedCLI(ctx context.Context, args, env []string, stdin string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	timeout := personaReviewTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if left := time.Until(deadline); left < timeout {
+			timeout = left
+		}
+	}
+	if timeout <= 0 {
+		return "", context.DeadlineExceeded
+	}
 	res := boundedexec.Command{
 		Dir:     os.TempDir(),
 		Label:   "persona review",
 		Name:    "claude",
 		Args:    args,
 		Env:     env,
-		Timeout: personaReviewTimeout,
+		Input:   stdin,
+		Timeout: timeout,
 		Quiet:   true,
 	}.Run()
 	if res.TimedOut {
-		return res.Output, fmt.Errorf("persona review timed out after %s", personaReviewTimeout)
+		return res.Output, fmt.Errorf("persona review timed out after %s: %w", timeout.Round(time.Second), context.DeadlineExceeded)
 	}
 	if res.Truncated {
 		return res.Output, fmt.Errorf("persona review output exceeded %d bytes", boundedexec.MaxOutputBytes)
