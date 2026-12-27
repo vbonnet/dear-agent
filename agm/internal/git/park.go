@@ -421,8 +421,9 @@ func CheckParkable(worktreePath string) error {
 		}
 	}
 	if total > MaxParkedBytes {
+		const mib = 1 << 20
 		return fmt.Errorf("%w: %d MiB of uncommitted files is more than the %d MiB limit",
-			ErrCannotPark, total>>20, int64(MaxParkedBytes)>>20)
+			ErrCannotPark, (total+mib-1)/mib, MaxParkedBytes/mib)
 	}
 	return nil
 }
