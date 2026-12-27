@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"testing"
 
@@ -48,6 +49,22 @@ func serveTools(t *testing.T, cfg *Config, logger *slog.Logger, tools ...string)
 func callTool(session *mcp.ClientSession, name string) error {
 	_, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
 	return err
+}
+
+func TestServer_RejectsUnnamedCallUnderEveryPolicy(t *testing.T) {
+	for _, policy := range []ScopePolicy{PolicyAllow, PolicyDeny} {
+		t.Run(string(policy), func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.DefaultPolicy = policy
+			cfg.Allowlist = []string{"list_things"}
+			session, ran := serveTools(t, cfg, testLogger, "list_things")
+
+			require.ErrorContains(t, callTool(session, ""), "without a readable tool name")
+			require.Empty(t, ran)
+			require.NoError(t, callTool(session, "list_things"))
+			assert.Equal(t, map[string]int{"list_things": 1}, ran)
+		})
+	}
 }
 
 func TestServer_DenyPolicyRunsOnlyAllowlistedTools(t *testing.T) {
@@ -101,13 +118,24 @@ func TestServer_CircuitOpensAfterRepeatedCallFailures(t *testing.T) {
 
 func TestServer_AuditNamesAllowedAndDeniedTools(t *testing.T) {
 	var log bytes.Buffer
-	cfg := DefaultConfig()
-	cfg.Denylist = []string{"kill_things"}
-	session, _ := serveTools(t, cfg, slog.New(slog.NewTextHandler(&log, nil)), "list_things", "kill_things")
+	// The session cleanup runs before inspecting the log. No handler
+	// can append to it while the test reads the structured records.
+	t.Run("calls", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Denylist = []string{"kill_things"}
+		session, _ := serveTools(t, cfg, slog.New(slog.NewJSONHandler(&log, nil)), "list_things", "kill_things")
+		require.NoError(t, callTool(session, "list_things"))
+		require.ErrorContains(t, callTool(session, "kill_things"), "not permitted")
+	})
 
-	require.NoError(t, callTool(session, "list_things"))
-	require.Error(t, callTool(session, "kill_things"))
-
-	assert.Regexp(t, `msg=gateway\.audit .*tool=list_things .*status=ok`, log.String())
-	assert.Regexp(t, `msg=gateway\.audit .*tool=kill_things .*status=error`, log.String())
+	type outcome struct{ Tool, Status string }
+	var got []outcome
+	for line := range bytes.SplitSeq(bytes.TrimSpace(log.Bytes()), []byte("\n")) {
+		var entry struct{ Msg, Method, Tool, Status string }
+		require.NoError(t, json.Unmarshal(line, &entry))
+		if entry.Msg == "gateway.audit" && entry.Method == "tools/call" {
+			got = append(got, outcome{entry.Tool, entry.Status})
+		}
+	}
+	assert.ElementsMatch(t, []outcome{{"list_things", "ok"}, {"kill_things", "error"}}, got)
 }
