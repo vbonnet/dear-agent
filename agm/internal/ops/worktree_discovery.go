@@ -183,11 +183,3 @@ func canonicalPaths(paths []string) []string {
 	}
 	return out
 }
-
-func canonicalPath(path string) string {
-	path = cleanPath(path)
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	return path
-}
