@@ -79,7 +79,7 @@ Use `--reason` only for the explicit hash-mismatch override described by
 |---|---|
 | CHARTER | Objective, scope, constraints, success conditions |
 | PROBLEM | Evidence that the problem and affected users are understood |
-| RESEARCH | Existing-solution search, a `## Prior lessons` section with `Searched:` and `Found:` answers outside code fences, and a `Decision:` of reuse, adapt, build, redirect, or delay |
+| RESEARCH | Record the existing-solution search. Under `## Prior lessons`, fill in `Searched:` and `Found:` outside code fences. End the record with one plain `Decision:` line followed on that line by exactly one of reuse, adapt, build, redirect, or delay. |
 | DESIGN | Current architecture, seams, invariants, and trade-offs in both `DESIGN-<name>.md` and `ARCHITECTURE.md` |
 | SPEC | Observable requirements and acceptance criteria |
 | PLAN | Ordered implementation and verification steps |
