@@ -69,10 +69,17 @@ func TestWorkspaceRootValidationUsesResolvedParent(t *testing.T) {
 	candidate := link + "/../sample/"
 	require.NoError(t, validateWorkspaceRoot(candidate))
 	require.NoFileExists(t, filepath.Join(actual, "sample"))
-	if os.Geteuid() == 0 {
-		t.Skip("root can write through directory permissions")
-	}
-	require.NoError(t, os.Chmod(actual, 0500))
-	t.Cleanup(func() { require.NoError(t, os.Chmod(actual, 0700)) })
-	require.Error(t, validateWorkspaceRoot(candidate))
+	t.Run("read only parent", func(t *testing.T) {
+		require.NoError(t, os.Chmod(actual, 0500))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(actual, 0700)) })
+		// Some filesystems and privileged users can still create files here.
+		probe := filepath.Join(actual, "permission-check")
+		err := os.WriteFile(probe, nil, 0600)
+		if err == nil {
+			require.NoError(t, os.Remove(probe))
+			t.Skip("directory permissions do not restrict creation on this host")
+		}
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.Error(t, validateWorkspaceRoot(candidate))
+	})
 }
