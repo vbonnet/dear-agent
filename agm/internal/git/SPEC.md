@@ -33,6 +33,12 @@ inspection plus guarded manifest commits and cleanup operations.
 
 **GIT-12** When reporting a worktree's last use, the system shall read only timestamps that creating, checking out or committing changes, so that inspecting a worktree never counts as using it.
 
+**GIT-13** When parking a worktree, the system shall store its uncommitted and untracked files as one commit on top of its HEAD, and an otherwise unreferenced detached HEAD as it is, under `refs/agm/parked/`, without changing the worktree or its index.
+
+**GIT-14** If a worktree holds another repository, ignored local settings or keys, or more than 200 MiB of uncommitted files, or it changes while it is being saved, then the system shall refuse to park it and shall create no ref.
+
+**GIT-15** When parking a worktree that has ignored files, the system shall name them in the saved commit's message.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/agm_diagnostics_package_guardrails.feature`

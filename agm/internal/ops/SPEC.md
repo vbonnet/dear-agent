@@ -277,6 +277,14 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
 
+**OPS-144** When a stale age is configured and neither git nor an uncommitted file shows use of a dirty, unpushed, detached or unmerged worktree within that age, the system shall classify it `STALE`, unless its session awaits input, its lock asks to preserve it, or its work cannot be saved.
+
+**OPS-145** When `Sweep` executes on a `STALE` worktree, the system shall save its uncommitted files and any commit that no branch holds in the owning repository before it removes the folder, shall keep the branch, and shall report the ref that holds the saved work.
+
+**OPS-146** If the work of a `STALE` worktree cannot be saved, then the system shall keep the worktree and report why.
+
+**OPS-147** While no stale age is configured, the system shall keep every unmerged worktree.
+
 ### Worker results
 
 **OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the caller's own session, which `CallerSession` reads from the AGM tmux pane the process runs in and, outside such a pane, from `AGM_SESSION_NAME`, shall refuse without writing when the process runs in such a pane and tmux does not name its session, shall use an explicit session identifier only when neither names one, shall refuse without writing when the name it read has no active session, and shall refuse without writing when the identifier names a different session.

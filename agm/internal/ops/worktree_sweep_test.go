@@ -40,6 +40,10 @@ type fakeSweepDeps struct {
 
 	activity    map[string]time.Time // keyed by worktree path
 	activityErr map[string]error
+	edited      map[string]time.Time // newest uncommitted file, by worktree path
+	cannotPark  map[string]error
+	parkErr     map[string]error
+	parked      map[string]string // ref by worktree path, filled by ParkWorktree
 	processDirs []string
 	processErr  error
 	// onRemove runs after each successful removal, for tests that care about
@@ -78,6 +82,18 @@ func (f *fakeSweepDeps) HasCommitsBeyondPR(_, branch string) (bool, error) {
 }
 func (f *fakeSweepDeps) LastActivity(p string) (time.Time, error) {
 	return f.activity[p], f.activityErr[p]
+}
+func (f *fakeSweepDeps) UncommittedActivity(p string) (time.Time, error) { return f.edited[p], nil }
+func (f *fakeSweepDeps) CheckParkable(p string) error                    { return f.cannotPark[p] }
+func (f *fakeSweepDeps) ParkWorktree(p, name string) (string, error) {
+	if err := f.parkErr[p]; err != nil {
+		return "", err
+	}
+	if f.parked == nil {
+		f.parked = map[string]string{}
+	}
+	f.parked[p] = "refs/agm/parked/" + name
+	return f.parked[p], nil
 }
 func (f *fakeSweepDeps) ProcessDirs() ([]string, error) { return f.processDirs, f.processErr }
 func (f *fakeSweepDeps) IsDirty(p string) (bool, error) {
