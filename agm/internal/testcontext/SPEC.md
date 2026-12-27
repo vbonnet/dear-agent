@@ -30,6 +30,10 @@
 
 ### Inherited authentication
 
+Inherited authentication requires Linux or macOS. Other builds, including the
+compile-only FreeBSD target, return `errors.ErrUnsupported` before inspecting
+either home. The `env` and `none` modes remain available on all targets.
+
 The approved credential leaves are exactly:
 
 - `.codex/auth.json`

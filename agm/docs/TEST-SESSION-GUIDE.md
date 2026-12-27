@@ -212,6 +212,10 @@ When using `--test` flag:
 
 ### Auth Forwarding Boundary
 
+Inherited authentication requires Linux or macOS. The FreeBSD compile-only
+build rejects inheritance before inspecting either home. Use `env` or `none`
+when file projection is unavailable.
+
 An isolated `--test` session requests inherited authentication when it creates
 its test home. `agm test-env create` also defaults to inherited authentication;
 test-environment creation can instead disable file projection with its
