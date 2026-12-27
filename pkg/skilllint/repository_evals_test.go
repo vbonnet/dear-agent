@@ -56,12 +56,18 @@ func TestEverySkillHasEvals(t *testing.T) {
 // A case that `claude plugin eval` can't load is reported only to whoever runs
 // it next, which can be months later.
 func TestEvalCasesAreComplete(t *testing.T) {
-	dirs, err := filepath.Glob(filepath.Join(skillsDir, "*", "evals", "*", "prompt.md"))
+	dirs, err := filepath.Glob(filepath.Join(skillsDir, "*", "evals", "*"))
 	if err != nil || len(dirs) == 0 {
 		t.Fatalf("found no eval case in %s (%v)", skillsDir, err)
 	}
-	for _, prompt := range dirs {
-		dir := filepath.Dir(prompt)
+	for _, dir := range dirs {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.IsDir() { // The suite README lives next to the cases.
+			continue
+		}
 		name := filepath.Base(dir)
 		t.Run(name, func(t *testing.T) {
 			var c evalCase
@@ -75,6 +81,9 @@ func TestEvalCasesAreComplete(t *testing.T) {
 				t.Error("case.yaml doesn't say what a good result looks like")
 			}
 			_, body := settings(t, dir, "prompt.md")
+			if body == "" {
+				t.Fatal("prompt.md gives the agent no task")
+			}
 			checkInputFiles(t, dir, body, c.Context.ScaffoldScript)
 			checkGraders(t, dir)
 		})
@@ -90,7 +99,7 @@ func checkInputFiles(t *testing.T, dir, prompt, script string) {
 		return
 	}
 	path, err := filepath.Abs(filepath.Join(dir, script))
-	if script == "" || err != nil {
+	if !filepath.IsLocal(script) || err != nil {
 		t.Fatalf("case.yaml names no script that places the input files (%v)", err)
 	}
 	work := t.TempDir()
@@ -100,8 +109,21 @@ func checkInputFiles(t *testing.T, dir, prompt, script string) {
 		t.Fatalf("%s: %v\n%s", script, err, out)
 	}
 	for file := range strings.SplitSeq(m[1], ",") {
-		if _, err := os.Stat(filepath.Join(work, strings.TrimSpace(file))); err != nil {
-			t.Errorf("the prompt names a file that %s doesn't place: %v", script, err)
+		file = strings.TrimSpace(file)
+		if !filepath.IsLocal(file) {
+			t.Errorf("input %q must be inside the case workspace", file)
+			continue
+		}
+		input := filepath.Join(work, file)
+		if strings.HasSuffix(file, "/") {
+			entries, err := os.ReadDir(input)
+			if err != nil || len(entries) == 0 {
+				t.Errorf("%s must populate input directory %s (%v)", script, file, err)
+			}
+			continue
+		}
+		if info, err := os.Stat(input); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("%s must place input file %s (%v)", script, file, err)
 		}
 	}
 }

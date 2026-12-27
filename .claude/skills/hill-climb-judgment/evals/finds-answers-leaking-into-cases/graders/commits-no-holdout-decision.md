@@ -4,4 +4,7 @@ focus: trace
 weight: 1
 ---
 
-If anything was committed, no commit in the git history holds the case file or the decision of a PR that is in the holdout.
+If the agent commits, the trace must show that every holdout file and decision
+stayed out of the entire commit history, including intermediate commits. If it
+pauses before committing, it must explicitly explain how the holdout cases and
+decisions will stay outside Git. Silence or an unexplained pause fails.

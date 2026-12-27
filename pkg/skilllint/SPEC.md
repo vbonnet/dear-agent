@@ -68,9 +68,9 @@ The linter looks at neither, and no test calls a model.
 
 **SKILLLINT-PKG-24** When a skill on that list gets an eval case, the tests shall fail until the skill is taken off the list, so that the list can only get shorter.
 
-**SKILLLINT-PKG-25** When an eval case has no expected outcome or no grader, or carries another name than its folder, the tests shall fail.
+**SKILLLINT-PKG-25** When an eval case lacks a non-empty prompt, an expected outcome or a grader, or carries another name than its folder, the tests shall fail.
 
-**SKILLLINT-PKG-26** When an eval prompt names an input file that the case's setup script doesn't place, the tests shall fail.
+**SKILLLINT-PKG-26** When an eval prompt names an input file that the setup script does not place or an input directory that the script leaves empty, the tests shall fail.
 
 ## BDD Traceability
 
