@@ -196,4 +196,15 @@ func TestCodeChange_UnimportedVendoredPackageIsNotBuilt(t *testing.T) {
 			t.Errorf("got %q, %v; want the vendored package counted as built", stamp, err)
 		}
 	})
+	// The go command still ignores a file whose name begins with a dot or an
+	// underscore inside a listed package, so a change confined to one is not
+	// built.
+	for _, name := range []string{"_ignored.go", ".ignored.go"} {
+		t.Run("an ignored file in a listed package: "+name, func(t *testing.T) {
+			file := "vendor/example.com/dep/" + name
+			repo, commit := changeIn(t, base, map[string]string{file: "package dep\n\nconst Ignored =\n"})
+			_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, commit)), feature())
+			wantRejection(t, err, file+" (go)")
+		})
+	}
 }
