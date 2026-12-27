@@ -106,14 +106,17 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 	if err != nil {
 		return "", err
 	}
-	if declaration.noChange != "" {
-		fmt.Fprintf(os.Stderr, "⚠️  No code change: %s\n", declaration.noChange)
-		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
-		return projectDir, nil
-	}
+	// The repository is resolved before the waiver is read, so a session
+	// that changes no code still builds and tests where its fail-first proof
+	// runs: resolveBuildCode is the one place either is chosen.
 	code, err := resolveBuildCode(projectDir, st.Repository)
 	if err != nil {
 		return "", err
+	}
+	if declaration.noChange != "" {
+		fmt.Fprintf(os.Stderr, "⚠️  No code change: %s\n", declaration.noChange)
+		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
+		return code.repo, nil
 	}
 	change, err := inspectCodeChange(context.Background(), code.repo, code.base, projectDir, code.where)
 	if err != nil {

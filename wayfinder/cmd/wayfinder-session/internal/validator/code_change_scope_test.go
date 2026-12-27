@@ -269,3 +269,44 @@ func TestCodeChange_BugfixUsesTheFailFirstRepo(t *testing.T) {
 		})
 	}
 }
+
+// A No code change line skips the code-change check, not the choice of
+// repository: a bugfix that waives the code change but proves its fix in a
+// repository builds and tests that repository, as the fail-first proof does.
+func TestCodeChange_NoCodeChangeKeepsTheFailFirstRepo(t *testing.T) {
+	repo := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
+	repo.run(t, "init", "--quiet")
+	repo.git.HardenRepo(t, repo.dir)
+	repo.commit(t, "bug", map[string]string{"go.mod": "module example.com/calc\n\ngo 1.26\n", "calc/calc.go": buggyAbs})
+	repo.run(t, "checkout", "--quiet", "-b", "fix")
+	repo.commit(t, "fix", map[string]string{
+		"calc/calc.go":     fixedAbs,
+		"calc/abs_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAbsNegative(t *testing.T) {\n\tif Abs(-2) != 2 {\n\t\tt.Fatal(Abs(-2))\n\t}\n}\n",
+	})
+	section := "## Code change\n\n- No code change: the defect was only in how a value was read\n\n" +
+		"## Fail-first proof\n\n- Repo: " + repo.dir + "\n- Base: main\n- Test: ./calc TestAbsNegative\n"
+	dir, stamp, err := checkCodeChange(t, newSessionDir(t, section), bugfix())
+	if err != nil {
+		t.Fatalf("rejected: %v", err)
+	}
+	if dir != repo.dir {
+		t.Errorf("hands on %s, want the fail-first proof's repository %s", dir, repo.dir)
+	}
+	if !strings.Contains(stamp, "code-change=skipped (no code change: ") {
+		t.Errorf("stamp = %q, want the code change recorded as skipped", stamp)
+	}
+	if testing.Short() {
+		return
+	}
+	t.Run("through CanCompletePhase", func(t *testing.T) {
+		stamp, err := completeBuild(t, status.ProjectTypeBugfix, "", newSessionDir(t, section))
+		if err != nil {
+			t.Fatalf("rejected: %v", err)
+		}
+		for _, gate := range []string{"fail-first=passed", "build=passed", "tests=passed"} {
+			if !strings.Contains(stamp, gate) {
+				t.Errorf("stamp %q lacks %s: the build and tests did not run where the fix was proved", stamp, gate)
+			}
+		}
+	})
+}

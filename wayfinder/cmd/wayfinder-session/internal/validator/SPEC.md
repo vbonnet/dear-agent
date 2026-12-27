@@ -85,7 +85,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-42** When BUILD is completed for a research session, or for a session with no project type, the system shall run the build, test, and code-verification gates in the session folder and record any of them that finds nothing to run as skipped.
 
-**WFVALID-43** When a `Code change` section has a `No code change` line, the system shall require a reason of at least eight words and no `Repo` or `Base` line, print that reason to standard error, and record the code-change gate as skipped with that reason.
+**WFVALID-43** When a `Code change` section has a `No code change` line, the system shall require a reason of at least eight words and no `Repo` or `Base` line, print that reason to standard error, record the code-change gate as skipped with that reason, and still run the build, test, and code-verification gates in the repository WFVALID-39 picks.
 
 **WFVALID-44** When the code-change check passes, the system shall record the repository, the commit range, and the number of changed paths it checked in the verification stamp.
 
