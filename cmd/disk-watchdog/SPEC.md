@@ -128,7 +128,7 @@ would worsen an outage rather than resolve it.
 
 **DW-28** When the widening scan reaches its hard byte cap with unread earlier bytes and no recent qualified completion, the system shall classify the reaper as stale and shall report undetermined liveness rather than a definitive never-completed or latest-stale-sweep claim, because event timestamps do not prove append order.
 
-**DW-29** When evaluating reaper liveness, the system shall ignore sandbox-GC records this watchdog's own remediation produced (identified by the producer tag it sets on the sweeps it invokes), and shall evaluate liveness before invoking remediation on the same tick, so that a remediating watchdog cannot accept its own sweep as proof that the scheduled reaper is alive. A record with no producer tag is not attributed to this watchdog.
+**DW-29** When evaluating reaper liveness, the system shall ignore every sandbox-GC record this watchdog's own remediation produced, including per-candidate reap receipts (identified by the producer tag it sets on the sweep), and shall evaluate liveness before invoking remediation on the same tick, so that a remediating watchdog cannot accept its own sweep as proof that the scheduled reaper is alive. A record with no producer tag is not attributed to this watchdog.
 
 **DW-30** When remediation invokes `agm sandbox gc --reap` and the sweep reports that the requested reap was refused or downgraded to a scan, the system shall treat the remediation as failed — it deleted nothing and its reap count means would-reap — and shall therefore engage the admission brake under DW-11.
 
@@ -136,7 +136,7 @@ would worsen an outage rather than resolve it.
 
 **DW-31** When the configured reaper-liveness window is negative, the system shall reject it as a usage error and exit 2 rather than disabling the check, so a typo cannot leave a dead reaper unmonitored while every tick reports OK. Only zero disables the check (DW-20).
 
-**DW-21** When evaluating reaper liveness, the system shall accept only a non-dry-run completion record with zero reap errors and zero probe failures as proof of a completed sweep. It may accept only untagged sandbox reap records after a complete log scan establishes that no completion records exist; a tagged or truncated reap is not legacy proof.
+**DW-21** When evaluating reaper liveness, the system shall accept only a non-dry-run completion record with zero reap errors and zero probe failures as proof of a completed sweep. It may accept only untagged sandbox reap records after a complete log scan establishes that no completion records exist and no sandbox GC error is as recent as or newer than the reap; a tagged or truncated reap is not legacy proof.
 
 **DW-24** When a sandbox-GC completion record reports probe failures (a safety gate such as lsof, the mount table, or the session store could not be evaluated, as distinct from a gate that positively found a sandbox in use), the system shall treat that record the same as a record with reap errors: not proof of a completed sweep, so a reaper whose probes are systematically broken cannot suppress its own staleness alarm by reporting "kept" with zero errors.
 

@@ -80,8 +80,8 @@ func (s Summary) Proof() (time.Time, bool) {
 	if !s.LastSuccess.IsZero() {
 		return s.LastSuccess, false
 	}
-	if !s.Truncated && !s.Indeterminate && !s.HasCompletion {
-		return s.LastReap, !s.LastReap.IsZero()
+	if !s.Truncated && !s.HasCompletion && s.LastReap.After(s.LastErrorAt) {
+		return s.LastReap, true
 	}
 	return time.Time{}, false
 }
@@ -160,18 +160,27 @@ func scanWindow(path string, now time.Time, window int64, ignored map[string]boo
 	}
 	defer f.Close()
 
-	s.Truncated, err = seekTail(f, window)
+	info, err := f.Stat()
 	if err != nil {
 		return s, err
 	}
+	// Include one delimiter byte so a whole record exactly at the start
+	// of the window survives. Stop at the observed EOF even during appends.
+	s.Truncated = info.Size() > window
+	start := max(0, info.Size()-window-1)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, start, info.Size()-start), maxRecordBytes)
+	if s.Truncated {
+		if err := discardRecord(r); err != nil {
+			return s, err
+		}
+	}
 	horizon := now.Add(clockSkewTolerance)
-	r := bufio.NewReaderSize(f, maxRecordBytes)
 	for {
 		line, readErr := r.ReadSlice('\n')
 		if readErr != nil {
 			switch {
 			case errors.Is(readErr, bufio.ErrBufferFull):
-				if err := discardOversizedRecord(r); err != nil {
+				if err := discardRecord(r); err != nil {
 					return s, err
 				}
 				continue
@@ -188,34 +197,7 @@ func scanWindow(path string, now time.Time, window int64, ignored map[string]boo
 	}
 }
 
-func seekTail(f *os.File, window int64) (bool, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return false, err
-	}
-	if info.Size() <= window {
-		return false, nil
-	}
-	if _, err := f.Seek(info.Size()-window, io.SeekStart); err != nil {
-		return true, err
-	}
-	skip := bufio.NewReaderSize(f, maxRecordBytes)
-	discarded := 0
-	for {
-		chunk, err := skip.ReadSlice('\n')
-		discarded += len(chunk)
-		if err == nil || errors.Is(err, io.EOF) {
-			break
-		}
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			return true, err
-		}
-	}
-	_, err = f.Seek(info.Size()-window+int64(discarded), io.SeekStart)
-	return true, err
-}
-
-func discardOversizedRecord(r *bufio.Reader) error {
+func discardRecord(r *bufio.Reader) error {
 	for {
 		_, err := r.ReadSlice('\n')
 		if err == nil || errors.Is(err, io.EOF) {

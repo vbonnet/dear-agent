@@ -344,3 +344,23 @@ func TestScanRetainsIgnoredSourceFutureCompletionAsSkewEvidence(t *testing.T) {
 		t.Fatalf("proof = %v, want only the scheduled in-horizon completion", proof)
 	}
 }
+
+func TestSummaryRejectsReapAtOrBeforeError(t *testing.T) {
+	for _, delta := range []time.Duration{-1, 0} {
+		s := Summary{LastErrorAt: testNow(), LastReap: testNow().Add(delta)}
+		if proof, legacy := s.Proof(); !proof.IsZero() || legacy {
+			t.Errorf("delta %v: proof=%v legacy=%v", delta, proof, legacy)
+		}
+	}
+}
+
+func TestScanWholeRecordAtCap(t *testing.T) {
+	now := testNow()
+	line := testRecord(now, CompletedOperation, "")
+	opts := testOptions(now)
+	opts.MaxBytes = int64(len(line) + 1)
+	s, err := Scan(testLog(t, "older", line), opts)
+	if err != nil || s.Indeterminate || !s.LastSuccess.Equal(now) {
+		t.Fatalf("complete tail record lost: %+v, %v", s, err)
+	}
+}

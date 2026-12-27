@@ -91,7 +91,7 @@ func gcHealthFromSummary(summary gcloghealth.Summary, cfg config, now time.Time)
 		h.Stale = true
 		h.Indeterminate = true
 		h.Reason = fmt.Sprintf(
-			"sandbox GC liveness is undetermined: the newest %d MiB of %s holds no completed sweep "+
+			"sandbox GC liveness is undetermined: the newest %d MiB of %s holds no recent completed sweep "+
 				"and older history was not scanned (records back to %s)",
 			maxGCLogTotalScanBytes/(1024*1024), cfg.gcLogPath, oldestSeenLabel(summary.OldestSeen))
 	case last.IsZero():

@@ -24,6 +24,8 @@
 
 **DECL-WORKFLOW-10** When a Gemini quota fallback is claimed, the system shall accept only a nonempty review from the configured reviewer on the exact head that attests to the complete diff against the exact base and names the supported web reviewer or an explicitly allowed Gemini model in Agy.
 
+**DECL-WORKFLOW-17** When a cross-platform clean install starts, the system shall supersede an older run only for the same pull request and keep unrelated pull requests, scheduled runs and manual dispatches independent.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/declarative_runtime_guardrails.feature`
@@ -39,3 +41,4 @@
   observable result protocol.
 - Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.
 - Gemini fallback (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` exercises the review step with paginated GitHub responses.
+- Clean-install scheduling (DECL-WORKFLOW-17) is exercised by `tests/workflows/cross_platform_test.go` with the workflow's actual event filters and group expression.

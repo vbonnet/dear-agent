@@ -194,6 +194,9 @@ func TestEntryMatchesHealthReaderWireFixture(t *testing.T) {
 	entries := []Entry{
 		{Timestamp: stamp(11, 0), Operation: "sandbox_gc_completed", Source: "disk-watchdog"},
 		{Timestamp: stamp(11, 30), Operation: "sandbox_gc_completed"},
+		{Timestamp: stamp(11, 31), Operation: "sandbox_gc_completed", DryRun: true},
+		{Timestamp: stamp(11, 32), Operation: "sandbox_gc_completed", Errors: 1},
+		{Timestamp: stamp(11, 33), Operation: "sandbox_gc_completed", ProbeFailures: 2},
 		{Timestamp: stamp(11, 40), Operation: "sandbox_gc_error", Error: "mount table unreadable"},
 	}
 	var got strings.Builder

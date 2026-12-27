@@ -86,11 +86,11 @@ func gcThenSweep(gcJSON, sweepJSON string) func(context.Context, string, ...stri
 
 // --- the watchdog must not answer its own liveness question ---
 
-// Remediation runs `agm sandbox gc --reap` on every breached tick, so the
-// records it writes are proof this watchdog ran a sweep — never proof the
-// hourly schedule is alive. Counting them means a dead schedule reads as
-// healthy for as long as disk pressure lasts, which is exactly when the
-// leading indicator matters most.
+// When authenticated transport restores destructive execution after SGC-18
+// containment, remediation can again write a completion record. Such records
+// prove this watchdog ran a sweep — never that the hourly schedule is alive.
+// Counting them means a dead schedule reads as healthy for as long as disk
+// pressure lasts, which is exactly when the leading indicator matters most.
 func TestCheckGCHealth_IgnoresItsOwnRemediationHeartbeats(t *testing.T) {
 	now := time.Now()
 	cfg := config{gcMaxAge: 6 * time.Hour, gcLogPath: writeGCLog(t,
@@ -308,7 +308,7 @@ func TestCheckGCHealth_CappedStaleCompletionIsNotDefinitiveLatest(t *testing.T) 
 	if got == nil || !got.Stale || !got.Indeterminate || !got.LastSuccess.IsZero() {
 		t.Fatalf("health = %+v, want uncertain non-green result", got)
 	}
-	if !strings.Contains(got.Reason, "undetermined") || strings.Contains(got.Reason, "last completed") {
+	if !strings.Contains(got.Reason, "undetermined") || strings.Contains(got.Reason, "last completed") || strings.Contains(got.Reason, "holds no completed sweep") {
 		t.Fatalf("reason = %q, want uncertainty without latest-sweep claim", got.Reason)
 	}
 }

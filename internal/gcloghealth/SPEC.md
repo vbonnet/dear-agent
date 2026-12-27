@@ -27,7 +27,7 @@ both sides pin one literal JSONL fixture.
 
 **GCLH-08** When a record is malformed or oversized, the observer shall skip that record and continue with later whole records; when reading or seeking fails, the observer shall return the I/O error.
 
-**GCLH-09** When a complete log has an untagged reap and no completion record of any source, the observer shall offer that reap as legacy proof.
+**GCLH-09** When a complete log has an untagged reap strictly newer than every admitted sandbox GC error and no completion record of any source, the observer shall offer that reap as legacy proof.
 
 **GCLH-10** When a log is truncated or contains any modern completion record, the observer shall not offer an untagged reap as legacy proof.
 

@@ -93,6 +93,10 @@ func TestAttemptMergeCleanupHelper(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), wantFailure) {
 			t.Fatalf("attemptMerge error = %v, want %q", err, wantFailure)
 		}
+		// The provider command ran, so the request may have been accepted.
+		if errors.Is(err, ErrMergeNotRequested) {
+			t.Fatalf("provider merge failure marked as not requested: %v", err)
+		}
 		_, _ = os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(0)
 	}
@@ -160,6 +164,20 @@ func TestRunCleanupGitHonorsCanceledContext(t *testing.T) {
 	}
 }
 
+func TestUnstartedProviderCannotConfirmOrCleanUp(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-provider")
+	fail := func() error {
+		t.Error("checked confirmation for a process that never started")
+		return nil
+	}
+	failure := runProviderMergeTransaction(t.Context(), "", []string{missing}, fail, func() {
+		t.Error("reported a merge for a process that never started")
+	}, fail)
+	if failure == nil || failure.stage != providerMergePreparationStage || !errors.Is(failure.err, os.ErrNotExist) {
+		t.Fatalf("want the local launch error before any provider request, got %+v", failure)
+	}
+}
+
 func TestProviderMergeDoesNotStartAfterCleanupPreparationCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -172,9 +190,9 @@ func TestProviderMergeDoesNotStartAfterCleanupPreparationCancellation(t *testing
 		func() error { return nil },
 		nil,
 	)
-	if failure == nil || failure.stage != providerMergeCommandStage ||
+	if failure == nil || failure.stage != providerMergePreparationStage ||
 		!errors.Is(failure.err, context.Canceled) {
-		t.Fatalf("provider merge failure = %#v, want command-stage context.Canceled", failure)
+		t.Fatalf("provider merge failure = %#v, want preparation-stage context.Canceled", failure)
 	}
 }
 
@@ -258,7 +276,7 @@ func TestProviderMergeCommandFailureStopsBeforeConfirmationAndCleanup(t *testing
 	failure := runProviderMergeTransaction(
 		context.Background(),
 		fixture.branch,
-		[]string{filepath.Join(t.TempDir(), "missing-provider")},
+		[]string{"false"},
 		func() error {
 			confirmed++
 			return nil
@@ -893,14 +911,13 @@ func assertPrimaryUsable(t *testing.T, primary string) {
 // cleanup and invite watch mode to retry a merge that already landed.
 func TestProviderMergeConfirmsIndeterminateCommandFailure(t *testing.T) {
 	fixture := newCleanupFixture(t)
-	missingProvider := filepath.Join(t.TempDir(), "provider-that-fails")
 
 	confirmed := 0
 	onConfirmed := 0
 	failure := runProviderMergeTransaction(
 		context.Background(),
 		fixture.branch,
-		[]string{missingProvider},
+		[]string{"false"},
 		func() error {
 			confirmed++
 			return nil
@@ -927,12 +944,11 @@ func TestProviderMergeConfirmsIndeterminateCommandFailure(t *testing.T) {
 // The rescue must not fire when the provider genuinely rejected the mutation.
 func TestProviderMergeKeepsFailureWhenProbeDisagrees(t *testing.T) {
 	fixture := newCleanupFixture(t)
-	missingProvider := filepath.Join(t.TempDir(), "provider-that-fails")
 
 	failure := runProviderMergeTransaction(
 		context.Background(),
 		fixture.branch,
-		[]string{missingProvider},
+		[]string{"false"},
 		func() error { return nil },
 		nil,
 		func() error { return errors.New("PR is still open") },

@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -82,13 +84,30 @@ func TestCheckChezmoiDrift_NoBinary(t *testing.T) {
 	assert.Nil(t, issues)
 }
 
-// TestCheckChezmoiDrift_SmokeWhenInstalled runs against the host's chezmoi if
-// it's installed. We don't assert on the issue list (it depends on host
-// state); we just verify the check runs without error.
-func TestCheckChezmoiDrift_SmokeWhenInstalled(t *testing.T) {
+func TestCheckChezmoiDrift_ManagedFile(t *testing.T) {
 	if !chezmoiInstalled() {
 		t.Skip("chezmoi not installed")
 	}
-	_, err := checkChezmoiDrift()
-	assert.NoError(t, err)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	source := filepath.Join(home, ".local", "share", "chezmoi")
+	require.NoError(t, os.MkdirAll(source, 0o700))
+	target := filepath.Join(home, ".example")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "private_dot_example"), []byte("managed\n"), 0o600))
+	require.NoError(t, os.WriteFile(target, []byte("managed\n"), 0o600))
+
+	issues, err := checkChezmoiDrift()
+	require.NoError(t, err)
+	assert.Empty(t, issues)
+
+	require.NoError(t, os.WriteFile(target, []byte("changed\n"), 0o600))
+	issues, err = checkChezmoiDrift()
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Equal(t, IssueChezmoiDrift, issues[0].Type)
+	assert.Equal(t, "/.example", issues[0].Path)
 }

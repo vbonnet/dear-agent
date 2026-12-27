@@ -21,7 +21,7 @@ reaping, or file modifications.
 
 ## Shared absence-probe contract
 
-The status vocabulary, exit codes, and JSON envelope in SWEEP-01..SWEEP-09 implement
+The status vocabulary, exit codes, and JSON envelope in SWEEP-01..SWEEP-10 implement
 the generic absence-alarm probe interface defined in `pkg/absencealarm/SPEC.md`.
 
 ## EARS Requirements
@@ -44,7 +44,7 @@ the generic absence-alarm probe interface defined in `pkg/absencealarm/SPEC.md`.
 
 **SWEEP-09** When scanning the sandbox GC log, the sweep-health probe shall begin with a bounded whole-record tail and widen only while unscanned history could contain live proof, up to a hard byte cap, so a fixed tail cannot falsely claim a recent scheduled sweep never happened.
 
-**SWEEP-10** When a sandbox GC record has `source=disk-watchdog`, the sweep-health probe shall exclude that record from liveness proof, legacy reap fallback, and error diagnosis, so watchdog remediation cannot certify the scheduled reaper.
+**SWEEP-10** When the scanned sandbox GC log contains no completion record and the probe would infer liveness from per-sandbox reap records, the sweep-health probe shall accept a reap record only when it is strictly newer than every sandbox GC error record in the scanned window, and otherwise shall report degraded with that error, so that the removal receipts of an aborted sweep never read as a completed sweep.
 
 **SWEEP-11** When an explicit sandbox-GC error follows the latest accepted proof, the sweep-health probe shall include that error in a degraded report while ignoring unrelated session-GC errors.
 
@@ -52,9 +52,12 @@ the generic absence-alarm probe interface defined in `pkg/absencealarm/SPEC.md`.
 
 **SWEEP-13** When a reap record is the only apparent proof, the sweep-health probe shall accept legacy fallback only for an untagged reap after a complete scan establishes that the log contains no modern completion record; at the hard cap it shall report undetermined.
 
+**SWEEP-14** When a sandbox GC record has `source=disk-watchdog`, the sweep-health probe shall exclude that record from liveness proof, legacy reap fallback, and error diagnosis, so watchdog remediation cannot certify the scheduled reaper.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
+- SWEEP-10 evidence: `cmd/sweep-health/main_test.go::TestRun_CompatibilityReapNotNewerThanErrorIsDegraded` (a reap receipt at or before a GC error is degraded) and `::TestRun_CompatibilityReapNewerThanErrorIsHealthy` (an older, superseded error keeps the legacy fallback healthy).
 - Package tests: `cmd/sweep-health/main_test.go` (report/exit mapping and
-  SWEEP-10 through SWEEP-12) and `internal/gcloghealth/scan_test.go`
+  SWEEP-11, SWEEP-12 and SWEEP-14) and `internal/gcloghealth/scan_test.go`
   (shared admission, widening, hard cap, and SWEEP-13 fallback proof).
