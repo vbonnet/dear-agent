@@ -90,6 +90,10 @@ type Decision struct {
 	// so an operator can see which sub-budget is binding.
 	ConstrainedWindow string
 
+	// ResetsAt and SampledAt date that window: when it refills, and when it was
+	// read. ResetsAt is zero when the source reported no reset.
+	ResetsAt, SampledAt time.Time
+
 	// Availability distinguishes a credential problem from exhaustion.
 	Availability Availability
 
@@ -163,13 +167,15 @@ func Evaluate(snapshot *Snapshot, family string, now time.Time, policy Policy) D
 		return decision
 	}
 
-	worst, ok := quota.MostConstrainedActive(now)
+	worst, ok := quota.recent(now, maxAge).MostConstrainedActive(now)
 	if !ok {
 		decision.Reason = fmt.Sprintf("family %q reported no usage windows", family)
 		return decision
 	}
 	decision.RemainingPercent = worst.RemainingPercent
 	decision.ConstrainedWindow = windowName(worst)
+	decision.ResetsAt = worst.ResetAt
+	decision.SampledAt = firstTime(worst.UpdatedAt, quota.UpdatedAt, snapshot.GeneratedAt)
 
 	avoid := policy.avoidBelow()
 	deprioritize := policy.deprioritizeBelow()
@@ -206,6 +212,15 @@ func availabilityReason(quota ProviderQuota) string {
 	default:
 		return fmt.Sprintf("quota unreadable (not exhaustion): %s", note)
 	}
+}
+
+func firstTime(times ...time.Time) time.Time {
+	for _, t := range times {
+		if !t.IsZero() {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 func windowName(w Window) string {

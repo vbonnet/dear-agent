@@ -59,6 +59,10 @@ type codexBarUsageEntry struct {
 	} `json:"pace"`
 }
 
+// paceWindows maps the usage surface's names for a provider's windows to the
+// IDs the dashboard gives the same windows.
+var paceWindows = map[string]string{"primary": "session", "secondary": "weekly"}
+
 // ParseCodexBarPace extracts burn-rate readings keyed by CodexBar provider
 // id. A provider reporting pace for more than one window is reduced to its
 // most alarming rung, because the guardrail cares about the budget that
@@ -78,7 +82,7 @@ func parseCodexBarPace(data []byte) (map[string]*Pace, error) {
 			continue
 		}
 		var worst *Pace
-		for _, rung := range entry.Pace {
+		for name, rung := range entry.Pace {
 			candidate := &Pace{
 				Stage:               rung.Stage,
 				DeltaPercent:        rung.DeltaPercent,
@@ -86,6 +90,7 @@ func parseCodexBarPace(data []byte) (map[string]*Pace, error) {
 				WillLastToReset:     rung.WillLastToReset,
 				ExhaustsIn:          time.Duration(rung.ETASeconds * float64(time.Second)),
 				Summary:             rung.Summary,
+				Window:              paceWindows[name],
 			}
 			worst = morePressing(worst, candidate)
 		}

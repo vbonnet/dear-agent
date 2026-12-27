@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -382,65 +381,59 @@ func classifyAuthFailure(message string) bool {
 }
 
 // mergeFamily folds a second source id into a family that already has a
-// reading. A usable source always beats an unusable one, so Gemini resolves to
-// whichever of gemini/antigravity is actually signed in and up to date. When
-// both are usable, both budgets bind the family, so the result keeps the
-// windows of both. Keeping only the tighter source would forget the other one's
-// limits, and they are what counts once the tight window resets.
+// reading. A readable entry always beats an unreadable one, so Gemini resolves
+// to whichever of gemini/antigravity is actually signed in. When both are
+// readable, both budgets bind the family, so the result keeps the windows of
+// both. Keeping only the tighter source would forget the other one's limits,
+// and they are what counts once the tight window resets.
 //
-// now excludes each source's expired windows — an aliased source's stale
-// exhausted window must not beat the other source's active reading, or this
-// silently discards the actually-binding source and leaves the guardrail
-// closed (codex review on #1218, fourth pass).
+// now excludes each source's expired windows from that comparison — an aliased
+// source's stale exhausted window must not beat the other source's active
+// reading, or this silently discards the actually-binding source and leaves the
+// guardrail closed (codex review on #1218, fourth pass).
 func mergeFamily(existing, incoming ProviderQuota, now time.Time) ProviderQuota {
-	switch existingOK, incomingOK := usableSource(existing, now), usableSource(incoming, now); {
-	case existingOK && incomingOK:
-		return joinSources(existing, incoming, now)
-	case existingOK:
-		return existing
-	case incomingOK:
-		return incoming
-	}
-
-	// Neither is usable: keep the more actionable classification.
 	switch {
-	case existing.Availability.Known(), existing.Availability == AvailabilityAuthRequired && !incoming.Availability.Known():
+	case existing.Availability.Known() && !incoming.Availability.Known():
 		return existing
-	default:
+	case !existing.Availability.Known() && incoming.Availability.Known():
+		return incoming
+	case !existing.Availability.Known() && !incoming.Availability.Known():
+		// Neither is usable: keep the more actionable classification.
+		if existing.Availability == AvailabilityAuthRequired {
+			return existing
+		}
 		return incoming
 	}
+
+	existingWorst, existingOK := existing.MostConstrainedActive(now)
+	incomingWorst, incomingOK := incoming.MostConstrainedActive(now)
+	switch {
+	case !incomingOK:
+		return existing
+	case !existingOK:
+		return incoming
+	case incomingWorst.RemainingPercent < existingWorst.RemainingPercent:
+		return joinSources(incoming, existing)
+	}
+	return joinSources(existing, incoming)
 }
 
-// usableSource reports whether a source has a number that still binds its
-// family: signed in, sampled recently, and with a window that hasn't reset.
-func usableSource(q ProviderQuota, now time.Time) bool {
-	if !q.Availability.Known() || !q.UpdatedAt.IsZero() && now.Sub(q.UpdatedAt) > DefaultMaxSnapshotAge {
-		return false
+// joinSources adds the looser source's windows to the tighter source's entry.
+// Each window keeps its own sample time, because only the policy that reads the
+// snapshot knows how old is too old.
+func joinSources(tight, loose ProviderQuota) ProviderQuota {
+	windows := make([]Window, 0, len(tight.Windows)+len(loose.Windows))
+	for _, w := range tight.Windows {
+		w.UpdatedAt = tight.UpdatedAt
+		windows = append(windows, w)
 	}
-	_, active := q.MostConstrainedActive(now)
-	return active
-}
-
-// joinSources combines two usable sources of one family. The tighter one gives
-// the entry its identity, and the older sample its age, so that neither
-// source's numbers are trusted past their own limit.
-func joinSources(a, b ProviderQuota, now time.Time) ProviderQuota {
-	tight, loose := a, b
-	worstA, _ := a.MostConstrainedActive(now)
-	worstB, _ := b.MostConstrainedActive(now)
-	if worstB.RemainingPercent < worstA.RemainingPercent {
-		tight, loose = b, a
-	}
-	windows := slices.Clone(tight.Windows)
 	for _, w := range loose.Windows {
-		if !w.ResetAt.IsZero() && !now.Before(w.ResetAt) {
-			continue
-		}
-		w.Label = loose.SourceID + " " + windowName(w)
+		w.UpdatedAt = loose.UpdatedAt
+		w.ID, w.Label = loose.SourceID+"-"+w.ID, loose.SourceID+" "+windowName(w)
 		windows = append(windows, w)
 	}
 	tight.Windows = windows
-	if !loose.UpdatedAt.IsZero() && (tight.UpdatedAt.IsZero() || loose.UpdatedAt.Before(tight.UpdatedAt)) {
+	if loose.UpdatedAt.After(tight.UpdatedAt) {
 		tight.UpdatedAt = loose.UpdatedAt
 	}
 	return tight

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -48,9 +49,13 @@ type State struct {
 
 // ProviderState is the published reading for one provider family.
 type ProviderState struct {
-	// UpdatedAt is when this plan was sampled. It can be earlier than the
+	// UpdatedAt is when this plan was last sampled. It can be earlier than the
 	// dashboard, and each plan expires on its own clock.
 	UpdatedAt time.Time `json:"updatedAt,omitzero"`
+
+	// SampledAt is when the window behind the verdict was read, when another
+	// source of the same family has a newer sample.
+	SampledAt time.Time `json:"sampledAt,omitzero"`
 
 	// Family is the dear-agent provider family, the key callers join on.
 	Family string `json:"family"`
@@ -94,6 +99,9 @@ type ProviderState struct {
 	// PaceSummary is the meter's own burn-rate sentence, when it has one.
 	PaceSummary string `json:"paceSummary,omitempty"`
 
+	// PaceWindow is the ID of the window that burn rate was measured on.
+	PaceWindow string `json:"paceWindow,omitempty"`
+
 	// Reason is the one-line explanation behind BreakerState.
 	Reason string `json:"reason"`
 
@@ -109,6 +117,9 @@ type WindowState struct {
 	RemainingPercent float64    `json:"remainingPercent"`
 	UsedPercent      float64    `json:"usedPercent"`
 	ResetAt          *time.Time `json:"resetAt,omitempty"`
+
+	// UpdatedAt is set when a window's sample differs from the plan's.
+	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 }
 
 // Age reports how stale the reading is. Consumers decide their own
@@ -157,50 +168,60 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) Prov
 	if !p.Readable {
 		return p
 	}
-	sampled := p.UpdatedAt
-	if sampled.IsZero() {
-		sampled = generatedAt
-	}
-	if age := now.Sub(sampled); maxAge > 0 && !sampled.IsZero() && age > maxAge {
-		return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
-	}
-	if p.ResetsAt == nil || now.Before(*p.ResetsAt) {
+	sampled := firstTime(p.SampledAt, p.UpdatedAt, generatedAt)
+	age := now.Sub(sampled)
+	tooOld := maxAge > 0 && !sampled.IsZero() && age > maxAge
+	if !tooOld && (p.ResetsAt == nil || now.Before(*p.ResetsAt)) {
 		return p
 	}
-	return p.afterReset(now)
+	if current, ok := p.rejudge(now, firstTime(p.UpdatedAt, generatedAt), maxAge); ok {
+		return current
+	}
+	if tooOld {
+		return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
+	}
+	return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
 }
 
-// afterReset judges a plan by the windows that are still running once the one
-// behind its verdict has reset. The burn rate belonged to that window, so it
-// goes too.
-func (p ProviderState) afterReset(now time.Time) ProviderState {
+// rejudge replaces a verdict whose own window has run out, going by the windows
+// that are still running and recent enough. It reports false when none are.
+func (p ProviderState) rejudge(now, sampled time.Time, maxAge time.Duration) (ProviderState, bool) {
 	q := ProviderQuota{Family: p.Family, Availability: AvailabilityOK}
 	for _, w := range p.Windows {
-		window := Window{ID: w.ID, Label: w.Label, RemainingPercent: w.RemainingPercent, UsedPercent: w.UsedPercent}
+		window := Window{ID: w.ID, Label: w.Label, RemainingPercent: w.RemainingPercent, UsedPercent: w.UsedPercent, UpdatedAt: firstTime(w.UpdatedAt, sampled)}
 		if w.ResetAt != nil {
 			window.ResetAt = *w.ResetAt
 		}
 		q.Windows = append(q.Windows, window)
 	}
-	worst, ok := q.MostConstrainedActive(now)
-	if !ok {
-		return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
-	}
+	q = q.recent(now, maxAge)
 	decision := Evaluate(&Snapshot{Providers: []ProviderQuota{q}}, p.Family, now, Policy{MaxSnapshotAge: -1})
-	verdict := (&Breaker{}).verdictFor(decision, nil)
-	p.RoutingClass, p.BreakerState, p.Reason = string(decision.Class), string(verdict.State), verdict.Reason
-	p.RemainingPercent, p.ConstrainedWindow = decision.RemainingPercent, decision.ConstrainedWindow
-	p.Overspending, p.PaceSummary, p.ResetsAt = false, "", nil
-	if !worst.ResetAt.IsZero() {
-		p.ResetsAt = &worst.ResetAt
+	if !decision.Known() {
+		return p, false
 	}
-	return p
+	// A burn rate counts for as long as the window it was measured on.
+	var pace *Pace
+	if p.Overspending && slices.ContainsFunc(q.Windows, func(w Window) bool {
+		return p.PaceWindow != "" && w.ID == p.PaceWindow && (w.ResetAt.IsZero() || now.Before(w.ResetAt))
+	}) {
+		pace = &Pace{Summary: p.PaceSummary}
+	} else {
+		p.Overspending, p.PaceSummary, p.PaceWindow = false, "", ""
+	}
+	verdict := (&Breaker{}).verdictFor(decision, pace)
+	p.RoutingClass, p.BreakerState, p.Reason = string(decision.Class), string(verdict.State), verdict.Reason
+	p.RemainingPercent, p.ConstrainedWindow, p.SampledAt = decision.RemainingPercent, decision.ConstrainedWindow, decision.SampledAt
+	p.ResetsAt = nil
+	if !decision.ResetsAt.IsZero() {
+		p.ResetsAt = &decision.ResetsAt
+	}
+	return p, true
 }
 
 func (p ProviderState) unreadable(reason string) ProviderState {
 	p.Readable, p.Availability = false, string(AvailabilityUnavailable)
 	p.RoutingClass, p.BreakerState, p.Reason = string(ClassUnknown), string(BreakerClosed), reason
-	p.Overspending, p.PaceSummary, p.ResetsAt = false, "", nil
+	p.Overspending, p.PaceSummary, p.PaceWindow, p.ResetsAt = false, "", "", nil
 	return p
 }
 
@@ -236,7 +257,6 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 		decision := meter.DecisionFor(p.Family)
 		verdict := breaker.Evaluate(p.Family)
 		entry := ProviderState{
-			UpdatedAt:         p.UpdatedAt,
 			Family:            p.Family,
 			SourceID:          p.SourceID,
 			Plan:              p.Plan,
@@ -249,9 +269,10 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			Overspending:      p.Pace.Overspending(),
 			Reason:            verdict.Reason,
 		}
-		if entry.UpdatedAt.IsZero() {
-			// An undated plan is as old as the dashboard that carried it.
-			entry.UpdatedAt = snapshot.GeneratedAt
+		// An undated plan is as old as the dashboard that carried it.
+		entry.UpdatedAt = firstTime(p.UpdatedAt, snapshot.GeneratedAt)
+		if !decision.SampledAt.Equal(entry.UpdatedAt) {
+			entry.SampledAt = decision.SampledAt
 		}
 		if p.Availability.Known() && !decision.Known() {
 			// Windows arrived, but they are stale or already reset. That is
@@ -259,7 +280,7 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			entry.Availability = string(AvailabilityUnavailable)
 		}
 		if p.Pace != nil {
-			entry.PaceSummary = p.Pace.Summary
+			entry.PaceSummary, entry.PaceWindow = p.Pace.Summary, p.Pace.Window
 		}
 		if !verdict.ResetsAt.IsZero() {
 			resets := verdict.ResetsAt
@@ -275,6 +296,9 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			if !w.ResetAt.IsZero() {
 				reset := w.ResetAt
 				ws.ResetAt = &reset
+			}
+			if !w.UpdatedAt.Equal(entry.UpdatedAt) {
+				ws.UpdatedAt = w.UpdatedAt
 			}
 			entry.Windows = append(entry.Windows, ws)
 		}

@@ -189,9 +189,10 @@ func (b *Breaker) Evaluate(family string) Verdict {
 		}
 	}
 	decision := b.meter.DecisionFor(family)
-	pace, resetsAt := b.burnContext(family)
-	verdict := b.verdictFor(decision, pace)
-	verdict.ResetsAt = resetsAt
+	snapshot, _ := b.meter.Snapshot()
+	provider, _ := snapshot.Provider(family)
+	verdict := b.verdictFor(decision, provider.Pace)
+	verdict.ResetsAt = decision.ResetsAt
 	return verdict
 }
 
@@ -235,22 +236,6 @@ func (b *Breaker) Admit(family string) Verdict {
 	}
 	b.admitted[family] = append(b.admitted[family], now)
 	return verdict
-}
-
-// burnContext returns the family's burn-rate reading and the reset time
-// of its most constrained window, so a verdict can tell an operator both
-// why work stopped and when it resumes on its own.
-func (b *Breaker) burnContext(family string) (*Pace, time.Time) {
-	snapshot, _ := b.meter.Snapshot()
-	provider, ok := snapshot.Provider(family)
-	if !ok {
-		return nil, time.Time{}
-	}
-	worst, ok := provider.MostConstrainedActive(b.now())
-	if !ok {
-		return provider.Pace, time.Time{}
-	}
-	return provider.Pace, worst.ResetAt
 }
 
 // verdictFor is the policy itself, factored out so it is testable without

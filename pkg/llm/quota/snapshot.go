@@ -18,7 +18,10 @@
 // See docs/adr/ADR-038-codexbar-quota-routing.md for the design.
 package quota
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Availability records whether a provider produced a usable reading and,
 // when it did not, why. It exists so that an operator (and the router)
@@ -138,6 +141,11 @@ type Pace struct {
 	// Summary is the source's one-line explanation, kept verbatim so an
 	// operator sees the same sentence the meter's own UI shows.
 	Summary string
+
+	// Window is the ID of the window the burn rate was measured on, so the
+	// reading can end when that window does. Empty when the source's name for
+	// it is unknown.
+	Window string
 }
 
 // Overspending reports whether the pace reading indicates consumption
@@ -168,6 +176,10 @@ type Window struct {
 	// ResetAt is when the window refills. Zero when the source did not
 	// report one.
 	ResetAt time.Time
+
+	// UpdatedAt is when this window was sampled, in a family that two sources
+	// feed. Zero means the provider's own UpdatedAt.
+	UpdatedAt time.Time
 }
 
 // Age reports how old the snapshot is relative to now. A zero
@@ -240,4 +252,15 @@ func (p ProviderQuota) MostConstrainedActive(now time.Time) (Window, bool) {
 		}
 	}
 	return worst, found
+}
+
+// recent drops the windows sampled longer than maxAge ago. The caller has
+// already judged the provider's own UpdatedAt, which covers undated windows.
+func (p ProviderQuota) recent(now time.Time, maxAge time.Duration) ProviderQuota {
+	if maxAge > 0 {
+		p.Windows = slices.DeleteFunc(slices.Clone(p.Windows), func(w Window) bool {
+			return !w.UpdatedAt.IsZero() && now.Sub(w.UpdatedAt) > maxAge
+		})
+	}
+	return p
 }

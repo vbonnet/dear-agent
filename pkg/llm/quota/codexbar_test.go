@@ -326,13 +326,14 @@ func TestParseCodexBarDashboardKeepsTheOtherSourcesLimits(t *testing.T) {
 	if !ok || worst.RemainingPercent != 10 || worst.Label != "antigravity weekly" {
 		t.Errorf("after the reset: %+v, want antigravity's 10%%", worst)
 	}
-	if want := snapshot.GeneratedAt.Add(-2 * time.Minute); !gemini.UpdatedAt.Equal(want) {
-		t.Errorf("UpdatedAt = %s, want the older sample's %s", gemini.UpdatedAt, want)
+	if want := snapshot.GeneratedAt.Add(-2 * time.Minute); !worst.UpdatedAt.Equal(want) {
+		t.Errorf("sampled %s, want antigravity's own time %s", worst.UpdatedAt, want)
 	}
 }
 
 // A source CodexBar failed to refresh keeps its last windows. Its old 0% must
-// not stand in for the source that did answer.
+// not stand in for the source that did answer, unless the caller's own policy
+// accepts readings that old.
 func TestParseCodexBarDashboardPrefersTheSourceThatIsUpToDate(t *testing.T) {
 	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[
 	  {"id":"gemini","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100}]},
@@ -342,8 +343,10 @@ func TestParseCodexBarDashboardPrefersTheSourceThatIsUpToDate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{}); !d.Known() || d.RemainingPercent != 40 {
-		t.Errorf("%+v, want antigravity's 40%%", d)
+	for maxAge, want := range map[time.Duration]float64{0: 40, 4 * time.Hour: 0, -1: 0} {
+		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{MaxSnapshotAge: maxAge}); !d.Known() || d.RemainingPercent != want {
+			t.Errorf("max age %s: %+v, want %.0f%%", maxAge, d, want)
+		}
 	}
 }
 
@@ -584,6 +587,9 @@ func TestParseCodexBarPaceTakesTheMostPressingRung(t *testing.T) {
 	}
 	if byID["codex"].DeltaPercent != 39 {
 		t.Errorf("DeltaPercent = %v, want the worst rung's 39", byID["codex"].DeltaPercent)
+	}
+	if byID["codex"].Window != "weekly" {
+		t.Errorf("Window = %q, want the week the worst rung was measured on", byID["codex"].Window)
 	}
 }
 

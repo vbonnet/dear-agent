@@ -423,7 +423,9 @@ func TestSpawnGateRejudgesAPlanWhenItsWindowResets(t *testing.T) {
 		{"nothing else to go by", []quota.Window{session}, nil, true, false},
 		{"week has room", []quota.Window{session, weekly(60)}, nil, true, true},
 		{"week is used up too", []quota.Window{session, weekly(1)}, nil, false, true},
-		{"burn rate of the old window", []quota.Window{session, weekly(18)}, overspending(), true, true},
+		{"burn rate of the old window", []quota.Window{session, weekly(18)}, burning("session"), true, true},
+		{"burn rate of the week", []quota.Window{session, weekly(18)}, burning("weekly"), false, true},
+		{"burn rate of an unnamed window", []quota.Window{session, weekly(18)}, burning(""), true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := publish(t, now, quota.ProviderQuota{
@@ -443,5 +445,39 @@ func TestSpawnGateRejudgesAPlanWhenItsWindowResets(t *testing.T) {
 				t.Errorf("refusal points at %s, not at the week's reset", got.ResetsAt)
 			}
 		})
+	}
+}
+
+func burning(window string) *quota.Pace {
+	pace := overspending()
+	pace.Window = window
+	return pace
+}
+
+// Two sources can feed one family, each with its own sample time. When the
+// sample behind the verdict runs out, the other source's still counts.
+func TestSpawnGateFallsBackToTheFresherSource(t *testing.T) {
+	now := time.Now()
+	reset := now.Add(72 * time.Hour)
+	for _, tc := range []struct {
+		remaining float64
+		allowed   bool
+	}{{40, true}, {1, false}} {
+		path := publish(t, now, quota.ProviderQuota{
+			Family: "gemini", SourceID: "gemini", Availability: quota.AvailabilityOK, UpdatedAt: now,
+			Windows: []quota.Window{
+				{ID: "daily", Label: "Gemini daily", RemainingPercent: 0, ResetAt: reset, UpdatedAt: now.Add(-14 * time.Minute)},
+				{ID: "antigravity-weekly", Label: "antigravity weekly", RemainingPercent: tc.remaining, ResetAt: reset, UpdatedAt: now},
+			},
+		})
+		at := now
+		gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return at }, Warn: func(string) {}}
+		if got := gate.AllowSpawn("gemini-3"); got.Allowed {
+			t.Fatalf("a used-up daily window was let through: %s", got.Reason)
+		}
+		at = now.Add(2 * time.Minute)
+		if got := gate.AllowSpawn("gemini-3"); got.Allowed != tc.allowed || !got.Evaluated {
+			t.Errorf("%.0f%% on the fresher source: allowed %t, evaluated %t (%s)", tc.remaining, got.Allowed, got.Evaluated, got.Reason)
+		}
 	}
 }
