@@ -17,82 +17,58 @@ This guide explains how to configure and use the enhanced CI/CD gate system for 
 
 ## Overview
 
-The CI gate system enforces quality checks before allowing code merges. It runs GitHub Actions workflows locally using `nektos/act` and validates that all required checks pass before completing a merge.
-
-### Key Features
-
-- **Configurable Policies**: Define different requirements per branch
-- **Multi-Workflow Support**: Run multiple workflows in sequence or parallel
-- **Dependency Management**: Control workflow execution order
-- **Emergency Bypass**: Allow bypasses in critical situations (with audit logging)
-- **Flexible Failure Handling**: Block, warn, or allow on failures
-- **Detailed Reporting**: Clear feedback on what passed/failed
+The local `pre-merge-commit` hook selects a policy for the current target
+branch and can run workflows through `act` with a `pull_request` event.
+[Hosted CI](../.github/workflows/README.md) runs separately. Before merging a
+PR, check the current head SHA, required job logs and final CI Gateway result.
+A local exit code cannot establish that GitHub ran a test.
 
 ## Quick Start
 
-### 1. Create Policy Configuration
-
-Create `.ci-policy.yaml` in your repository root:
-
-```yaml
-version: v1
-
-default:
-  required_workflows:
-    - test.yml
-    - lint.yml
-  timeout_minutes: 30
-  failure_behavior: block
-  allow_bypass: false
-```
-
-### 2. Install the Hook
-
-The pre-merge-commit hook is automatically installed when you set up the AGM sandbox. To manually install:
+From the checkout root, inspect the effective hook location and check the
+implementation without changing any hooks or starting a merge.
 
 ```bash
-# Copy hook to .git/hooks/. Stage and rename: this is a compiled binary, and
-# overwriting one that has already run can leave a stale code-signing cache
-# entry that macOS kills on next exec (ce-77ip.8).
-stage=$(mktemp .git/hooks/pre-merge-commit.XXXXXX) \
-  && cp cmd/agm-hooks/pre-merge-commit/pre-merge-commit "$stage" \
-  && chmod 755 "$stage" && mv -f "$stage" .git/hooks/pre-merge-commit
-
-# Make executable
-chmod +x .git/hooks/pre-merge-commit
+git -C "$PWD" rev-parse --git-path hooks/pre-merge-commit
+git -C "$PWD" config --show-origin --get core.hooksPath
+go run ./agm/cmd/agm-hooks/pre-merge-commit --help
+go test ./internal/ci/... ./agm/cmd/agm-hooks/pre-merge-commit
 ```
 
-### 3. Test the Configuration
+The first command prints a candidate path even if no hook exists.
+The second exits 1 when no override is set. Check that the file exists and is
+executable. A linked worktree can share hooks and have a file at `.git`.
+Leave hook installation to the repository's hook manager.
 
-Run a dry-run to verify your configuration:
+### Policy in this checkout
 
-```bash
-.git/hooks/pre-merge-commit --dry-run -v
-```
+The [checked-in policy](../.ci-policy.yaml) selects the following local gates.
+Later configuration examples use illustrative filenames.
 
-### 4. Perform a Merge
+| Target | Required | Optional | Minutes | Failure | Bypass |
+| --- | --- | --- | ---: | --- | --- |
+| `main` | `ci.yml`, `codeql.yml` | None | 60 | Block unless both pass | Disabled |
+| `feature/*` | `ci.yml` | `codeql.yml` | 20 | Warn and allow | Permitted by policy |
+| `release/*` | `ci.yml`, `codeql.yml`, `agm-e2e-install.yml` | None | 120 | Block unless all pass | Disabled |
+| Default | `ci.yml` | None | 30 | Block on failure | Disabled |
 
-The hook runs automatically during merges:
-
-```bash
-git checkout main
-git merge feature/my-feature
-# Hook runs CI checks automatically
-```
+A fast-forward creates no merge commit. A manual invocation with no merge
+in progress skips the gates. In either case, look for actual workflow results
+before claiming coverage. See [Testing and Debugging](#testing-and-debugging).
 
 ## Configuration File
 
 ### File Location
 
-The system searches for `.ci-policy.yaml` in:
-1. Current directory
-2. Parent directories (up to repository root)
-3. If not found, uses default policy
+The [loader](../internal/ci/policy.go) looks for `.ci-policy.yaml` in the
+working directory and walks up to the filesystem root. Verify the selected
+path in verbose output. If no file exists, the built-in policy has no
+required workflows and the hook skips execution.
 
 ### File Structure
 
 ```yaml
-version: v1          # Policy schema version (required)
+version: v1          # Policy schema version (defaults to v1)
 
 default:             # Default policy for all branches
   required_workflows: []
@@ -115,7 +91,7 @@ branch_policies:     # Branch-specific overrides
 
 ### `required_workflows` (array of strings)
 
-List of workflow files that **must pass** before allowing merge.
+The hook scores required workflows according to `require_all_passing` and applies `failure_behavior` to the result.
 
 ```yaml
 required_workflows:
@@ -127,7 +103,7 @@ required_workflows:
 **Notes:**
 - Paths are relative to `.github/workflows/`
 - Absolute paths are supported: `/path/to/workflow.yml`
-- Empty list = no requirements (merge always allowed)
+- An empty required list skips execution, including optional jobs.
 
 ### `optional_workflows` (array of strings)
 
@@ -151,7 +127,7 @@ allow_bypass: true   # Allow bypass via SKIP_CI_GATES=true
 allow_bypass: false  # Never allow bypass (recommended for main)
 ```
 
-**Security Note:** All bypass events are logged in `.git/ci-gate-bypass.log`
+See [Bypass Audit Log](#bypass-audit-log) for the fallback when file logging fails.
 
 ### `timeout_minutes` (integer)
 
@@ -160,10 +136,10 @@ Maximum time to wait for all workflows to complete.
 ```yaml
 timeout_minutes: 30   # 30 minutes
 timeout_minutes: 120  # 2 hours
-timeout_minutes: 0    # No timeout
+timeout_minutes: 0    # The file loader substitutes 30 minutes
 ```
 
-**Valid Range:** 0-1440 (0 = no limit, max = 24 hours)
+Use 1–1440 minutes. Zero and omitted values both select 30 minutes when loading YAML.
 
 ### `failure_behavior` (string)
 
@@ -172,11 +148,11 @@ What to do when required workflows fail.
 ```yaml
 failure_behavior: block  # Prevent merge (recommended)
 failure_behavior: warn   # Show warning but allow merge
-failure_behavior: allow  # Allow merge silently
+failure_behavior: allow  # Allow after reporting results
 ```
 
 **Options:**
-- `block`: Exit non-zero, abort merge, show errors
+- `block`: Return a failure and show errors
 - `warn`: Exit zero, allow merge, show warnings
 - `allow`: Exit zero, allow merge, minimal output
 
@@ -195,7 +171,7 @@ parallel_execution: false  # Run one at a time (safer, stops on first failure)
 
 ### `require_all_passing` (boolean)
 
-Require all or any required workflows to pass.
+Set this explicitly. In a policy loaded from YAML, an omitted boolean is false.
 
 ```yaml
 require_all_passing: true   # ALL must pass (recommended)
@@ -255,7 +231,7 @@ Matches: `feature/auth`, `feature/api`, `feature/payments`
 **Suffix Match:**
 ```yaml
 branch_policies:
-  */stable:
+  "*/stable":
     required_workflows:
       - test.yml
       - security.yml
@@ -269,6 +245,8 @@ Matches: `v1/stable`, `v2/stable`, `production/stable`
 1. Exact match (e.g., `main`)
 2. Pattern match (e.g., `feature/*`)
 3. Default policy
+
+Avoid overlapping wildcard policies. The loader iterates a map and does not guarantee which matching wildcard wins. A matching branch policy replaces the default policy as a whole.
 
 ## Workflow Dependencies
 
@@ -316,10 +294,10 @@ workflow_dependencies:
 
 ### Dependency Validation
 
-The system validates dependencies on load:
-- ✅ No circular dependencies
-- ✅ All dependencies reference existing workflows
-- ❌ Rejects invalid configurations
+Parallel policies check for cycles during loading. Verify separately that
+each dependency names an included workflow and that each file exists under
+`.github/workflows/`. The dry run lists policy names without executing the
+graph or checking the files. Confirm ordering and skips from executor results.
 
 ## Emergency Bypass
 
@@ -335,87 +313,44 @@ Use bypass **only** in critical situations:
 - Rushing features to meet deadlines
 - Avoiding code review
 
-### How to Bypass
+### Policy and authorization
 
-1. **Ensure bypass is allowed** in `.ci-policy.yaml`:
-   ```yaml
-   allow_bypass: true
-   ```
-
-2. **Set environment variable**:
-   ```bash
-   SKIP_CI_GATES=true git merge feature/hotfix
-   ```
-
-3. **Verify bypass was logged**:
-   ```bash
-   cat .git/ci-gate-bypass.log
-   ```
+The hook recognizes `SKIP_CI_GATES` values `true`, `1` and `yes` only
+when the selected policy permits a bypass. Follow the repository's approval
+rules. Keep bypass disabled during testing. An allowed local bypass neither
+changes hosted requirements nor records a passing CI run.
 
 ### Bypass Audit Log
 
-All bypass events are logged with:
-- Timestamp (ISO 8601)
-- User who performed bypass
-- Branch being merged
-- Target branch
-
-**Example log entry:**
-```
-[2026-03-20T14:30:00Z] User alice bypassed CI gates for merge to main
-```
-
-**Location:** `.git/ci-gate-bypass.log`
+The hook attempts to append the timestamp, user and target branch to
+`.git/ci-gate-bypass.log`. If opening that file fails, including when
+`.git` is a worktree pointer file, inspect standard error. Preserve the
+audit trail. File logging is best effort.
 
 ## Testing and Debugging
 
-### Dry Run Mode
+### Dry run during a pending merge
 
-Test your configuration without running workflows:
-
-```bash
-.git/hooks/pre-merge-commit --dry-run
-```
-
-**Output:**
-```
-🧪 Dry-run mode - would execute workflows:
-  - test.yml
-  - lint.yml
-  - security.yml
-```
-
-### Verbose Mode
-
-Show detailed execution information:
+Use a disposable checkout with a pending merge. Inspect its state first.
+Do not start a merge in a working checkout just to exercise the hook.
 
 ```bash
-.git/hooks/pre-merge-commit --verbose
+git -C "$PWD" rev-parse --verify MERGE_HEAD
+go run ./agm/cmd/agm-hooks/pre-merge-commit --dry-run --verbose
 ```
 
-**Output includes:**
-- Policy file location
-- Loaded configuration
-- Workflow execution progress
-- Detailed results
+Check the target, selected policy path and workflow list. A skip message
+or an empty required list does not validate the intended gates. Git can
+invoke its automatic merge hook before writing `MERGE_HEAD`. A version
+that checks only `.git/MERGE_HEAD` can miss that callback and linked
+worktrees. Verify what the installed version actually did.
 
-### Combine Flags
+### Running workflows
 
-```bash
-.git/hooks/pre-merge-commit --dry-run --verbose
-```
-
-### Manual Execution
-
-Run the hook manually (outside of merge):
-
-```bash
-# Navigate to repository root
-cd /path/to/repo
-
-# Run hook
-.git/hooks/pre-merge-commit -v
-```
+Use only trusted workflows in an isolated checkout. A real run needs
+`act` and the runtime required by those workflows. A blocking failure
+in a manual run can invoke `git reset --merge` and discard staged
+resolutions. Preserve work before running anything that changes the index.
 
 ## Troubleshooting
 
@@ -423,34 +358,13 @@ cd /path/to/repo
 
 #### "CI executor binary not found: act"
 
-**Problem:** `nektos/act` is not installed.
-
-**Solution:**
-```bash
-# Install act
-# macOS
-brew install act
-
-# Linux
-curl https://raw.githubusercontent.com/nektos/act/master/install.sh | sudo bash
-
-# Verify installation
-act --version
-```
+Check `act --version` and the hook's executable search path. Use a reviewed
+release of [act](https://github.com/nektos/act) if installation is needed.
 
 #### "Docker daemon not available"
 
-**Problem:** Docker is not running or not installed.
-
-**Solution:**
-```bash
-# Start Docker
-sudo systemctl start docker  # Linux
-open -a Docker              # macOS
-
-# Verify
-docker version
-```
+For container jobs, verify the intended Docker context with `docker context show`
+and check `docker version` in the same environment as the hook.
 
 #### "workflow file not found"
 
@@ -493,7 +407,7 @@ timeout_minutes: 60  # Use reasonable value
 
 1. **Check configuration**: `--dry-run -v`
 2. **Review logs**: Look for error messages
-3. **Validate YAML**: Use online YAML validator
+3. Run the policy tests locally. Keep private configuration in the checkout.
 4. **Check workflow files**: Ensure workflows are valid
 5. **Test workflows directly**: `act -W .github/workflows/test.yml`
 
@@ -518,6 +432,7 @@ timeout_minutes: 60  # Use reasonable value
          - test.yml
          - lint.yml
          - security.yml
+       require_all_passing: true
        allow_bypass: false
        failure_behavior: block
    ```
@@ -559,16 +474,8 @@ timeout_minutes: 60  # Use reasonable value
        allow_bypass: false
    ```
 
-2. **Monitor Bypass Log**
-   ```bash
-   # Review regularly
-   cat .git/ci-gate-bypass.log
-
-   # Alert on bypass events
-   if [ -s .git/ci-gate-bypass.log ]; then
-     echo "⚠️  CI gate bypasses detected - review required"
-   fi
-   ```
+2. Preserve log files and captured standard error as described in the
+   [audit section](#bypass-audit-log).
 
 3. **Require All Checks for Releases**
    ```yaml
@@ -712,89 +619,17 @@ default:
 
 ## Command Reference
 
-### Hook Commands
-
-```bash
-# Show help
-.git/hooks/pre-merge-commit --help
-
-# Dry run (show what would execute)
-.git/hooks/pre-merge-commit --dry-run
-
-# Verbose output
-.git/hooks/pre-merge-commit --verbose
-
-# Combine flags
-.git/hooks/pre-merge-commit --dry-run --verbose
-```
-
-### Environment Variables
-
-```bash
-# Bypass CI gates (requires allow_bypass: true)
-SKIP_CI_GATES=true git merge feature/branch
-
-# Other values that enable bypass
-SKIP_CI_GATES=1 git merge feature/branch
-SKIP_CI_GATES=yes git merge feature/branch
-```
-
-### Related Commands
-
-```bash
-# Test workflow manually with act
-act pull_request -W .github/workflows/test.yml
-
-# Validate workflow syntax
-act -l
-
-# Check Docker status
-docker version
-
-# View bypass log
-cat .git/ci-gate-bypass.log
-
-# Clear bypass log (use with caution)
-rm .git/ci-gate-bypass.log
-```
+Use `go run ./agm/cmd/agm-hooks/pre-merge-commit --help` from the checkout
+root. The [hook README](../agm/cmd/agm-hooks/pre-merge-commit/README.md)
+covers testing and interpreting the result.
 
 ## Migration Guide
 
-### From Basic Hook to Enhanced System
-
-If you're upgrading from the basic pre-merge-commit hook:
-
-1. **Create configuration file**:
-   ```bash
-   cp .ci-policy.yaml.example .ci-policy.yaml
-   ```
-
-2. **Configure your workflows**:
-   ```yaml
-   version: v1
-   default:
-     required_workflows:
-       - test.yml  # Your existing workflow
-   ```
-
-3. **Update hook** (if needed):
-   ```bash
-   go install ./cmd/agm-hooks/pre-merge-commit
-   ```
-
-4. **Test configuration**:
-   ```bash
-   .git/hooks/pre-merge-commit --dry-run -v
-   ```
-
-5. **Perform test merge**:
-   ```bash
-   git checkout -b test-ci-gates
-   git checkout main
-   git merge test-ci-gates --no-commit
-   # Verify hook runs correctly
-   git merge --abort
-   ```
+Compare the installed executable and policy with the current checkout.
+Check for shared hook paths before changing configuration. Exercise policy
+selection in a disposable merge and confirm a malformed policy fails there.
+Use [the hosted checks](../.github/workflows/ci.yml) to verify coverage on
+the actual pull request.
 
 ## Reference
 
@@ -803,9 +638,9 @@ If you're upgrading from the basic pre-merge-commit hook:
 Complete YAML schema for `.ci-policy.yaml`:
 
 ```yaml
-version: string  # "v1" (required)
+version: string  # defaults to "v1"
 
-default: Policy  # Default policy (required)
+default: Policy  # Fallback when no branch matches
 
 branch_policies: map[string]Policy  # Branch overrides (optional)
 
@@ -823,21 +658,12 @@ Policy:
 
 ### Exit Codes
 
-- `0`: Success (all required workflows passed)
-- `1`: Failure (required workflow failed or infrastructure error)
+- `0` allows the local operation. This includes skips, dry runs, authorized bypasses and warning policies.
+- `1` reports a policy load error or a blocking failure. Inspect diagnostics before retrying.
 
 ### File Locations
 
-- **Policy file**: `.ci-policy.yaml` (repository root)
-- **Bypass log**: `.git/ci-gate-bypass.log`
-- **Hook**: `.git/hooks/pre-merge-commit`
-
----
-
-**Related Documentation:**
-- [AGM Sandbox Overview](./README.md)
-- [Workflow Development Guide](./WORKFLOWS.md)
-- [Troubleshooting Guide](./TROUBLESHOOTING.md)
-
-**Version:** 1.0.0
-**Last Updated:** 2026-03-20
+- [Active policy](../.ci-policy.yaml)
+- [Hook implementation](../agm/cmd/agm-hooks/pre-merge-commit/main.go)
+- [Workflow executor](../internal/ci/act/executor.go)
+- [Hosted workflow guide](../.github/workflows/README.md)

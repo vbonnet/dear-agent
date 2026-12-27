@@ -1,166 +1,56 @@
 # pre-merge-commit Git Hook
 
-A Git hook that runs CI checks before allowing merges to `main` or `master` branches.
+This optional hook evaluates the **target branch** against the
+[local policy](../../../../.ci-policy.yaml). It can run workflows through
+[act](../../../../internal/ci/act/executor.go) for a `pull_request` event.
+A local result cannot establish the status of [hosted CI](../../../../.github/workflows/README.md).
+Check the required jobs and CI Gateway for the PR's current head.
 
-## Features
+## Check the installation
 
-- Detects merge commits targeting `main` or `master` branches
-- Runs GitHub Actions workflows locally using `act`
-- Automatically rolls back merge on CI failure
-- Provides clear feedback with emojis for better UX
-
-## Installation
-
-### Global Installation (Recommended)
-
-Build and install the hook globally:
+Run from the checkout root. Inspect the configured path before changing
+anything. A linked worktree may share hooks with other checkouts.
 
 ```bash
-# From the ai-tools repository root
-go build -o ~/.local/bin/agm-pre-merge-commit ./cmd/agm-hooks/pre-merge-commit
-
-# Make it executable
-chmod +x ~/.local/bin/agm-pre-merge-commit
+git -C "$PWD" rev-parse --git-path hooks/pre-merge-commit
+go run ./agm/cmd/agm-hooks/pre-merge-commit --help
 ```
 
-Then install in each repository:
+Check whether the reported file exists and is executable. Leave managed
+hooks in place. Building the package does not install it. See the
+[configuration guide](../../../../docs/CI_GATES.md#quick-start) for the
+checked-in targets and the distinction between local and hosted checks.
+
+## Test the hook
 
 ```bash
-cd /path/to/your/repo
-ln -s ~/.local/bin/agm-pre-merge-commit .git/hooks/pre-merge-commit
+go test -cover ./agm/cmd/agm-hooks/pre-merge-commit
+go test ./internal/ci/...
 ```
 
-### Per-Repository Installation
-
-Install directly in a single repository:
+In a disposable checkout with a pending merge, run the following command
+with bypass unset to inspect the selected policy without executing jobs.
 
 ```bash
-# From the ai-tools repository root
-go build -o /path/to/your/repo/.git/hooks/pre-merge-commit ./cmd/agm-hooks/pre-merge-commit
-
-# Make it executable
-chmod +x /path/to/your/repo/.git/hooks/pre-merge-commit
+go run ./agm/cmd/agm-hooks/pre-merge-commit --dry-run --verbose
 ```
 
-## How It Works
+Look for the expected target branch, loaded file and workflow list. Outside a
+merge the hook can exit successfully without validating the configuration.
+A fast-forward does not create a merge commit. Check the installed version's
+handling of automatic merges and worktrees before relying on it.
 
-The hook triggers during `git merge` operations and:
+## Interpret the result
 
-1. Checks if a merge is in progress by looking for `.git/MERGE_HEAD`
-2. Determines the target branch being merged into
-3. If targeting `main` or `master`:
-   - Runs `act pull_request` to execute GitHub Actions workflows locally
-   - On success: allows the merge to proceed
-   - On failure: runs `git reset --merge` to safely abort the merge
+- Exit zero permits the operation. A skip, dry run, authorized local bypass
+  or warning can also produce zero. Preserve the output for diagnosis.
+- A policy error or blocking failure returns one. A manual invocation can
+  run `git reset --merge` on failure and lose staged conflict resolutions.
+  Use an isolated checkout and preserve any work first.
 
-## Requirements
+For a real workflow run, verify `act --version`, the runner environment and
+the workflow paths relative to `.github/workflows/`. Container jobs also
+need a working Docker context. Only execute trusted workflows.
 
-- **act**: The [nektos/act](https://github.com/nektos/act) tool must be installed
-- **Docker**: act requires Docker to run workflows
-
-Install act:
-
-```bash
-# macOS
-brew install act
-
-# Linux
-curl https://raw.githubusercontent.com/nektos/act/master/install.sh | sudo bash
-```
-
-## Usage Examples
-
-### Successful Merge
-
-```bash
-$ git checkout main
-$ git merge feature-branch
-🔍 Merge to main detected - running CI checks...
-[act output showing workflow execution]
-✅ CI checks passed - merge allowed
-```
-
-### Failed Merge (with rollback)
-
-```bash
-$ git checkout main
-$ git merge buggy-feature
-🔍 Merge to main detected - running CI checks...
-[act output showing workflow execution]
-❌ CI checks failed (exit 1)
-[error output]
-🔄 Rolling back merge...
-```
-
-### Merge to Feature Branch (no CI check)
-
-```bash
-$ git checkout feature/dev
-$ git merge other-feature
-[merge proceeds without CI checks]
-```
-
-## Testing
-
-Run the test suite:
-
-```bash
-go test ./cmd/agm-hooks/pre-merge-commit/... -v
-```
-
-Run with coverage:
-
-```bash
-go test ./cmd/agm-hooks/pre-merge-commit/... -cover
-```
-
-## Configuration
-
-The hook uses the following defaults:
-
-- **Event Type**: `pull_request`
-- **Workflow Path**: `.github/workflows/`
-- **Working Directory**: Current directory (`.`)
-
-To customize, modify the `main.go` file and rebuild.
-
-## Troubleshooting
-
-### Hook not triggering
-
-Ensure the hook is:
-1. Executable: `chmod +x .git/hooks/pre-merge-commit`
-2. Named correctly: `.git/hooks/pre-merge-commit` (no `.sh` extension)
-
-### act command not found
-
-Install act using the instructions in the Requirements section.
-
-### Docker not available
-
-Ensure Docker daemon is running:
-
-```bash
-docker version
-```
-
-### Workflow not found
-
-Ensure your repository has workflows in `.github/workflows/` directory.
-
-## Exit Codes
-
-- `0`: Success (merge allowed)
-- `1`: CI checks failed or infrastructure error (merge aborted)
-
-## Safety
-
-The hook uses `git reset --merge` to rollback, which is safe and:
-- Preserves uncommitted changes in the working directory
-- Aborts the merge cleanly
-- Does not lose any data
-
-## Related
-
-- [internal/ci/act/executor.go](../../../internal/ci/act/executor.go) - Act executor implementation
-- [Task 1.8 Specification](../../../EXECUTION_PLAN.md) - Original task requirements
+See the [hook contract](./SPEC.md) and
+[testing guide](../../../../docs/CI_GATES.md#testing-and-debugging).

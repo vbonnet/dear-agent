@@ -1,6 +1,6 @@
 # CI/CD Gates Implementation - Task 3.3
 
-Implementation of enhanced CI/CD gate system with configurable policies, multi-workflow support, and bypass mechanisms.
+This historical design note covers the original implementation. For current local policy, verification and audit behavior, use the [configuration guide](./CI_GATES.md). Check [hosted CI](../.github/workflows/README.md) separately.
 
 ## Overview
 
@@ -18,12 +18,12 @@ This implementation extends the basic pre-merge-commit hook with a sophisticated
 ```
 internal/ci/
 ├── policy.go               # Gate policy management
-├── policy_test.go          # Policy tests (100% coverage)
+├── policy_test.go          # Policy tests
 ├── act/
 │   ├── executor.go         # Enhanced with multi-workflow support
 │   └── multi_workflow_test.go  # Multi-workflow execution tests
 
-cmd/agm-hooks/
+agm/cmd/agm-hooks/
 └── pre-merge-commit/
     └── main.go            # Enhanced hook with policy enforcement
 
@@ -34,7 +34,7 @@ docs/
 scripts/
 └── test-ci-gates.sh       # Integration test script
 
-.ci-policy.yaml            # Example configuration file
+.ci-policy.yaml            # Active local configuration
 ```
 
 ## Components
@@ -103,7 +103,7 @@ result, err := executor.ExecuteWorkflowsWithDependencies(ctx, req, workflows, de
 - Skips dependent workflows if dependencies fail
 - Validates no circular dependencies
 
-### 3. Enhanced Pre-Merge-Commit Hook (`cmd/agm-hooks/pre-merge-commit/main.go`)
+### 3. Enhanced Pre-Merge-Commit Hook (`agm/cmd/agm-hooks/pre-merge-commit/main.go`)
 
 **Features:**
 - Policy-based enforcement
@@ -113,20 +113,7 @@ result, err := executor.ExecuteWorkflowsWithDependencies(ctx, req, workflows, de
 - Verbose mode for debugging
 - Clear error messages with remediation steps
 
-**Command-Line Interface:**
-```bash
-pre-merge-commit [options]
-
-Options:
-  --dry-run         Show what would execute without running
-  -v, --verbose     Show detailed execution information
-  -h, --help        Display help message
-```
-
-**Environment Variables:**
-```bash
-SKIP_CI_GATES=true   # Bypass gates (requires allow_bypass: true)
-```
+For current flags, run `go run ./agm/cmd/agm-hooks/pre-merge-commit --help` from the checkout root.
 
 **Workflow:**
 1. Check if merge commit
@@ -174,7 +161,7 @@ branch_policies:
 | `timeout_minutes` | int | Max execution time | `30` |
 | `failure_behavior` | string | `block`, `warn`, or `allow` | `block` |
 | `parallel_execution` | bool | Run concurrently | `false` |
-| `require_all_passing` | bool | All vs any must pass | `true` |
+| `require_all_passing` | bool | All vs any must pass | `false` when omitted from YAML |
 | `workflow_dependencies` | map | Execution order | `{}` |
 
 ## Testing
@@ -203,24 +190,10 @@ go test ./internal/ci/... -cover
 
 ### Integration Tests
 
-**Test Script (`scripts/test-ci-gates.sh`):**
-1. Validate policy file syntax
-2. Run unit tests
-3. Build hook binary
-4. Test help output
-5. Test dry-run mode
-
-**Manual Testing:**
-```bash
-# Dry-run to test configuration
-.git/hooks/pre-merge-commit --dry-run -v
-
-# Test with verbose output
-.git/hooks/pre-merge-commit -v
-
-# Test bypass mechanism
-SKIP_CI_GATES=true git merge feature/branch
-```
+Use the [hook verification steps](./CI_GATES.md#testing-and-debugging) in a
+disposable checkout. Check for an explicit workflow list and a failing
+malformed-policy case. A zero exit alone also covers skipped execution.
+The following usage examples illustrate configuration shapes.
 
 ## Usage Examples
 
@@ -281,26 +254,11 @@ default:
       - build.yml
 ```
 
-### Example 4: Emergency Bypass
+### Emergency bypass
 
-**Scenario:** Production outage, need immediate fix
-
-```yaml
-# .ci-policy.yaml
-default:
-  required_workflows:
-    - test.yml
-  allow_bypass: true  # Enable bypass
-```
-
-```bash
-# Perform bypass
-SKIP_CI_GATES=true git merge hotfix/critical-fix
-
-# Verify bypass was logged
-cat .git/ci-gate-bypass.log
-# Output: [2026-03-20T14:30:00Z] User alice bypassed CI gates for merge to main
-```
+The target policy controls whether a bypass is possible. The active main and
+release policies disallow it. See [audit behavior](./CI_GATES.md#bypass-audit-log)
+for the file and standard error paths.
 
 ## Design Decisions
 
@@ -321,16 +279,16 @@ cat .git/ci-gate-bypass.log
 - Fails fast when dependencies fail
 - Prevents wasted execution
 
-**Implementation:** Kahn's algorithm for cycle detection
+The executor uses Kahn's algorithm to plan execution phases.
 
 ### 3. Bypass with Audit Logging
 
 **Why:** Safety valve for emergencies
 - Production outages need immediate fixes
-- Logging ensures accountability
+- Reviewers need the captured audit output
 - Policy-level control prevents abuse
 
-**Security:** Bypass events logged to `.git/ci-gate-bypass.log`
+The hook attempts file logging and falls back to standard error when the file cannot be opened.
 
 ### 4. Three Failure Behaviors
 
@@ -351,38 +309,14 @@ cat .git/ci-gate-bypass.log
 
 ### From Basic Hook
 
-1. **Install enhanced hook:**
-   ```bash
-   go install ./cmd/agm-hooks/pre-merge-commit
-   # Stage and rename so a hook that is mid-execution is never overwritten
-   # in place (ce-77ip.8).
-   stage=$(mktemp .git/hooks/pre-merge-commit.XXXXXX) \
-     && cp "$(go env GOPATH)/bin/pre-merge-commit" "$stage" \
-     && chmod 755 "$stage" && mv -f "$stage" .git/hooks/pre-merge-commit
-   ```
-
-2. **Create policy file:**
-   ```bash
-   cp .ci-policy.yaml.example .ci-policy.yaml
-   ```
-
-3. **Configure workflows:**
-   ```yaml
-   version: v1
-   default:
-     required_workflows:
-       - test.yml  # Your existing workflow
-   ```
-
-4. **Test configuration:**
-   ```bash
-   .git/hooks/pre-merge-commit --dry-run -v
-   ```
+Check the [current hook location and policy](./CI_GATES.md#quick-start).
+Use the repository's hook manager and preserve any managed hooks. A direct
+write into `.git/hooks` can point at the wrong location or affect other worktrees.
 
 ### Backward Compatibility
 
 - No policy file = basic behavior (no workflows required)
-- Empty required_workflows = always allow merge
+- An empty required list skips workflow execution after policy validation
 - Default timeout = 30 minutes (reasonable for most workflows)
 
 ## Performance Considerations
@@ -458,21 +392,9 @@ Savings: 41% faster with parallel
 
 ### Debug Mode
 
-```bash
-# Verbose output shows:
-# - Policy file location
-# - Loaded configuration
-# - Workflow execution progress
-# - Detailed results
-.git/hooks/pre-merge-commit --verbose
-```
-
-### Validation
-
-```bash
-# Test configuration without executing
-.git/hooks/pre-merge-commit --dry-run
-```
+Follow the [dry run procedure](./CI_GATES.md#testing-and-debugging).
+Keep staged resolutions out of manual execution tests because a blocking
+failure can reset a pending merge.
 
 ## Future Enhancements
 
@@ -512,7 +434,7 @@ Savings: 41% faster with parallel
 
 ### Related Documentation
 - [CI Gates User Guide](./CI_GATES.md)
-- [AGM Sandbox Overview](./README.md)
+- [Hook usage and tests](../agm/cmd/agm-hooks/pre-merge-commit/README.md)
 - [GitHub Actions Workflows](../.github/workflows/)
 
 ### External Resources
