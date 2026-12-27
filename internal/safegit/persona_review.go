@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,9 @@ import (
 // personaMergeReviewTimeout bounds one persona's review of a diff.
 const personaMergeReviewTimeout = 10 * time.Minute
 
+// personaReviewPhase names this gate in what a persona is told.
+const personaReviewPhase = "merge"
+
 // maxFindingRunes bounds each finding quoted in an error or the audit log.
 const maxFindingRunes = 300
 
@@ -41,19 +45,20 @@ const personaReviewLog = "persona-reviews.jsonl"
 // before any merge request.
 var ErrPersonaGate = errors.New("required-persona gate")
 
-// errPersonaReviewDidNotRun marks a review that could not start or broke.
-// Watch mode stops on it, because polling would ask a model again every
-// interval until the timeout.
-var errPersonaReviewDidNotRun = errors.New("a required persona review did not run")
+// errPersonaReviewIncomplete marks a review that could not start, broke, or
+// could not be recorded. Watch mode stops on it, because polling would ask a
+// model again every interval until the timeout.
+var errPersonaReviewIncomplete = errors.New("a required persona review did not complete")
 
 // personaReviewRecord is one finished review.
 type personaReviewRecord struct {
 	Timestamp string `json:"timestamp"`
 	Repo      string `json:"repo"`
 	PR        int    `json:"pr"`
-	// Digest identifies the persona's instructions and the exact diff, so
-	// changing either one asks for a new review, and updating a branch from its
-	// base does not.
+	// Digest identifies the repository, all the persona is told, and the exact
+	// diff, whose index lines name every changed file's content before and
+	// after. Changing any of them asks for a new review. Updating a branch from
+	// its base does not, unless that touches the same files.
 	Digest string               `json:"digest"`
 	Review reviewpersona.Review `json:"review"`
 }
@@ -69,37 +74,65 @@ var newMergeReviewer = func() (personaReviewer, error) {
 	}
 	runner := reviewpersona.Runner{Backends: backends, Model: os.Getenv(reviewpersona.ModelEnv)}
 	return func(ctx context.Context, p reviewpersona.Persona, artifactName, content string) (reviewpersona.Review, error) {
-		return runner.Review(ctx, p, "merge", artifactName, content)
+		return runner.Review(ctx, p, personaReviewPhase, artifactName, content)
 	}, nil
 }
 
+// personaRevision resolves the exact base and head to review, and refuses when
+// the pull request is no longer the one the earlier gates checked.
+func personaRevision(ctx context.Context, prNum int, repo, gatedBase, gatedHead string) (liveBaseSnapshot, error) {
+	at, err := fetchLiveBaseSnapshot(ctx, prNum, repo)
+	if err != nil {
+		return liveBaseSnapshot{}, fmt.Errorf("resolving the base and head to review: %w", err)
+	}
+	if at.Branch != gatedBase || at.HeadOID != gatedHead {
+		return liveBaseSnapshot{}, fmt.Errorf("PR #%d changed before the review (gated %s into %s, now %s into %s); retry",
+			prNum, gatedHead, gatedBase, at.HeadOID, at.Branch)
+	}
+	return at, nil
+}
+
+// compareDiff reads the diff between two commits. gh pr diff would follow
+// whatever the pull request points at by then.
+func compareDiff(ctx context.Context, repo string, at liveBaseSnapshot) ([]byte, error) {
+	repoPath, err := escapedRepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	return runCommand(exec.CommandContext(ctx, "gh", "api", "-H", "Accept: application/vnd.github.diff",
+		fmt.Sprintf("repos/%s/compare/%s...%s", repoPath, url.PathEscape(at.OID), url.PathEscape(at.HeadOID))))
+}
+
 // checkRequiredPersonas returns nil only when every listed persona has reviewed
-// the pull request's current diff and found nothing that must be fixed. A
-// review that could not run, for want of a sign-in or because it broke, blocks:
-// nothing after this gate would catch an unreviewed change.
-func checkRequiredPersonas(ctx context.Context, prNum int, repo string, ids []string, now time.Time) error {
-	diff, err := runCommand(exec.CommandContext(ctx, "gh", "pr", "diff", fmt.Sprint(prNum), "--repo", repo))
+// the diff between the given base and head and found nothing that must be
+// fixed. A review that could not run, for want of a sign-in or because it
+// broke, blocks: nothing after this gate would catch an unreviewed change.
+func checkRequiredPersonas(ctx context.Context, prNum int, repo string, ids []string, at liveBaseSnapshot, now time.Time) error {
+	diff, err := compareDiff(ctx, repo, at)
 	if err != nil {
 		return fmt.Errorf("reading the diff to review: %w", err)
 	}
 	if strings.TrimSpace(string(diff)) == "" {
 		return errors.New("the pull request has an empty diff, so there is nothing to review")
 	}
-	var review personaReviewer
+	// Before any recorded review counts, so a backend setting that names
+	// something unusable is reported and never hidden by an old pass.
+	review, err := newMergeReviewer()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errPersonaReviewIncomplete, err)
+	}
 	var blocked []string
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		persona, err := reviewpersona.Lookup(id)
 		if err != nil {
 			return err
 		}
-		digest := personaReviewDigest(persona, diff)
-		result, done := findPersonaReview(digest)
+		digest := personaReviewDigest(repo, persona, diff)
+		result, done := findPersonaReview(digest, persona.ID)
 		if !done {
-			if review == nil {
-				if review, err = newMergeReviewer(); err != nil {
-					return err
-				}
-			}
 			result, err = runPersonaReview(ctx, review, persona, prNum, string(diff))
 			if err != nil {
 				return err
@@ -107,7 +140,7 @@ func checkRequiredPersonas(ctx context.Context, prNum int, repo string, ids []st
 			if err := recordPersonaReview(personaReviewRecord{
 				Timestamp: now.UTC().Format(time.RFC3339), Repo: repo, PR: prNum, Digest: digest, Review: result,
 			}); err != nil {
-				return err
+				return fmt.Errorf("%w: %w", errPersonaReviewIncomplete, err)
 			}
 		}
 		blocked = append(blocked, mustFix(persona, result)...)
@@ -122,14 +155,18 @@ func checkRequiredPersonas(ctx context.Context, prNum int, repo string, ids []st
 
 func runPersonaReview(ctx context.Context, review personaReviewer, p reviewpersona.Persona, prNum int, diff string) (reviewpersona.Review, error) {
 	fmt.Fprintf(os.Stderr, "safe-merge: asking the %s persona to review the diff…\n", p.ID)
-	ctx, cancel := context.WithTimeout(ctx, personaMergeReviewTimeout)
+	reviewCtx, cancel := context.WithTimeout(ctx, personaMergeReviewTimeout)
 	defer cancel()
-	result, err := review(ctx, p, fmt.Sprintf("the diff of pull request #%d", prNum), diff)
+	result, err := review(reviewCtx, p, fmt.Sprintf("the diff of pull request #%d", prNum), diff)
+	if err != nil && ctx.Err() != nil {
+		// The caller gave up; the review itself didn't break.
+		return result, ctx.Err()
+	}
 	if errors.Is(err, reviewpersona.ErrNoCredentials) {
-		return result, fmt.Errorf("%w: no review backend is signed in for %s: %w", errPersonaReviewDidNotRun, p.ID, err)
+		return result, fmt.Errorf("%w: no review backend is signed in for %s: %w", errPersonaReviewIncomplete, p.ID, err)
 	}
 	if err != nil {
-		return result, fmt.Errorf("%w: %s broke off: %w", errPersonaReviewDidNotRun, p.ID, err)
+		return result, fmt.Errorf("%w: %s broke off: %w", errPersonaReviewIncomplete, p.ID, err)
 	}
 	return result, nil
 }
@@ -174,16 +211,17 @@ func validateRequiredPersonas(ids []string) error {
 	return nil
 }
 
-func personaReviewDigest(p reviewpersona.Persona, diff []byte) string {
+func personaReviewDigest(repo string, p reviewpersona.Persona, diff []byte) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q\n", p.ID, p.Focus)
+	fmt.Fprintf(h, "%q %q %q\n", repo, p.ID, reviewpersona.Instructions(p, personaReviewPhase))
 	h.Write(diff)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// findPersonaReview returns the last finished review with this digest. An
-// unreadable log only costs another review.
-func findPersonaReview(digest string) (reviewpersona.Review, bool) {
+// findPersonaReview returns the newest usable review with this digest. An
+// unreadable log, or a record that isn't a complete review by this persona,
+// only costs another review.
+func findPersonaReview(digest, personaID string) (reviewpersona.Review, bool) {
 	f, err := os.Open(filepath.Join(auditLogDir(), personaReviewLog))
 	if err != nil {
 		return reviewpersona.Review{}, false
@@ -196,7 +234,7 @@ func findPersonaReview(digest string) (reviewpersona.Review, bool) {
 	for lines.Scan() {
 		var record personaReviewRecord
 		if json.Unmarshal(lines.Bytes(), &record) == nil && record.Digest == digest {
-			found, ok = record, true
+			found, ok = record, record.Review.Persona == personaID && record.Review.Validate() == nil
 		}
 	}
 	return found.Review, ok

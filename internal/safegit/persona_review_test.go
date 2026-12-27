@@ -27,10 +27,13 @@ func useFakeReviews(t *testing.T, f *fakeReviews) {
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
 	diffFile := filepath.Join(t.TempDir(), "pr.diff")
 	t.Setenv("PERSONA_DIFF", diffFile)
+	t.Setenv("PERSONA_HEAD", freshnessHeadOID)
 	f.setDiff(t, f.diff)
 	installRequiredCheckFakeGH(t, `
 case "$*" in
-  "pr diff 7 --repo owner/repo") cat "$PERSONA_DIFF" ;;
+  "api -H Accept: application/vnd.github.diff repos/owner/repo/compare/`+freshnessBaseOID+"..."+freshnessHeadOID+`") cat "$PERSONA_DIFF" ;;
+  *baseRefName*) printf '{"baseRefName":"main","headRefOid":"%s"}' "$PERSONA_HEAD" ;;
+  *git/ref/heads*) printf '{"ref":"refs/heads/main","object":{"sha":"`+freshnessBaseOID+`","type":"commit"}}' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
@@ -55,8 +58,10 @@ func (f *fakeReviews) setDiff(t *testing.T, diff string) {
 	}
 }
 
+var reviewedRevision = liveBaseSnapshot{Branch: "main", OID: freshnessBaseOID, HeadOID: freshnessHeadOID}
+
 func (f *fakeReviews) check(ids ...string) error {
-	return checkRequiredPersonas(context.Background(), 7, "owner/repo", ids, time.Now())
+	return checkRequiredPersonas(context.Background(), 7, "owner/repo", ids, reviewedRevision, time.Now())
 }
 
 func finding(severity, message string) []reviewpersona.Finding {
@@ -119,9 +124,12 @@ func TestRequiredPersonasReviewEachDiffOnce(t *testing.T) {
 
 func TestPersonaReviewDigestFollowsItsInstructions(t *testing.T) {
 	p := reviewpersona.Persona{ID: "qa-engineer", Focus: "tests"}
-	before := personaReviewDigest(p, []byte("diff"))
+	before := personaReviewDigest("owner/repo", p, []byte("diff"))
+	if personaReviewDigest("owner/other", p, []byte("diff")) == before {
+		t.Error("a review of another repository was accepted")
+	}
 	p.Focus = "tests, but not for comments"
-	if personaReviewDigest(p, []byte("diff")) == before {
+	if personaReviewDigest("owner/repo", p, []byte("diff")) == before {
 		t.Error("correcting a persona's focus should ask for a new review")
 	}
 }
@@ -136,7 +144,7 @@ func TestRequiredPersonasBlockWhenTheReviewDoesNotRun(t *testing.T) {
 			useFakeReviews(t, f)
 			for range 2 {
 				err := f.check("security-engineer")
-				if !errors.Is(err, errPersonaReviewDidNotRun) || !strings.Contains(err.Error(), "security-engineer") {
+				if !errors.Is(err, errPersonaReviewIncomplete) || !strings.Contains(err.Error(), "security-engineer") {
 					t.Fatalf("err = %v, want a review that did not run, naming the persona", err)
 				}
 			}
@@ -147,15 +155,117 @@ func TestRequiredPersonasBlockWhenTheReviewDoesNotRun(t *testing.T) {
 	}
 }
 
+func TestRecordedReviewIsCheckedBeforeItCounts(t *testing.T) {
+	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
+	useFakeReviews(t, f)
+	persona, err := reviewpersona.Lookup("qa-engineer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := personaReviewDigest("owner/repo", persona, []byte(f.diff))
+	for name, stored := range map[string]reviewpersona.Review{
+		"another persona":  {Persona: "tech-lead", Summary: "fine"},
+		"says nothing":     {Persona: "qa-engineer"},
+		"unknown severity": {Persona: "qa-engineer", Findings: finding("BLOCKER", "drops data")},
+	} {
+		f.asked = nil
+		if err := recordPersonaReview(personaReviewRecord{Digest: digest, Review: stored}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.check("qa-engineer"); err != nil || len(f.asked) != 1 {
+			t.Errorf("%s: err = %v after %d new reviews, want one new review", name, err, len(f.asked))
+		}
+	}
+	// The newest record decides, also when an older one passed.
+	blocked := reviewpersona.Review{Persona: "qa-engineer", Findings: finding("HIGH", "drops data")}
+	if err := recordPersonaReview(personaReviewRecord{Digest: digest, Review: blocked}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.check("qa-engineer"); err == nil || !strings.Contains(err.Error(), "drops data") {
+		t.Errorf("err = %v, want the newest record's block", err)
+	}
+}
+
+func TestRecordedReviewDoesNotHideABrokenSetup(t *testing.T) {
+	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
+	useFakeReviews(t, f)
+	if err := f.check("qa-engineer"); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	personas := []string{"qa-engineer"}
+	if err := checkRequiredPersonas(canceled, 7, "owner/repo", personas, reviewedRevision, time.Now()); err == nil {
+		t.Error("a canceled caller got a pass from the record")
+	}
+	newMergeReviewer = func() (personaReviewer, error) { return nil, errors.New("unknown backend") }
+	if err := f.check("qa-engineer"); !errors.Is(err, errPersonaReviewIncomplete) {
+		t.Errorf("err = %v, want the invalid backend setting reported", err)
+	}
+}
+
+func TestPersonaReviewKeepsTheCallersCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	review := func(context.Context, reviewpersona.Persona, string, string) (reviewpersona.Review, error) {
+		cancel()
+		return reviewpersona.Review{}, errors.New("signal: killed")
+	}
+	_, err := runPersonaReview(ctx, review, reviewpersona.Persona{ID: "qa-engineer"}, 7, "diff")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errPersonaReviewIncomplete) {
+		t.Errorf("err = %v, want the caller's cancellation and not a broken review", err)
+	}
+}
+
+func TestUnrecordedReviewStopsTheMerge(t *testing.T) {
+	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
+	useFakeReviews(t, f)
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", blocked)
+	if err := f.check("qa-engineer"); !errors.Is(err, errPersonaReviewIncomplete) {
+		t.Errorf("err = %v, want one that stops watch mode", err)
+	}
+}
+
+func TestPersonaReviewIsPinnedToTheGatedRevision(t *testing.T) {
+	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
+	useFakeReviews(t, f)
+	cfg := MergeConfig{PRNumber: 7, Repo: "owner/repo", config: &Config{RequiredPersonas: []string{"qa-engineer"}}}
+	reviewed, err := requirePersonaReviews(t.Context(), cfg, "main", freshnessHeadOID, time.Now())
+	if err != nil || reviewed == nil || *reviewed != reviewedRevision {
+		t.Fatalf("reviewed = %+v, err = %v, want %+v", reviewed, err, reviewedRevision)
+	}
+	if err := confirmPersonaRevision(cfg, reviewed, reviewedRevision); err != nil {
+		t.Errorf("an unchanged pull request was refused: %v", err)
+	}
+	for name, final := range map[string]liveBaseSnapshot{
+		"head moved": {Branch: "main", OID: freshnessBaseOID, HeadOID: freshnessOldBaseOID},
+		"base moved": {Branch: "main", OID: freshnessOldBaseOID, HeadOID: freshnessHeadOID},
+		"retargeted": {Branch: "release", OID: freshnessBaseOID, HeadOID: freshnessHeadOID},
+	} {
+		if err := confirmPersonaRevision(cfg, reviewed, final); !errors.Is(err, ErrPersonaGate) {
+			t.Errorf("%s: err = %v, want a refusal", name, err)
+		}
+	}
+
+	f.asked = nil
+	t.Setenv("PERSONA_HEAD", freshnessOldBaseOID)
+	if _, err := requirePersonaReviews(t.Context(), cfg, "main", freshnessHeadOID, time.Now()); err == nil || len(f.asked) != 0 {
+		t.Errorf("err = %v after %d reviews, want a refusal before any review of a head no gate checked", err, len(f.asked))
+	}
+}
+
 func TestWatchStopsWhenAPersonaReviewDoesNotRun(t *testing.T) {
 	attempts := 0
 	err := watchMergeWithAttempt(context.Background(),
 		MergeConfig{PRNumber: 7, Repo: "owner/repo", WatchTimeout: time.Minute, WatchInterval: time.Millisecond},
 		func(context.Context, MergeConfig) error {
 			attempts++
-			return fmt.Errorf("required-persona gate: %w", errPersonaReviewDidNotRun)
+			return fmt.Errorf("required-persona gate: %w", errPersonaReviewIncomplete)
 		})
-	if attempts != 1 || !errors.Is(err, errPersonaReviewDidNotRun) {
+	if attempts != 1 || !errors.Is(err, errPersonaReviewIncomplete) {
 		t.Errorf("attempts = %d, err = %v, want one attempt that surfaces the failure", attempts, err)
 	}
 }
@@ -190,11 +300,84 @@ func TestRequirePersonaReviewsIsOffByDefault(t *testing.T) {
 	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
 	useFakeReviews(t, f)
 	for _, cfg := range []*Config{nil, {}} {
-		if err := requirePersonaReviews(t.Context(), MergeConfig{PRNumber: 7, Repo: "owner/repo", config: cfg}, time.Now()); err != nil {
-			t.Fatal(err)
+		reviewed, err := requirePersonaReviews(t.Context(), MergeConfig{PRNumber: 7, Repo: "owner/repo", config: cfg}, "main", freshnessHeadOID, time.Now())
+		if err != nil || reviewed != nil {
+			t.Fatalf("reviewed = %+v, err = %v, want nothing to happen", reviewed, err)
 		}
 	}
 	if len(f.asked) != 0 {
 		t.Errorf("asked %v without required personas", f.asked)
+	}
+}
+
+// TestDryRunRefusesARevisionThatMovedDuringTheReview runs every gate against a
+// fake GitHub whose base or head changes while the persona is reading.
+func TestDryRunRefusesARevisionThatMovedDuringTheReview(t *testing.T) {
+	cases := map[string]struct {
+		moves string // the setting that changes, empty for none
+		want  string // empty means every gate passes
+	}{
+		"nothing moves": {},
+		"base moves":    {moves: "BASE", want: "changed during the review"},
+		"head moves":    {moves: "HEAD", want: "head changed"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			live := t.TempDir()
+			t.Setenv("LIVE", live)
+			t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+			set := func(key, oid string) {
+				if err := os.WriteFile(filepath.Join(live, key), []byte(oid), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			set("BASE", freshnessBaseOID)
+			set("HEAD", freshnessHeadOID)
+			installRequiredCheckFakeGH(t, `
+base=$(cat "$LIVE/BASE"); head=$(cat "$LIVE/HEAD")
+case "$*" in
+  *"--json number,title,url,state"*)
+    printf '{"number":7,"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"topic","headRefOid":"%s","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}' "$head" ;;
+  *"--json baseRefName") printf '{"baseRefName":"main"}' ;;
+  *rules/branches/main*) printf '[[]]' ;;
+  *protection/required_status_checks*) printf 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
+  "pr checks 7 "*) printf '[]' ;;
+  *"--json headRefOid,commits") printf '{"headRefOid":"%s","commits":[{"committedDate":"2000-01-01T00:00:00Z"}]}' "$head" ;;
+  *"--json baseRefName,headRefOid") printf '{"baseRefName":"main","headRefOid":"%s"}' "$head" ;;
+  *git/ref/heads*) printf '{"ref":"refs/heads/main","object":{"sha":"%s","type":"commit"}}' "$base" ;;
+  *vnd.github.diff*) printf 'diff --git a/x b/x\n' ;;
+  *compare/*) printf '{"status":"ahead","base_commit":{"sha":"%s"},"merge_base_commit":{"sha":"%s"}}' "$base" "$base" ;;
+  "api repos/owner/repo/pulls/7") printf '{"number":7,"stack":null}' ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+			original := newMergeReviewer
+			t.Cleanup(func() { newMergeReviewer = original })
+			reviews := 0
+			newMergeReviewer = func() (personaReviewer, error) {
+				return func(_ context.Context, p reviewpersona.Persona, _, _ string) (reviewpersona.Review, error) {
+					reviews++
+					if tc.moves != "" {
+						set(tc.moves, freshnessOldBaseOID)
+					}
+					return reviewpersona.Review{Persona: p.ID, Summary: "fine"}, nil
+				}, nil
+			}
+			err := attemptMerge(t.Context(), MergeConfig{
+				PRNumber: 7, Repo: "owner/repo", DryRun: true, SkipReviewCheck: true,
+				config: &Config{RequiredPersonas: []string{"qa-engineer"}},
+				Now:    time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+			})
+			if reviews != 1 {
+				t.Fatalf("%d reviews, want 1 (err = %v)", reviews, err)
+			}
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("a stable pull request was refused: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
 	}
 }

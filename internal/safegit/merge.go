@@ -200,11 +200,11 @@ func watchMergeWithAttempt(
 		if errors.Is(err, errProviderAuthDenied) {
 			return err
 		}
-		if errors.Is(err, errPersonaReviewDidNotRun) {
-			return err
-		}
 		if watchCtx.Err() != nil {
 			return contextResult(err)
+		}
+		if errors.Is(err, errPersonaReviewIncomplete) {
+			return err
 		}
 
 		// If all gates passed but it was a dry-run, return immediately.
@@ -353,7 +353,8 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		fmt.Fprintln(os.Stderr, "safe-merge: ✓ expected reviewers have fresh reviews")
 	}
 
-	if err := requirePersonaReviews(ctx, cfg, now); err != nil {
+	reviewed, err := requirePersonaReviews(ctx, cfg, attemptState.BaseRefName, attemptState.HeadRefOid, now)
+	if err != nil {
 		return err
 	}
 
@@ -390,6 +391,9 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		}
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "freshness: "+err.Error())
 		return fmt.Errorf("base-freshness gate: %w", err)
+	}
+	if err := confirmPersonaRevision(cfg, reviewed, liveBase); err != nil {
+		return err
 	}
 	fmt.Fprintf(os.Stderr, "safe-merge: ✓ snapshot: head %s contains live base %s@%s\n",
 		headInfo.SHA, liveBase.Branch, liveBase.OID)
@@ -463,20 +467,40 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 // requirePersonaReviews is the P4 required-persona gate. It runs only when
 // .safe-merge.yml lists required_personas, and after the cheaper gates, so a
 // model is only asked about a pull request that is otherwise ready.
-func requirePersonaReviews(ctx context.Context, cfg MergeConfig, now time.Time) error {
+//
+// It returns the base and head that were reviewed, or nil when no persona is
+// required, for confirmPersonaRevision to check against the final snapshot.
+func requirePersonaReviews(ctx context.Context, cfg MergeConfig, gatedBase, gatedHead string, now time.Time) (*liveBaseSnapshot, error) {
 	if cfg.config == nil || len(cfg.config.RequiredPersonas) == 0 {
-		return nil
+		return nil, nil
 	}
 	names := strings.Join(cfg.config.RequiredPersonas, ", ")
+	var at liveBaseSnapshot
 	if err := runGate(ctx, "personas", func() error {
-		return checkRequiredPersonas(ctx, cfg.PRNumber, cfg.Repo, cfg.config.RequiredPersonas, now)
+		var err error
+		if at, err = personaRevision(ctx, cfg.PRNumber, cfg.Repo, gatedBase, gatedHead); err != nil {
+			return err
+		}
+		return checkRequiredPersonas(ctx, cfg.PRNumber, cfg.Repo, cfg.config.RequiredPersonas, at, now)
 	}); err != nil {
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "personas: "+err.Error())
-		return fmt.Errorf("%w: %w", ErrPersonaGate, err)
+		return nil, fmt.Errorf("%w: %w", ErrPersonaGate, err)
 	}
 	appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "personas: passed "+names)
 	fmt.Fprintf(os.Stderr, "safe-merge: ✓ required personas found nothing that must be fixed (%s)\n", names)
-	return nil
+	return &at, nil
+}
+
+// confirmPersonaRevision refuses the merge when the base or head moved while
+// the personas were reading, so a review never vouches for another revision.
+func confirmPersonaRevision(cfg MergeConfig, reviewed *liveBaseSnapshot, final liveBaseSnapshot) error {
+	if reviewed == nil || *reviewed == final {
+		return nil
+	}
+	err := fmt.Errorf("%w: PR #%d changed during the review (reviewed %s onto %s@%s, now %s onto %s@%s); retry",
+		ErrPersonaGate, cfg.PRNumber, reviewed.HeadOID, reviewed.Branch, reviewed.OID, final.HeadOID, final.Branch, final.OID)
+	appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "personas: "+err.Error())
+	return err
 }
 
 // appendAuditEntry writes a single JSON line to the safe-merge audit log.

@@ -100,11 +100,11 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-42** When an expected reviewer has no passing review, the system shall accept that reviewer's own status comment showing a finished review of the pull request's head commit, and shall not accept one that a different account posted, that covers another commit while freshness is required, that is unfinished, that is not exactly one well-formed state marker in its own place, or that is not the only such status, since some review bots post a review only when they have findings and would otherwise never satisfy the gate on a clean pull request.
 
-**SAFEGIT-43** When `.safe-merge.yml` lists required personas, the system shall merge only after each of them has reviewed the pull request's current diff and reported no CRITICAL or HIGH finding, whichever model backend answered.
+**SAFEGIT-43** When `.safe-merge.yml` lists required personas, the system shall merge only after each of them has reviewed the diff between the exact base and head that the other gates checked and reported no CRITICAL or HIGH finding, whichever model backend answered, and shall refuse when either commit or the base branch changed by the final freshness proof.
 
-**SAFEGIT-44** If a required persona's review cannot run for want of a sign-in, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again.
+**SAFEGIT-44** If a required persona's review cannot run for want of a sign-in or a usable backend, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again, and shall report a caller's own cancellation or deadline as such.
 
-**SAFEGIT-45** When a persona has already reviewed the same diff under the same instructions, the system shall reuse that review, and shall ask for a new one when either changes.
+**SAFEGIT-45** When a persona has already reviewed the same diff in the same repository under the same instructions, the system shall reuse its newest recorded review, and shall ask for a new one when any of those changes or when the record is not a complete review by that persona.
 
 **SAFEGIT-46** If a listed persona is unknown, is listed twice, or cannot block, then the system shall reject the configuration.
 
