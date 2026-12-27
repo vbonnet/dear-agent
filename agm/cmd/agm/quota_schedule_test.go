@@ -521,8 +521,11 @@ func fakeManager(t *testing.T, script string) (home string, calls func() string,
 // unit it never loaded. Neither may trap a half-installed job.
 func TestQuotaScheduleRecoversFromAHalfInstalledJob(t *testing.T) {
 	const systemctl = `timer="$XDG_CONFIG_HOME/systemd/user/dear-agent-quota-refresh.timer"
-if [ "$2" = disable ] && [ ! -e "$timer" ]; then exit 1; fi
-if [ "$2" = stop ]; then exit 5; fi`
+case "$2" in
+enable) echo yes > "$HOME/enabled" ;;
+disable) [ -e "$timer" ] || exit 1; echo no > "$HOME/enabled" ;;
+stop) exit 5 ;;
+esac`
 	for _, missing := range []string{".timer", ".service"} {
 		for _, remove := range []bool{true, false} {
 			t.Run(fmt.Sprintf("without %s, remove %t", missing, remove), func(t *testing.T) {
@@ -541,6 +544,12 @@ if [ "$2" = stop ]; then exit 5; fi`
 					if _, err := os.Stat(base + ext); os.IsNotExist(err) != remove {
 						t.Errorf("%s: %v", ext, err)
 					}
+				}
+				// A timer that is still there can be turned off, and has to be, or
+				// the next login would start it.
+				want := map[bool]string{true: "no\n", false: "yes\n"}[remove]
+				if got, err := os.ReadFile(filepath.Join(home, "enabled")); err != nil || missing == ".service" && string(got) != want {
+					t.Errorf("enabled: %q (%v), want %q", got, err, want)
 				}
 			})
 		}

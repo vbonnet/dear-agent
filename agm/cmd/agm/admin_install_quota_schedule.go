@@ -55,9 +55,10 @@ type quotaSchedule struct {
 	dry         bool
 	files       []quotaFile // the job's own, then the marker
 	stop, start [][]string
-	stopPartial [][]string        // instead of stop, when some of the job's files are missing
+	stopPartial [][]string        // instead of stop, when the enabled file is missing
 	reload      [][]string        // after files are removed, where the manager caches them
 	halfDone    bool              // a failed start or stop can still have changed the job
+	enabled     string            // the file whose job the manager turns on and off
 	previous    map[string][]byte // what was installed before this run
 }
 
@@ -107,7 +108,7 @@ func (q *quotaSchedule) stopJob() error {
 	switch {
 	case len(q.previous) == 0:
 		return nil
-	case q.stopPartial != nil && !q.wholeJob():
+	case q.stopPartial != nil && q.previous[q.enabled] == nil:
 		return q.run(q.stopPartial)
 	}
 	return q.run(q.stop)
@@ -134,8 +135,9 @@ func newQuotaSchedule(platform, home string) (*quotaSchedule, error) {
 		base := filepath.Join(config, "systemd", "user", quotaUnit)
 		reload := []string{"systemctl", "--user", "daemon-reload"}
 		return &quotaSchedule{
-			files: []quotaFile{{base + ".service", ""}, {base + ".timer", ""}},
-			stop:  [][]string{{"systemctl", "--user", "disable", "--now", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
+			files:   []quotaFile{{base + ".service", ""}, {base + ".timer", ""}},
+			enabled: base + ".timer",
+			stop:    [][]string{{"systemctl", "--user", "disable", "--now", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
 			// Disabling a timer whose file is gone fails, which would block both
 			// the repair and the removal of a half-installed job.
 			stopPartial: [][]string{{"systemctl", "--user", "stop", quotaUnit + ".timer"}, {"systemctl", "--user", "stop", quotaUnit + ".service"}},
