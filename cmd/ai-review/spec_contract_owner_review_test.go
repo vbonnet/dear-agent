@@ -38,7 +38,7 @@ func TestSemanticOwnerIndexFailsClosedAtCandidateAndShardBounds(t *testing.T) {
 			Ordinal:         ordinal,
 			Path:            fmt.Sprintf("domains/large-%02d/SPEC.md", ordinal),
 			RequirementIDs:  []string{fmt.Sprintf("LARGE-%02d", ordinal)},
-			VisibleContract: strings.Repeat("x", 30*1024),
+			VisibleContract: strings.Repeat("x", maxSemanticShardBytes/9),
 			FeaturePaths:    []string{},
 			Signals:         []string{},
 		})
