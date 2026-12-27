@@ -202,8 +202,8 @@ func TestCodeChange_Declaration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("rejected: %v", err)
 			}
-			if dir != session {
-				t.Errorf("hands on %s, want the session folder", dir)
+			if !sameDir(t, dir, session) {
+				t.Errorf("hands on %s, want the session folder %s", dir, session)
 			}
 			if want := "none; code-change=skipped (no code change: " + reason + ")"; stamp != want {
 				t.Errorf("stamp = %q, want %q", stamp, want)
@@ -305,4 +305,20 @@ func TestCodeChange_PathsAreFromTheTopWhateverDiffRelativeSays(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sameDir reports whether two paths name one directory. BUILD names the
+// directory it hands on with its links followed, and the temporary directory
+// is itself reached through a link on macOS, so the strings can differ.
+func sameDir(t *testing.T, a, b string) bool {
+	t.Helper()
+	first, err := os.Stat(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.Stat(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return os.SameFile(first, second)
 }
