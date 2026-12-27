@@ -51,12 +51,17 @@ func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktr
 func registeredWorktrees(where agent.WorktreeLocations, probe worktreeProbe) []DiscoveredWorktree {
 	wts, err := probe.worktrees()
 	if err != nil {
-		return []DiscoveredWorktree{{Path: probe.path, Repo: filepath.Base(probe.path), LookupError: err.Error()}}
+		return []DiscoveredWorktree{{
+			Path: probe.path, Repo: repoLabel(where, probe.path, probe.path), LookupError: err.Error(),
+		}}
 	}
 	mainCheckout := wts[0].Path
 	var out []DiscoveredWorktree
 	for _, wt := range wts {
 		if wt.IsMain {
+			continue
+		}
+		if _, err := os.Stat(wt.Path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		dw := DiscoveredWorktree{
@@ -67,14 +72,23 @@ func registeredWorktrees(where agent.WorktreeLocations, probe worktreeProbe) []D
 			LockReason: wt.LockReason,
 			Outside:    !coveredBy(where, wt.Path, mainCheckout),
 		}
-		if _, err := os.Stat(wt.Path); errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
+		if err := checkLinkedWorktree(wt.Path); err != nil {
 			dw.LookupError = err.Error()
 		}
 		out = append(out, dw)
 	}
 	return out
+}
+
+// checkLinkedWorktree returns why path cannot be asked about as a linked worktree.
+// Git lists what it registered, without looking whether the folder still is one,
+// and commands run in a folder that is not answer for another repository.
+func checkLinkedWorktree(path string) error {
+	kind, err := checkoutKind(path)
+	if err == nil && kind != linkedWorktree {
+		err = errors.New("the .git file that makes it a worktree is gone or replaced")
+	}
+	return err
 }
 
 // repoLabel names the repository as its folder in ~/worktrees/<repo>/<name>
