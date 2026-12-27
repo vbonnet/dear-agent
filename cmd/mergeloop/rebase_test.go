@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,6 +59,7 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 		want      string
 		truncated bool
 	}{
+		{"ordinary ellipsis", "retry... later", "retry... later", false},
 		{"cause", "progress\rhead changed\n  please retry\n", "progress head changed please retry", false},
 		{"blank", "   \n", "", false},
 		{"long blank", strings.Repeat(" ", 5000), "", false},
@@ -85,7 +87,7 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 			if !hasStatus || !strings.Contains(excerpt, tc.want) {
 				t.Fatalf("missing cause or exit status: %q", diagnostic)
 			}
-			if len(excerpt) > 2048 || strings.Contains(excerpt, "...") != tc.truncated {
+			if len(excerpt) > 2048 || strings.HasPrefix(excerpt, ": ...") != tc.truncated {
 				t.Fatalf("incorrect diagnostic truncation (%d bytes)", len(excerpt))
 			}
 		})
@@ -143,22 +145,19 @@ const holdStderrAfterExit = `
         sleep 0.01
     done
     : > "$1"
-    for attempt in 1 2; do
-        printf 'draining\n' >&2 || break
-        sleep 1
-    done
+    exec sleep 2
 ) &
 `
 
 func TestSuccessfulRebaseWithInheritedStderr(t *testing.T) {
-	err := cancelAtMarker(t, holdStderrAfterExit+"exit 0")
+	err := runDuringDrain(t, "printf 'complete\\n' >&2; exit 0", true)
 	if err != nil {
 		t.Fatalf("successful command reported a failure: %v", err)
 	}
 }
 
 func TestFailedRebaseWithInheritedStderr(t *testing.T) {
-	err := cancelAtMarker(t, holdStderrAfterExit+`printf 'branch moved\n' >&2; exit 17`)
+	err := runDuringDrain(t, `printf 'branch moved\n' >&2; exit 17`, true)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "branch moved") {
 		t.Fatalf("lost cause or exit status: %v", err)
@@ -166,7 +165,7 @@ func TestFailedRebaseWithInheritedStderr(t *testing.T) {
 }
 
 func TestSignaledRebaseWithInheritedStderr(t *testing.T) {
-	err := cancelAtMarker(t, holdStderrAfterExit+`printf 'interrupted\n' >&2; kill -TERM "$$"`)
+	err := runDuringDrain(t, `printf 'interrupted\n' >&2; kill -TERM "$$"`, true)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.Exited() || !strings.Contains(err.Error(), "interrupted") {
 		t.Fatalf("lost signal or diagnostic: %v", err)
@@ -174,7 +173,7 @@ func TestSignaledRebaseWithInheritedStderr(t *testing.T) {
 }
 
 func TestRebaseTimeoutWhileChildIsRunning(t *testing.T) {
-	err := runStreaming(t.Context(), 100*time.Millisecond, "sh", "-c", "exec sleep 5")
+	err := runStreaming(t.Context(), 100*time.Millisecond, io.Discard, "sh", "-c", "exec sleep 5")
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("running child exceeded its deadline: %v", err)
 	}
@@ -183,7 +182,7 @@ func TestRebaseTimeoutWhileChildIsRunning(t *testing.T) {
 func TestRebaseRespectsCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := runStreaming(ctx, time.Minute, "sh", "-c", "exit 0")
+	err := runStreaming(ctx, time.Minute, io.Discard, "sh", "-c", "exit 0")
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("caller cancellation reported as a timeout: %v", err)
 	}
@@ -193,7 +192,7 @@ func TestCallerDeadlineDuringRebase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	marker := filepath.Join(t.TempDir(), "started")
-	err := runStreaming(ctx, time.Minute, "sh", "-c", `: > "$1" && exec sleep 10`, "fixture", marker)
+	err := runStreaming(ctx, time.Minute, io.Discard, "sh", "-c", `: > "$1" && exec sleep 10`, "fixture", marker)
 	if _, statErr := os.Stat(marker); statErr != nil {
 		t.Fatalf("fixture did not start: %v", statErr)
 	}
@@ -203,33 +202,89 @@ func TestCallerDeadlineDuringRebase(t *testing.T) {
 }
 
 func TestCallerCancelsRunningRebase(t *testing.T) {
-	err := cancelAtMarker(t, `: > "$1" && exec sleep 10`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	marker := filepath.Join(t.TempDir(), "started")
+	done := make(chan error, 1)
+	go func() {
+		done <- runStreaming(ctx, 15*time.Second, io.Discard, "sh", "-c", `: > "$1" && exec sleep 10`, "fixture", marker)
+	}()
+	waitForMarker(t, marker, done)
+	cancel()
+	err := <-done
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("lost caller cancellation: %v", err)
 	}
 }
 
-// cancelAtMarker exercises a running or exited child through the same path.
-// The script writes $1 at the boundary the test wants to observe.
-func cancelAtMarker(t *testing.T, script string) error {
+// A blocked log reader keeps the copy in progress until the test releases
+// it. Even when the runner takes longer than WaitDelay to observe the exit,
+// the child result must survive cancellation or the operation deadline.
+func runDuringDrain(t *testing.T, script string, cancelCaller bool) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	marker := filepath.Join(t.TempDir(), "ready")
+	marker := filepath.Join(t.TempDir(), "exited")
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	timeout := 15 * time.Second
+	if !cancelCaller {
+		timeout = 3 * time.Second
+	}
 	done := make(chan error, 1)
-	go func() { done <- runStreaming(ctx, 15*time.Second, "sh", "-c", script, "fixture", marker) }()
+	go func() {
+		err := runStreaming(ctx, timeout, writer, "sh", "-c", holdStderrAfterExit+script, "fixture", marker)
+		writer.Close()
+		done <- err
+	}()
+	// Observe the first byte, leaving the rest of this diagnostic blocked.
+	var first [1]byte
+	if _, err := io.ReadFull(reader, first[:]); err != nil {
+		t.Fatalf("no diagnostic: %v", err)
+	}
+	waitForMarker(t, marker, done)
+	if cancelCaller {
+		cancel()
+	} else {
+		// Keep the caller live until the command's own deadline has passed.
+		<-time.After(timeout)
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		t.Fatal(err)
+	}
+	return <-done
+}
+
+func TestRebaseDeadlineDuringDrain(t *testing.T) {
+	err := runDuringDrain(t, `printf 'branch moved\n' >&2; exit 17`, false)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "branch moved") {
+		t.Fatalf("exit lost while draining: %v", err)
+	}
+}
+
+func TestRebaseSuccessfulDrainWithoutCancellation(t *testing.T) {
+	err := runStreaming(t.Context(), 15*time.Second, io.Discard, "sh", "-c", "(exec sleep 3) >&2 & exit 0")
+	if err != nil {
+		t.Fatalf("successful exit with inherited stderr: %v", err)
+	}
+}
+
+func waitForMarker(t *testing.T, marker string, done <-chan error) {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
-			break
+			return
 		} else if !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("command returned before cancellation: %v", err)
+			t.Fatalf("command returned before marker: %v", err)
+		case <-deadline:
+			t.Fatalf("fixture failed to report its state")
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	cancel()
-	return <-done
 }

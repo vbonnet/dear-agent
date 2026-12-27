@@ -273,7 +273,7 @@ func (s *safeRebaser) Rebase(ctx context.Context, repo string, pr int) error {
 	if err != nil {
 		return fmt.Errorf("safe-rebase not installed (go install ./cmd/safe-rebase): %w", err)
 	}
-	return runStreaming(ctx, 90*time.Second, path, safeRebaseArgs(repo, pr)...)
+	return runStreaming(ctx, 90*time.Second, os.Stderr, path, safeRebaseArgs(repo, pr)...)
 }
 
 // safeRebaseArgs is mergeloop's invocation contract with safe-rebase's PR
@@ -455,7 +455,7 @@ func (a *agmSpawner) Spawn(ctx context.Context, req mergeloop.AgentRequest) (str
 
 // ---- shared helpers ----
 
-func runStreaming(ctx context.Context, timeout time.Duration, name string, args ...string) error {
+func runStreaming(ctx context.Context, timeout time.Duration, log io.Writer, name string, args ...string) error {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, name, args...)
@@ -474,7 +474,7 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 		return err
 	}
 	var diagnostic stderrCapture
-	cmd.Stderr = io.MultiWriter(os.Stderr, &diagnostic)
+	cmd.Stderr = io.MultiWriter(log, &diagnostic)
 	if err := cmd.Run(); err != nil {
 		// A deadline reached just while draining stderr is not a timeout.
 		if cause := cctx.Err(); cause != nil && (cmd.ProcessState == nil || stoppedByContext.Load()) {
