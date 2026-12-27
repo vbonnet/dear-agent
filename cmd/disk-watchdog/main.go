@@ -201,7 +201,7 @@ func run(args []string, out io.Writer) (int, error) {
 	fs.StringVar(&cfg.goCacheDirs, "go-cache-dirs", defaultGoCacheDirs(),
 		"canonical Go build caches trimmed when over budget under disk pressure; empty disables the trim")
 	fs.Float64Var(&goCacheMaxGB, "go-cache-max-gb", defaultGoCacheMaxGB,
-		"size budget (GiB) for each -go-cache-dirs path, shared by every cache root found under it; on a breached tick an over-budget path has all its roots emptied")
+		"budget (GiB) for each -go-cache-dirs path, shared across its cache roots. Only entries older than 25 hours count toward the budget or can be trimmed under disk pressure")
 	fs.StringVar(&cfg.preflightScratchRoots, "preflight-scratch-roots", defaultPreflightScratchRoots(),
 		"comma-separated directories scanned for abandoned preflight scratch (empty disables the reaper)")
 	fs.DurationVar(&cfg.preflightScratchMinAge, "preflight-scratch-min-age", defaultPreflightScratchMinAge,

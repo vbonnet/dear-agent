@@ -188,11 +188,11 @@ would worsen an outage rather than resolve it.
 
 **DW-54** When trimming a canonical Go build cache, the system shall require the same structural proof it requires of an abandoned cache (DW-33) and shall never rely on the directory's name, so a GOCACHE mis-set to a source tree reclaims nothing.
 
-**DW-55** When measuring or trimming a canonical Go build cache, the system shall preserve each shard and exclude entries modified within 25 hours of the start of the pass. This protects a day of recent lookups plus Go's one-hour timestamp granularity. The system shall recheck each entry before deletion, preserve executables with a recent directory or file, and exclude concurrent deletions from the reclaimed byte count. It shall report the logical size of recent entries separately and list a root as trimmed only after removing an entry.
+**DW-55** When measuring or trimming a canonical Go build cache, the system shall preserve each shard and exclude entries modified within 25 hours of the start of the pass. This protects a day of recent lookups plus Go's one-hour timestamp granularity. The system shall recheck each entry before deletion, preserve executables with a recent directory or file, and exclude concurrent deletions from the reclaimed byte count. It shall report the logical size of recent entries at measurement separately and list a root as trimmed only after removing an entry.
 
 **DW-56** If deletion of an eligible cache entry fails, then the system shall record an error for the shard and count only the logical size of successfully removed files.
 
-**DW-57** When the configured canonical-cache budget is negative, not a number, not finite, or larger than a representable byte count, the system shall reject it as a usage error and exit 2. Zero is a valid budget meaning "trim on any breached tick"; passing empty cache directories is the supported way to disable the trim.
+**DW-57** When the configured canonical-cache budget is negative, not a number, not finite, or larger than a representable byte count, the system shall reject it as a usage error and exit 2. A zero budget makes any removable bytes eligible on a breached tick. Even with a zero budget the system shall preserve recent entries under DW-55. An empty list of cache directories disables trimming.
 
 **DW-58** When sizing a canonical Go build cache against its budget, and when reporting reclaimable bytes for a dry run, the system shall count only the bytes the trim can remove, so preserved content such as a fuzz corpus can neither push an in-budget cache over the line nor be reported as reclaimable.
 

@@ -150,8 +150,8 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 		}
 		if !g.Trim {
 			for _, m := range measured {
-				res.Skipped[m.root] = fmt.Sprintf("dry run (%.1f GiB over budget)",
-					gib(total-cfg.MaxBytes))
+				res.Skipped[m.root] = fmt.Sprintf("dry run (%s over budget)",
+					humanBytes(total-cfg.MaxBytes))
 				res.BytesReclaimable += m.total
 			}
 			continue

@@ -175,7 +175,7 @@ func failCacheDirRead(t *testing.T, dir string) {
 
 // The budget belongs to the configured path (DW-59), so the help text must say
 // that rather than promise a budget per cache: with two 15 GiB checkout caches
-// under one configured parent and a 20 GiB budget, both are emptied.
+// under one configured parent and a 20 GiB budget, only cold entries count.
 func TestGoCacheMaxGBHelpDescribesPerPathBudget(t *testing.T) {
 	var buf bytes.Buffer
 	_, _ = run([]string{"-h"}, &buf)
@@ -185,6 +185,9 @@ func TestGoCacheMaxGBHelpDescribesPerPathBudget(t *testing.T) {
 		t.Fatalf("help does not document -go-cache-max-gb:\n%s", usage)
 	}
 	line, _, _ := strings.Cut(after, "\n  -")
+	if !strings.Contains(line, "25 hours") || strings.Contains(line, "roots emptied") {
+		t.Errorf("help must explain the protection window on an over-budget cache: %q", line)
+	}
 	if strings.Contains(line, "each canonical Go build cache") {
 		t.Errorf("help still promises a per-cache budget: %q", line)
 	}

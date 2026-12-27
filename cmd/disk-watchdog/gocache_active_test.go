@@ -53,7 +53,11 @@ func TestTrimPreservesResolvedGoArchive(t *testing.T) {
 	}
 	aged(t, stale, 48*time.Hour)
 	cfg := canonicalCacheConfig{Dirs: []string{cache}, MaxBytes: 3}
-	if dry := trimCanonicalCaches(cfg); dry.BytesReclaimable != 4 || len(dry.Errors) != 0 {
+	dry := trimCanonicalCaches(cfg)
+	if !strings.Contains(dry.Skipped[cache], "1 B over budget") || dry.BytesRecent == 0 {
+		t.Errorf("dry run should distinguish the one-byte overage from protected inputs: %+v", dry)
+	}
+	if dry.BytesReclaimable != 4 || len(dry.Errors) != 0 {
 		t.Errorf("only the old object is reclaimable: %+v", dry)
 	}
 	cfg.Trim = true
