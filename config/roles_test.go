@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/vbonnet/dear-agent/config"
+	"github.com/vbonnet/dear-agent/pkg/costtrack"
 	"github.com/vbonnet/dear-agent/pkg/llm/provider"
 	"github.com/vbonnet/dear-agent/pkg/llm/router"
 	"github.com/vbonnet/dear-agent/pkg/workflow/roles"
@@ -42,6 +43,31 @@ func TestRolesYAMLLoadsEverywhere(t *testing.T) {
 		for _, model := range got {
 			if _, _, err := resolver.Resolve(model); err != nil {
 				t.Errorf("role %q: %v", name, err)
+			}
+		}
+	}
+}
+
+// The providers price a call from pkg/costtrack, and the role resolver's
+// budget filter reads cost_per_mtok. A model with no costtrack row is recorded
+// as costing nothing, which also blinds the budget breaker.
+func TestRolesYAMLPricesMatchCostTracking(t *testing.T) {
+	reg, err := roles.LoadBytes(config.RolesYAML)
+	if err != nil {
+		t.Fatalf("roles.LoadBytes: %v", err)
+	}
+	for name, role := range reg.Roles {
+		for _, tier := range []*roles.Tier{role.Primary, role.Secondary, role.Tertiary} {
+			if tier == nil {
+				continue
+			}
+			price, ok := costtrack.PricingTable[tier.Model]
+			if !ok {
+				t.Errorf("role %q: %s has no price in pkg/costtrack", name, tier.Model)
+				continue
+			}
+			if got := (roles.CostPerMTok{Input: price.Input, Output: price.Output}); got != tier.CostPerMTok {
+				t.Errorf("role %q: %s costs %+v in roles.yaml and %+v in pkg/costtrack", name, tier.Model, tier.CostPerMTok, got)
 			}
 		}
 	}
