@@ -26,7 +26,7 @@
 
 **WAYFINDER-GIT-09** When a worktree lifecycle is exercised, the system shall prevent conflicting paths and preserve repository integrity.
 
-## Test Traceability
+## BDD Traceability
 
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/git/*_test.go`
 - Feature: `agm/test/bdd/features/wayfinder_internal_package_guardrails.feature`
