@@ -44,9 +44,8 @@ func applyRiskTier(ctx context.Context, dir string, req *safepr.Request) error {
 }
 
 // changedPaths lists every path the pull request would change, from the root
-// of the repository and counting both sides of a rename. Tests replace it so
-// they need no remote branch.
-var changedPaths = func(ctx context.Context, dir string, ghArgs []string) ([]string, error) {
+// of the repository and counting both sides of a rename.
+func changedPaths(ctx context.Context, dir string, ghArgs []string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, changedPathsTimeout)
 	defer cancel()
 	base, head, err := pullRequestRefs(ctx, dir, ghArgs)

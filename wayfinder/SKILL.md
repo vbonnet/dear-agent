@@ -16,10 +16,10 @@ Wayfinder is a thin interface to the `wayfinder session` CLI. The CLI and
 `WAYFINDER-STATUS.md` own transition state; this skill owns only the working
 method.
 
-Use Wayfinder for multi-phase or high-risk work where discovery and review
-evidence matter. Skip it for an obvious, contained change that can be verified
-directly, unless the repository routes every pull request through Wayfinder;
-there, start that change at XS or S.
+Use Wayfinder for multi-phase and high-risk work. If the repository requires
+a session for every pull request, start one even for a one-line change.
+For a small routine change, XS or S is usually enough. When sessions are
+optional, you can verify a contained routine change directly.
 
 ## Start
 
@@ -40,8 +40,17 @@ there, start that change at XS or S.
      --risk-level <XS|S|M|L|XL>
    ```
 
-Pick the level by consequence first and size second. A change that only a human
-may merge is L or XL however small the diff.
+Pick the level by consequence first and size second. Changes reserved for
+human approval require L or XL and a draft, even for one line. These two
+examples use the dear-agent merge policy.
+
+| Changed path | Tier | Example level | Open as |
+| --- | --- | --- | --- |
+| `README.md` | routine | S | ready |
+| `internal/mergeloop/classify.go` | critical | L | draft |
+
+If the same PR touches both files, use the critical tier. A reviewer must
+still check for sensitive behavior when the path alone does not reveal it.
 
 Use `--skip-roadmap` only when SETUP adds no useful task breakdown. Never
 edit `WAYFINDER-STATUS.md` by hand.

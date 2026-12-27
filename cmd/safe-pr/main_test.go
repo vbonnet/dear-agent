@@ -403,14 +403,6 @@ updated_at: 2026-07-20T00:00:00Z
 	}
 }
 
-// changePaths stands in for the branch's diff, which needs a remote.
-func changePaths(t *testing.T, err error, paths ...string) {
-	t.Helper()
-	original := changedPaths
-	t.Cleanup(func() { changedPaths = original })
-	changedPaths = func(context.Context, string, []string) ([]string, error) { return paths, err }
-}
-
 func bypassCreateWorktreeProtection(t *testing.T) {
 	t.Helper()
 	original := protectCreateWorktree
@@ -564,7 +556,7 @@ func TestPreflightGuardDirectory(t *testing.T) {
 }
 
 func TestRun_PreflightFail_BlocksPRCreate(t *testing.T) {
-	changePaths(t, nil, "README.md")
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -584,7 +576,7 @@ func TestRun_PreflightFail_BlocksPRCreate(t *testing.T) {
 }
 
 func TestRun_PreflightPass_ProceedsToPRCreate(t *testing.T) {
-	changePaths(t, nil, "README.md")
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -611,7 +603,7 @@ func TestRun_PreflightPass_ProceedsToPRCreate(t *testing.T) {
 }
 
 func TestRun_SkipPreflight_NoPreflightRun(t *testing.T) {
-	changePaths(t, nil, "README.md")
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -646,7 +638,7 @@ func TestRun_SkipPreflight_NoPreflightRun(t *testing.T) {
 }
 
 func TestRun_CreateProtectsPreflightAndGitHubMutation(t *testing.T) {
-	changePaths(t, nil, "README.md")
+	t.Chdir(riskBranch(t, "README.md"))
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
 	dir := t.TempDir()
@@ -696,7 +688,7 @@ func TestRun_CreateProtectsPreflightAndGitHubMutation(t *testing.T) {
 }
 
 func TestRun_CreateAuditsFinalTransactionOutcome(t *testing.T) {
-	changePaths(t, nil, "README.md")
+	t.Chdir(riskBranch(t, "README.md"))
 	tests := []struct {
 		name      string
 		runAction bool

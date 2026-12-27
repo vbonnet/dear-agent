@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,19 +37,18 @@ func TestRun_CreateRiskTier(t *testing.T) {
 	const critical = "internal/mergeloop/classify.go"
 	cases := map[string]struct {
 		paths   []string
-		listErr error
 		args    []string
 		refused string
 		stamped string
 	}{
-		"routine opens ready":        {paths: []string{"README.md"}, stamped: "Risk-Tier: routine\n"},
-		"critical needs a draft":     {paths: []string{"README.md", critical}, refused: critical},
-		"critical opens as a draft":  {paths: []string{critical}, args: []string{"--draft"}, stamped: "Risk-Tier: critical (touches sensitive path " + critical},
-		"unlisted paths are treated": {listErr: errors.New("no such ref"), refused: "no such ref"},
+		"routine opens ready":            {paths: []string{"README.md"}, stamped: "Risk-Tier: routine\n"},
+		"critical needs a draft":         {paths: []string{"README.md", critical}, refused: critical},
+		"critical opens as a draft":      {paths: []string{critical}, args: []string{"--draft"}, stamped: "Risk-Tier: critical (touches sensitive path " + critical},
+		"unavailable base needs a draft": {args: []string{"--base", "missing"}, refused: "origin/missing"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			changePaths(t, tc.listErr, tc.paths...)
+			t.Chdir(riskBranch(t, tc.paths...))
 			sent, err := runCreate(t, tc.args...)
 			if tc.refused != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refused) || !strings.Contains(err.Error(), "Add --draft") {

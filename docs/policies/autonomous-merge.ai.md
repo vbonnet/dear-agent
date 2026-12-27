@@ -54,10 +54,14 @@ wins, and size never lowers it.
 | Tier | What it covers | Wayfinder session | Who merges |
 |---|---|---|---|
 | exploration | spikes, prototypes and research that never merge to `main` | optional | nobody |
-| routine | every change to `main` that is not critical | yes; the level follows the size, so a contained change is XS or S | the agent that owns it |
+| routine | changes to `main` outside the critical categories | yes, usually XS or S for a small routine change | the agent that owns it |
 | critical | the categories under NEVER | yes, at L or XL however small the diff | a human |
 
 `internal/mergeloop.Policy.TierForPaths` decides the tier from changed paths.
+A one-line correction to a README can be routine. Adding a one-line change
+to the merge classifier makes the whole PR critical. Removing that classifier
+change leaves only the original documentation correction for assessment.
+
 The merge loop blocks a critical PR. `safe-pr create` refuses one without
 `--draft`, and stamps the tier and the session's level on every PR it opens. For
 decisions that are words rather than files, the `human_required` categories in
