@@ -34,6 +34,8 @@ other model families.
 
 **PRICING-11** When a model prices in bands that a single-rate table cannot express, such as a long-context band or a faster service tier, the system shall record the band the fleet actually launches with and document the remaining bands in `docs/model-registry.md`.
 
+**PRICING-12** When a model identifier is a more specific form of an existing alias, such as a point release of a registered generation, the system shall carry its own rate row so the substring scan cannot resolve it to the less specific family rate.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/quota_parity.feature`

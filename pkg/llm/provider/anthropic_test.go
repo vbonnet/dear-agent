@@ -149,6 +149,7 @@ func TestAnthropicProvider_Capabilities(t *testing.T) {
 
 	t.Run("Supported models", func(t *testing.T) {
 		expectedModels := []string{
+			"claude-opus-5-5",
 			"claude-opus-5",
 			"claude-opus-4-8",
 			"claude-opus-4-6",
@@ -177,6 +178,21 @@ func TestAnthropicProvider_Capabilities_Opus5ContextWindow(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test123")
 
 	provider, err := NewAnthropicProvider(AnthropicConfig{Model: "claude-opus-5"})
+	if err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+
+	if got := provider.Capabilities().MaxTokensPerRequest; got != 1_000_000 {
+		t.Errorf("MaxTokensPerRequest = %d, want 1000000", got)
+	}
+}
+
+// Opus 5.5 carries the same 1M window as Opus 5; without it the provider
+// reports the 200K default and contradicts the AGM registration.
+func TestAnthropicProvider_Capabilities_Opus55ContextWindow(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test123")
+
+	provider, err := NewAnthropicProvider(AnthropicConfig{Model: "claude-opus-5-5"})
 	if err != nil {
 		t.Fatalf("Setup failed: %v", err)
 	}
