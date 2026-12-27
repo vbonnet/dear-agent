@@ -106,6 +106,41 @@ func TestCanCompletePhase_EachBuildDirectoryRunsItsOwnToolchain(t *testing.T) {
 	})
 }
 
+// A root module that uses a nested module through a replace directive is
+// built too, so a change to the nested module's exported API that breaks the
+// root is caught.
+func TestCanCompletePhase_KeepsTheRootModulesConsumers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	repo := repoWithChange(t, map[string]string{
+		"go.mod": rootGoModSub, "root.go": rootUsesSub, "root_test.go": rootUsesTest,
+		"sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest,
+	}, map[string]string{"sub/sub.go": subChangedSig, "sub/sub_test.go": subChangedSigTest})
+	_, err := buildChange(t, repo, "off")
+	wantRejection(t, err, "build failed")
+}
+
+// A module under testdata is a fixture the owning module's tests read, which
+// the go command ignores; BUILD does not build it on its own.
+func TestCanCompletePhase_TestdataModulesAreFixtures(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	repo := repoWithChange(t, map[string]string{
+		"go.mod": "module example.com/root\n\ngo 1.26\n", "root.go": "package root\n\nfunc Root() int { return 1 }\n", "root_test.go": rootUsesTest,
+	}, map[string]string{
+		"testdata/broken/go.mod":   "module example.com/broken\n\ngo 1.26\n",
+		"testdata/broken/input.go": "package broken\n\nthis is not go on purpose\n",
+		"root.go":                  "package root\n\n// Root is one.\nfunc Root() int { return 1 }\n",
+	})
+	stamp, err := buildChange(t, repo, "off")
+	if err != nil {
+		t.Fatalf("a fixture module was built as a target: %v", err)
+	}
+	wantGates(t, stamp, "build=passed", "tests=passed")
+}
+
 // A root package.json beside a go.work that lists nested modules is still a
 // JavaScript application: a change to it builds with npm, not Go.
 func TestCanCompletePhase_RootApplicationBesideAGoWorkspace(t *testing.T) {
@@ -123,6 +158,44 @@ func TestCanCompletePhase_RootApplicationBesideAGoWorkspace(t *testing.T) {
 		t.Fatalf("a working JavaScript change was rejected: %v", err)
 	}
 	wantGates(t, stamp, "build=passed", "tests=passed", "code-verification=passed")
+}
+
+// A change to go.work builds the modules it lists, with or without a module
+// at the root, never a root that is only a workspace.
+func TestCanCompletePhase_GoWorkChangesBuildItsMembers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	for name, rootModule := range map[string]bool{"no root module": false, "a root module": true} {
+		t.Run(name, func(t *testing.T) {
+			base := map[string]string{"go.work": "go 1.26\n\nuse ./sub\n", "sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest}
+			change := map[string]string{
+				"go.work":          "go 1.26\n\nuse (\n\t./sub\n\t./second\n)\n",
+				"sub/sub.go":       subWorking + "\n// changed\n",
+				"second/go.mod":    "module example.com/second\n\ngo 1.26\n",
+				"second/second.go": secondModule, "second/second_test.go": secondTest,
+			}
+			want := []string{"second", "sub"}
+			if rootModule {
+				base["go.mod"] = "module example.com/root\n\ngo 1.26\n"
+				base["root.go"] = "package root\n\nfunc Root() int { return 1 }\n"
+				base["root_test.go"] = rootUsesTest
+				base["go.work"] = "go 1.26\n\nuse (\n\t.\n\t./sub\n)\n"
+				change["go.work"] = "go 1.26\n\nuse (\n\t.\n\t./sub\n\t./second\n)\n"
+				want = append([]string{"."}, want...)
+			}
+			repo := repoWithChange(t, base, change)
+			stamp, err := buildChange(t, repo, "")
+			if err != nil {
+				t.Fatalf("a working workspace change was rejected: %v", err)
+			}
+			for _, dir := range want {
+				if !strings.Contains(stamp, filepath.Join(repo.dir, dir)) {
+					t.Errorf("stamp %q does not name %s as built", stamp, dir)
+				}
+			}
+		})
+	}
 }
 
 // A cached pass stands for the directories it built: the same commit with a

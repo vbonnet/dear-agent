@@ -81,7 +81,12 @@ func TestCanCompletePhase_BuildsTheNestedModuleThatChanged(t *testing.T) {
 				t.Fatalf("a working change to the nested module was rejected: %v", err)
 			}
 			sub := filepath.Join(working.dir, "sub")
-			for _, gate := range []string{"build=passed (" + sub + ")", "tests=passed (" + sub + ": 1 test)", "code-verification=passed"} {
+			// A root module is built beside the nested one, for its consumers.
+			built, tested := sub, sub+": 1 test"
+			if how != workspaceOnly {
+				built, tested = working.dir+"; "+sub, working.dir+": 1 test; "+sub+": 1 test"
+			}
+			for _, gate := range []string{"build=passed (" + built + ")", "tests=passed (" + tested + ")", "code-verification=passed (" + built + ")"} {
 				if !strings.Contains(stamp, gate) {
 					t.Errorf("stamp %q lacks %s", stamp, gate)
 				}
@@ -92,10 +97,10 @@ func TestCanCompletePhase_BuildsTheNestedModuleThatChanged(t *testing.T) {
 
 func TestBuildDirs(t *testing.T) {
 	root := canonicalTempDir(t)
-	for _, dir := range []string{"a/inner", "b", "tools/gen"} {
+	for _, dir := range []string{"a/inner", "b/testdata/m", "tools/gen"} {
 		mustMkdir(t, filepath.Join(root, dir))
 	}
-	for _, mod := range []string{"go.mod", "b/go.mod", "tools/gen/go.mod"} {
+	for _, mod := range []string{"go.mod", "b/go.mod", "b/testdata/m/go.mod", "tools/gen/go.mod"} {
 		mustWrite(t, filepath.Join(root, mod), "module x\n")
 	}
 	tests := []struct {
@@ -105,10 +110,12 @@ func TestBuildDirs(t *testing.T) {
 		want  []string // relative to root
 	}{
 		{name: "the root module", dir: ".", files: []string{"a/inner/x.go"}, want: []string{"."}},
-		{name: "a nested module", dir: ".", files: []string{"b/x.go"}, want: []string{"b"}},
+		{name: "a nested module, beside the root module", dir: ".", files: []string{"b/x.go"}, want: []string{".", "b"}},
+		{name: "a nested module of a Repo that is no module", dir: "tools", files: []string{"tools/gen/x.go"}, want: []string{"tools/gen"}},
+		{name: "a module under testdata is the owning module's fixture", dir: ".", files: []string{"b/testdata/m/go.mod", "b/testdata/m/x.go"}, want: []string{".", "b"}},
 		{name: "both, deduplicated", dir: ".", files: []string{"b/x.go", "b/y_test.go", "a/inner/x.go", "tools/gen/go.sum"}, want: []string{".", "b", "tools/gen"}},
 		{name: "non-Go code builds in the Repo", dir: ".", files: []string{"b/x.go", "web/app.ts"}, want: []string{".", "b"}},
-		{name: "documentation adds nothing", dir: ".", files: []string{"b/x.go", "b/README.md"}, want: []string{"b"}},
+		{name: "documentation adds nothing", dir: "tools", files: []string{"tools/gen/x.go", "tools/gen/README.md"}, want: []string{"tools/gen"}},
 		{name: "a module above the Repo stays the Repo", dir: "a", files: []string{"a/inner/x.go"}, want: []string{"a"}},
 		{name: "no code", dir: ".", files: []string{"README.md"}, want: []string{"."}},
 	}

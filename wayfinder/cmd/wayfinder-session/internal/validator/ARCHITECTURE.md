@@ -50,7 +50,13 @@ session's own Wayfinder documents, and then runs the build, test, and Gate 9
 checks in that repository (`code_change_modules.go`): in the repository for
 most changes, and in each nested Go module a change touches, because `go build
 ./...` from a module's root skips a module below it even when a `go.work` lists
-both. Feature, bugfix, and refactor BUILDs also need code
+both. The repository stays a target whenever it is a Go module, so a root that
+uses a changed nested module through a replace directive or the workspace is
+compiled against it. A changed `go.work` selects the modules it lists, since a
+root that is only a workspace is no place `go build ./...` can run. A module
+under `testdata` is a fixture the go command ignores; its files count as the
+module's that owns the testdata directory. A `go.work` is the last project
+marker, so a root `package.json` beside one still builds with npm. Feature, bugfix, and refactor BUILDs also need code
 those checks recognise, and a change to source, tests, or a build input such as
 `go.mod` (`code_change_paths.go`); Gate 9's `codeFileExtensions` is the one
 list of source types both use, so `.tsx` and `.jsx` count to both. A commit that touches only a README is not an
