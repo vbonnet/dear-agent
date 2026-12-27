@@ -139,7 +139,7 @@ func exitFor(h diskledger.ReclaimHealth, leaks []diskledger.Record) int {
 		// The collector is collecting nothing while roots are over budget.
 		// This is the condition that hid a 44 GiB leak behind "Status: OK".
 		return exitDown
-	case h.Status == diskledger.StatusPressure, len(leaks) > 0:
+	case h.Status == diskledger.StatusPressure, h.Status == diskledger.StatusUnknown, len(leaks) > 0:
 		return exitDegraded
 	default:
 		return exitHealthy
@@ -153,6 +153,8 @@ func writeText(w io.Writer, rep report) {
 	for _, r := range sorted {
 		state := "ok"
 		switch {
+		case r.Partial:
+			state = "partial"
 		case r.Missing:
 			state = "absent"
 		case r.OverBudget:

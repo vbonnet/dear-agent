@@ -65,7 +65,7 @@ type Record struct {
 	Kind  Kind      `json:"kind,omitempty"`
 	Path  string    `json:"path,omitempty"`
 	Usage Usage     `json:"usage"`
-	// LeakedBytes is the allocated bytes still present when the run ended.
+	// LeakedBytes is positive growth in referenced blocks since the run opened.
 	// Zero is the healthy case and is written explicitly: a reader that can
 	// only see leaks cannot tell "nothing leaked" from "nothing ran", and that
 	// ambiguity is what let a silent GC look healthy for weeks.
@@ -149,7 +149,7 @@ func (l *Ledger) Open(run Run) error {
 	return nil
 }
 
-// Close re-measures the run's path and charges whatever remains as leaked.
+// Close charges only growth above the run's opening measurement.
 //
 // The baseline comes from this process's memory when the run was opened here,
 // and otherwise from the durable open record, so a run opened by one process
@@ -178,7 +178,7 @@ func (l *Ledger) Close(runID string) error {
 	if err := l.append(Record{
 		Op: OpClose, At: time.Now(), RunID: base.RunID, Owner: base.Owner,
 		Kind: base.Kind, Path: base.Path, Usage: u,
-		LeakedBytes:   u.AllocatedBytes,
+		LeakedBytes:   max(u.AllocatedBytes-base.BaselineBytes, 0),
 		BaselineBytes: base.BaselineBytes,
 	}); err != nil {
 		// The close is not durable, so the run is still open: keep it
@@ -311,8 +311,9 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 		if err != nil {
 			u.Partial = true
 		}
-		if u.Missing || (u.AllocatedBytes == 0 && !u.Partial) {
-			// Already gone: the run leaked nothing even though it never closed.
+		growth := max(u.AllocatedBytes-r.BaselineBytes, 0)
+		if u.Missing || (growth == 0 && !u.Partial) {
+			// Nothing remains beyond the baseline, even though the run never closed.
 			// A zero from a failed or partial walk is NOT that: it means the
 			// size is unknown, and dropping it would let an unreadable leaked
 			// tree vanish from every report. It is kept, marked Partial.
@@ -320,7 +321,7 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 		}
 		leaks = append(leaks, Record{
 			Op: OpLeak, At: now, RunID: r.RunID, Owner: r.Owner, Kind: r.Kind,
-			Path: r.Path, Usage: u, LeakedBytes: u.AllocatedBytes,
+			Path: r.Path, Usage: u, LeakedBytes: growth,
 			BaselineBytes: r.BaselineBytes,
 		})
 	}

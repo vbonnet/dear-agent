@@ -8,15 +8,12 @@
 //
 // A ledger inverts that. Each run opens an entry naming the paths it owns and
 // what they measured at the time, and closes it when the run ends. An entry
-// that is closed with bytes still on disk, or never closed at all while its
-// owning session is dead, is a leak with a name attached.
+// with positive growth after close or after its owner has stopped is a
+// candidate for investigation.
 //
-// Measurement is block-aware and inode-deduplicated on purpose. The four
-// directory walkers this package replaces (gclog.DirSize,
-// sandbox.calculateDirSize, sandbox.calculateDiskUsage,
-// disk-watchdog.dirBytes) all sum apparent file sizes, which double-counts
-// hardlinks and badly overstates APFS clonefile sandboxes -- so the bytes they
-// report "reclaimed" are not the bytes the filesystem actually got back.
+// Measurements count blocks referenced by distinct inodes. External links
+// and copy-on-write clones can keep those blocks allocated after deletion.
+// Reclaim requires separate filesystem evidence.
 package diskledger
 
 import (
@@ -36,8 +33,7 @@ import (
 // that trusts either number alone will be wrong on one of those shapes, so the
 // ledger records both and leaves the interpretation explicit.
 type Usage struct {
-	// AllocatedBytes is the sum of st_blocks*512 over distinct inodes: what
-	// the filesystem actually charged for this tree.
+	// AllocatedBytes counts referenced file blocks. Other trees can share them.
 	AllocatedBytes int64 `json:"allocated_bytes"`
 	// ApparentBytes is the sum of file lengths over distinct inodes.
 	ApparentBytes int64 `json:"apparent_bytes"`
@@ -64,8 +60,8 @@ const blockSize = 512
 //
 // Symlinks are never followed: a link into another tree belongs to that tree,
 // and following one would attribute another owner's bytes to this run (and can
-// loop). Hardlinks and any other multiply-linked inode are counted once, so
-// the total reflects what deleting the tree would actually return.
+// loop). Hardlinks to the same inode are counted once per measurement.
+// This describes the tree's footprint and does not predict space freed.
 //
 // A missing path is reported as zero usage with Missing set, not as an error.
 func Measure(path string) (Usage, error) {

@@ -67,7 +67,9 @@ func EvaluateRoots(budgets []RootBudget) []RootVerdict {
 type ReclaimStatus string
 
 const (
-	// StatusOK means no tracked root is over its budget.
+	// StatusUnknown means a partial measurement cannot establish healthy usage.
+	StatusUnknown ReclaimStatus = "unknown"
+	// StatusOK means every root was accounted for and none is over budget.
 	StatusOK ReclaimStatus = "ok"
 	// StatusSilentGC means at least one root is over budget and NOTHING was
 	// reclaimed in the window. This is the dead-man's-switch: a GC that
@@ -91,7 +93,7 @@ type ReclaimHealth struct {
 
 // Alarming reports whether this health state should raise an alarm.
 func (h ReclaimHealth) Alarming() bool {
-	return h.Status == StatusSilentGC || h.Status == StatusPressure
+	return h.Status == StatusSilentGC || h.Status == StatusPressure || h.Status == StatusUnknown
 }
 
 // CheckReclaimHealth decides whether the reclaim path is working.
@@ -103,6 +105,10 @@ func (h ReclaimHealth) Alarming() bool {
 func CheckReclaimHealth(verdicts []RootVerdict, bytesReclaimed int64, window time.Duration) ReclaimHealth {
 	h := ReclaimHealth{Status: StatusOK, BytesReclaimed: bytesReclaimed, Window: window}
 	for _, v := range verdicts {
+		if v.Partial {
+			h.Status = StatusUnknown
+			h.Detail = "one or more tracked roots could not be measured completely"
+		}
 		if v.OverBudget {
 			h.OverBudget = append(h.OverBudget, v)
 		}
@@ -112,7 +118,7 @@ func CheckReclaimHealth(verdicts []RootVerdict, bytesReclaimed int64, window tim
 	}
 	if bytesReclaimed <= 0 {
 		h.Status = StatusSilentGC
-		h.Detail = "tracked roots exceed budget and nothing was reclaimed: the collector is running but collecting nothing"
+		h.Detail = "tracked roots exceed budget and nothing was reclaimed: check collector activity and the reclaim log"
 		return h
 	}
 	h.Status = StatusPressure

@@ -22,7 +22,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-05** When a leak is attributable or a root is over budget while reclaim is working, the system shall exit 1.
 
-**CMD-DISK-LEDGER-06** While nothing is over budget and no leak is attributable, the system shall exit 0.
+**CMD-DISK-LEDGER-06** While all roots are fully measured or confirmed absent, no root exceeds its budget and no leak or uncertainty remains, the system shall exit 0.
 
 **CMD-DISK-LEDGER-07** If arguments are invalid, then the system shall exit 3 and shall not print a report.
 
@@ -37,6 +37,8 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 **CMD-DISK-LEDGER-12** The system shall perform no removal of its own and shall invoke no reaper, so the detector contract owned by DL-26 holds end to end.
 
 **CMD-DISK-LEDGER-13** When invoked, the system shall also report leaks left behind by runs that closed with bytes still present, as determined by DL-27.
+
+**CMD-DISK-LEDGER-14** If a root cannot be measured completely, then the system shall flag the partial measurement and exit at least 1.
 
 ## BDD Traceability
 

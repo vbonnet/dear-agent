@@ -17,7 +17,7 @@ had roughly 70 GiB free.
 
 **DL-01** When measuring a path, the system shall report allocated bytes as the sum of st_blocks times 512 over distinct inodes.
 
-**DL-02** When a tree contains several links to one inode, the system shall count that inode exactly once so the total reflects what deleting the tree would return.
+**DL-02** When a tree contains several links to one inode, the system shall count that inode once within the tree and describe allocated bytes as referenced blocks, since external links and copy-on-write clones may retain those blocks.
 
 **DL-03** The system shall not follow symbolic links, so bytes owned by another tree are never charged to the tree that points at them.
 
@@ -31,7 +31,7 @@ had roughly 70 GiB free.
 
 **DL-07** When a run opens an entry, the system shall record the run id, the owner, the kind, the path, and the usage measured at that moment.
 
-**DL-08** When a run closes an entry, the system shall charge the run the allocated bytes still present at its path.
+**DL-08** When a run closes an entry, the system shall charge only positive growth in referenced blocks since the opening measurement.
 
 **DL-09** When a run closes after removing everything it created, the system shall record zero leaked bytes.
 
@@ -41,7 +41,7 @@ had roughly 70 GiB free.
 
 ### Reconciliation
 
-**DL-12** When an entry was opened and never closed and its owner is no longer live, the system shall attribute the remaining bytes to that owner.
+**DL-12** When an entry was opened and never closed and its owner is no longer live, the system shall attribute only positive growth beyond the opening measurement to that owner.
 
 **DL-13** While an open entry is younger than the grace period, the system shall not report it as a leak, because a slow run must never be mistaken for a leaked one.
 
@@ -59,7 +59,7 @@ had roughly 70 GiB free.
 
 **DL-19** When at least one tracked root is over budget and bytes were reclaimed in the window, the system shall report pressure rather than silent_gc.
 
-**DL-20** While no tracked root is over budget, the system shall report ok even when nothing was reclaimed.
+**DL-20** While every tracked root is fully measured or confirmed absent and none is over budget, the system shall report ok even when nothing was reclaimed.
 
 **DL-21** The system shall track by default the shared Go build caches, the module cache, the lint cache, and the preflight scratch roots, resolving the lint and preflight roots under the same cache directory their producers write to.
 
@@ -87,9 +87,11 @@ had roughly 70 GiB free.
 
 **DL-31** If the remaining bytes of an unclosed entry cannot be measured, then the system shall report that entry marked partial rather than as no leak.
 
+**DL-32** If a root measurement is partial, then the system shall report at least degraded health and identify that root in the report.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/disk_ledger_guardrails.feature`
 - Test consequence: the feature enforces that both disk-ledger packages keep co-located SPEC coverage; a package that drops its SPEC fails the scenario.
-- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `ledger_recovery_test.go`, `budget_test.go`, `devkey_linux_test.go`
+- Package tests: `pkg/diskledger/measure_test.go`, `ledger_test.go`, `ledger_recovery_test.go`, `budget_test.go`, `attribution_test.go`, `devkey_linux_test.go`
 - Command tests: `cmd/disk-ledger/main_test.go`
