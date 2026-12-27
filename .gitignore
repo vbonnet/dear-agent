@@ -73,6 +73,7 @@ tests/test_helper/
 .worktrees/
 
 # Build artifacts (binaries from `go build ./...` at repo root)
+/agm-bus
 /agm-daemon
 /agm-mcp-server
 /agm-statusline
