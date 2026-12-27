@@ -17,6 +17,10 @@ collection and estimates archived directory sizes.
 
 **GCL-04** When directory size is requested, the system shall sum accessible file sizes and return zero for a missing directory.
 
+**GCL-05** When a successful non-dry-run sandbox sweep from `launchd-sandbox-gc` is appended without an error, deletion failures or probe failures, the system shall atomically publish that record as `sandbox-gc.heartbeat.json` beside the log.
+
+**GCL-06** When any other GC event is recorded, the system shall leave the scheduled sweep heartbeat unchanged.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/agm_diagnostics_package_guardrails.feature`

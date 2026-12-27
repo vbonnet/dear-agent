@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
 )
 
 // Entry represents a single GC log entry.
@@ -93,8 +95,20 @@ func (l *Logger) Log(entry Entry) error {
 	}
 	defer f.Close()
 
-	_, err = f.Write(data)
-	return err
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+
+	// Recovery needs the actual scheduled completion time. Unrelated writes
+	// can move the log's mtime, including the watchdog's own remediation.
+	if entry.Operation == "sandbox_gc_completed" && entry.Source == "launchd-sandbox-gc" &&
+		!entry.DryRun && entry.Error == "" && entry.Errors == 0 && entry.ProbeFailures == 0 {
+		path := filepath.Join(filepath.Dir(l.path), "sandbox-gc.heartbeat.json")
+		if err := fileutil.AtomicWrite(path, data, 0o600); err != nil {
+			return fmt.Errorf("write scheduled GC heartbeat: %w", err)
+		}
+	}
+	return nil
 }
 
 // Path returns the log file path.

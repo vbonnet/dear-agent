@@ -43,6 +43,14 @@
       "expect": "a disk-watchdog tick within 1h"
     },
     {
+      "name": "sandbox-gc-tick",
+      "type": "json_timestamp",
+      "path": "~/.agm/logs/sandbox-gc.heartbeat.json",
+      "field": "timestamp",
+      "window": "6h",
+      "expect": "a successful scheduled sandbox sweep within 6h"
+    },
+    {
       "name": "gobin-guard-heartbeat",
       "type": "file_mtime",
       "path": "~/.local/state/dear-agent/gobin-guard.heartbeat",

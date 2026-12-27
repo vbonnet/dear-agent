@@ -168,6 +168,20 @@ func LoadPulseConfig(path string) ([]Pulse, error) {
 		}
 		seen[p.Name] = true
 	}
+	// Existing installations keep operator-edited pulse files across deploys.
+	// Supply the missing recovery probe in memory for the default path only.
+	if home, err := os.UserHomeDir(); err == nil && !seen["sandbox-gc-tick"] &&
+		filepath.Clean(path) == filepath.Join(home, ".config", "dear-agent", "absence-alarm-pulses.json") {
+		p := Pulse{
+			Name: "sandbox-gc-tick", Type: PulseJSONTimestamp, Window: "6h",
+			Path: "~/.agm/logs/sandbox-gc.heartbeat.json", Field: "timestamp",
+			Expect: "a successful scheduled sandbox sweep within 6h",
+		}
+		if err := validatePulse(&p); err != nil {
+			return nil, err
+		}
+		cfg.Pulses = append(cfg.Pulses, p)
+	}
 	return cfg.Pulses, nil
 }
 

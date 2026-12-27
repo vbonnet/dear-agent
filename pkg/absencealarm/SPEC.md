@@ -155,6 +155,10 @@ the absence alarm itself.
 
 **AA-28** If a json-timestamp pulse's file cannot be read, is not valid JSON, or does not contain the configured field, then the system shall classify the pulse as UNDETERMINED.
 
+**AA-29** When a valid default host configuration lacks `sandbox-gc-tick`, the system shall supply the scheduled sweep timestamp probe in memory with a six-hour window.
+
+**AA-30** When a host has configured its own `sandbox-gc-tick` or loads a different configuration path, the system shall preserve that pulse selection without updating the file.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
