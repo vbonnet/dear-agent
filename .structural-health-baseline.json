@@ -87,7 +87,7 @@
       "agm/internal/codexhooks/verify.go (2881 lines)",
       "agm/internal/dolt/adapter_test.go (1032 lines)",
       "agm/internal/dolt/sessions.go (1701 lines)",
-      "agm/internal/harnessexec/exec.go (1276 lines)",
+      "agm/internal/harnessexec/exec.go (1277 lines)",
       "agm/internal/harnessexec/handoff.go (1736 lines)",
       "agm/internal/harnessexec/handoff_test.go (2194 lines)",
       "agm/internal/ops/session_create.go (1220 lines)",
@@ -1194,7 +1194,7 @@
         "doc-path": [],
         "file-size": [
           "agm/internal/dolt/sessions.go (1701 lines)",
-          "agm/internal/harnessexec/exec.go (1276 lines)",
+          "agm/internal/harnessexec/exec.go (1277 lines)",
           "agm/internal/harnessexec/handoff.go (1736 lines)",
           "agm/internal/ops/session_create.go (1220 lines)",
           "cmd/ai-review/spec_contract.go (2656 lines)",
@@ -1239,7 +1239,7 @@
           "github.com/vbonnet/dear-agent/cmd/merge-velocity"
         ]
       },
-      "reason": "AGY permission gate: call sites in already-admitted launch files grow by 1 to 4 lines (the gate logic lives in new files), and the two handoff.go goroutine keys shift by 3 lines with unchanged bodies",
+      "reason": "AGY permission gate: call sites in already-admitted launch files grow by 1 to 5 lines (the gate logic lives in new files), and the two handoff.go goroutine keys shift by 3 lines with unchanged bodies",
       "reference": "vbonnet/dear-agent#1611"
     }
   ]
