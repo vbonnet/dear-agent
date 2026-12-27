@@ -288,8 +288,8 @@ func TestVibeBench_AnalyzeNamesEachFailure(t *testing.T) {
 		{TaskID: "rough", Metadata: note("no style")},
 		{TaskID: "skipped", NotStarted: true, Error: "budget exhausted"},
 	}})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(insights.Patterns) != 4 {
+		t.Fatalf("insights = %+v, %v; want four patterns", insights, err)
 	}
 	if insights.Suite != SuiteVibeBench || insights.RunID != "vibe-1" || insights.Patterns[0].Name != "missing-feature" {
 		t.Errorf("insights = %+v, want the most frequent failure first", insights)
@@ -301,10 +301,7 @@ func TestVibeBench_AnalyzeNamesEachFailure(t *testing.T) {
 		if !equalStrings(p.Examples, want[p.Name]) || p.Count != len(want[p.Name]) || p.Hypothesis == "" {
 			t.Errorf("pattern = %+v, want tasks %v", p, want[p.Name])
 		}
-		delete(want, p.Name)
-	}
-	if len(want) != 0 {
-		t.Errorf("no pattern for %v", want)
+		delete(want, p.Name) // so that a second one of that name is wrong
 	}
 	if _, err := NewVibeBench(nil, nil).Analyze(nil); err == nil {
 		t.Error("no results were analyzed")
