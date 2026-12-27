@@ -266,17 +266,18 @@ func (g *Guard) CheckSupervisorWrite(identity, tool, path, cwd string) (allowed 
 // supervisorWritable reports whether an already-resolved absolute path lies
 // under a control-plane root and outside every protected AGM path.
 func (g *Guard) supervisorWritable(resolved string) bool {
-	for _, p := range supervisorProtectedAGMPaths(g.Home) {
-		if under(resolved, p) {
-			return false
-		}
-	}
-	for _, root := range supervisorWritableRoots(g.Home) {
-		if under(resolved, root) {
-			return true
-		}
-	}
-	return false
+	return !g.underAny(resolved, supervisorProtectedAGMPaths(g.Home)) &&
+		g.underAny(resolved, supervisorWritableRoots(g.Home))
+}
+
+// underAny reports whether an already-resolved path lies under one of roots.
+// Each root counts as written and as resolved, because the target has been
+// followed through symlinks: AGM's centralized storage makes ~/.agm a link to
+// the workspace's storage directory, and macOS links /tmp to /private/tmp.
+func (g *Guard) underAny(resolved string, roots []string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		return under(resolved, root) || under(resolved, g.resolve(root))
+	})
 }
 
 // CheckSupervisorCommand applies the role policy to a Bash command run by
@@ -308,7 +309,35 @@ func (g *Guard) inspectSupervisor(command, cwd string, depth int, pol commandPol
 			tokens[i] = "|"
 		}
 	}
+	if name := gitVariableSet(tokens); name != "" {
+		return false, supervisorGuidance(pol.supervisor, "set "+name+" for a command")
+	}
 	return g.checkSegments(tokens, cwd, depth, pol)
+}
+
+// gitVariableSet returns the first GIT_ variable that a command sets in front
+// of its command word, directly or through a runner such as env. Many of them
+// name a program for git to run (GIT_EXTERNAL_DIFF, GIT_SSH_COMMAND) or add
+// configuration that does (GIT_CONFIG_COUNT), so only the harmless ones pass.
+func gitVariableSet(tokens []string) string {
+	leading := true
+	for _, tok := range tokens {
+		switch {
+		case separators[tok]:
+			leading = true
+		case !leading:
+		case isEnvAssignment(tok) && !isOption(tok):
+			name, value, _ := strings.Cut(tok, "=")
+			harmless := name == "GIT_OPTIONAL_LOCKS" || name == "GIT_TERMINAL_PROMPT" ||
+				name == "GIT_PAGER" && value == "cat"
+			if strings.HasPrefix(name, "GIT_") && !harmless {
+				return name
+			}
+		default:
+			leading = isOption(tok) || commandRunners[filepath.Base(tok)]
+		}
+	}
+	return ""
 }
 
 func (g *Guard) supervisorCommandPolicy(identity string) commandPolicy {
@@ -445,6 +474,9 @@ func supervisorGitAllowed(identity string, args []string) (allowed bool, message
 	if sub == "" {
 		return true, "" // bare `git` or flags only: nothing to judge
 	}
+	if !supervisorGitGlobalsSafe(args[:len(args)-len(subArgs)-1]) {
+		return false, supervisorGuidance(identity, "run git with configuration that can start a program")
+	}
 	if sub == "fetch" && supervisorFetchSafe(subArgs) {
 		return true, ""
 	}
@@ -452,7 +484,7 @@ func supervisorGitAllowed(identity string, args []string) (allowed bool, message
 		if supervisorGitReadArgsSafe(sub, subArgs) {
 			return true, ""
 		}
-		return false, supervisorGuidance(identity, "run `git "+sub+"` with an option that writes a file")
+		return false, supervisorGuidance(identity, "run `git "+sub+"` with an option that writes a file or runs a program")
 	}
 	if grammar, ok := supervisorDualModeGit[sub]; ok {
 		if len(subArgs) == 0 && grammar.bareMutates {
@@ -463,6 +495,33 @@ func supervisorGitAllowed(identity string, args []string) (allowed bool, message
 		}
 	}
 	return false, supervisorGuidance(identity, "run `git "+sub+"`")
+}
+
+// displayConfig matches the git configuration that only changes how output looks.
+var displayConfig = regexp.MustCompile(`(?i)^(color\.[a-z.]+|core\.(quotepath|abbrev)|log\.date)(=|$)`)
+
+// supervisorGitGlobalsSafe screens the options in front of the subcommand. A
+// configuration value given there can name a program that even a read runs
+// (diff.external, core.pager, core.fsmonitor), so only display settings pass.
+func supervisorGitGlobalsSafe(globals []string) bool {
+	for i := 0; i < len(globals); i++ {
+		a := globals[i]
+		switch {
+		case a == "-c":
+			if i++; i >= len(globals) || !displayConfig.MatchString(globals[i]) {
+				return false
+			}
+		case strings.HasPrefix(a, "-c"):
+			if !displayConfig.MatchString(a[len("-c"):]) {
+				return false
+			}
+		case strings.HasPrefix(a, "--config-env"), strings.HasPrefix(a, "--exec-path="):
+			return false
+		case gitGlobalValueOptions[a]:
+			i++
+		}
+	}
+	return true
 }
 
 // Permit plain fetch and source refs, never a destination, a ref map, or
@@ -481,11 +540,15 @@ func supervisorFetchSafe(args []string) bool {
 }
 
 // supervisorGitReadArgsSafe screens a read subcommand's arguments for the
-// options that make it write after all: the diff family's --output=<file>
-// writes its output to a path, and grep's -O / --open-files-in-pager runs an
-// arbitrary program on the matches. Long options are matched by unambiguous
-// prefix too, since git's option parser accepts abbreviations. Everything
-// after `--` is a pathspec, not an option.
+// options that make it write or run a program after all: the diff family's
+// --output=<file> writes its output to a path, --ext-diff, --textconv and
+// --filters run the configured helper, and grep's -O / --open-files-in-pager
+// runs an arbitrary program on the matches. Long options are matched by
+// unambiguous prefix too, since git's option parser accepts abbreviations.
+// Everything after `--` is a pathspec, not an option.
+//
+// A helper that the owner's own git configuration sets for every diff still
+// runs. The guard limits what a supervisor asks for, not how git is set up.
 func supervisorGitReadArgsSafe(sub string, args []string) bool {
 	for _, a := range args {
 		if a == "--" {
@@ -493,7 +556,8 @@ func supervisorGitReadArgsSafe(sub string, args []string) bool {
 		}
 		if strings.HasPrefix(a, "--") {
 			flag, _, _ := strings.Cut(a, "=")
-			if abbreviates(flag, "--output", len("--out")) {
+			if abbreviates(flag, "--output", len("--out")) || abbreviates(flag, "--ext-diff", len("--ext")) ||
+				abbreviates(flag, "--textconv", len("--textc")) || flag == "--filters" {
 				return false
 			}
 			if sub == "grep" && abbreviates(flag, "--open-files-in-pager", len("--open")) {

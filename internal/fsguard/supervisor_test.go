@@ -1,6 +1,8 @@
 package fsguard
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -261,6 +263,45 @@ func TestCheckSupervisorWrite(t *testing.T) {
 	}
 }
 
+// TestSupervisorPathsFollowLinkedAGMHome covers AGM's centralized storage,
+// where ~/.agm is a symlink to the workspace's storage directory. Targets are
+// resolved through that link, so the writable and protected roots must be too.
+func TestSupervisorPathsFollowLinkedAGMHome(t *testing.T) {
+	base := t.TempDir()
+	home, storage := filepath.Join(base, "home"), filepath.Join(base, "work", "agm")
+	for _, dir := range []string{home, filepath.Join(storage, "vroom", "heartbeat")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(storage, filepath.Join(home, ".agm")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	g := &Guard{Home: home, resolveSymlinks: true}
+
+	// The scratch directory is itself a writable root, so the ~/.agm root is
+	// judged on its own here.
+	agm := []string{filepath.Join(home, ".agm")}
+	for path, want := range map[string]bool{
+		"~/.agm/vroom/heartbeat/a.json":                true,
+		filepath.Join(storage, "vroom", "trail.jsonl"): true,
+		filepath.Join(base, "work", "agm-src", "x.go"): false,
+	} {
+		if got := g.underAny(g.Resolve(path, home), agm); got != want {
+			t.Errorf("%s under ~/.agm = %v, want %v", path, got, want)
+		}
+	}
+	for _, path := range []string{
+		"~/.agm/vroom/skills/protocol.md",
+		filepath.Join(storage, "hooks", "guard"),
+		filepath.Join(storage, "config.yaml"),
+	} {
+		if allowed, _ := g.CheckSupervisorWrite("vroom-overseer", "Write", path, home); allowed {
+			t.Errorf("write to protected %s was allowed", path)
+		}
+	}
+}
+
 func TestCheckSupervisorCommand(t *testing.T) {
 	t.Setenv("TMPDIR", "/home/tester/scratch")
 	g := testGuard()
@@ -355,6 +396,10 @@ func TestCheckSupervisorCommand(t *testing.T) {
 		{"git stash push", "git -C " + wt + " stash push", "/home/tester", false},
 		{"git config write", "git config user.email x@example.com", wt, false},
 		{"an unknown git subcommand fails closed", "git -C " + wt + " frobnicate", "/home/tester", false},
+		{"git -c naming a diff program", "git -c diff.external=./x diff", wt, false},
+		{"git config from the environment", "GIT_EXTERNAL_DIFF=./x git diff", wt, false},
+		{"git config through env", "env GIT_CONFIG_COUNT=1 git log -p", wt, false},
+		{"an ordinary variable before git", "TZ=UTC git log -1", wt, true},
 		{"git global -c option before a mutation", "git -c user.name=x -C " + wt + " commit -m wip", "/home/tester", false},
 		{"git diff writing its output into the tree", "git -C " + wt + " diff --output=SPEC.md", "/home/tester", false},
 		{"git stash --all is an implicit push", "git -C " + wt + " stash --all", "/home/tester", false},
@@ -507,6 +552,15 @@ func TestSupervisorDualModeGit(t *testing.T) {
 		{[]string{"-c", "color.ui=false", "status"}, true},
 		{[]string{"-c", "color.ui=false", "--no-pager", "log", "-1"}, true},
 		{[]string{"--namespace", "x", "show-ref"}, true},
+		// Command-line configuration can name a program to run: a diff
+		// driver, a pager, a text conversion, an fsmonitor.
+		{[]string{"-c", "diff.external=./x", "diff"}, false},
+		{[]string{"-c", "core.pager=./x", "-p", "log"}, false},
+		{[]string{"-ccore.fsmonitor=./x", "status"}, false},
+		{[]string{"--config-env=diff.external=X", "diff"}, false},
+		{[]string{"--config-env", "diff.external=X", "diff"}, false},
+		{[]string{"--exec-path=/tmp/x", "status"}, false},
+		{[]string{"-c", "core.quotePath=false", "ls-files"}, true},
 		{[]string{"-c", "user.name=x", "commit", "-m", "x"}, false},
 
 		// Read subcommands that can still write a file through an option.
@@ -516,6 +570,14 @@ func TestSupervisorDualModeGit(t *testing.T) {
 		{[]string{"show", "--outp=SPEC.md"}, false},
 		{[]string{"diff", "--output-indicator-new=+"}, true},
 		{[]string{"diff", "--", "--output=SPEC.md"}, true},
+		// Asking for a configured helper by name runs it.
+		{[]string{"log", "-p", "--ext-diff"}, false},
+		{[]string{"show", "--ext"}, false},
+		{[]string{"blame", "--textconv", "a.go"}, false},
+		{[]string{"cat-file", "--filters", "HEAD:a.go"}, false},
+		{[]string{"diff", "--no-ext-diff", "--no-textconv", "--exit-code"}, true},
+		{[]string{"diff", "--text"}, true},
+		{[]string{"cat-file", "--batch-check", "--filter=blob:none"}, true},
 		{[]string{"grep", "-O", "TODO"}, false},
 		{[]string{"grep", "-nO", "TODO"}, false},
 		{[]string{"grep", "--open-files-in-pager=vim", "TODO"}, false},
