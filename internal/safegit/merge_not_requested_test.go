@@ -71,7 +71,8 @@ func TestMarkMergeNotRequestedKeepsMessageAndChain(t *testing.T) {
 	if !errors.Is(got, inner) || !errors.Is(got, ErrMergeNotRequested) {
 		t.Errorf("chain lost: inner=%v marker=%v", errors.Is(got, inner), errors.Is(got, ErrMergeNotRequested))
 	}
-	if markMergeNotRequested(got) != got {
+	var marked *mergeNotRequestedError
+	if !errors.As(markMergeNotRequested(got), &marked) || errors.Is(marked.err, ErrMergeNotRequested) {
 		t.Error("marking twice must not wrap again")
 	}
 	if markMergeNotRequested(nil) != nil {
