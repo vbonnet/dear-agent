@@ -19,6 +19,7 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 	}{
 		{"cause", "head changed\n  please retry\n", "head changed please retry", false},
 		{"blank", "   \n", "", false},
+		{"long blank", strings.Repeat(" ", 5000), "", false},
 		{"bounded UTF-8", "a" + strings.Repeat("→", 2000) + "end", "→end", true},
 		{"late failure", strings.Repeat("progress\n", 800) + "head moved", "head moved", true},
 		{"whitespace overflow", strings.Repeat(" ", 5000) + "late failure", "late failure", true},
@@ -77,5 +78,16 @@ func TestSuccessfulRebaseWithInheritedStderr(t *testing.T) {
 	err := runStreaming(t.Context(), 5*time.Second, "sh", "-c", "sleep 2 & exit 0")
 	if err != nil {
 		t.Fatalf("successful command reported a failure: %v", err)
+	}
+}
+
+func TestFailedRebaseWithInheritedStderr(t *testing.T) {
+	// A descendant holds the pipe open beyond WaitDelay. The direct
+	// child's status and diagnostic still belong to the audit entry.
+	err := runStreaming(t.Context(), 5*time.Second, "sh", "-c",
+		`printf 'branch moved\n' >&2; (sleep 2; printf 'late\n' >&2) & exit 17`)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "branch moved") {
+		t.Fatalf("lost cause or exit status: %v", err)
 	}
 }

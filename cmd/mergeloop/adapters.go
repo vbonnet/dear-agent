@@ -516,6 +516,9 @@ func (c *stderrCapture) excerpt() string {
 		b = b[1:]
 	}
 	msg := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "�")), " ")
+	if msg == "" {
+		return ""
+	}
 	if runes := []rune(msg); len(runes) > maxStderrInError {
 		return "..." + string(runes[len(runes)-maxStderrInError:])
 	}
