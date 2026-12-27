@@ -174,3 +174,18 @@ waypoint_history:
 		t.Fatalf("Parse() progress = %d, want 77", summary.Progress)
 	}
 }
+
+func TestSummaryCompletedFollowsLifecycleStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		want   bool
+	}{
+		{status: "completed", want: true},
+		{status: "in-progress", want: false},
+		{status: "planning", want: false},
+	} {
+		if got := (&Summary{Status: tc.status}).Completed(); got != tc.want {
+			t.Errorf("Summary{Status: %q}.Completed() = %v, want %v", tc.status, got, tc.want)
+		}
+	}
+}

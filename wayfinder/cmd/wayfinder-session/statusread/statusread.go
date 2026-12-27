@@ -18,6 +18,11 @@ type Summary struct {
 	Progress        int
 }
 
+// Completed reports whether the canonical lifecycle status is completed.
+func (s *Summary) Completed() bool {
+	return s.Status == status.StatusV2Completed
+}
+
 // Parse fully validates canonical status bytes and returns consumer fields.
 func Parse(content []byte) (*Summary, error) {
 	parsed, err := status.ParseV2Content(content)
