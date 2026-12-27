@@ -1,11 +1,16 @@
 package validator
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 
 	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 )
@@ -15,7 +20,7 @@ var (
 	// lesson identifiers can contain colons too.
 	researchFieldRe       = regexp.MustCompile(`(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(?:decision|overlap|reuse strategy|tools used|repositories searched|keywords used|what it does)(?:\*\*|__)?:`)
 	autolinkRe            = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>[:space:][:cntrl:]]+>`)
-	priorLessonsHeadingRe = regexp.MustCompile(`(?i)^(#{1,6})\s+prior lessons\b`)
+	priorLessonsHeadingRe = regexp.MustCompile(`(?i)^prior lessons\b`)
 	// lessonFieldRe matches a "Searched:" or "Found:" line, with optional
 	// Markdown bold or a list marker in front.
 	lessonFieldRe = regexp.MustCompile(`(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(searched|found)(?:\*\*|__)?:(?:\*\*|__)?[ \t]*(.*)$`)
@@ -30,18 +35,20 @@ func validatePriorLessons(projectDir, op string) error {
 	if err != nil {
 		return NewValidationError(op, fmt.Sprintf("failed to read %s: %v", researchDeliverable, err), "Check file permissions and try again")
 	}
-	lines, found := priorLessonLines(data)
-	if !found {
+	sections := priorLessonSections(data)
+	if len(sections) == 0 {
 		return priorLessonsError(op, researchDeliverable+" has no Prior lessons section")
 	}
 	answered := map[string]bool{}
-	for i, line := range lines {
-		m := lessonFieldRe.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		if lessonFieldAnswered(m[2], lines[i+1:]) {
-			answered[strings.ToLower(m[1])] = true
+	for _, lines := range sections {
+		for i, line := range lines {
+			m := lessonFieldRe.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			if lessonFieldAnswered(m[2], lines[i+1:]) {
+				answered[strings.ToLower(m[1])] = true
+			}
 		}
 	}
 	for _, field := range []string{"Searched", "Found"} {
@@ -52,28 +59,51 @@ func validatePriorLessons(projectDir, op string) error {
 	return nil
 }
 
-// priorLessonLines only examines visible prose. The shared CommonMark reader
-// understands list nesting, indented examples, fenced code and HTML comments.
-func priorLessonLines(data []byte) ([]string, bool) {
-	var lines []string
-	level := 0
-	for _, source := range markdownvisible.Lines(data) {
-		if !source.Visible {
-			continue
+// priorLessonSections collects prose from the Prior lessons section and its
+// subsections. A field cannot borrow its answer from the next subsection.
+// The AST distinguishes actual headings and paragraphs from source that
+// produces no prose, such as a link reference definition. The visibility
+// reader masks inline comments without changing the AST's byte offsets.
+func priorLessonSections(data []byte) [][]string {
+	var visible bytes.Buffer
+	for i, line := range markdownvisible.Lines(data) {
+		if i > 0 {
+			visible.WriteByte('\n')
 		}
-		line := source.Text
-		if level == 0 {
-			if m := priorLessonsHeadingRe.FindStringSubmatch(line); m != nil {
-				level = len(m[1])
-			}
-			continue
-		}
-		if m := anyHeadingRe.FindStringSubmatch(line); m != nil && len(m[1]) <= level {
-			break
-		}
-		lines = append(lines, line)
+		visible.WriteString(line.Text)
 	}
-	return lines, level > 0
+
+	var sections [][]string
+	level := 0
+	doc := goldmark.DefaultParser().Parse(text.NewReader(data))
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node := n.(type) {
+		case *ast.Blockquote:
+			return ast.WalkSkipChildren, nil
+		case *ast.Heading:
+			if level == 0 {
+				title := bytes.TrimSpace(node.Lines().Value(visible.Bytes()))
+				if !priorLessonsHeadingRe.Match(title) {
+					return ast.WalkContinue, nil
+				}
+				level = node.Level
+			} else if node.Level <= level {
+				return ast.WalkStop, nil
+			}
+			sections = append(sections, nil)
+		case *ast.Paragraph, *ast.TextBlock:
+			if level > 0 {
+				lines := strings.Split(string(node.Lines().Value(visible.Bytes())), "\n")
+				last := len(sections) - 1
+				sections[last] = append(sections[last], lines...)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return sections
 }
 
 // lessonFieldAnswered reports whether a field says something, on its own line
@@ -82,7 +112,7 @@ func priorLessonLines(data []byte) ([]string, bool) {
 func lessonFieldAnswered(value string, following []string) bool {
 	if strings.TrimSpace(value) == "" {
 		for _, line := range following {
-			if researchFieldRe.MatchString(line) || anyHeadingRe.MatchString(line) || lessonFieldRe.MatchString(line) {
+			if researchFieldRe.MatchString(line) || lessonFieldRe.MatchString(line) {
 				return false
 			}
 			if value = strings.TrimLeft(line, " \t-*+"); strings.TrimSpace(value) != "" {

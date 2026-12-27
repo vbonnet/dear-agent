@@ -29,6 +29,9 @@ func writeLessonsSection(t *testing.T, section string) string {
 
 func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 	cases := map[string]string{
+		"indented section":  "   ## Prior lessons\nSearched: archive for locks\nFound: none",
+		"reference link":    "## Prior lessons\nSearched: archive for locks\nFound:\n\n[retro]: https://example.org/RETRO-1.md\n\n[RETRO-1][retro] calls for timeouts",
+		"inline link":       "## Prior lessons\nSearched: archive for locks\nFound:\n\n[the lock retro](https://example.org/RETRO-1.md) suggests timeouts",
 		"autolinks":         "## Prior lessons\nSearched: <https://example.org/retrospectives> for locks\nFound: <https://example.org/RETRO-1.md> so set an expiry",
 		"continuation URL":  "## Prior lessons\nSearched:\nhttps://example.org/retrospectives for locks\nFound: none",
 		"prose with colon":  "## Prior lessons\nSearched:\nChecked two locations: RETRO-*.md and retrospectives/ for locks\nFound: none",
@@ -50,6 +53,11 @@ func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
 	const noSection, noSearch, noFinding = "no Prior lessons section", "after 'Searched:'", "after 'Found:'"
 	cases := map[string]struct{ section, want string }{
+		"indented sibling heading":      {"## Prior lessons\nSearched: archive for locks\n  ## Other\nFound: none", noFinding},
+		"indented subsection":           {"## Prior lessons\nSearched: archive for locks\nFound:\n   ### Other\nSome unrelated text", noFinding},
+		"invisible definition":          {"## Prior lessons\nSearched: archive for locks\nFound:\n\n[retro]: https://example.org/RETRO-1.md", noFinding},
+		"multiline definition":          {"## Prior lessons\nSearched: archive for locks\nFound:\n\n  [retro]:\n   https://example.org/RETRO-1.md\n   \"Past work\"", noFinding},
+		"setext sibling":                {"## Prior lessons\nSearched: archive for locks\n\nOther\n-----\nFound: none", noFinding},
 		"metadata as search":            {"## Prior lessons\nSearched:\nOverlap: 87%\nFound: none", noSearch},
 		"bold metadata as result":       {"## Prior lessons\nSearched: archive for queue\nFound:\n- **Reuse Strategy:** adapt", noFinding},
 		"nested fenced template":        {"## Prior lessons\n- Example:\n    ```md\n    Searched: archive for queue\n    Found: none\n    ```", noSearch},
