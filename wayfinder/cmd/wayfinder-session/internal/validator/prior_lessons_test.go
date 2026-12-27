@@ -50,9 +50,29 @@ func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 	}
 }
 
+func TestPriorLessonsAtEndOfDocument(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		for _, ending := range []string{"", newline} {
+			dir := t.TempDir()
+			body := strings.Join([]string{
+				"# Research", "An earlier note <!-- with a hidden comment --> on locks.",
+				"", "## Prior lessons", "Searched: archive for locks", "Found: none",
+			}, newline) + ending
+			if err := os.WriteFile(filepath.Join(dir, researchDeliverable), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := validatePriorLessons(dir, "complete RESEARCH"); err != nil {
+				t.Errorf("newline %q, ending %q: %v", newline, ending, err)
+			}
+		}
+	}
+}
+
 func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
 	const noSection, noSearch, noFinding = "no Prior lessons section", "after 'Searched:'", "after 'Found:'"
 	cases := map[string]struct{ section, want string }{
+		"quoted section":                {"> ## Prior lessons\n> Searched: archive for locks\n> Found: none", noSection},
+		"quoted fields":                 {"## Prior lessons\n> Searched: archive for locks\n> Found: none", noSearch},
 		"indented sibling heading":      {"## Prior lessons\nSearched: archive for locks\n  ## Other\nFound: none", noFinding},
 		"indented subsection":           {"## Prior lessons\nSearched: archive for locks\nFound:\n   ### Other\nSome unrelated text", noFinding},
 		"invisible definition":          {"## Prior lessons\nSearched: archive for locks\nFound:\n\n[retro]: https://example.org/RETRO-1.md", noFinding},

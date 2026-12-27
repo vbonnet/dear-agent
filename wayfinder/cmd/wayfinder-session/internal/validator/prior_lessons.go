@@ -73,6 +73,11 @@ func priorLessonSections(data []byte) [][]string {
 		visible.WriteString(line.Text)
 	}
 
+	if visible.Len() != len(data) {
+		// Never apply source offsets to a differently sized buffer.
+		return nil
+	}
+
 	var sections [][]string
 	level := 0
 	doc := goldmark.DefaultParser().Parse(text.NewReader(data))
