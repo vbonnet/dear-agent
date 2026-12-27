@@ -16,9 +16,9 @@ func TestOpus55ContextWindow(t *testing.T) {
 		t.Errorf("direct window = %d, want %d", direct, extendedContextWindowTokens)
 	}
 
-	routed, ok := piKnownOpenRouterModelContextWindow("anthropic/claude-opus-5-5")
+	routed, ok := piKnownOpenRouterModelContextWindow("anthropic/claude-opus-5.5")
 	if !ok {
-		t.Fatal("piKnownOpenRouterModelContextWindow(anthropic/claude-opus-5-5) reported unknown")
+		t.Fatal("piKnownOpenRouterModelContextWindow(anthropic/claude-opus-5.5) reported unknown")
 	}
 	if routed != direct {
 		t.Errorf("OpenRouter window = %d, want the same as direct (%d)", routed, direct)

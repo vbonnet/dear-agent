@@ -178,8 +178,11 @@ func TestOpus55DoesNotInheritOpus4xRate(t *testing.T) {
 // substring scan reports the Claude 4.x $15/$75 rate for a $4/$20 model.
 func TestOpus55AliasesPriceAtOpus55Rate(t *testing.T) {
 	want := Lookup("claude-opus-5-5")
-	for _, alias := range []string{"opus5.5", "opus55"} {
+	for _, alias := range []string{"opus5.5", "opus55", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5", "openrouter/anthropic/claude-opus-5.5"} {
 		got := Lookup(alias)
+		if got.Source == "" || got.AsOf == "" {
+			t.Errorf("Lookup(%q) has no source date or rate card", alias)
+		}
 		if got.InputPerMillion != want.InputPerMillion || got.OutputPerMillion != want.OutputPerMillion {
 			t.Errorf("Lookup(%q) = $%.2f/$%.2f, want the claude-opus-5-5 rate $%.2f/$%.2f",
 				alias, got.InputPerMillion, got.OutputPerMillion, want.InputPerMillion, want.OutputPerMillion)

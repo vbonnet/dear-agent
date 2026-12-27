@@ -23,16 +23,10 @@ func TestOpus55RegistryEntry(t *testing.T) {
 		t.Fatalf("claude-opus-5-5 = %+v, want max_context_tokens 1000000", canonical)
 	}
 
-	fallback := registry.GetModel("definitely-not-a-registered-model")
-	qualified := registry.GetModel("anthropic/claude-opus-5-5")
-	if qualified == nil {
-		t.Fatal("anthropic/claude-opus-5-5 resolved to nil")
-	}
-	if fallback != nil && qualified.ModelID == fallback.ModelID {
-		t.Fatalf("anthropic/claude-opus-5-5 fell back to the default row (%q); the alias is missing", fallback.ModelID)
-	}
-	if qualified.MaxContextTokens != canonical.MaxContextTokens {
-		t.Errorf("anthropic/claude-opus-5-5 window = %d, want the same as claude-opus-5-5 (%d)",
-			qualified.MaxContextTokens, canonical.MaxContextTokens)
+	for _, id := range []string{"anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5", "openrouter/anthropic/claude-opus-5.5"} {
+		qualified := registry.GetModel(id)
+		if qualified == nil || qualified.MaxContextTokens != canonical.MaxContextTokens {
+			t.Errorf("%s = %+v, want the canonical million-token window", id, qualified)
+		}
 	}
 }

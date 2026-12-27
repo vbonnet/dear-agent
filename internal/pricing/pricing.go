@@ -41,14 +41,15 @@ var table = []ModelPrice{
 	// resolves to the Claude 4.x Opus row and prices at $15/$75 — not a zero a
 	// caller could detect, but a confident number ~3.75x the real input rate.
 	// Opus 5.5 is cheaper than Opus 5 ($4/$20 against $5/$25) despite being
-	// newer, so it cannot inherit that row either. Fast mode ($8/$40, Claude API
-	// only) is a second band this single-rate table does not express; see
+	// newer, so it cannot inherit that row either. Fast mode ($8/$40) is a second band this single-rate table does not express; see
 	// docs/model-registry.md.
-	{Model: "claude-opus-5-5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
+	{Model: "claude-opus-5-5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-12-26"},
+	// OpenRouter uses a dotted version in its vendor-qualified route.
+	{Model: "anthropic/claude-opus-5.5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://openrouter.ai/anthropic/claude-opus-5.5", AsOf: "2026-12-26"},
 	// The public aliases need rows too: `agm session new` prices the alias the
 	// user typed, and both contain "opus".
-	{Model: "opus5.5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
-	{Model: "opus55", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-09-23"},
+	{Model: "opus5.5", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-12-26"},
+	{Model: "opus55", InputPerMillion: 4.00, OutputPerMillion: 20.00, Source: "https://platform.claude.com/docs/en/about-claude/pricing", AsOf: "2026-12-26"},
 
 	// OpenAI — GPT-6 Astra. Standard service tier, short-context band
 	// (<= 272k, the model's default context window). The long-context band

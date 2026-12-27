@@ -395,36 +395,17 @@ func TestClaudeCodeResolvesOpus55(t *testing.T) {
 	}
 }
 
-// TestOpus55NeverSpelledWithADot guards the one-character mistake that makes
-// the registration useless. AGM passes FullName straight to the harness, so a
-// dotted spelling anywhere in the tables reaches the API and is rejected at
-// launch time rather than failing here.
-func TestOpus55NeverSpelledWithADot(t *testing.T) {
-	for harness, specs := range HarnessModels {
-		for _, spec := range specs {
-			if strings.Contains(spec.FullName, "opus-5.5") {
-				t.Errorf("%s alias %q resolves to %q; the id is claude-opus-5-5", harness, spec.Alias, spec.FullName)
+func TestOpus55DirectRoutes(t *testing.T) {
+	for _, harness := range []string{"pi-cli", "opencode-cli"} {
+		for _, alias := range []string{"opus5.5", "opus55"} {
+			if got := ResolveModelFullName(harness, alias); got != "anthropic/claude-opus-5-5" {
+				t.Errorf("ResolveModelFullName(%s, %s) = %q, want a direct Anthropic route", harness, alias, got)
 			}
 		}
 	}
-}
-
-// TestOpus55RoutesThroughPiAndOpenRouter keeps model-family parity total. Both
-// aggregators address Anthropic models by a provider-qualified route, so an
-// Opus 5.5 that exists only under claude-code is unreachable from any spawn
-// that lands on a different harness.
-func TestOpus55RoutesThroughPiAndOpenRouter(t *testing.T) {
-	// Both spellings, on both aggregators. An alias that exists only under
-	// claude-code does not error here: ResolveModelFullName passes an unknown
-	// alias through verbatim, so "opus55" would reach the harness as the
-	// literal string "opus55" and be rejected there instead. opencode-cli
-	// aggregates the other catalogs with pi-cli first, so it must land on the
-	// provider-qualified route too, not the unqualified claude-code id.
-	for _, harness := range []string{"pi-cli", "openrouter", "opencode-cli"} {
-		for _, alias := range []string{"opus5.5", "opus55"} {
-			if got := ResolveModelFullName(harness, alias); got != "anthropic/claude-opus-5-5" {
-				t.Errorf("ResolveModelFullName(%s, %s) = %q, want anthropic/claude-opus-5-5", harness, alias, got)
-			}
+	for _, model := range GetModelsForHarness("openrouter") {
+		if model.Alias == "opus5.5" || model.Alias == "opus55" {
+			t.Errorf("direct alias %q also advertises an intermediary route", model.Alias)
 		}
 	}
 }

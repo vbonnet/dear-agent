@@ -1,7 +1,7 @@
 # Model registry
 
 - **Status:** authoritative
-- **Last updated:** 2026-09-23
+- **Last updated:** 2026-12-26
 
 Where a model identifier has to be registered before the fleet can select it,
 and how to verify an identifier before wiring it. Adding a model to one of
@@ -125,8 +125,12 @@ is what makes a zero-valued cost report look like a cheap run.
 
 ## Claude Opus 5.5
 
-**Model id: `claude-opus-5-5`.** Not `claude-opus-5.5`; the dotted spelling is
-not an accepted identifier, and AGM hands `FullName` to the harness unchanged.
+Use the provider's published ID. Claude Code uses `claude-opus-5-5`.
+Pi and OpenCode use `anthropic/claude-opus-5-5` for direct Anthropic access.
+For historical cost and context reports, recognize OpenRouter's
+[`anthropic/claude-opus-5.5`](https://openrouter.ai/anthropic/claude-opus-5.5)
+and Pi's nested `openrouter/anthropic/claude-opus-5.5`. Keep selection on
+the direct provider.
 
 | Property | Value |
 | --- | --- |
@@ -134,49 +138,15 @@ not an accepted identifier, and AGM hands `FullName` to the harness unchanged.
 | Max output | 128K tokens |
 | Standard rate | $4.00 in / $20.00 out per MTok |
 | Cache read | $0.20 per MTok (0.05x input, not the usual 0.1x) |
-| Fast mode | $8.00 / $40.00 per MTok, Claude API only |
-| Default reasoning effort | `medium` (Opus 5 defaults to `high`) |
+| Fast mode | $8.00 / $40.00 per MTok |
+| Default reasoning effort | `medium` |
 
-Source: Anthropic published pricing, read 2026-09-23.
-
-Opus 5.5 is **cheaper than Opus 5** ($4/$20 against $5/$25) despite being the
-newer model, so a rate row copied from Opus 5 overstates cost by 25%. Both
-rate tables carry the standard band only; fast mode is a second band that a
-single-rate table cannot express.
-
-Aliases: `opus5.5` and `opus55` under `claude-code`, `pi-cli`, and `openrouter`.
-The two aggregators address it as `anthropic/claude-opus-5-5`, which needs its
-own `models.yaml` row because `GetModel` normalizes only case and underscores
-and cannot reach the unqualified row from a provider-qualified spelling.
-
-### Behavioral differences that are not wired here
-
-These change how a caller must *use* the model and are recorded so the next
-change does not rediscover them. Nothing in this repository depends on them yet:
-
-- Thinking cannot be disabled. `{type: "disabled"}` and `budget_tokens` both
-  return 400 at every effort level; effort is the only depth control.
-- Forced tool choice (`tool_choice` `any` or `tool`) returns 400. Use `auto`
-  with `strict: true`, or structured outputs.
-- Computer use is only available through `computer_toolset_20260801`.
-
-### Selecting it
-
-Opus 5.5 is registered as an available option, not as anyone's default. No
-harness default, effort tier, or cross-harness abstract tier was repointed at
-it. `latest-opus` still resolves to `claude-opus-4` and the `deep` tier still
-names it; repointing those is a routing decision with its own cost profile and
-belongs in its own change.
-
-### Runtime verification status
-
-Registration was made from the published identifier and rate card, not from a
-live call. Claude authentication for detached agents is currently broken (the
-keychain-versus-file credential split), so `agm`- and CLI-driven verification of
-`claude-opus-5-5` cannot run and is not evidence either way. The locally
-installed Claude Code build (2.1.273) predates the model and does not carry the
-id, so it will reject the alias until it is updated; that is a client-version
-floor, not a registration defect.
+The [standard rate](https://platform.claude.com/docs/en/about-claude/pricing)
+and [fast rate](https://platform.claude.com/docs/en/build-with-claude/fast-mode)
+were checked on 2026-12-26. The tables estimate the standard band.
+The aliases `opus5.5` and `opus55` select this model explicitly. Existing
+routing defaults stay unchanged. Verify the installed client's catalog before
+launching, since older clients can lack these IDs.
 
 ## Published but not wired
 

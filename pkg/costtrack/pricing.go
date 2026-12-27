@@ -137,9 +137,11 @@ var (
 
 // ModelAliases maps short aliases to canonical model IDs.
 var ModelAliases = map[string]string{
-	"opus":   "claude-opus-4-8",
-	"sonnet": "claude-sonnet-4-5@20250929",
-	"haiku":  "claude-3-5-haiku-20241022",
+	"opus5.5": "claude-opus-5-5",
+	"opus55":  "claude-opus-5-5",
+	"opus":    "claude-opus-4-8",
+	"sonnet":  "claude-sonnet-4-5@20250929",
+	"haiku":   "claude-3-5-haiku-20241022",
 	// agm/internal/agent/models.go advertises both of these as public
 	// spellings of gpt-6-astra. Without them here a caller that kept the
 	// alias missed the rate row entirely and was billed at zero, which is
@@ -158,7 +160,12 @@ var PricingTable = map[string]Pricing{
 	"claude-opus-4-8":            Claude4Opus4_8,
 	"claude-opus-5":              Claude5Opus5,
 	"claude-opus-5-5":            ClaudeOpus55,
-	"anthropic/claude-opus-5-5":  ClaudeOpus55,           // OpenRouter and Pi provider-qualified naming
+	"anthropic/claude-opus-5-5":  ClaudeOpus55, // Direct Anthropic provider
+
+	// Historical OpenRouter usage. No intermediary route is registered.
+	"anthropic/claude-opus-5.5":            ClaudeOpus55, // OpenRouter vendor ID
+	"openrouter/anthropic/claude-opus-5.5": ClaudeOpus55,
+
 	"anthropic/claude-opus-5":    Claude5Opus5,           // OpenRouter and Pi provider-qualified naming
 	"claude-sonnet-4-5@20250929": Claude35Sonnet20241022, // Vertex AI naming
 	"gpt-6-astra":                GPT6Astra,
