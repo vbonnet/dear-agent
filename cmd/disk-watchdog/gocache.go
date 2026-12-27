@@ -150,7 +150,14 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 			}
 			m, ok := measureRemovable(dir, g)
 			if !ok {
-				res.Skipped[dir] = "cache root became unreadable while measuring it"
+				// Recheck the root just as we do when the initial proof fails.
+				// A missing or changed root is a skip. Persistent I/O failure
+				// must reach the admission brake even after a successful proof.
+				if rerr := cacheRootReadError(dir); rerr != nil {
+					res.Errors[dir] = fmt.Sprintf("cannot measure cache root: %v", rerr)
+					continue
+				}
+				res.Skipped[dir] = "cache root changed while measuring it"
 				continue
 			}
 			for shard, merr := range m.errs {
