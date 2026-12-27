@@ -206,35 +206,80 @@ func TestTrimDoesNotCreditConcurrentDeletion(t *testing.T) {
 }
 
 func TestTrimPreservesNewExecutableDuringRemoval(t *testing.T) {
-	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
-	dir := filepath.Join(root, "00", shardEntryName("00"))
-	if err := os.Remove(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	cold := filepath.Join(dir, "old")
-	fresh := filepath.Join(dir, "new")
-	if err := os.WriteFile(cold, []byte("old"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	aged(t, cold, 48*time.Hour)
-	aged(t, dir, 48*time.Hour)
-	cfg := canonicalCacheConfig{Dirs: []string{root}, Trim: true}
-	cfg.remove = func(path string) error {
-		if path == dir {
-			if err := os.WriteFile(fresh, []byte("new"), 0700); err != nil {
+	for _, platform := range []string{"local filesystem", "POSIX EEXIST"} {
+		t.Run(platform, func(t *testing.T) {
+			root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+			dir := filepath.Join(root, "00", shardEntryName("00"))
+			if err := os.Remove(dir); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			cold := filepath.Join(dir, "old")
+			fresh := filepath.Join(dir, "new")
+			if err := os.WriteFile(cold, []byte("old"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			aged(t, cold, 48*time.Hour)
+			aged(t, dir, 48*time.Hour)
+			cfg := canonicalCacheConfig{Dirs: []string{root}, Trim: true}
+			cfg.remove = func(path string) error {
+				if path == dir {
+					if err := os.WriteFile(fresh, []byte("new"), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if platform == "POSIX EEXIST" {
+						if err := os.Remove(path); !errors.Is(err, os.ErrExist) {
+							t.Fatalf("expected a nonempty directory: %v", err)
+						}
+						return &os.PathError{Op: "remove", Path: path, Err: os.ErrExist}
+					}
+				}
+				return os.Remove(path)
+			}
+			res := trimCanonicalCaches(cfg)
+			if len(res.Errors) != 0 || res.BytesReclaimed != 3 {
+				t.Errorf("a new entry makes the directory ineligible: %+v", res)
+			}
+			if data, err := os.ReadFile(fresh); err != nil || string(data) != "new" {
+				t.Errorf("new executable lost: %q, %v", data, err)
+			}
+		})
+	}
+}
+
+// Model an immutable file at the filesystem boundary. This runs even as root,
+// where 0500 on a directory cannot exercise a refused unlink.
+func TestTrimSeparatesFailedRootsFromSkips(t *testing.T) {
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	shard := filepath.Join(root, "00")
+	immutable := filepath.Join(shard, shardEntryName("00"))
+	aged(t, immutable, 48*time.Hour)
+	cfg := canonicalCacheConfig{Dirs: []string{root}, Trim: true}
+	cfg.remove = func(path string) error {
+		if path == immutable {
+			return &os.PathError{Op: "remove", Path: path, Err: os.ErrPermission}
 		}
 		return os.Remove(path)
 	}
 	res := trimCanonicalCaches(cfg)
-	if len(res.Errors) != 0 || res.BytesReclaimed != 3 {
-		t.Errorf("a new entry makes the directory ineligible: %+v", res)
+	if len(res.Trimmed) != 0 || len(res.Skipped) != 0 || res.Errors[shard] == "" || res.BytesReclaimed != 0 {
+		t.Errorf("total failure is neither a skip nor a trim: %+v", res)
 	}
-	if data, err := os.ReadFile(fresh); err != nil || string(data) != "new" {
-		t.Errorf("new executable lost: %q, %v", data, err)
+	other := filepath.Join(shard, strings.Repeat("0", 63)+"2-d")
+	if err := os.WriteFile(other, []byte("cold"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	aged(t, other, 48*time.Hour)
+	res = trimCanonicalCaches(cfg)
+	if len(res.Trimmed) != 1 || len(res.Skipped) != 0 || res.Errors[shard] == "" || res.BytesReclaimed != 4 {
+		t.Errorf("a refused unlink must not suppress progress in its own shard: %+v", res)
+	}
+	if _, err := os.Stat(immutable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(other); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("cold sibling survived: %v", err)
 	}
 }

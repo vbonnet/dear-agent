@@ -293,17 +293,19 @@ func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, boo
 // Other hard links and filesystem snapshots may retain their physical blocks.
 func trimCacheShards(m cacheMeasurement, g canonicalCacheConfig, res *canonicalCacheTrimResult) int64 {
 	pass := cachePass{cutoff: g.cutoff, remove: g.remove}
+	failed := len(m.errs) > 0
 	var reclaimed int64
 	for _, shard := range m.shards {
 		n, err := pass.shard(shard)
 		if err != nil {
+			failed = true
 			res.Errors[shard] = err.Error()
 		}
 		reclaimed += n
 	}
 	if pass.removed {
 		res.Trimmed = append(res.Trimmed, m.root)
-	} else {
+	} else if !failed {
 		res.Skipped[m.root] = "no cold entry removed"
 	}
 	return reclaimed
@@ -418,7 +420,7 @@ func (p *cachePass) removeExecutable(path string, files []os.DirEntry) (int64, e
 	}
 	// All listed files were removed. A new child belongs to a later build.
 	err = p.unlink(path)
-	if errors.Is(err, syscall.ENOTEMPTY) {
+	if errors.Is(err, fs.ErrExist) { // ENOTEMPTY or EEXIST on Unix.
 		return reclaimed, nil
 	}
 	return reclaimed, err
