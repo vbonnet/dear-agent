@@ -91,6 +91,8 @@ func TestDailySweepScheduleRemovesWhatNobodyUsesAndKeepsTheRest(t *testing.T) {
 	unused := add("unused", time.Now().Add(-15*day))
 	lastWeek := add("last-week", time.Now().Add(-7*day))
 
+	// Git hooks are given a repository, and one of them starts the sweep.
+	t.Setenv("GIT_DIR", filepath.Join(home, "not-this-one"))
 	restoreSweepFlags(t)
 	withSweepLookups(t, "", false, noActiveSessions, noActiveSessions)
 	sweepWorktreesDir = nil

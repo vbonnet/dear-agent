@@ -181,6 +181,10 @@ func runWorktreeSweep(cmd *cobra.Command, _ []string) error {
 }
 
 func (r sweepRequest) run(out io.Writer) error {
+	// The post-merge hook starts this, and git gives hooks a repository to work on.
+	if err := gitpkg.ForgetInheritedRepository(); err != nil {
+		return err
+	}
 	ctx := context.Background()
 
 	where := agent.WorktreeLocations{Folders: r.folders}
