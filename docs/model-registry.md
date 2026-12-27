@@ -104,6 +104,8 @@ the generic one.
 | Model | Identifier | Context | Rate (per Mtok) |
 | --- | --- | --- | --- |
 | GPT-6 Astra | `gpt-6-astra`, alias `astra` | 272K default / 872K max | $10 in, $50 out, $1.00 cache read |
+| GPT-6.2 Sol | `gpt-6.2-sol`, alias `6.2-sol` | 500K default in Codex / 872K max | $2 in, $10 out, $0.10 cache read |
+| GPT-6 Luna | `gpt-6-luna`, alias `6-luna` | 1.05M in the API; Codex's default isn't published | $0.10 in, $0.50 out, $0.01 cache read |
 | Claude Opus 5 | `claude-opus-5` | 1M | $5 in, $25 out |
 
 These are wired in the sense that `internal/pricing.Lookup` and
@@ -132,6 +134,24 @@ band. Two bands reprice it and neither is modelled in the single-rate tables:
 
 This is why `context_detector.go` wires Astra at 272000 rather than at its
 872000 maximum. The larger window is not free headroom; it is a different price.
+
+Sol and Luna are priced the same way: the standard tier, for requests of up to
+272,000 input tokens, cached ones included. Above that, the higher rate applies
+to the whole request:
+
+- Sol: $4 in, $0.20 cache read, $15 out.
+- Luna: $0.20 in, $0.02 cache read, $0.75 out.
+
+Unlike Astra's, Sol's default window in Codex is larger than that cutoff, so a
+long Sol session can cost up to twice what the tables say. OpenAI also charges
+to write its cache: `pkg/costtrack` has the 30-minute rates, $2.50 for Sol and
+$0.125 for Luna, and keeping a cache for 12 hours costs twice as much. With a
+ChatGPT sign-in none of this is billed. Codex draws on the plan, and these
+rates only say what the same work would cost through the API.
+
+Rates and windows were read on 2026-12-26 from the
+[API price list](https://developers.openai.com/api/docs/pricing) and the
+[Codex models page](https://learn.chatgpt.com/docs/models).
 
 ## Known drift
 

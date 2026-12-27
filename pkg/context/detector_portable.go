@@ -45,7 +45,7 @@ var cliContextRoutes = map[CLI]cliContextRoute{
 		messageCountEnv: []string{"OPENCODE_MESSAGE_COUNT", "DEAR_AGENT_MESSAGE_COUNT"},
 	},
 	CLICodex: {
-		source: "codex-cli", defaultModel: "gpt-5.5",
+		source: "codex-cli", defaultModel: "gpt-6.2-sol",
 		sessionEnv:      []string{"CODEX_SESSION_ID"},
 		usageEnv:        []string{"CODEX_CONTEXT_USAGE", "CODEX_TOOL_RESULT"},
 		modelEnv:        []string{"CODEX_MODEL", "DEAR_AGENT_MODEL"},
