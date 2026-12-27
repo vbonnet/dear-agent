@@ -43,5 +43,6 @@ to close them.
 | [038](ADR-038-codexbar-quota-routing.md) | CodexBar-backed quota-aware routing and cost guardrail | Accepted |
 | [039](ADR-039-ci-path-scoping-and-gateway.md) | Job-level path scoping behind an aggregate CI gateway | Proposed |
 | [040](ADR-040-lean-proofs-for-control-surfaces.md) | Lean proofs for agent control surfaces | Proposed |
+| [041](ADR-041-event-trigger-pipeline-architecture.md) | Event-triggered workflow pipelines | Proposed |
 
 Subsystem ADR directories have independent scoped numbering and indexes.
