@@ -427,7 +427,7 @@ func (e *ActExecutor) ExecuteWorkflows(
 //  1. Topologically sorts workflows based on dependencies
 //  2. Runs independent workflows in parallel
 //  3. Waits for dependencies before starting dependent workflows
-//  4. Stops execution if a dependency fails
+//  4. Skips only workflows with failed or skipped prerequisites
 //
 // Parameters:
 //   - dependencies: map of workflow -> list of workflows it depends on
@@ -461,24 +461,22 @@ func (e *ActExecutor) ExecuteWorkflowsWithDependencies(
 
 	// Execute in phases
 	for _, phase := range plan {
-		// Check if any dependencies failed
-		if err := checkDependenciesPassed(phase, dependencies, results); err != nil {
-			// Skip remaining workflows
-			for _, workflow := range phase {
-				resultsMu.Lock()
+		// Decide which workflows can run before any goroutine writes results.
+		ready := make([]string, 0, len(phase))
+		for _, workflow := range phase {
+			if err := checkDependenciesPassed(dependencies[workflow], results); err != nil {
 				results[workflow] = &WorkflowResult{
 					WorkflowPath: workflow,
 					Skipped:      true,
 					SkipReason:   err.Error(),
 				}
-				resultsMu.Unlock()
+				continue
 			}
-			continue
+			ready = append(ready, workflow)
 		}
 
-		// Run this phase (parallel within phase)
 		var wg sync.WaitGroup
-		for _, workflow := range phase {
+		for _, workflow := range ready {
 			wg.Add(1)
 			go func(w string) {
 				defer wg.Done()
@@ -690,28 +688,20 @@ func buildExecutionPlan(workflows []string, dependencies map[string][]string) ([
 	return plan, nil
 }
 
-// checkDependenciesPassed verifies all dependencies for workflows in a phase passed.
-func checkDependenciesPassed(
-	phase []string,
-	dependencies map[string][]string,
-	results map[string]*WorkflowResult,
-) error {
-	for _, workflow := range phase {
-		deps := dependencies[workflow]
-		for _, dep := range deps {
-			result, exists := results[dep]
-			if !exists {
-				return fmt.Errorf("dependency %s not executed", dep)
-			}
-			if result.Error != nil {
-				return fmt.Errorf("dependency %s failed with error: %w", dep, result.Error)
-			}
-			if result.Result != nil && !result.Result.Success {
-				return fmt.Errorf("dependency %s failed (exit %d)", dep, result.Result.ExitCode)
-			}
-			if result.Skipped {
-				return fmt.Errorf("dependency %s was skipped", dep)
-			}
+func checkDependenciesPassed(deps []string, results map[string]*WorkflowResult) error {
+	for _, dep := range deps {
+		result, exists := results[dep]
+		if !exists {
+			return fmt.Errorf("dependency %s not executed", dep)
+		}
+		if result.Error != nil {
+			return fmt.Errorf("dependency %s failed with error: %w", dep, result.Error)
+		}
+		if result.Result != nil && !result.Result.Success {
+			return fmt.Errorf("dependency %s failed (exit %d)", dep, result.Result.ExitCode)
+		}
+		if result.Skipped {
+			return fmt.Errorf("dependency %s was skipped", dep)
 		}
 	}
 	return nil
