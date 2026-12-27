@@ -276,3 +276,60 @@ func TestSweep_CleansBesideAFolderItCannotRead(t *testing.T) {
 		})
 	}
 }
+
+// A flat worktree's directory name does not identify its repository. The
+// registration in the main checkout does, even if it sorts after the worktree.
+func TestDiscoverUnreadableSibling(t *testing.T) {
+	for _, name := range []string{"a-link", "z-link", "a-dangling", "z-dangling", "a-head", "z-head"} {
+		t.Run(name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, broken := filepath.Join(root, "project"), filepath.Join(root, name)
+			git(t, root, "init", "-b", "main", repo)
+			git(t, repo, "commit", "--allow-empty", "-m", "init")
+			git(t, repo, "worktree", "add", "-b", "work", broken)
+			git(t, repo, "worktree", "lock", "--reason", "keep", broken)
+			link := filepath.Join(broken, ".git")
+			switch {
+			case strings.HasSuffix(name, "-head"):
+				dirs, err := os.ReadDir(filepath.Join(repo, ".git", "worktrees"))
+				if err != nil || len(dirs) != 1 {
+					t.Fatalf("worktree registration: %v, %v", dirs, err)
+				}
+				noPermission(t, filepath.Join(repo, ".git", "worktrees", dirs[0].Name(), "HEAD"))
+			case strings.HasSuffix(name, "-dangling"):
+				if err := os.WriteFile(link, []byte("gitdir: ../missing\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				noPermission(t, link)
+			}
+
+			for label, where := range map[string]agent.WorktreeLocations{
+				"repositories": {Repositories: []string{root}},
+				"flat":         {Folders: []string{root}},
+				"own children": {OwnChildren: []string{root}},
+			} {
+				t.Run(label, func(t *testing.T) {
+					items, err := NewRealSweepDeps().Discover(where)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(items) != 1 || items[0].Path != broken {
+						t.Fatalf("expected exactly the registered worktree, got %+v", items)
+					}
+					item := items[0]
+					// Git cannot name the branch when its own HEAD is unreadable.
+					if !strings.HasSuffix(name, "-head") && item.Branch != "work" {
+						t.Errorf("lost branch from the registration: %+v", item)
+					}
+					if !item.Locked || item.LockReason != "keep" || item.LookupError == "" || item.Repo != "project" || item.Outside != (label == "repositories") {
+						t.Fatalf("lost unreadable registration or ownership: %+v", item)
+					}
+				})
+			}
+		})
+	}
+}

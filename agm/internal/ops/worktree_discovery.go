@@ -27,34 +27,46 @@ const outsideSweptFolders = "outside-swept-folders"
 // that cannot be read, which is returned with its LookupError.
 func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktree, error) {
 	where = resolveLocations(where)
-	var out []DiscoveredWorktree
-	seen := map[string]bool{}
+	var out, failures []DiscoveredWorktree
+	seen := map[string]int{}
 	for _, folder := range slices.Concat(where.Folders, where.OwnChildren, where.Repositories) {
 		for _, probe := range worktreeProbes(folder) {
 			// One listing covers the whole repository.
-			if seen[canonicalPath(probe.path)] {
+			if _, ok := seen[canonicalPath(probe.path)]; ok {
 				continue
 			}
-			for _, dw := range registeredWorktrees(where, probe) {
-				if !seen[dw.Path] {
-					seen[dw.Path] = true
+			wts, err := probe.worktrees()
+			if err != nil {
+				failures = append(failures, DiscoveredWorktree{
+					Path: probe.path, Repo: repoLabel(where, probe.path, probe.path), LookupError: err.Error(),
+				})
+				continue
+			}
+			for _, dw := range registeredWorktrees(where, wts) {
+				if _, ok := seen[dw.Path]; !ok {
+					seen[dw.Path] = len(out)
 					out = append(out, dw)
 				}
 			}
 		}
 	}
+	// A failed probe knows only its path. A healthy sibling may still supply
+	// the registration, including its owner, lock and location.
+	for _, failure := range failures {
+		path := canonicalPath(failure.Path)
+		if i, ok := seen[path]; ok {
+			if out[i].LookupError == "" {
+				out[i].LookupError = failure.LookupError
+			}
+			continue
+		}
+		seen[path] = len(out)
+		out = append(out, failure)
+	}
 	return out, nil
 }
 
-// registeredWorktrees returns the linked worktrees of the repository that probe
-// belongs to.
-func registeredWorktrees(where agent.WorktreeLocations, probe worktreeProbe) []DiscoveredWorktree {
-	wts, err := probe.worktrees()
-	if err != nil {
-		return []DiscoveredWorktree{{
-			Path: probe.path, Repo: repoLabel(where, probe.path, probe.path), LookupError: err.Error(),
-		}}
-	}
+func registeredWorktrees(where agent.WorktreeLocations, wts []gitpkg.Worktree) []DiscoveredWorktree {
 	mainCheckout := wts[0].Path
 	var out []DiscoveredWorktree
 	for _, wt := range wts {
@@ -85,10 +97,13 @@ func registeredWorktrees(where agent.WorktreeLocations, probe worktreeProbe) []D
 // and commands run in a folder that is not answer for another repository.
 func checkLinkedWorktree(path string) error {
 	kind, err := checkoutKind(path)
-	if err == nil && kind != linkedWorktree {
-		err = errors.New("the .git file that makes it a worktree is gone or replaced")
+	if err != nil {
+		return err
 	}
-	return err
+	if kind != linkedWorktree {
+		return errors.New("the .git file that makes it a worktree is gone or replaced")
+	}
+	return gitpkg.CheckWorktreeLink(path)
 }
 
 // repoLabel names the repository as its folder in ~/worktrees/<repo>/<name>
@@ -210,6 +225,8 @@ func checkoutKind(path string) (checkout, error) {
 		return notACheckout, fmt.Errorf("stat %s: %w", gitPath, err)
 	case info.IsDir():
 		return mainClone, nil
+	case !info.Mode().IsRegular():
+		return notACheckout, fmt.Errorf("%s is not a regular file", gitPath)
 	}
 	return linkedWorktree, nil
 }
