@@ -94,13 +94,7 @@ func run() error {
 		return fmt.Errorf("reaper failed: %w", err)
 	}
 
-	if *sweepRepo != "" {
-		// The archive stands whatever happens here, and the periodic sweep
-		// covers the same worktrees, so a failure is logged and not returned.
-		if err := sweepRepository(*sweepRepo); err != nil {
-			logger.Warn("Worktree cleanup after archive failed", "repo", *sweepRepo, "error", err)
-		}
-	}
+	sweepAfterArchive(*sweepRepo)
 
 	logger.Info("Reaper completed successfully")
 	return nil
@@ -111,6 +105,18 @@ const sweepTimeout = 10 * time.Minute
 
 // executablePath is replaced in tests, whose binary has no agm beside it.
 var executablePath = os.Executable
+
+// sweepAfterArchive cleans up the repository's finished worktrees, if there is
+// one. The archive stands whatever happens here, and the periodic sweep covers
+// the same worktrees, so a failure is logged and not returned.
+func sweepAfterArchive(repo string) {
+	if repo == "" {
+		return
+	}
+	if err := sweepRepository(repo); err != nil {
+		logger.Warn("Worktree cleanup after archive failed", "repo", repo, "error", err)
+	}
+}
 
 // sweepRepository runs the installed agm's worktree sweep for one repository. It
 // uses the agm next to this binary, whose revision the caller already matched.

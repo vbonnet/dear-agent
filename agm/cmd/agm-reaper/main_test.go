@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -209,5 +210,29 @@ func TestSweepRepository_RunsTheAGMInstalledBesideTheReaper(t *testing.T) {
 	}
 	if want := "worktree sweep --execute --repo " + repo + "\n" + repo + "\n"; string(got) != want {
 		t.Errorf("agm ran with %q, want %q", got, want)
+	}
+}
+
+// A cleanup that fails is written to the log. The archive before it stands.
+func TestSweepAfterArchive_FailureIsLoggedOnly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agm"), []byte("#!/bin/sh\necho no space left\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath, oldLogger := executablePath, logger
+	t.Cleanup(func() { executablePath, logger = oldPath, oldLogger })
+	executablePath = func() (string, error) { return filepath.Join(dir, "agm-reaper"), nil }
+	var log strings.Builder
+	logger = slog.New(slog.NewTextHandler(&log, nil))
+
+	sweepAfterArchive("")
+	if log.Len() != 0 {
+		t.Errorf("nothing was to be cleaned up, and the log says %q", log.String())
+	}
+	sweepAfterArchive(dir)
+	for _, want := range []string{"cleanup after archive failed", "no space left"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log %q does not mention %q", log.String(), want)
+		}
 	}
 }

@@ -116,10 +116,89 @@ func ParkWorktree(worktreePath, name string) (ref string, err error) {
 	if err := CheckParkable(worktreePath); err != nil {
 		return "", err
 	}
-	head, err := gitLine(worktreePath, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	before, err := readGitState(worktreePath)
 	if err != nil {
 		return "", err
 	}
+	keep, err := commitToKeep(worktreePath, before, name)
+	if err != nil {
+		return "", err
+	}
+	// A commit or a `git add` in the meantime changes no file on disk, so only
+	// git's own state shows it.
+	after, err := readGitState(worktreePath)
+	if err != nil {
+		return "", err
+	}
+	if !before.equal(after) {
+		return "", errChangedMeanwhile
+	}
+	if keep == "" {
+		return "", nil
+	}
+
+	ref = ParkedRefPrefix + refSafe(name) + "-" + keep[:12]
+	if _, err := gitLine(worktreePath, nil, "update-ref", ref, keep); err != nil {
+		return "", err
+	}
+	return ref, nil
+}
+
+var errChangedMeanwhile = fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
+
+// gitState is what git keeps about a worktree outside its folder, and deletes
+// with it.
+type gitState struct {
+	head   string // the commit
+	branch string // the full name of the branch, or "HEAD"
+	index  []byte
+	// indexTime belongs to the index as much as its bytes do. A file written in
+	// the same second as the index may have changed without a trace in either,
+	// and git then compares the content. See copyIndex.
+	indexTime time.Time
+}
+
+func (s gitState) equal(other gitState) bool {
+	return s.head == other.head && s.branch == other.branch && bytes.Equal(s.index, other.index)
+}
+
+func readGitState(worktreePath string) (gitState, error) {
+	var s gitState
+	var err error
+	if s.head, err = gitLine(worktreePath, nil, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
+		return s, err
+	}
+	if s.branch, err = gitLine(worktreePath, nil, "rev-parse", "--symbolic-full-name", "HEAD"); err != nil {
+		return s, err
+	}
+	path, err := indexPath(worktreePath)
+	if err != nil {
+		return s, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return s, fmt.Errorf("stat worktree index: %w", err)
+	}
+	s.indexTime = info.ModTime()
+	if s.index, err = os.ReadFile(path); err != nil {
+		return s, fmt.Errorf("read worktree index: %w", err)
+	}
+	return s, nil
+}
+
+// copyIndex writes the index with the time it had. With a later one, git would
+// trust its record of a file that was staged and then edited within a second to
+// the same length, and the save would hold the staged content only.
+func (s gitState) copyIndex(to string) error {
+	if err := os.WriteFile(to, s.index, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(to, s.indexTime, s.indexTime)
+}
+
+// commitToKeep returns the commit that holds what exists only in the worktree,
+// or "" when the checked-out branch already keeps everything.
+func commitToKeep(worktreePath string, state gitState, name string) (string, error) {
 	files, err := uncommittedFiles(worktreePath)
 	if err != nil {
 		return "", err
@@ -128,20 +207,14 @@ func ParkWorktree(worktreePath, name string) (ref string, err error) {
 	if err != nil {
 		return "", err
 	}
-	keep := head
 	if len(files)+len(ignored.save) > 0 {
-		if keep, err = commitUncommitted(worktreePath, head, name, ignored); err != nil {
-			return "", err
-		}
-	} else if kept, err := headIsKept(worktreePath); err != nil || kept {
+		return commitUncommitted(worktreePath, state, name, ignored)
+	}
+	kept, err := headIsKept(worktreePath)
+	if err != nil || kept {
 		return "", err
 	}
-
-	ref = ParkedRefPrefix + refSafe(name) + "-" + keep[:12]
-	if _, err := gitLine(worktreePath, nil, "update-ref", ref, keep); err != nil {
-		return "", err
-	}
-	return ref, nil
+	return state.head, nil
 }
 
 // headIsKept reports whether HEAD stays reachable without the worktree: it is on
@@ -159,15 +232,24 @@ func headIsKept(worktreePath string) (bool, error) {
 }
 
 // commitUncommitted writes the working tree as a commit through an index of its
-// own, then checks the result against the files on disk.
-func commitUncommitted(worktreePath, head, name string, ignored ignoredFiles) (string, error) {
+// own, then checks the result against the files on disk. That index starts as the
+// worktree's, which knows the files a sparse checkout leaves out. An empty one
+// would record them as deleted.
+func commitUncommitted(worktreePath string, state gitState, name string, ignored ignoredFiles) (string, error) {
+	head := state.head
+	// Dated by the work and not by the clock, so that saving the same work again,
+	// after its folder could not be removed, gives the same commit and ref.
+	date, err := UncommittedActivity(worktreePath)
+	if err != nil {
+		return "", err
+	}
 	tmp, err := os.MkdirTemp("", "agm-park-")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	private := filepath.Join(tmp, "index")
-	if err := copyIndex(worktreePath, private); err != nil {
+	if err := state.copyIndex(private); err != nil {
 		return "", err
 	}
 	env := []string{"GIT_INDEX_FILE=" + private}
@@ -196,32 +278,17 @@ func commitUncommitted(worktreePath, head, name string, ignored ignoredFiles) (s
 		return "", err
 	}
 	if staged != headTree && staged != tree {
-		index, err := commitTree(worktreePath, staged, "Staged content of the worktree "+name, "-p", head)
+		index, err := commitTree(worktreePath, staged, date, "Staged content of the worktree "+name, "-p", head)
 		if err != nil {
 			return "", err
 		}
 		parents = append(parents, "-p", index)
 	}
-	return commitTree(worktreePath, tree, parkedMessage(name, ignored.drop), parents...)
+	return commitTree(worktreePath, tree, date, parkedMessage(name, ignored.drop), parents...)
 }
 
 func indexPath(worktreePath string) (string, error) {
 	return gitLine(worktreePath, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
-}
-
-// copyIndex starts the saved index from the worktree's own, which knows the
-// files a sparse checkout leaves out. An empty index would record them as
-// deleted.
-func copyIndex(worktreePath, to string) error {
-	index, err := indexPath(worktreePath)
-	if err != nil {
-		return err
-	}
-	content, err := os.ReadFile(index)
-	if err != nil {
-		return fmt.Errorf("read worktree index: %w", err)
-	}
-	return os.WriteFile(to, content, 0o600) //nolint:gosec // inside a private temporary folder
 }
 
 // verifySaved compares the index in env with the files on disk.
@@ -233,7 +300,7 @@ func verifySaved(worktreePath string, env []string, head string) error {
 	}
 	// Something may have written to the folder in the meantime.
 	if _, err := gitLine(worktreePath, env, "diff-files", "--quiet"); err != nil {
-		return fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
+		return errChangedMeanwhile
 	}
 	rest, err := gitOutput(worktreePath, env, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
@@ -244,7 +311,7 @@ func verifySaved(worktreePath string, env []string, head string) error {
 		return err
 	}
 	if len(rest)+len(ignored.save)+len(ignored.secret) > 0 {
-		return fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
+		return errChangedMeanwhile
 	}
 	return nil
 }
@@ -260,8 +327,10 @@ func checkRepositoryLinks(worktreePath string, env []string, head string) error 
 	return nil
 }
 
-func commitTree(worktreePath, tree, message string, parents ...string) (string, error) {
+func commitTree(worktreePath, tree string, date time.Time, message string, parents ...string) (string, error) {
+	when := fmt.Sprintf("@%d +0000", date.Unix())
 	identity := []string{
+		"GIT_AUTHOR_DATE=" + when, "GIT_COMMITTER_DATE=" + when,
 		"GIT_AUTHOR_NAME=agm", "GIT_AUTHOR_EMAIL=agm@localhost",
 		"GIT_COMMITTER_NAME=agm", "GIT_COMMITTER_EMAIL=agm@localhost",
 	}

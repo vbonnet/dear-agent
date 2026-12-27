@@ -275,11 +275,7 @@ func archiveSession(cmd *cobra.Command, args []string) (retErr error) {
 	// Best-effort cleanup of stale additionalDirectories in Claude settings
 	runSettingsCleanup()
 
-	if sweepRepo != "" {
-		if err := sweepRepositoryAfterArchive(sweepRepo); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: the session is archived, but its repository's worktrees were not cleaned up: %v\n", err)
-		}
-	}
+	sweepRepositoryAfterArchive(sweepRepo)
 
 	return nil
 }
@@ -492,12 +488,30 @@ func repositoryToSweep(session *ops.GetSessionResult) string {
 	return ""
 }
 
-// sweepRepositoryAfterArchive cleans the worktrees of one repository the way the periodic
-// sweep does. The archived session's own worktree is already gone by then; this
-// takes the other ones that it or an earlier session finished with.
-func sweepRepositoryAfterArchive(repo string) error {
-	sweepRepository, sweepExecute = repo, true
-	return runWorktreeSweep(&cobra.Command{}, nil)
+// sweepRepositoryAfterArchive cleans the worktrees of one repository the way the
+// periodic sweep does. The archived session's own worktree is already gone by
+// then; this takes the other ones that it or an earlier session finished with.
+// The archive stands whatever happens here, so a failure is only a warning.
+func sweepRepositoryAfterArchive(repo string) {
+	if repo == "" {
+		return
+	}
+	// The archive may have removed the folder it was started in, and git does not
+	// work from there. A folder that still exists stays, because the sweep keeps
+	// the worktree it runs in.
+	if _, err := os.Getwd(); err != nil {
+		if err := os.Chdir(repo); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: the session is archived, but its repository cannot be opened for cleanup: %v\n", err)
+			return
+		}
+	}
+	request := sweepRequest{
+		repository: repo, execute: true,
+		minIdle: defaultSweepMinIdle, maxDuration: defaultSweepMaxDuration,
+	}
+	if err := request.run(os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the session is archived, but its repository's worktrees were not cleaned up: %v\n", err)
+	}
 }
 
 // parseDuration parses duration strings like "30d", "7d", "1w", "24h"

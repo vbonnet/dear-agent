@@ -3,12 +3,13 @@ package git
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 type parkRepo struct {
@@ -34,7 +35,7 @@ func newParkRepo(t *testing.T) parkRepo {
 
 func (r parkRepo) git(dir string, args ...string) string {
 	r.t.Helper()
-	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	out, err := gittest.Command(r.t, dir, args...).CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
@@ -253,6 +254,43 @@ func TestParkWorktree_KeepsStagedContentThatTheFileNoLongerHas(t *testing.T) {
 	}
 }
 
+// Same length, same second: git can only tell the two apart by reading the file,
+// and does so because the index is no newer than the file.
+func TestParkWorktree_KeepsAnEditMadeRightAfterStaging(t *testing.T) {
+	r := newParkRepo(t)
+	r.git(r.wt, "config", "core.trustctime", "false")
+	second := time.Now().Add(-time.Hour).Truncate(time.Second)
+	setTime := func(path string) {
+		t.Helper()
+		if err := os.Chtimes(path, second, second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(r.wt, "tracked.txt")
+	r.write("tracked.txt", "staged\n")
+	setTime(file)
+	r.git(r.wt, "add", "tracked.txt")
+	r.write("tracked.txt", "edited\n")
+	setTime(file)
+	index, err := indexPath(r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setTime(index)
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.git(r.repo, "show", ref+":tracked.txt"); got != "edited" {
+		t.Errorf("the saved file reads %q, want the edit", got)
+	}
+	if got := r.git(r.repo, "show", ref+"^2:tracked.txt"); got != "staged" {
+		t.Errorf("the staged content reads %q", got)
+	}
+}
+
 func TestParkWorktree_KeepsContentThatIsOnlyStaged(t *testing.T) {
 	r := newParkRepo(t)
 	r.write("tracked.txt", "staged version\n")
@@ -275,7 +313,7 @@ func TestParkWorktree_RefusesAnUnresolvedMerge(t *testing.T) {
 	r := newParkRepo(t)
 	commitFile(t, r.wt, "tracked.txt", "ours\n", "ours")
 	commitFile(t, r.repo, "tracked.txt", "theirs\n", "theirs")
-	if out, err := exec.Command("git", "-C", r.wt, "merge", "main").CombinedOutput(); err == nil {
+	if out, err := gittest.Command(t, r.wt, "merge", "main").CombinedOutput(); err == nil {
 		t.Fatalf("the merge was meant to conflict: %s", out)
 	}
 	// The check a preview uses has to say the same as the real thing.
@@ -296,7 +334,11 @@ func TestVerifySaved_NoticesAWriteDuringTheSave(t *testing.T) {
 			r := newParkRepo(t)
 			r.write("tracked.txt", "edited\n")
 			index := filepath.Join(t.TempDir(), "index")
-			if err := copyIndex(r.wt, index); err != nil {
+			state, err := readGitState(r.wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := state.copyIndex(index); err != nil {
 				t.Fatal(err)
 			}
 			env := []string{"GIT_INDEX_FILE=" + index}
@@ -309,11 +351,74 @@ func TestVerifySaved_NoticesAWriteDuringTheSave(t *testing.T) {
 
 			r.write(file, "written meanwhile\n")
 
-			err := verifySaved(r.wt, env, "HEAD")
+			err = verifySaved(r.wt, env, "HEAD")
 			if !errors.Is(err, ErrCannotPark) || !strings.Contains(err.Error(), "changed while") {
 				t.Errorf("err = %v; want a refusal that says it changed", err)
 			}
 		})
+	}
+}
+
+// A `git add` or a commit during the save changes no file on disk, and both live
+// in what git deletes with the folder. The clean filter runs in the middle of
+// the save, which is the only one that sets an index of its own.
+func TestParkWorktree_NoticesGitChangesDuringTheSave(t *testing.T) {
+	for name, meanwhile := range map[string]string{
+		"staged":    `git -C "$wt" update-index --cacheinfo "100644,$(echo late | git -C "$wt" hash-object -w --stdin),gone.txt"`,
+		"committed": `git -C "$wt" commit -q --allow-empty -m late`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newParkRepo(t)
+			r.git(r.wt, "checkout", "-q", "--detach")
+			script := filepath.Join(t.TempDir(), "clean")
+			body := "wt='" + r.wt + "'\nif [ -n \"$GIT_INDEX_FILE\" ] && [ ! -e \"$0.ran\" ]; then\n  : > \"$0.ran\"\n  unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX\n  " + meanwhile + "\nfi >&2\ncat\n"
+			if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.git(r.repo, "config", "filter.meanwhile.clean", "sh '"+script+"'")
+			attributes := filepath.Join(t.TempDir(), "attributes")
+			r.git(r.repo, "config", "core.attributesFile", attributes)
+			if err := os.WriteFile(attributes, []byte("tracked.txt filter=meanwhile\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.write("tracked.txt", "edited\n")
+
+			ref, err := ParkWorktree(r.wt, "wt")
+
+			if _, statErr := os.Stat(script + ".ran"); statErr != nil {
+				t.Fatal("setup: nothing happened during the save")
+			}
+			if !errors.Is(err, ErrCannotPark) || ref != "" {
+				t.Errorf("ParkWorktree = %q, %v; want a refusal", ref, err)
+			}
+			if refs := r.git(r.repo, "for-each-ref", ParkedRefPrefix); refs != "" {
+				t.Errorf("a refused save left a ref: %s", refs)
+			}
+		})
+	}
+}
+
+// A folder that cannot be removed is saved again by the next sweep, which must
+// not pile up refs.
+func TestParkWorktree_SavingTheSameWorkAgainGivesTheSameRef(t *testing.T) {
+	r := newParkRepo(t)
+	r.write("tracked.txt", "staged\n")
+	r.git(r.wt, "add", "tracked.txt")
+	r.write("tracked.txt", "edited\n")
+	first, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond) // git keeps whole seconds
+
+	second, err := ParkWorktree(r.wt, "wt")
+
+	if err != nil || first == "" || second != first {
+		t.Errorf("refs = %q, %q (err=%v); want the same one twice", first, second, err)
+	}
+	r.write("tracked.txt", "edited again\n")
+	if third, err := ParkWorktree(r.wt, "wt"); err != nil || third == first {
+		t.Errorf("new work got the ref %q (err=%v), want another one", third, err)
 	}
 }
 

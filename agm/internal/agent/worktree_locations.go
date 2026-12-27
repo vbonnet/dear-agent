@@ -17,6 +17,10 @@ type WorktreeLocations struct {
 	OwnChildren []string
 	// InRepo are folders relative to a repository's main checkout.
 	InRepo []string
+	// Repositories are folders that hold main checkouts. Nothing in them is
+	// cleaned. They are how a repository is found whose only worktrees are in
+	// its own InRepo folders.
+	Repositories []string
 }
 
 // harnessWorktreeLocations has one entry for every harness, empty ones
@@ -50,9 +54,13 @@ func inRepo(folder string) func(string) WorktreeLocations {
 func noWorktrees(string) WorktreeLocations { return WorktreeLocations{} }
 
 // AllWorktreeLocations merges the locations of every known harness with
-// ~/worktrees, where the repository's own guidance has sessions put them.
+// ~/worktrees, where the repository's own guidance has sessions put them, and
+// ~/src, where it has main checkouts.
 func AllWorktreeLocations(home string) WorktreeLocations {
-	all := WorktreeLocations{Folders: []string{filepath.Join(home, "worktrees")}}
+	all := WorktreeLocations{
+		Folders:      []string{filepath.Join(home, "worktrees")},
+		Repositories: []string{filepath.Join(home, "src")},
+	}
 	inRepoSeen := map[string]bool{}
 	for _, name := range KnownHarnesses() {
 		locations, ok := harnessWorktreeLocations[name]
@@ -62,6 +70,7 @@ func AllWorktreeLocations(home string) WorktreeLocations {
 		l := locations(home)
 		all.Folders = append(all.Folders, l.Folders...)
 		all.OwnChildren = append(all.OwnChildren, l.OwnChildren...)
+		all.Repositories = append(all.Repositories, l.Repositories...)
 		for _, folder := range l.InRepo {
 			if !inRepoSeen[folder] {
 				inRepoSeen[folder] = true
