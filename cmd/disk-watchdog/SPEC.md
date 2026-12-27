@@ -3,6 +3,7 @@
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+- Volume observations: `cmd/disk-watchdog/cache_volume_test.go` and `cmd/disk-watchdog/volume_supported_test.go`.
 - Canonical Go build cache evidence: `cmd/disk-watchdog/gocache_test.go` (DW-52 through DW-57),
   `cmd/disk-watchdog/gocache_fuzz_test.go` (DW-52, DW-55, DW-60) and
   `cmd/disk-watchdog/gocache_review_test.go` (DW-52, DW-55 through DW-59:
@@ -188,7 +189,7 @@ would worsen an outage rather than resolve it.
 
 **DW-55** When identifying a canonical Go build cache, the system shall apply no age or liveness gate, because every build touches the canonical cache and a content-addressed entry removed under a running build is a cache miss rather than a corruption. The shard directory a concurrent build has already opened is not itself regenerable on demand, so it shall survive the trim.
 
-**DW-56** When a shard directory cannot be emptied, the system shall record it as an error and shall count only the bytes the filesystem actually returned, so a still-full disk is never reported as remediated.
+**DW-56** When a shard cannot be emptied, the system shall record the error and report the root’s volume change as unavailable. A partial trim shall never supply a successful reclaim observation.
 
 **DW-57** When the configured canonical-cache budget is negative, not a number, not finite, or larger than a representable byte count, the system shall reject it as a usage error and exit 2. Zero is a valid budget meaning "trim on any breached tick"; passing empty cache directories is the supported way to disable the trim.
 
@@ -201,3 +202,7 @@ would worsen an outage rather than resolve it.
 **DW-61** If a configured canonical-cache path, or a directory directly under a configured parent that is examined as a candidate cache root under DW-59, cannot be read to run the structural proof for any reason other than being absent, not a directory, or owned by another user, then the system shall delete nothing there and shall record the path as a trim error, so a breached tick engages the admission brake under the same rule as a failed shard trim. Those three cases shall remain an ordinary skip.
 
 **DW-62** If a shard of a proven canonical cache cannot be fully walked to measure its size, then the system shall record that shard as a trim error rather than count its unread bytes as zero, so an unmeasurable cache cannot pass as within budget and a breached tick engages the admission brake.
+
+**DW-63** When the watchdog attempts a canonical cache trim, the system shall record the available bytes before and after on the same filesystem and their signed difference by root under `volume_space`, or report an explicit measurement error without a delta. A measured zero is distinct from unavailable evidence. A preview, skip or healthy tick shall produce no volume observation.
+
+**DW-64** When reporting a canonical cache trim, the system shall preserve `bytes_reclaimed` as a legacy logical size estimate, label it accordingly in text and separate it from volume movement. Neither file sizes nor volume changes shall be attributed as exclusive physical reclaim, because unrelated activity or shared extents can affect either figure.

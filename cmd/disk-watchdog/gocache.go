@@ -101,8 +101,10 @@ func (c canonicalCacheConfig) withDefaults() canonicalCacheConfig {
 type canonicalCacheTrimResult struct {
 	Scanned int      `json:"scanned"`
 	Trimmed []string `json:"trimmed,omitempty"`
-	// BytesReclaimed counts only bytes that were actually deleted.
-	BytesReclaimed int64 `json:"bytes_reclaimed"`
+	// BytesReclaimed retains the legacy logical estimate from shard file lengths.
+	// Shared inodes and clones can leave those same blocks allocated.
+	BytesReclaimed int64                    `json:"bytes_reclaimed"`
+	VolumeSpace    map[string]volumeReceipt `json:"volume_space,omitempty"`
 	// BytesReclaimable is what a non-dry-run pass would have deleted.
 	BytesReclaimable int64             `json:"bytes_reclaimable,omitempty"`
 	Skipped          map[string]string `json:"skipped,omitempty"`
@@ -179,7 +181,10 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 			continue
 		}
 		for _, m := range measured {
-			res.BytesReclaimed += trimCacheShards(m, g, &res)
+			if res.VolumeSpace == nil {
+				res.VolumeSpace = make(map[string]volumeReceipt)
+			}
+			res.VolumeSpace[m.root] = reportCacheTrim(m, g, &res)
 			res.Trimmed = append(res.Trimmed, m.root)
 		}
 	}
@@ -355,10 +360,8 @@ func dirBytesStrict(dir string) (int64, error) {
 	return total, err
 }
 
-// trimCacheShards empties each measured shard and returns the bytes deletion
-// actually reclaimed. A shard that fails to empty is recorded as an error and
-// contributes only what the filesystem gave back: counting an undeleted shard
-// as reclaimed is how a still-full disk gets reported as remediated.
+// trimCacheShards estimates the logical size removed from measured shards.
+// An incomplete deletion can only contribute a nonnegative net reduction.
 //
 // The shard directories themselves survive. Go creates all 256 once, when it
 // opens the cache, and later writes entries into them without recreating the
@@ -372,7 +375,7 @@ func trimCacheShards(m cacheMeasurement, g canonicalCacheConfig, res *canonicalC
 		before := m.sizes[shard]
 		if err := emptyShard(shard, g); err != nil {
 			res.Errors[shard] = err.Error()
-			reclaimed += before - g.sizeOf(shard)
+			reclaimed += max(int64(0), before-g.sizeOf(shard))
 			continue
 		}
 		reclaimed += before
@@ -501,10 +504,18 @@ func trimOversizedCanonicalCaches(cfg config, breached bool) *canonicalCacheTrim
 // summarizeCanonicalCacheTrim renders one line for the watchdog's report.
 func summarizeCanonicalCacheTrim(res canonicalCacheTrimResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "go cache  : %d scanned, %d trimmed, %s reclaimed",
+	fmt.Fprintf(&b, "go cache  : %d scanned, %d trim attempts, %s estimated logical bytes removed",
 		res.Scanned, len(res.Trimmed), humanBytes(res.BytesReclaimed))
 	if res.BytesReclaimable > 0 {
-		fmt.Fprintf(&b, " (%s reclaimable)", humanBytes(res.BytesReclaimable))
+		fmt.Fprintf(&b, " (%s logical size eligible)", humanBytes(res.BytesReclaimable))
+	}
+	for _, root := range res.Trimmed {
+		v := res.VolumeSpace[root]
+		if v.spaceSample == nil {
+			fmt.Fprintf(&b, ", volume change unavailable for %q", root)
+			continue
+		}
+		fmt.Fprintf(&b, ", available volume change for %q: %+d B", root, v.Delta)
 	}
 	if len(res.Errors) > 0 {
 		fmt.Fprintf(&b, ", %d error(s)", len(res.Errors))

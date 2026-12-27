@@ -1,0 +1,104 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type trimReceipt struct {
+	Removed int64 `json:"bytes_reclaimed"`
+	Volumes map[string]struct {
+		Before *int64 `json:"available_before_bytes"`
+		After  *int64 `json:"available_after_bytes"`
+		Delta  *int64 `json:"delta_bytes"`
+		Error  string `json:"error"`
+	} `json:"volume_space"`
+}
+
+func readTrimReceipt(t *testing.T, res canonicalCacheTrimResult) trimReceipt {
+	t.Helper()
+	data, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got trimReceipt
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestCanonicalCacheReportsVolumeMovementSeparately(t *testing.T) {
+	parent := t.TempDir()
+	root := mkBuildCache(t, filepath.Join(parent, "go-build"))
+	// The same inode survives under another name after the cache is emptied.
+	source := filepath.Join(root, "00", shardEntryName("00"))
+	survivor := filepath.Join(parent, "survivor")
+	if err := os.Link(source, survivor); err != nil {
+		t.Fatal(err)
+	}
+	ageTrimEntries(t, root)
+	before := cacheBytes(t, root)
+	cfg := canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1}
+	for _, c := range []canonicalCacheConfig{cfg, {Dirs: cfg.Dirs, MaxBytes: before, Trim: true}} {
+		preview := readTrimReceipt(t, trimCanonicalCaches(c))
+		if preview.Removed != 0 || len(preview.Volumes) != 0 {
+			t.Fatalf("unexecuted trim reported measurements: %+v", preview)
+		}
+	}
+	cfg.Trim = true
+	result := trimCanonicalCaches(cfg)
+	if len(result.Errors) != 0 || nonEmptyShards(t, root) != 0 {
+		t.Fatalf("unsuccessful trim: %+v", result)
+	}
+	if data, err := os.ReadFile(survivor); err != nil || string(data) != "0123456789" {
+		t.Fatalf("other name changed: %q %v", data, err)
+	}
+	report := readTrimReceipt(t, result)
+	obs, ok := report.Volumes[root]
+	if !ok || len(report.Volumes) != 1 || obs.Before == nil || obs.After == nil || obs.Delta == nil || obs.Error != "" {
+		t.Fatalf("missing volume samples for a successful trim: %+v", report)
+	}
+	if *obs.Before <= 0 || *obs.After <= 0 || *obs.After-*obs.Before != *obs.Delta || report.Removed != before {
+		t.Errorf("incorrect receipt: %+v", report)
+	}
+	summary := summarizeCanonicalCacheTrim(result)
+	if !strings.Contains(summary, "logical") || !strings.Contains(summary, "volume") || strings.Contains(summary, " reclaimed") {
+		t.Errorf("ambiguous report: %s", summary)
+	}
+}
+
+func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	ageTrimEntries(t, root)
+	res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1, Trim: true, remove: func(string) error { return os.ErrPermission }})
+	if len(res.Errors) == 0 || nonEmptyShards(t, root) != 256 {
+		t.Fatalf("failed trim lost evidence: %+v", res)
+	}
+	obs, ok := readTrimReceipt(t, res).Volumes[root]
+	if !ok || obs.Error == "" || obs.Delta != nil {
+		t.Fatalf("failed trim should have no measured result: %+v", obs)
+	}
+}
+
+func ageTrimEntries(t *testing.T, root string) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			aged(t, path, 48*time.Hour)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
