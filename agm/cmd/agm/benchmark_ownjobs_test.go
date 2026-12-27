@@ -66,6 +66,15 @@ func TestReportTellsModesApart(t *testing.T) {
 	}
 }
 
+func TestReportSaysWhenACostIsUnknown(t *testing.T) {
+	var out strings.Builder
+	printStandings(&out, []benchmarks.Standing{{Model: "m", Solved: 1, CostUnknown: 1}, {Model: "m"}})
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(rows) != 3 || !strings.Contains(rows[1], " unknown ") || strings.Contains(rows[2], "unknown") {
+		t.Errorf("report =\n%s\nwant the first cost unknown", out.String())
+	}
+}
+
 func TestReportCoversOneSuite(t *testing.T) {
 	dir := t.TempDir()
 	write := func(suite benchmarks.Suite) string {

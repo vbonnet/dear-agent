@@ -10,11 +10,11 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 
 ## Requirements
 
-**OWNJOBS-01** When job files are loaded, the system shall reject an unknown or missing field, a repeated id, a second document in one file, and a job whose hidden tests or known answer are absent.
+**OWNJOBS-01** When job files are loaded, the system shall reject an unknown or missing field, a repeated id, a second document in one file, a job whose hidden tests or known answer are absent, and a named test that no hidden file defines.
 
 **OWNJOBS-02** When an attempt starts, the system shall give the coding tool a workspace that holds the job's base commit, the commit before it, and no later history.
 
-**OWNJOBS-03** While a coding tool or a graded test runs, the system shall hide the person's home folder, the temporary folders, every clone and worktree of the repository, the job files, and the results of earlier attempts.
+**OWNJOBS-03** While a coding tool or a graded test runs, the system shall hide the person's home folder, the temporary folders, every clone and worktree of the repository, the job files, and the results of earlier attempts, and shall make readable no more of these than the programs the attempt needs and what those run on.
 
 **OWNJOBS-04** While a coding tool runs, the system shall refuse every network destination except the hosts of that tool's model provider, and shall record what it refused.
 
@@ -32,11 +32,17 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 
 **OWNJOBS-11** When a review job is graded, the system shall count the attempt as solved only when one of the first findings, up to the job's limit, points at the lines of a known defect and names it.
 
-**OWNJOBS-12** When an attempt reaches its time limit, the system shall stop it and grade what it left behind.
+**OWNJOBS-12** When an attempt reaches its time limit, the system shall interrupt the coding tool, so that it can still report what it used, and shall grade what it left behind.
 
 **OWNJOBS-13** If the coding tool fails, or a model other than the one asked for answers, then the system shall record an error and not an unsolved attempt.
 
 **OWNJOBS-14** Where the known answer or no change stands in for a model, the system shall grade it as it grades a model's attempt.
+
+**OWNJOBS-15** When an attempt fails or the run is interrupted, the system shall keep what the attempt changed.
+
+**OWNJOBS-16** If a coding tool ends without an account of what it used, then the system shall record the attempt's cost as unknown and not as zero.
+
+**OWNJOBS-17** When an attempt is graded, the system shall use the programs and settings it started with, and none that the attempt left.
 
 ## BDD Traceability
 

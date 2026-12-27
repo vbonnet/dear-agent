@@ -58,8 +58,11 @@ price in dollars per million tokens:
 
 `--budget` is required. It counts what the tokens would cost at list price, also
 on a subscription, and is checked between attempts, so the last one can go over.
-An attempt ends after `--timeout` (30 minutes) and is graded as it stands.
-Results are written after every attempt.
+An attempt ends after `--timeout` (30 minutes) and is graded as it stands. Its
+cost leaves out the answer the model was writing at that moment. If the tool
+ends without saying what it used, the cost is unknown and no further attempt
+starts, since the budget can't be checked. Results are written after every
+attempt, and a report takes several files, so run what is left with `--only`.
 
 ```sh
 /tmp/agm benchmark report .dear-agent/benchmarks/own-jobs-*.json
@@ -67,16 +70,19 @@ Results are written after every attempt.
 
 This ranks the combinations for each role by how many attempts they solved,
 then by cost per solved attempt. Attempts that broke down, for instance on a
-usage limit, are counted apart. Each one's changes are kept as a patch whose
-path is in the results.
+usage limit, are counted apart. A cost of `unknown` ranks after the known ones.
+Every attempt's changes are kept as a patch whose path is in the results, also
+when it broke down or you interrupted it.
 
 ## What the model can reach
 
 It works in a new repository that holds the job's starting commit and the one
 before it, so the real fix isn't there to find. A sandbox (`bwrap` on Linux,
-`sandbox-exec` on macOS) hides your home folder, your clones, the hidden tests
-and earlier attempts, and lets only its own model provider through. Web tools,
-plugins, servers and subagents are off. Without a working sandbox there is no run.
+`sandbox-exec` on macOS) hides your home folder, temporary files and clones, the
+hidden tests and earlier attempts. Of those it can read only the programs it
+needs, such as the coding tool, and not what lies next to them. The sandbox lets
+only the model's own provider through. Web tools, plugins, servers and subagents
+are off. Without a working sandbox there is no run.
 
 ## What the results can't tell you
 

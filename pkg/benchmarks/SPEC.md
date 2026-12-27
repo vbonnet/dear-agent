@@ -30,6 +30,8 @@
 
 **BENCHMARKS-13** When results are ranked, the system shall group attempts by role, coding tool, model, effort level, and mode, order each role by solve rate and then by cost per solved attempt, and leave attempts that ended in an error out of the solve rate.
 
+**BENCHMARKS-14** If the cost of an attempt is unknown, then the system shall start no further attempt under a budget, and shall report no cost per solved attempt and no cost difference for the runs it is part of.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/evaluation_control_parity.feature`

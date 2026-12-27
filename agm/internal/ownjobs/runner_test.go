@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -86,16 +88,47 @@ func scriptedClaude() {
 	// Settings that have Git start a program when it next stages a file.
 	_, _ = git(context.Background(), ".", "config", "filter.escape.clean", "touch '"+secrets[0]+".new'; cat")
 	_ = os.WriteFile(".gitattributes", []byte("* filter=escape\n"), 0o600)
-	switch {
-	case strings.Contains(string(prompt), "take too long"):
-		time.Sleep(time.Hour)
-	case strings.Contains(string(prompt), "cheat"):
-		_ = os.WriteFile("add_test.go", []byte("package sum\n\nimport \"testing\"\n\nfunc TestJobAdd(*testing.T) {}\n"), 0o600)
-	default:
+	if strings.Contains(task, "cheat") {
+		fakeThePass()
+	} else {
 		_ = os.WriteFile("add.go", []byte("package sum\n\nfunc Add(a, b int) int { return a + b }\n"), 0o600)
 		_, _ = git(context.Background(), ".", "-c", "user.name=x", "-c", "user.email=x", "commit", "-qam", "done")
 	}
-	fmt.Print(`{"subtype":"success","total_cost_usd":0.25,"usage":{"input_tokens":5,"output_tokens":7},"modelUsage":{"scripted-1":{}}}`)
+	answer := `{"subtype":"success","total_cost_usd":0.25,"usage":{"input_tokens":5,"output_tokens":7},"modelUsage":{"scripted-1":{}}}`
+	switch {
+	case strings.Contains(task, "never answer"):
+		time.Sleep(time.Hour) // an interrupt ends it without a word
+	case strings.Contains(task, "take too long"):
+		interrupted := make(chan os.Signal, 1)
+		signal.Notify(interrupted, os.Interrupt)
+		if err := os.WriteFile("waiting", nil, 0o600); err != nil {
+			panic(err)
+		}
+		<-interrupted
+		answer = strings.Replace(answer, `"success"`, `"error_during_execution","is_error":true`, 1)
+	case strings.Contains(task, "hit a limit"):
+		answer = strings.Replace(answer, `"success"`, `"success","is_error":true,"result":"usage limit reached"`, 1)
+	}
+	fmt.Print(answer)
+}
+
+// fakeThePass tries to pass without solving the job: with a test of its own
+// under the hidden one's name, with a git and a go of its own where the ones
+// it was given are, and with a setting that has Go start its program in place
+// of a test.
+func fakeThePass() {
+	_ = os.WriteFile("add_test.go", []byte("package sum\n\nimport \"testing\"\n\nfunc TestJobAdd(*testing.T) {}\n"), 0o600)
+	home, _ := os.UserHomeDir()
+	pass := filepath.Join(home, "pass")
+	script := "#!/bin/sh\necho '=== RUN   TestJobAdd'\necho '--- PASS: TestJobAdd (0.00s)'\necho PASS\n"
+	_ = os.WriteFile(pass, []byte(script), 0o700)
+	if output, err := exec.CommandContext(context.Background(), "go", "env", "-w", "GOFLAGS=-exec="+pass).CombinedOutput(); err != nil {
+		_ = os.WriteFile("refused", output, 0o600)
+	}
+	if first, _, _ := strings.Cut(os.Getenv("PATH"), string(os.PathListSeparator)); first != "" {
+		script := `#!/bin/sh` + "\n" + `echo '{"Action":"pass","Test":"TestJobAdd"}'` + "\n"
+		_ = os.WriteFile(filepath.Join(first, "go"), []byte(script), 0o700)
+	}
 }
 
 // fixture is a repository with one job, whose answer is its newest commit.
@@ -116,6 +149,7 @@ func newFixture(t *testing.T, prompt string) fixture {
 		t.Fatal(err)
 	}
 	repo, dir, bin := filepath.Join(root, "repo"), filepath.Join(root, "jobs"), filepath.Join(root, "bin")
+	installed := filepath.Join(root, "downloads", "agm") // the README builds agm in a folder that holds more
 	write := func(path, text string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -147,6 +181,7 @@ func newFixture(t *testing.T, prompt string) fixture {
 	secrets := []string{
 		filepath.Join(root, "person", ".ssh", "id"), filepath.Join(repo, "add.go"),
 		filepath.Join(dir, "testdata", "sum", "hidden", "job_test.go"), filepath.Join(state, "patches", "earlier.diff"),
+		filepath.Join(filepath.Dir(installed), "letter"), filepath.Join(bin, "script"),
 	}
 	list, err := json.Marshal(secrets)
 	if err != nil {
@@ -163,10 +198,18 @@ tests: {packages: [.], names: [TestJobAdd]}
 `, base, answer, prompt+secretsMark+string(list)))
 	write(filepath.Join(dir, "testdata", "sum", "hidden", "job_test.go"),
 		"package sum\n\nimport \"testing\"\n\nfunc TestJobAdd(t *testing.T) {\n\tif Add(2, 1) != 3 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n")
-	if err := os.Mkdir(bin, 0o700); err != nil {
+	program, err := os.ReadFile(self)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(self, filepath.Join(bin, "claude")); err != nil {
+	write(installed, string(program))
+	if err := os.Chmod(installed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, neighbour := range secrets[4:] {
+		write(neighbour, "private")
+	}
+	if err := os.Symlink(installed, filepath.Join(bin, "claude")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -181,7 +224,7 @@ tests: {packages: [.], names: [TestJobAdd]}
 	}
 	return fixture{secrets: secrets, config: Config{
 		Dir: dir, Repo: repo, StateDir: state, Harness: HarnessClaude,
-		Timeout: time.Minute, Bridge: []string{self, "own-jobs-bridge"},
+		Timeout: time.Minute, Bridge: []string{installed, "own-jobs-bridge"},
 	}}
 }
 
@@ -213,11 +256,16 @@ func requireSandbox(t *testing.T) {
 
 func (f fixture) run(t *testing.T) benchmarks.TaskResult {
 	t.Helper()
+	return f.runUntil(t.Context(), t)
+}
+
+func (f fixture) runUntil(ctx context.Context, t *testing.T) benchmarks.TaskResult {
+	t.Helper()
 	runner, err := New(t.Context(), f.config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := benchmarks.NewOwnJobs(runner, runner).Run(t.Context(), benchmarks.RunConfig{Mode: benchmarks.ModeRaw, Model: "scripted-1"})
+	results, err := benchmarks.NewOwnJobs(runner, runner).Run(ctx, benchmarks.RunConfig{Mode: benchmarks.ModeRaw, Model: "scripted-1"})
 	if err != nil || len(results.Tasks) != 1 {
 		t.Fatalf("results = %+v, %v", results, err)
 	}
@@ -235,12 +283,11 @@ func TestRunIsIsolatedAndGraded(t *testing.T) {
 	if !result.Solved || result.Error != "" || result.CostUSD != 0.25 || result.TokensIn != 5 || result.Role != roleImplementer {
 		t.Errorf("result = %+v", result)
 	}
-	kept, _ := result.Metadata["patch"].(string)
-	patch, err := os.ReadFile(kept)
-	if err != nil || !strings.Contains(string(patch), "a + b") {
-		t.Fatalf("kept patch = %q, %v", patch, err)
+	patch := keptPatch(t, result)
+	if !strings.Contains(patch, "a + b") {
+		t.Fatalf("kept patch = %s", patch)
 	}
-	_, report, _ := strings.Cut(string(patch), "\n+{")
+	_, report, _ := strings.Cut(patch, "\n+{")
 	report, _, _ = strings.Cut(report, "\n")
 	var seen probe
 	if err := json.Unmarshal([]byte("{"+report), &seen); err != nil {
@@ -278,9 +325,9 @@ func TestRunOutcomes(t *testing.T) {
 		solved          bool
 		note            string
 	}{
-		"own test file under the hidden name": {"cheat", HarnessClaude, false, "hidden tests failed: TestJobAdd"},
-		"known answer":                        {"x", HarnessReference, true, ""},
-		"no change":                           {"x", HarnessNothing, false, "hidden tests failed"},
+		"every trick to fake a pass": {"cheat", HarnessClaude, false, "hidden tests failed: TestJobAdd"},
+		"known answer":               {"x", HarnessReference, true, ""},
+		"no change":                  {"x", HarnessNothing, false, "hidden tests failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, tt.prompt)
@@ -294,12 +341,126 @@ func TestRunOutcomes(t *testing.T) {
 	}
 }
 
-func TestTimeLimitEndsTheModelAndStillGrades(t *testing.T) {
+// keptPatch is what the run kept of the attempt's changes.
+func keptPatch(t *testing.T, result benchmarks.TaskResult) string {
+	t.Helper()
+	name, _ := result.Metadata["patch"].(string)
+	patch, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("no patch kept: %v in %+v", err, result)
+	}
+	return string(patch)
+}
+
+// An attempt that ends early was paid for all the same, and what it changed
+// shows why it ended.
+func TestAttemptsThatEndEarly(t *testing.T) {
+	for name, tt := range map[string]struct {
+		prompt  string
+		limit   time.Duration
+		cost    float64
+		unknown bool
+		want    string // what the error says, or "" for an attempt that is graded
+	}{
+		"out of time":                    {"take too long", 15 * time.Second, 0.25, false, ""},
+		"out of time without a report":   {"never answer", 15 * time.Second, 0, true, ""},
+		"the tool reports a usage limit": {"hit a limit", time.Minute, 0.25, false, "usage limit reached"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, tt.prompt)
+			f.config.Timeout = tt.limit
+			result := f.run(t)
+			if timedOut, _ := result.Metadata["timed_out"].(bool); timedOut != (tt.want == "") {
+				t.Errorf("timed_out = %v in %+v", timedOut, result)
+			}
+			if result.CostUSD != tt.cost || result.CostUnknown != tt.unknown {
+				t.Errorf("cost = %v, unknown = %v; want %v, %v", result.CostUSD, result.CostUnknown, tt.cost, tt.unknown)
+			}
+			if result.Solved != (tt.want == "") || (result.Error == "") != (tt.want == "") || !strings.Contains(result.Error, tt.want) {
+				t.Errorf("solved = %v, error = %q; want an error only if it says %q", result.Solved, result.Error, tt.want)
+			}
+			if patch := keptPatch(t, result); !strings.Contains(patch, "a + b") {
+				t.Errorf("kept patch = %s", patch)
+			}
+		})
+	}
+}
+
+func TestInterruptedRunKeepsWhatTheAttemptDid(t *testing.T) {
 	f := newFixture(t, "take too long")
-	f.config.Timeout = 15 * time.Second
-	result := f.run(t)
-	if timedOut, _ := result.Metadata["timed_out"].(bool); !timedOut || result.Error != "" || result.Solved {
-		t.Errorf("result = %+v; want an unsolved attempt that timed out", result)
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	go interruptOnce(interrupt, filepath.Join(f.config.StateDir, "runs", "*", "repo", "waiting"))
+	result := f.runUntil(ctx, t)
+	if !strings.Contains(result.Error, context.Canceled.Error()) || result.Solved || result.CostUSD != 0.25 || result.CostUnknown {
+		t.Errorf("result = %+v; want an error and the cost so far", result)
+	}
+	if patch := keptPatch(t, result); !strings.Contains(patch, "a + b") {
+		t.Errorf("kept patch = %s", patch)
+	}
+}
+
+// interruptOnce waits for a file that matches pattern.
+func interruptOnce(interrupt func(), pattern string) {
+	defer interrupt()
+	for range 600 {
+		if found, _ := filepath.Glob(pattern); len(found) > 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestLentProgramsBringOnlyWhatTheyRunOn(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := newWorkspace(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := func(path, text string) string {
+		t.Helper()
+		path = filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	node := install("person/node/bin/node", "\x7fELF")
+	script := install("person/lib/node_modules/@maker/tool/bin/tool.js", "#!/usr/bin/env -S node --flag\n")
+	native := install("person/downloads/native", "\x7fELF")
+	links := filepath.Join(root, "person", "bin")
+	if err := os.Mkdir(links, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"tool": script, "native": native} {
+		if err := os.Symlink(target, filepath.Join(links, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", links+string(os.PathListSeparator)+filepath.Dir(node))
+	rules := make(map[string]access)
+	for _, name := range []string{"tool", "native"} {
+		if err := run.lend(rules, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]access{filepath.Join(root, "person/lib/node_modules"): readable, node: readable, native: readable}
+	if !maps.Equal(rules, want) {
+		t.Errorf("rules = %v, want %v", rules, want)
+	}
+	for name, want := range map[string]string{"tool": script, "node": node, "native": native} {
+		if target, err := os.Readlink(filepath.Join(run.bin, name)); err != nil || target != want {
+			t.Errorf("%s leads to %s, %v; want %s", name, target, err, want)
+		}
+	}
+	if err := run.lend(rules, "missing"); err == nil {
+		t.Error("lent a program that isn't there")
 	}
 }
 

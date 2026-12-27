@@ -19,6 +19,7 @@ import (
 type workspace struct {
 	root, repo, home, temp, goCache string
 	tool                            string // the coding tool's settings and sign-in
+	bin                             string // links to the programs an attempt is lent
 	base                            string
 }
 
@@ -35,9 +36,9 @@ func newWorkspace(stateDir string) (workspace, error) {
 	w = workspace{
 		root: root, repo: filepath.Join(root, "repo"), home: filepath.Join(root, "home"),
 		temp: filepath.Join(root, "tmp"), goCache: filepath.Join(root, "gocache"),
-		tool: filepath.Join(root, "tool"),
+		tool: filepath.Join(root, "tool"), bin: filepath.Join(root, "bin"),
 	}
-	for _, dir := range []string{w.repo, w.home, w.temp, w.tool} {
+	for _, dir := range []string{w.repo, w.home, w.temp, w.tool, w.bin} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return w, err
 		}
@@ -271,8 +272,12 @@ func testVerdict(stdout, stderr []byte, names []string, testErr error) string {
 
 type goEnvironment struct{ root, modules string }
 
+// goPaths asks the installed Go where it is, away from any go.mod, which could
+// have another version answer.
 func goPaths(ctx context.Context) (goEnvironment, error) {
-	output, err := exec.CommandContext(ctx, "go", "env", "GOROOT", "GOMODCACHE").Output()
+	cmd := exec.CommandContext(ctx, "go", "env", "GOROOT", "GOMODCACHE")
+	cmd.Dir, cmd.Env = string(filepath.Separator), append(os.Environ(), "GOTOOLCHAIN=local", "GOWORK=off")
+	output, err := cmd.Output()
 	if err != nil {
 		return goEnvironment{}, fmt.Errorf("go env: %w", err)
 	}

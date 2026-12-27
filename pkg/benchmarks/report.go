@@ -24,14 +24,16 @@ type Standing struct {
 	Errored      int           `json:"errored"`
 	SolveRate    float64       `json:"solve_rate"` // Solved / Graded
 	CostUSD      float64       `json:"cost_usd"`
-	CostPerSolve *float64      `json:"cost_per_solve"` // nil when nothing was solved
+	CostUnknown  int           `json:"cost_unknown,omitempty"` // attempts whose cost is unknown; above 0, CostUSD is too low
+	CostPerSolve *float64      `json:"cost_per_solve"`         // nil when nothing was solved or a cost is unknown
 	TokensIn     int           `json:"tokens_in"`
 	TokensOut    int           `json:"tokens_out"`
 	AvgDuration  time.Duration `json:"avg_duration_ns"` // per graded attempt
 }
 
 // Standings ranks the combinations in runs, role by role: the highest solve
-// rate first and, between equals, the cheapest per solved attempt.
+// rate first and, between equals, the cheapest per solved attempt. One with a
+// cost that is unknown comes after those equals.
 func Standings(runs []*Results) []Standing {
 	type key struct {
 		role, harness, model, effort string
@@ -49,6 +51,9 @@ func Standings(runs []*Results) []Standing {
 			}
 			s := table[k]
 			s.CostUSD += t.CostUSD
+			if t.CostUnknown {
+				s.CostUnknown++
+			}
 			s.TokensIn += t.TokensIn
 			s.TokensOut += t.TokensOut
 			tasks[k][t.TaskID] = true
@@ -70,7 +75,7 @@ func Standings(runs []*Results) []Standing {
 			s.SolveRate = float64(s.Solved) / float64(s.Graded)
 			s.AvgDuration = durations[k] / time.Duration(s.Graded)
 		}
-		if s.Solved > 0 {
+		if s.Solved > 0 && s.CostUnknown == 0 {
 			perSolve := s.CostUSD / float64(s.Solved)
 			s.CostPerSolve = &perSolve
 		}

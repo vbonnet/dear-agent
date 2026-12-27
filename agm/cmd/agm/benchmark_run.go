@@ -163,5 +163,8 @@ func printBenchmarkResults(r *benchmarks.Results) {
 		s.Solved, s.Total, s.SolveRate*100, s.Failed, s.Errored)
 	fmt.Printf("Cost: $%.4f total | $%.4f per solved | %d/%d tokens (in/out)\n",
 		s.TotalCostUSD, s.CostPerSolved, s.TotalTokensIn, s.TotalTokensOut)
+	if s.CostUnknown > 0 {
+		fmt.Printf("Cost unknown for %d attempts, so the real total is higher\n", s.CostUnknown)
+	}
 	fmt.Printf("Wall: %s avg per task\n", s.AvgDuration)
 }

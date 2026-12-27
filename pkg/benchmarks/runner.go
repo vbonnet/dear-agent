@@ -54,15 +54,13 @@ func runTasks(ctx context.Context, suite Suite, loader TaskLoader, executor Task
 		Tasks:     make([]TaskResult, 0, len(tasks)*max(1, cfg.Samples)),
 	}
 
-	var spent float64
 	for sample := range max(1, cfg.Samples) {
 		for _, task := range tasks {
-			tr := runTask(ctx, executor, task, cfg, spent)
+			tr := runTask(ctx, executor, task, cfg, results.Summary)
 			tr.TaskID, tr.Suite, tr.Mode, tr.Role = task.ID, suite, cfg.Mode, task.Role
 			if cfg.Samples > 1 {
 				tr.Sample = sample + 1
 			}
-			spent += tr.CostUSD
 			results.Tasks = append(results.Tasks, tr)
 			results.FinishedAt = time.Now().UTC()
 			results.Summary = ComputeSummary(results.Tasks)
@@ -81,12 +79,15 @@ func runTasks(ctx context.Context, suite Suite, loader TaskLoader, executor Task
 	return results, nil
 }
 
-func runTask(ctx context.Context, executor TaskExecutor, task TaskSpec, cfg RunConfig, spent float64) TaskResult {
+func runTask(ctx context.Context, executor TaskExecutor, task TaskSpec, cfg RunConfig, soFar Summary) TaskResult {
 	if err := ctx.Err(); err != nil {
 		return TaskResult{Error: err.Error()}
 	}
-	if cfg.BudgetUSD > 0 && spent >= cfg.BudgetUSD {
-		return TaskResult{Error: fmt.Sprintf("budget exhausted: spent $%.4f >= cap $%.4f", spent, cfg.BudgetUSD)}
+	if cfg.BudgetUSD > 0 && soFar.TotalCostUSD >= cfg.BudgetUSD {
+		return TaskResult{Error: fmt.Sprintf("budget exhausted: spent $%.4f >= cap $%.4f", soFar.TotalCostUSD, cfg.BudgetUSD)}
+	}
+	if cfg.BudgetUSD > 0 && soFar.CostUnknown > 0 {
+		return TaskResult{Error: fmt.Sprintf("not started: an earlier attempt's cost is unknown, so the cap of $%.4f can't be checked", cfg.BudgetUSD)}
 	}
 	tr, err := executor.Execute(ctx, task, cfg.Mode, cfg.Model)
 	if err != nil && tr.Error == "" {

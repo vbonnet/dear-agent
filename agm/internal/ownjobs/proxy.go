@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -136,11 +137,22 @@ func RunBridge(ctx context.Context, args []string) (int, error) {
 	go forwardAll(ctx, listener, args[0])
 	cmd := exec.CommandContext(ctx, args[1], args[2:]...) //nolint:gosec // G204: running the given command is this function's purpose
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	err = cmd.Run()
+	syscall.CloseOnExec(bridgeStop) // the command has no use for it
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	go interruptOnClose(os.NewFile(bridgeStop, "stop"), cmd.Process)
+	err = cmd.Wait()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exit.ExitCode(), nil
 	}
 	return 0, err
+}
+
+func interruptOnClose(stop io.Reader, command *os.Process) {
+	if _, err := io.Copy(io.Discard, stop); err == nil {
+		_ = command.Signal(os.Interrupt) // an error only means that it has ended
+	}
 }
 
 func forwardAll(ctx context.Context, listener net.Listener, socket string) {

@@ -1,10 +1,12 @@
 package ownjobs
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -148,16 +150,17 @@ func (r *Runner) Execute(ctx context.Context, task benchmarks.TaskSpec, mode ben
 		used, attempt, err = r.askModel(ctx, run, job.Prompt, model)
 	}
 	result.Duration = time.Since(started)
-	result.TokensIn, result.TokensOut, result.CostUSD = used.tokensIn, used.tokensOut, used.costUSD
+	result.TokensIn, result.TokensOut, result.CostUSD, result.CostUnknown = used.tokensIn, used.tokensOut, used.costUSD, used.unknown
 	result.Metadata = map[string]any{"tokens_cached": used.tokensCached, "models": used.models, "refused_hosts": attempt.refused, "timed_out": attempt.timedOut}
-	if err != nil {
-		return result, err
+	// What a failed or interrupted attempt changed is kept too: it shows what
+	// went wrong.
+	keeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	patch, keepErr := r.changes(keeping, run)
+	if keepErr == nil {
+		result.Metadata["patch"], keepErr = r.keepPatch(job, patch)
 	}
-	patch, err := r.changes(ctx, run)
-	if err != nil {
-		return result, err
-	}
-	if result.Metadata["patch"], err = r.keepPatch(job, patch); err != nil {
+	if err = errors.Join(err, keepErr); err != nil {
 		return result, err
 	}
 	if strings.TrimSpace(patch) == "" && r.cfg.Harness != HarnessNothing { // grading "nothing" shows that the check has teeth
@@ -184,23 +187,24 @@ func (r *Runner) askModel(ctx context.Context, run workspace, prompt, model stri
 	}
 	argv := append([]string{r.tool.binary}, r.tool.run(model, r.cfg.Effort)...)
 	stdout, stderr, refused, runErr := iso.output(limited, run.repo, env, prompt, argv...)
-	if err := r.returnSignIn(run); err != nil {
-		return usage{}, attemptLog{}, err
-	}
 	attempt := attemptLog{refused: refused, timedOut: errors.Is(limited.Err(), context.DeadlineExceeded)}
-	used, err := r.tool.usage(stdout, r.cfg.Rate)
+	settings, err := os.OpenRoot(run.tool) // the attempt may have left links in it
+	if err != nil {
+		return usage{unknown: true}, attempt, err
+	}
+	defer settings.Close()
+	used, err := r.tool.usage(stdout, settings.FS(), r.cfg.Rate)
 	switch {
 	case ctx.Err() != nil:
-		return used, attempt, ctx.Err()
-	case attempt.timedOut:
-		// Running out of time is the model's doing, so its work is graded.
-		return used, attempt, nil
-	case err != nil || runErr != nil:
-		return used, attempt, fmt.Errorf("%w: %s", errors.Join(err, runErr), tail(stderr))
+		err = ctx.Err()
 	case !used.answeredBy(model):
-		return used, attempt, fmt.Errorf("asked for %s but %s answered", model, strings.Join(used.models, ", "))
+		err = fmt.Errorf("asked for %s but %s answered", model, strings.Join(used.models, ", "))
+	case attempt.timedOut:
+		err = nil // running out of time is the model's doing, so its work is graded
+	case err != nil || runErr != nil:
+		err = fmt.Errorf("%w: %s", errors.Join(err, runErr), tail(stderr))
 	}
-	return used, attempt, nil
+	return used, attempt, errors.Join(err, r.returnSignIn(run))
 }
 
 // checkSignIn asks the tool, isolated as it will be for the jobs, how it is
@@ -288,7 +292,10 @@ func (r *Runner) toolIsolation(run workspace) (isolation, []string, error) {
 		return iso, env, err
 	}
 	iso.hosts = r.tool.hosts
-	if err := allowProgram(iso.rules, r.tool.binary); err != nil {
+	for _, program := range iso.bridge[:min(1, len(iso.bridge))] {
+		iso.rules[program] = readable
+	}
+	if err := run.lend(iso.rules, r.tool.binary); err != nil {
 		return iso, env, err
 	}
 	env = append(env, r.tool.homeVar+"="+run.tool)
@@ -331,16 +338,20 @@ func (r *Runner) jobIsolation(run workspace) (isolation, []string, error) {
 		return iso, nil, err
 	}
 	iso.rules[goEnv.root], iso.rules[goEnv.modules] = readable, readable
-	for _, program := range append([]string{"go", "git"}, r.cfg.Bridge[:min(1, len(r.cfg.Bridge))]...) {
-		if err := allowProgram(iso.rules, program); err != nil {
-			return iso, nil, err
-		}
+	// The attempt can't write here, or the programs it left would grade it.
+	if err := errors.Join(os.RemoveAll(run.bin), os.Mkdir(run.bin, 0o700)); err != nil {
+		return iso, nil, err
+	}
+	iso.rules[run.bin] = readable
+	if err := run.lend(iso.rules, "git"); err != nil {
+		return iso, nil, err
 	}
 	env := []string{
+		"PATH=" + strings.Join([]string{run.bin, filepath.Join(goEnv.root, "bin"), os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME=" + run.home, "TMPDIR=" + run.temp, "GOCACHE=" + run.goCache, "GOMODCACHE=" + goEnv.modules,
-		"GOPROXY=off", "GOWORK=off", "GOFLAGS=", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
+		"GOENV=off", "GOPROXY=off", "GOWORK=off", "GOFLAGS=", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
 	}
-	for _, name := range []string{"PATH", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "SHELL"} {
+	for _, name := range []string{"LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "SHELL"} {
 		if value := os.Getenv(name); value != "" {
 			env = append(env, name+"="+value)
 		}
@@ -348,9 +359,10 @@ func (r *Runner) jobIsolation(run workspace) (isolation, []string, error) {
 	return iso, env, nil
 }
 
-// allowProgram makes a program readable where it is found and where it really
-// lives, which for one installed by npm is a tree of packages.
-func allowProgram(rules map[string]access, name string) error {
+// lend puts a program on the attempt's PATH and makes readable what it runs
+// on: its own file, or its tree of packages if npm installed it, and the
+// interpreter its first line names. What else lies next to it stays hidden.
+func (w workspace) lend(rules map[string]access, name string) error {
 	found, err := exec.LookPath(name)
 	if err != nil {
 		return err
@@ -359,13 +371,48 @@ func allowProgram(rules map[string]access, name string) error {
 	if err != nil {
 		return err
 	}
-	rules[filepath.Dir(found)] = max(rules[filepath.Dir(found)], readable)
-	folder := filepath.Dir(target)
-	if packages, _, ok := strings.Cut(target, "/node_modules/"); ok {
-		folder = filepath.Join(packages, "node_modules")
+	// Two scripts can start with the same interpreter.
+	if err := os.Symlink(target, filepath.Join(w.bin, filepath.Base(name))); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
 	}
-	rules[folder] = max(rules[folder], readable)
-	return nil
+	runsOn := target
+	if packages, _, ok := strings.Cut(target, "/node_modules/"); ok {
+		runsOn = filepath.Join(packages, "node_modules")
+	}
+	rules[runsOn] = readable
+	interpreter, err := interpreterOf(target)
+	if err != nil || interpreter == "" {
+		return err
+	}
+	return w.lend(rules, interpreter)
+}
+
+// interpreterOf reads the program that a script starts with, and returns ""
+// for a program that is no script.
+func interpreterOf(program string) (string, error) {
+	file, err := os.Open(program)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	line, err := bufio.NewReader(io.LimitReader(file, 512)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	line, isScript := strings.CutPrefix(line, "#!")
+	words := strings.Fields(line)
+	if !isScript || len(words) == 0 {
+		return "", nil
+	}
+	if filepath.Base(words[0]) != "env" {
+		return words[0], nil
+	}
+	// env takes flags and settings before the name of the program.
+	i := slices.IndexFunc(words[1:], func(word string) bool { return !strings.HasPrefix(word, "-") && !strings.Contains(word, "=") })
+	if i < 0 {
+		return "", fmt.Errorf("%s names no interpreter", program)
+	}
+	return words[1+i], nil
 }
 
 func (r *Runner) keepPatch(job Job, patch string) (string, error) {

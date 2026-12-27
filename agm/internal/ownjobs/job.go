@@ -9,6 +9,9 @@ package ownjobs
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"os"
@@ -178,7 +181,7 @@ func (j Job) validateTests(dir string) error {
 			return fmt.Errorf("package %q is not a folder of the repository, written as ./folder", pkg)
 		}
 	}
-	found := false
+	var defined []string
 	hidden := os.DirFS(j.hiddenFiles(dir))
 	err := fs.WalkDir(hidden, ".", func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -187,16 +190,40 @@ func (j Job) validateTests(dir string) error {
 		if !strings.HasSuffix(file, "_test.go") || !j.Tests.covers(path.Dir(file)) {
 			return fmt.Errorf("%s is not a test file of a graded package", file)
 		}
-		found = true
-		return nil
+		names, err := testsIn(hidden, file)
+		defined = append(defined, names...)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("hidden tests: %w", err)
 	}
-	if !found {
-		return fmt.Errorf("hidden tests: none in %s", j.hiddenFiles(dir))
+	for _, name := range j.Tests.Names {
+		if !slices.Contains(defined, name) {
+			return fmt.Errorf("hidden tests: none in %s is named %q", j.hiddenFiles(dir), name)
+		}
 	}
 	return nil
+}
+
+// testsIn lists the tests that a file defines. Go reports a package's own
+// verdict under an empty name, so a name that no test has must not be graded.
+func testsIn(files fs.FS, name string) ([]string, error) {
+	data, err := fs.ReadFile(files, name)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := parser.ParseFile(token.NewFileSet(), name, data, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var tests []string
+	for _, declaration := range parsed.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if ok && function.Recv == nil && strings.HasPrefix(function.Name.Name, "Test") && function.Name.Name != "TestMain" {
+			tests = append(tests, function.Name.Name)
+		}
+	}
+	return tests, nil
 }
 
 // covers reports whether folder, relative to the repository, is one of the

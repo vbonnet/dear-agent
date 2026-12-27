@@ -47,6 +47,10 @@ type isolation struct {
 // has its own network namespace, so the number cannot collide.
 const bridgePort = 3128
 
+// bridgeStop is the pipe that tells RunBridge to interrupt its command, by
+// being closed.
+const bridgeStop = 3
+
 // output runs argv in dir and returns what it printed. refused lists the hosts
 // the command asked the proxy for and did not get.
 func (iso isolation) output(ctx context.Context, dir string, env []string, stdin string, argv ...string) (stdout, stderr []byte, refused []string, err error) {
@@ -81,16 +85,43 @@ func (iso isolation) output(ctx context.Context, dir string, env []string, stdin
 	var out, errOut strings.Builder
 	cmd := exec.CommandContext(ctx, wrapped[0], wrapped[1:]...)
 	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, env, strings.NewReader(stdin), &out, &errOut
-	// The command starts servers and test binaries of its own; a time limit has
-	// to end those too.
+	// The command starts servers and test binaries of its own; they have to end
+	// with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 10 * time.Second
+	if proxy != nil {
+		// A coding tool that is interrupted still tells what it used.
+		interrupt, release, err := interruptible(cmd, proxy.socket != "")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		defer release()
+		cmd.Cancel, cmd.WaitDelay = interrupt, 30*time.Second
+	}
 	err = cmd.Run()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // an error only means that nothing is left
+	}
 	if proxy != nil {
 		refused = proxy.refusedHosts()
 	}
 	return []byte(out.String()), []byte(errOut.String()), refused, err
+}
+
+// interruptible returns a function that interrupts the command in the sandbox.
+// Behind a bridge a signal from here can't reach it, so the bridge gets a pipe
+// that is closed instead.
+func interruptible(cmd *exec.Cmd, bridged bool) (interrupt func() error, release func(), err error) {
+	if !bridged {
+		return func() error { return cmd.Process.Signal(os.Interrupt) }, func() {}, nil
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd.ExtraFiles = []*os.File{read} // file bridgeStop in the command
+	return write.Close, func() { read.Close(); write.Close() }, nil
 }
 
 type pathRule struct {

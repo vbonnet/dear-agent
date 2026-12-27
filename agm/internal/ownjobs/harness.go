@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -45,12 +48,17 @@ type harness struct {
 	signIn        []string
 	onPlan, onAPI func(output []byte) bool
 	signInHelp    string
-	usage         func(output []byte, rate *costtrack.Pricing) (usage, error)
+	// usage reads what the tool printed and, in its settings folder, wrote. An
+	// error is the tool's own failure.
+	usage func(output []byte, settings fs.FS, rate *costtrack.Pricing) (usage, error)
 }
 
 type usage struct {
 	tokensIn, tokensCached, tokensOut int
 	costUSD                           float64
+	// unknown says that the tool ended without an account of what it used. The
+	// numbers are then too low.
+	unknown bool
 	// models that answered, when the tool says so.
 	models []string
 }
@@ -92,7 +100,7 @@ var modelHarnesses = map[string]harness{
 			// The sandbox around this process is the benchmark's; Codex's own
 			// cannot start inside it on macOS.
 			args := []string{
-				"exec", "--model", model, "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+				"exec", "--model", model, "--json", "--ignore-user-config", "--ignore-rules",
 				"--web-search", "disabled", "--no-subagents", "--no-read-memories",
 				"--sandbox", "danger-full-access", "-c", "project_doc_max_bytes=0",
 			}
@@ -120,12 +128,12 @@ func claudeSignIn(output []byte) string {
 	return status.Method
 }
 
-func claudeUsage(output []byte, _ *costtrack.Pricing) (usage, error) {
+func claudeUsage(output []byte, _ fs.FS, _ *costtrack.Pricing) (usage, error) {
 	var result struct {
-		IsError bool    `json:"is_error"`
-		Subtype string  `json:"subtype"`
-		Result  string  `json:"result"`
-		CostUSD float64 `json:"total_cost_usd"`
+		IsError bool     `json:"is_error"`
+		Subtype string   `json:"subtype"`
+		Result  string   `json:"result"`
+		CostUSD *float64 `json:"total_cost_usd"`
 		Usage   struct {
 			Input       int `json:"input_tokens"`
 			CacheWrites int `json:"cache_creation_input_tokens"`
@@ -135,13 +143,16 @@ func claudeUsage(output []byte, _ *costtrack.Pricing) (usage, error) {
 		Models map[string]any `json:"modelUsage"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
-		return usage{}, fmt.Errorf("claude printed no result: %w", err)
+		return usage{unknown: true}, fmt.Errorf("claude printed no result: %w", err)
 	}
 	used := usage{
 		tokensIn:     result.Usage.Input + result.Usage.CacheWrites + result.Usage.CacheReads,
 		tokensCached: result.Usage.CacheReads,
 		tokensOut:    result.Usage.Output,
-		costUSD:      result.CostUSD,
+		unknown:      result.CostUSD == nil,
+	}
+	if result.CostUSD != nil {
+		used.costUSD = *result.CostUSD
 	}
 	for model := range result.Models {
 		used.models = append(used.models, model)
@@ -153,52 +164,125 @@ func claudeUsage(output []byte, _ *costtrack.Pricing) (usage, error) {
 	return used, nil
 }
 
-// codexUsage adds up the turns of a `codex exec --json` stream. Codex reports
-// tokens but no price.
-func codexUsage(output []byte, rate *costtrack.Pricing) (usage, error) {
+// codexTokens is how Codex counts, in what it prints and in its session logs.
+type codexTokens struct {
+	Input  int `json:"input_tokens"`
+	Cached int `json:"cached_input_tokens"`
+	Output int `json:"output_tokens"`
+}
+
+// codexUsage adds up the turns of a `codex exec --json` stream. It prints no
+// tokens for a turn that failed or was cut short; its session logs hold those.
+// Codex reports no price either way.
+func codexUsage(output []byte, settings fs.FS, rate *costtrack.Pricing) (usage, error) {
 	var used usage
-	var failure error
 	finished := false
-	lines := bufio.NewScanner(bytes.NewReader(output))
-	lines.Buffer(nil, 64<<20)
-	for lines.Scan() {
+	var failure error
+	err := eachJSONLine(bytes.NewReader(output), func(line []byte) {
 		var event struct {
 			Type  string `json:"type"`
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
-			Usage struct {
-				Input  int `json:"input_tokens"`
-				Cached int `json:"cached_input_tokens"`
-				Output int `json:"output_tokens"`
-			} `json:"usage"`
+			Usage codexTokens `json:"usage"`
 		}
-		if json.Unmarshal(lines.Bytes(), &event) != nil {
-			continue // not an event
+		if json.Unmarshal(line, &event) != nil {
+			return // not an event
 		}
 		switch event.Type {
 		case "turn.completed":
 			finished = true
-			used.tokensIn += event.Usage.Input
-			used.tokensCached += event.Usage.Cached
-			used.tokensOut += event.Usage.Output
+			used.add(event.Usage)
 		case "turn.failed":
 			failure = fmt.Errorf("codex failed: %s", event.Error.Message)
 		}
+	})
+	if failure == nil && !finished {
+		failure = errors.New("codex finished no turn")
+	}
+	if err = errors.Join(err, failure); err != nil {
+		logged, known := codexLogged(settings)
+		used = usage{unknown: !known}
+		used.add(logged)
 	}
 	if rate != nil {
 		used.costUSD = (float64(used.tokensIn-used.tokensCached)*rate.Input +
 			float64(used.tokensCached)*rate.CacheRead + float64(used.tokensOut)*rate.Output) / 1e6
 	}
-	switch {
-	case lines.Err() != nil:
-		return used, lines.Err()
-	case failure != nil:
-		return used, failure
-	case !finished:
-		return used, errors.New("codex finished no turn")
+	return used, err
+}
+
+func (u *usage) add(tokens codexTokens) {
+	u.tokensIn += tokens.Input
+	u.tokensCached += tokens.Cached
+	u.tokensOut += tokens.Output
+}
+
+// codexLogged adds up Codex's session logs. known is false unless there is one
+// and all of them are complete.
+func codexLogged(settings fs.FS) (total codexTokens, known bool) {
+	known = true
+	logs := 0
+	err := fs.WalkDir(settings, "sessions", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Ext(path) != ".jsonl" {
+			return err
+		}
+		file, err := settings.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		tokens, complete, err := codexSession(file)
+		logs++
+		known = known && complete
+		total.Input += tokens.Input
+		total.Cached += tokens.Cached
+		total.Output += tokens.Output
+		return err
+	})
+	return total, known && err == nil && logs > 0
+}
+
+// codexSession reads the last total of a session log. It is complete when the
+// log says how the session ended: Codex writes that after a last total when it
+// finishes, fails or is interrupted, and can't when it is killed.
+func codexSession(log io.Reader) (total codexTokens, complete bool, err error) {
+	counted := false
+	err = eachJSONLine(log, func(line []byte) {
+		var event struct {
+			Payload struct {
+				Type string `json:"type"`
+				Info struct {
+					Total *codexTokens `json:"total_token_usage"`
+				} `json:"info"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &event) != nil {
+			return
+		}
+		switch event.Payload.Type {
+		case "task_started":
+			complete = false
+		case "token_count":
+			if latest := event.Payload.Info.Total; latest != nil {
+				total, counted = *latest, true
+			}
+		case "task_complete":
+			complete = true
+		case "turn_aborted":
+			complete = counted // or its first request was under way
+		}
+	})
+	return total, complete, err
+}
+
+func eachJSONLine(from io.Reader, read func(line []byte)) error {
+	lines := bufio.NewScanner(from)
+	lines.Buffer(nil, 64<<20)
+	for lines.Scan() {
+		read(lines.Bytes())
 	}
-	return used, nil
+	return lines.Err()
 }
 
 // answeredBy reports whether model is among those that answered. A provider

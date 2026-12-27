@@ -23,6 +23,9 @@ func ComputeSummary(tasks []TaskResult) Summary {
 			s.Failed++
 		}
 		s.TotalCostUSD += t.CostUSD
+		if t.CostUnknown {
+			s.CostUnknown++
+		}
 		s.TotalTokensIn += t.TokensIn
 		s.TotalTokensOut += t.TokensOut
 		totalDur += t.Duration
@@ -31,7 +34,7 @@ func ComputeSummary(tasks []TaskResult) Summary {
 		s.SolveRate = float64(s.Solved) / float64(s.Total)
 		s.AvgDuration = totalDur / time.Duration(s.Total)
 	}
-	if s.Solved > 0 {
+	if s.Solved > 0 && s.CostUnknown == 0 {
 		s.CostPerSolved = s.TotalCostUSD / float64(s.Solved)
 	} else {
 		s.CostPerSolved = math.Inf(1)
@@ -77,6 +80,9 @@ func ComputeDelta(baseline, test *Results) (*Delta, error) {
 		Regressions:        regressions,
 		Improvements:       improvements,
 		IsRegression:       test.Summary.SolveRate < baseline.Summary.SolveRate,
+	}
+	if baseline.Summary.CostUnknown+test.Summary.CostUnknown > 0 {
+		d.CostUnknown, d.CostUSDDelta, d.CostPerSolvedDelta = true, 0, 0
 	}
 	return d, nil
 }

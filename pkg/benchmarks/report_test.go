@@ -3,6 +3,7 @@ package benchmarks
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,6 +131,50 @@ func TestBrokenAttemptsInComparisonsAndRankings(t *testing.T) {
 	}
 	if standing := Standings([]*Results{run})[0]; standing.SolveRate != 1 || standing.Graded != 1 || standing.Errored != 2 {
 		t.Errorf("standing = %+v, want every graded attempt solved and 2 errors apart", standing)
+	}
+}
+
+// An attempt that spent an unknown amount can't be held against a budget, and
+// must not make its model look cheap.
+func TestUnknownCostStopsTheRunAndIsNoBargain(t *testing.T) {
+	attempts := 0
+	executor := FuncExecutor(func(context.Context, TaskSpec, Mode, string) (TaskResult, error) {
+		attempts++
+		return TaskResult{Solved: true, CostUnknown: true}, nil
+	})
+	suite := NewOwnJobs(fakeLoader{tasks: []TaskSpec{{ID: "one"}, {ID: "two"}}}, executor)
+	run := func(budget float64) *Results {
+		t.Helper()
+		results, err := suite.Run(t.Context(), RunConfig{Mode: ModeRaw, Model: "unknown", BudgetUSD: budget})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	if run(0); attempts != 2 {
+		t.Errorf("%d attempts without a budget, want both tasks tried", attempts)
+	}
+	attempts = 0
+	results := run(100)
+	if attempts != 1 || results.Tasks[1].Error == "" || results.Tasks[1].CostUnknown {
+		t.Errorf("%d attempts and %+v; want one, and the second task not started", attempts, results.Tasks)
+	}
+	path, err := WriteResults(results, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := ReadResults(path)
+	if err != nil || kept.Summary != results.Summary || kept.Summary.CostUnknown != 1 || !math.IsInf(kept.Summary.CostPerSolved, 1) {
+		t.Errorf("summary = %+v, %v; want one unknown cost and none per solved task", kept.Summary, err)
+	}
+	dear := &Results{Suite: SuiteOwnJobs, Mode: ModeRaw, Model: "dear", Tasks: []TaskResult{{TaskID: "one", Solved: true, CostUSD: 50}}}
+	dear.Summary = ComputeSummary(dear.Tasks)
+	standings := Standings([]*Results{results, dear})
+	if standings[0].Model != "dear" || standings[1].CostPerSolve != nil || standings[1].CostUnknown != 1 {
+		t.Errorf("standings = %+v; want the known cost ahead of the unknown one", standings)
+	}
+	if delta, err := ComputeDelta(dear, results); err != nil || !delta.CostUnknown || delta.CostUSDDelta != 0 || delta.CostPerSolvedDelta != 0 {
+		t.Errorf("delta = %+v, %v; want no savings claimed", delta, err)
 	}
 }
 

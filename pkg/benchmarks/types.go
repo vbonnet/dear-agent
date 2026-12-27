@@ -50,18 +50,21 @@ type TaskSpec struct {
 
 // TaskResult is the outcome of running a single benchmark task.
 type TaskResult struct {
-	TaskID    string         `json:"task_id"`
-	Suite     Suite          `json:"suite"`
-	Mode      Mode           `json:"mode"`
-	Role      string         `json:"role,omitempty"`
-	Sample    int            `json:"sample,omitempty"` // 1-based attempt number when a run repeats its tasks
-	Solved    bool           `json:"solved"`
-	Duration  time.Duration  `json:"duration_ns"`
-	TokensIn  int            `json:"tokens_in"`
-	TokensOut int            `json:"tokens_out"`
-	CostUSD   float64        `json:"cost_usd"`
-	Error     string         `json:"error,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
+	TaskID    string        `json:"task_id"`
+	Suite     Suite         `json:"suite"`
+	Mode      Mode          `json:"mode"`
+	Role      string        `json:"role,omitempty"`
+	Sample    int           `json:"sample,omitempty"` // 1-based attempt number when a run repeats its tasks
+	Solved    bool          `json:"solved"`
+	Duration  time.Duration `json:"duration_ns"`
+	TokensIn  int           `json:"tokens_in"`
+	TokensOut int           `json:"tokens_out"`
+	CostUSD   float64       `json:"cost_usd"`
+	// CostUnknown says that the attempt spent more than CostUSD, or may have,
+	// because it ended without an account of what it used.
+	CostUnknown bool           `json:"cost_unknown,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
 }
 
 // solved reports whether the attempt counts as a solve. An attempt that broke
@@ -90,7 +93,7 @@ type RunConfig struct {
 
 // Summary aggregates Results metrics for at-a-glance reporting.
 //
-// CostPerSolved can be +Inf when no tasks solved; the Summary's MarshalJSON
+// CostPerSolved is +Inf when no tasks solved or a cost is unknown; the Summary's MarshalJSON
 // encodes it as JSON null in that case so callers do not have to special-case
 // non-finite floats.
 type Summary struct {
@@ -100,7 +103,8 @@ type Summary struct {
 	Errored        int           `json:"errored"`
 	SolveRate      float64       `json:"solve_rate"` // Solved / Total
 	TotalCostUSD   float64       `json:"total_cost_usd"`
-	CostPerSolved  float64       `json:"-"` // first-class cost-per-intelligence metric; serialized via MarshalJSON
+	CostUnknown    int           `json:"cost_unknown,omitempty"` // attempts whose cost is unknown; above 0, TotalCostUSD is too low
+	CostPerSolved  float64       `json:"-"`                      // first-class cost-per-intelligence metric; serialized via MarshalJSON
 	TotalTokensIn  int           `json:"total_tokens_in"`
 	TotalTokensOut int           `json:"total_tokens_out"`
 	AvgDuration    time.Duration `json:"avg_duration_ns"`
@@ -148,6 +152,7 @@ type Delta struct {
 	SolveRateDelta     float64  `json:"solve_rate_delta"`
 	CostUSDDelta       float64  `json:"cost_usd_delta"`
 	CostPerSolvedDelta float64  `json:"cost_per_solved_delta"`
+	CostUnknown        bool     `json:"cost_unknown,omitempty"` // a run has attempts of unknown cost, so both cost deltas are 0
 	Regressions        []string `json:"regressions,omitempty"`  // task IDs solved in baseline but not test
 	Improvements       []string `json:"improvements,omitempty"` // task IDs solved in test but not baseline
 	IsRegression       bool     `json:"is_regression"`

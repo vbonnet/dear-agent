@@ -80,8 +80,12 @@ func printBenchmarkDelta(baseline, test *benchmarks.Results, d *benchmarks.Delta
 	}
 	fmt.Printf("\nDelta (%s):\n", verdict)
 	fmt.Printf("  solve_rate:      %+.4f\n", d.SolveRateDelta)
-	fmt.Printf("  cost_usd:        %+.4f\n", d.CostUSDDelta)
-	fmt.Printf("  cost_per_solved: %+.4f\n", d.CostPerSolvedDelta)
+	if d.CostUnknown {
+		fmt.Println("  cost:            unknown for some attempts, so not compared")
+	} else {
+		fmt.Printf("  cost_usd:        %+.4f\n", d.CostUSDDelta)
+		fmt.Printf("  cost_per_solved: %+.4f\n", d.CostPerSolvedDelta)
+	}
 	if len(d.Improvements) > 0 {
 		fmt.Printf("  newly solved:    %v\n", d.Improvements)
 	}

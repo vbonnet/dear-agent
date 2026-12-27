@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/vbonnet/dear-agent/pkg/costtrack"
 )
@@ -53,14 +55,13 @@ func TestCasesAreComplete(t *testing.T) {
 			continue
 		}
 		var defined []string
-		err := filepath.WalkDir(job.hiddenFiles(casesDir), func(path string, entry os.DirEntry, err error) error {
+		hidden := os.DirFS(job.hiddenFiles(casesDir))
+		err := fs.WalkDir(hidden, ".", func(file string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return err
 			}
-			data, err := os.ReadFile(path)
-			for _, match := range regexp.MustCompile(`(?m)^func (Test\w+)\(t `).FindAllSubmatch(data, -1) {
-				defined = append(defined, string(match[1]))
-			}
+			names, err := testsIn(hidden, file)
+			defined = append(defined, names...)
 			return err
 		})
 		if err != nil {
@@ -98,7 +99,7 @@ func TestCasesHoldNothingPrivate(t *testing.T) {
 }
 
 func TestLoaderReadsOneCompleteCasePerFile(t *testing.T) {
-	const testFile = "package x\n"
+	const testFile = "package x\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n\nfunc TestMain(m *testing.M) {}\n\nfunc (x) TestMethod(t *testing.T) {}\n"
 	valid := fmt.Sprintf(`id: a-job
 role: implementer
 outcome: finished
@@ -108,6 +109,7 @@ reference_commit: %s
 prompt: Do it
 tests: {packages: [., ./internal/x], names: [TestX]}
 `, strings.Repeat("a", 40), strings.Repeat("b", 40))
+	named := func(names string) string { return strings.Replace(valid, "[TestX]", names, 1) }
 	for name, tt := range map[string]struct {
 		text   string
 		hidden []string
@@ -118,6 +120,10 @@ tests: {packages: [., ./internal/x], names: [TestX]}
 		"the same case twice":            {valid + "---\n" + valid, []string{"x_test.go"}, "one YAML document"},
 		"another document":               {valid + "---\nnote: x\n", []string{"x_test.go"}, "one YAML document"},
 		"no hidden test":                 {valid, nil, "none in"},
+		"empty name":                     {named(`[""]`), []string{"x_test.go"}, `named ""`},
+		"name of no test":                {named("[TestX, TestY]"), []string{"x_test.go"}, `named "TestY"`},
+		"name of a method":               {named("[TestMethod]"), []string{"x_test.go"}, "TestMethod"},
+		"name of the setup":              {named("[TestMain]"), []string{"x_test.go"}, "TestMain"},
 		"file that is no test":           {valid, []string{"x_test.go", "x.go"}, "x.go is not a test file"},
 		"test outside the packages":      {valid, []string{"internal/y/y_test.go"}, "not a test file of a graded package"},
 		"package outside the repository": {strings.Replace(valid, "./internal/x", "./../x", 1), []string{"x_test.go"}, "./../x"},
@@ -251,28 +257,65 @@ func TestVerdictNeedsEveryNamedTest(t *testing.T) {
 	}
 }
 
-// The outputs are cut from what claude 2.1.358 and codex 0.180.0 print.
+// The outputs here and below are cut from what claude 2.1.358 and codex 0.180.0
+// print and log.
 func TestUsage(t *testing.T) {
 	claude := `{"is_error":false,"subtype":"success","total_cost_usd":0.5,"usage":{"input_tokens":10,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":40},"modelUsage":{"claude-sonnet-5-6":{}}}`
-	used, err := claudeUsage([]byte(claude), nil)
-	if err != nil || used.tokensIn != 3210 || used.tokensCached != 3000 || used.tokensOut != 40 || used.costUSD != 0.5 {
+	used, err := claudeUsage([]byte(claude), nil, nil)
+	if err != nil || used.tokensIn != 3210 || used.tokensCached != 3000 || used.tokensOut != 40 || used.costUSD != 0.5 || used.unknown {
 		t.Errorf("claude: %+v, %v", used, err)
 	}
 	if !used.answeredBy("claude-sonnet-5-6[1m]") || used.answeredBy("claude-fable-5-2") {
 		t.Errorf("answeredBy is wrong for %v", used.models)
 	}
-	if _, err := claudeUsage([]byte(`{"is_error":true,"result":"usage limit reached"}`), nil); err == nil || !strings.Contains(err.Error(), "usage limit") {
-		t.Errorf("claude's own failure: %v", err)
+	limit := `{"is_error":true,"result":"usage limit reached","total_cost_usd":0.5}`
+	if used, err := claudeUsage([]byte(limit), nil, nil); err == nil || !strings.Contains(err.Error(), "usage limit") || used.costUSD != 0.5 || used.unknown {
+		t.Errorf("claude's own failure: %+v, %v", used, err)
+	}
+	for _, output := range []string{"", `{"is_error":true,"result":"it broke"}`} {
+		if used, err := claudeUsage([]byte(output), nil, nil); err == nil || !used.unknown {
+			t.Errorf("claude printed %q: %+v, %v; want an error and an unknown cost", output, used, err)
+		}
 	}
 	turn := `{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":500000,"output_tokens":100000}}` + "\n"
-	rate := &costtrack.Pricing{Input: 8, CacheRead: 0.4, Output: 40}
-	used, err = codexUsage([]byte("warning: not an event\n"+turn+turn), rate)
-	if err != nil || used.tokensIn != 2000000 || used.tokensOut != 200000 || used.costUSD != 16.4 {
+	used, err = codexUsage([]byte("warning: not an event\n"+turn+turn), fstest.MapFS{}, &costtrack.Pricing{Input: 8, CacheRead: 0.4, Output: 40})
+	if err != nil || used.tokensIn != 2000000 || used.tokensOut != 200000 || used.costUSD != 16.4 || used.unknown {
 		t.Errorf("codex: %+v, %v", used, err)
 	}
-	for name, output := range map[string]string{"no turn": `{"type":"turn.started"}`, "failed turn": `{"type":"turn.failed","error":{"message":"limit"}}`} {
-		if _, err := codexUsage([]byte(output), rate); err == nil {
-			t.Errorf("codex, %s: no error", name)
+}
+
+func TestUsageOfACodexTurnThatDidNotFinish(t *testing.T) {
+	event := func(kind, rest string) string {
+		return `{"type":"event_msg","payload":{"type":"` + kind + `"` + rest + "}}\n"
+	}
+	count := func(tokens int) string {
+		return event("token_count", fmt.Sprintf(`,"info":{"total_token_usage":{"input_tokens":%d,"cached_input_tokens":0,"output_tokens":0}}`, tokens))
+	}
+	started, empty := event("task_started", ""), event("token_count", `,"info":null`)
+	const cut, failed = `{"type":"turn.started"}`, `{"type":"turn.failed","error":{"message":"limit"}}`
+	for name, tt := range map[string]struct {
+		output  string
+		logs    []string
+		tokens  int
+		unknown bool
+	}{
+		"interrupted":                    {cut, []string{started + count(1) + count(3) + event("turn_aborted", "")}, 3, false},
+		"interrupted in its first":       {cut, []string{started + empty + event("turn_aborted", "")}, 0, true},
+		"killed":                         {cut, []string{started + count(1)}, 1, true},
+		"killed in its second task":      {cut, []string{started + count(1) + event("task_complete", "") + started}, 1, true},
+		"usage limit":                    {failed, []string{started + count(2) + event("task_complete", "")}, 2, false},
+		"usage limit before it started":  {failed, []string{started + empty + event("task_complete", "")}, 0, false},
+		"started another, which ran on":  {cut, []string{started + count(2) + event("turn_aborted", ""), started + count(4)}, 6, true},
+		"started another, which stopped": {cut, []string{started + count(2) + event("turn_aborted", ""), started + count(4) + event("task_complete", "")}, 6, false},
+		"no log":                         {failed, nil, 0, true},
+	} {
+		logs := fstest.MapFS{}
+		for i, text := range tt.logs {
+			logs[fmt.Sprintf("sessions/2026/12/27/rollout-%d.jsonl", i)] = &fstest.MapFile{Data: []byte(text)}
+		}
+		used, err := codexUsage([]byte(tt.output), logs, &costtrack.Pricing{Input: 1e6})
+		if err == nil || used.tokensIn != tt.tokens || used.costUSD != float64(tt.tokens) || used.unknown != tt.unknown {
+			t.Errorf("%s: %+v, %v; want an error, %d tokens and unknown = %v", name, used, err, tt.tokens, tt.unknown)
 		}
 	}
 }

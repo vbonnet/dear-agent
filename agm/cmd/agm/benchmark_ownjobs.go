@@ -141,7 +141,8 @@ var benchmarkReportCmd = &cobra.Command{
 	Short: "Rank models, effort levels and coding tools over any number of runs",
 	Long: `Rank every combination of coding tool, model and effort level found in the
 given results files, role by role: the highest solve rate first and, between
-equals, the cheapest per solved attempt.
+equals, the cheapest per solved attempt. A cost that is unknown, because a
+tool ended without saying what it used, comes after those.
 
 Attempts that broke down before they could be graded are counted apart and
 don't lower the solve rate.
@@ -175,8 +176,11 @@ func printStandings(to io.Writer, standings []benchmarks.Standing) {
 	fmt.Fprintln(table, "role\ttool\tmodel\teffort\tmode\tsolved\trate\tcost/solved\tavg time\terrors")
 	for _, s := range standings {
 		perSolve := "-"
-		if s.CostPerSolve != nil {
+		switch {
+		case s.CostPerSolve != nil:
 			perSolve = fmt.Sprintf("$%.2f", *s.CostPerSolve)
+		case s.CostUnknown > 0:
+			perSolve = "unknown"
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%.0f%%\t%s\t%s\t%d\n", s.Role, s.Harness, s.Model, s.Effort, s.Mode,
 			s.Solved, s.Graded, s.SolveRate*100, perSolve, s.AvgDuration.Round(time.Second), s.Errored)
