@@ -57,6 +57,11 @@ func SessionMayRun(ctx context.Context, name string) (bool, error) {
 	}
 	name = NormalizeTmuxSessionName(name)
 	output, err := askUntilAnswered(ctx, "tmux", "-S", socketPath, "has-session", "-t", FormatSessionTarget(name))
+	// A caller deadline can expire during a command as well as between
+	// attempts. Neither case is an observation that the server stopped.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return true, ctxErr
+	}
 	switch {
 	case err == nil:
 		return true, nil
@@ -84,7 +89,7 @@ func askUntilAnswered(ctx context.Context, name string, args ...string) ([]byte,
 		}
 		select {
 		case <-ctx.Done():
-			return output, err
+			return nil, ctx.Err()
 		case <-time.After(serverEndingPause):
 		}
 	}

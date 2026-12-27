@@ -426,6 +426,9 @@ func checkActiveTmuxBlock(ctx context.Context, m *manifest.Manifest, force bool)
 		return nil
 	}
 	mayRun, err := inttmux.SessionMayRun(ctx, tmuxSessionName)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err != nil {
 		return &OpError{
 			Status:      400,

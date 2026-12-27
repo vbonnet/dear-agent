@@ -38,6 +38,19 @@ func TestArchiveStopBackendEvidence(t *testing.T) {
 	}
 }
 
+func TestArchiveCancelledProbeGivesNoForceAdvice(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := checkActiveTmuxBlock(ctx, workSession(), false)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost caller cancellation: %v", err)
+	}
+	var op *OpError
+	if errors.As(err, &op) && op.Type == "archive/tmux_state_unknown" {
+		t.Errorf("reported a cancelled operation as a server fault: %s", op.JSON())
+	}
+}
+
 func TestArchiveUnknownRetainsBackendError(t *testing.T) {
 	tmuxServers(t)
 	unreadableSocket(t)

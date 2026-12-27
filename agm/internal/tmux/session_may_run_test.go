@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +10,26 @@ import (
 	"testing"
 	"time"
 )
+
+func TestSessionMayRunPreservesCallerDeadline(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "unavailable")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGM_TMUX_SOCKET", socket)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\necho 'server exited unexpectedly' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 125*time.Millisecond)
+	defer cancel()
+	mayRun, err := SessionMayRun(ctx, "work")
+	if !mayRun || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("could not confirm shutdown before caller deadline: mayRun=%v, err=%v", mayRun, err)
+	}
+}
 
 // A tmux server ends with its last session. A question that arrives while it is
 // ending gets no answer, and the next one does.
