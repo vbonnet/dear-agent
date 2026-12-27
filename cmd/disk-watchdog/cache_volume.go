@@ -15,6 +15,7 @@ type spaceSample struct {
 }
 
 type volumeReceipt struct {
+	// A nil sample omits all counters. A measured zero stays present.
 	*spaceSample
 	Error string `json:"error,omitempty"`
 }
@@ -23,9 +24,9 @@ func observedMovement(before, after int64) volumeReceipt {
 	return volumeReceipt{spaceSample: &spaceSample{Before: before, After: after, Delta: after - before}}
 }
 
-// reportCacheTrim records volume movement separately from logical removals.
+// trimWithVolumeReceipt records volume movement separately from logical removals.
 // A measurement failure does not change which caches may be trimmed.
-func reportCacheTrim(m cacheMeasurement, g canonicalCacheConfig, res *canonicalCacheTrimResult) volumeReceipt {
+func trimWithVolumeReceipt(m cacheMeasurement, g canonicalCacheConfig, res *canonicalCacheTrimResult) volumeReceipt {
 	file, beforeErr := os.Open(m.root)
 	var before int64
 	if beforeErr == nil {

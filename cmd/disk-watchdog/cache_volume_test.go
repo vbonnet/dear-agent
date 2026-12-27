@@ -133,7 +133,7 @@ func TestUnreadableVolumeDoesNotCancelTrim(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := canonicalCacheTrimResult{Errors: make(map[string]string)}
-	res.VolumeSpace = map[string]volumeReceipt{root: reportCacheTrim(m, cfg, &res)}
+	res.VolumeSpace = map[string]volumeReceipt{root: trimWithVolumeReceipt(m, cfg, &res)}
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestFailedGrowingShardCannotSubtractFromOtherRemovals(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(shard, 0o700) })
 	res := canonicalCacheTrimResult{Errors: make(map[string]string)}
-	sample := reportCacheTrim(m, cfg, &res)
+	sample := trimWithVolumeReceipt(m, cfg, &res)
 	if sample.Error == "" || res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 {
 		t.Fatalf("expected one failed shard: %+v, %+v", sample, res)
 	}

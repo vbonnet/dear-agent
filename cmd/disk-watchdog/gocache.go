@@ -187,7 +187,7 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 			res.VolumeSpace = make(map[string]volumeReceipt, len(measured))
 		}
 		for _, m := range measured {
-			res.VolumeSpace[m.root] = reportCacheTrim(m, g, &res)
+			res.VolumeSpace[m.root] = trimWithVolumeReceipt(m, g, &res)
 			res.Trimmed = append(res.Trimmed, m.root)
 		}
 	}
