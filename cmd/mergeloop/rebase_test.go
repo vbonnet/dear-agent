@@ -96,9 +96,8 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 
 // TestStderrCaptureIsBounded: runStreaming keeps a copy of the child's stderr
 // for the error. That copy must stay bounded however much the child writes, or
-// a runaway child grows the daemon's memory without limit. It must also report
-// every byte as written: io.MultiWriter aborts on a short write, which would
-// cut off the stderr stream to the log as well.
+// a runaway child grows the daemon's memory without limit. A short write would
+// stop os/exec from draining subsequent diagnostics.
 func TestStderrCaptureIsBounded(t *testing.T) {
 	var c stderrCapture
 	chunk := []byte(strings.Repeat("y", 64*1024))
@@ -141,7 +140,7 @@ const holdStderrAfterExit = `
     tries=0
     while kill -0 "$$" 2>/dev/null; do
         tries=$((tries+1))
-        [ "$tries" -lt 100 ] || exit 1
+        [ "$tries" -lt 1000 ] || exit 1
         sleep 0.01
     done
     : > "$1"
@@ -173,7 +172,13 @@ func TestSignaledRebaseWithInheritedStderr(t *testing.T) {
 }
 
 func TestRebaseTimeoutWhileChildIsRunning(t *testing.T) {
-	err := runStreaming(t.Context(), 100*time.Millisecond, io.Discard, "sh", "-c", "exec sleep 5")
+	marker := filepath.Join(t.TempDir(), "started")
+	// After the direct process is stopped its descendant still holds stderr.
+	script := `(exec sleep 5) >&2 & : > "$1" && exec sleep 10`
+	err := runStreaming(t.Context(), 2*time.Second, io.Discard, "sh", "-c", script, "fixture", marker)
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("fixture did not start: %v", statErr)
+	}
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("running child exceeded its deadline: %v", err)
 	}
@@ -287,4 +292,27 @@ func waitForMarker(t *testing.T, marker string, done <-chan error) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// A write to a closed service log must not decide the rebase outcome.
+func TestRebaseWithClosedLog(t *testing.T) {
+	log, err := os.CreateTemp(t.TempDir(), "closed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("success", func(t *testing.T) {
+		if err := runStreaming(t.Context(), time.Minute, log, "sh", "-c", `printf 'progress\n' >&2`); err != nil {
+			t.Fatalf("successful rebase reported as failed: %v", err)
+		}
+	})
+	t.Run("failure", func(t *testing.T) {
+		err := runStreaming(t.Context(), time.Minute, log, "sh", "-c", `printf 'branch moved\n' >&2; exit 17`)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "branch moved") {
+			t.Fatalf("lost original failure: %v", err)
+		}
+	})
 }

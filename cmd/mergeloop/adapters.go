@@ -473,8 +473,8 @@ func runStreaming(ctx context.Context, timeout time.Duration, log io.Writer, nam
 		stoppedByContext.Store(err == nil)
 		return err
 	}
-	var diagnostic stderrCapture
-	cmd.Stderr = io.MultiWriter(log, &diagnostic)
+	diagnostic := stderrCapture{log: log}
+	cmd.Stderr = &diagnostic
 	if err := cmd.Run(); err != nil {
 		// A deadline reached just while draining stderr is not a timeout.
 		if cause := cctx.Err(); cause != nil && (cmd.ProcessState == nil || stoppedByContext.Load()) {
@@ -504,11 +504,17 @@ const (
 // stderrCapture retains the tail so progress cannot crowd out the cause.
 // os/exec joins its copy goroutine before Run returns, even on WaitDelay.
 type stderrCapture struct {
+	log       io.Writer
 	buf       []byte
 	truncated bool
 }
 
 func (c *stderrCapture) Write(p []byte) (int, error) {
+	// Continue draining if the service log is closed. Its write errors must
+	// not replace the child status or suppress the audit excerpt.
+	if c.log != nil {
+		_, _ = c.log.Write(p)
+	}
 	n := len(p)
 	if drop := len(c.buf) + n - maxStderrCapture; drop > 0 {
 		c.truncated = true
@@ -529,7 +535,7 @@ func (c *stderrCapture) excerpt() string {
 	for c.truncated && len(b) > 0 && !utf8.RuneStart(b[0]) {
 		b = b[1:]
 	}
-	msg := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "�")), " ")
+	msg := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), string(utf8.RuneError))), " ")
 	if msg == "" {
 		return ""
 	}
