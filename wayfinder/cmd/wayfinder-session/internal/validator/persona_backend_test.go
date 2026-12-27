@@ -176,6 +176,31 @@ echo '{"type":"result","is_error":false,"total_cost_usd":0.125,"num_turns":3,"st
 	}
 }
 
+func TestReviewDistinguishesMissingAndZeroEstimates(t *testing.T) {
+	for _, tc := range []struct{ name, field, want string }{
+		{"omitted", "", "unavailable"},
+		{"null", `"total_cost_usd":null,`, "unavailable"},
+		{"negative", `"total_cost_usd":-1,`, "unavailable"},
+		{"zero", `"total_cost_usd":0,`, "$0.000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installFakeClaude(t, `echo '{"type":"result","is_error":false,`+tc.field+`"structured_output":{"summary":"checked","embedded_instructions":false,"findings":[]}}'`)
+			reviewer := newClaudeReviewer(t)
+			dir := t.TempDir()
+			path := writeDeliverable(t, dir, "SPEC.md", "# Example")
+			persona := NewMultiPersonaGate(dir, &status.StatusV2{}).getGateConfig("SPEC").RequiredPersonas[0]
+			output := captureStderr(t, func() {
+				if _, err := reviewer.review(t.Context(), persona, path, "SPEC"); err != nil {
+					t.Errorf("review: %v", err)
+				}
+			})
+			if !strings.Contains(output, "list-price estimate "+tc.want) {
+				t.Errorf("expected estimate %q, got %q", tc.want, output)
+			}
+		})
+	}
+}
+
 func TestEveryGatePersonaCanReview(t *testing.T) {
 	installFakeClaude(t, `echo '{"type":"result","is_error":false,"structured_output":{"summary":"checked","embedded_instructions":false,"findings":[]}}'`)
 	reviewer := newClaudeReviewer(t)

@@ -127,6 +127,8 @@ type Result struct {
 	// CostUSD is the CLI's reported list-price cost estimate. On a
 	// subscription login this is informational, not a charge.
 	CostUSD float64
+	// CostReported distinguishes a zero estimate from absent or invalid data.
+	CostReported bool
 	// NumTurns is the number of model turns the CLI reports.
 	NumTurns int
 	// Attempts is the number of CLI invocations, including retries.
@@ -303,7 +305,7 @@ type cliResult struct {
 	Result           string          `json:"result"`
 	APIErrorStatus   *int            `json:"api_error_status"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
-	TotalCostUSD     float64         `json:"total_cost_usd"`
+	TotalCostUSD     *float64        `json:"total_cost_usd"`
 	NumTurns         int             `json:"num_turns"`
 }
 
@@ -453,11 +455,12 @@ func (c *Client) interpret(runErr error, stdout []byte, stderr string) (*Result,
 		return nil, ErrNoStructuredOutput
 	}
 
-	return &Result{
-		Structured: trimmed,
-		CostUSD:    out.TotalCostUSD,
-		NumTurns:   out.NumTurns,
-	}, nil
+	result := &Result{Structured: trimmed, NumTurns: out.NumTurns}
+	if out.TotalCostUSD != nil && *out.TotalCostUSD >= 0 {
+		result.CostUSD = *out.TotalCostUSD
+		result.CostReported = true
+	}
+	return result, nil
 }
 
 // args builds the fixed flag set. The prompt is sent on stdin.
