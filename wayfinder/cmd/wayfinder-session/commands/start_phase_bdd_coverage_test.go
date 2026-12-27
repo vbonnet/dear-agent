@@ -102,6 +102,17 @@ func TestStartBuildCoverageGate(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), c.wantRefuse) {
 					t.Fatalf("expected start-phase BUILD to be refused with %q, got %v", c.wantRefuse, err)
 				}
+				// A refusal must leave the saved session exactly as seeded.
+				after, readErr := status.ParseV2FromDir(projectDir)
+				if readErr != nil {
+					t.Fatalf("re-read status: %v", readErr)
+				}
+				if got, want := after.GetCurrentWaypoint(), st.GetCurrentWaypoint(); got != want {
+					t.Fatalf("refused start moved the current phase from %q to %q", want, got)
+				}
+				if got, want := after.GetPhaseStatus(status.PhaseV2Build), st.GetPhaseStatus(status.PhaseV2Build); got != want {
+					t.Fatalf("refused start changed BUILD status from %q to %q", want, got)
+				}
 				return
 			}
 			if err != nil {

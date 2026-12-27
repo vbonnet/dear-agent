@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -441,5 +442,41 @@ func TestCheckRejectsOutlineWithoutExamplesBlock(t *testing.T) {
 	}
 	if k := kinds(r); k[KindEmptyScenario] != 2 || k[KindUncovered] != 1 || len(r.Findings) != 3 {
 		t.Fatalf("expected two empty-scenario findings and DEMO-02 uncovered, got %v", r.Findings)
+	}
+}
+
+func TestCheckRejectsLocalizedOutlineWithoutExamples(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feat := write(t, dir, "demo.feature", `# language: fr
+Fonctionnalité: Démo
+  @DEMO-01
+  Plan du scénario: Enregistrer
+    Quand un utilisateur enregistre <n>
+    Alors la fiche est conservée
+
+  @DEMO-02
+  Scénario: Supprimer
+    Quand un utilisateur supprime
+    Alors la fiche disparaît
+`)
+	r, err := Check(spec, []string{feat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Covered["DEMO-01"]) != 0 || len(r.Covered["DEMO-02"]) != 1 {
+		t.Fatalf("expected only the plain French scenario to count, got %v", r.Covered)
+	}
+}
+
+func TestCheckProjectBoundsEARSConfigSize(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "SPEC-solution-requirements.md", "**REQ-1** The system must persist all state.\n")
+	write(t, dir, ".earslint.yml", "requirement_keyword: must\n#"+strings.Repeat("x", maxFileBytes)+"\n")
+	write(t, dir, "demo.feature", "Feature: Demo\n  @REQ-1\n  Scenario: Persist\n    Then state is persisted\n")
+	write(t, dir, ConfigFile, "features:\n  - demo.feature\n")
+	_, _, err := CheckProject(dir, "SPEC-solution-requirements.md")
+	if err == nil || !strings.Contains(err.Error(), "read limit") {
+		t.Fatalf("expected an oversized .earslint.yml to hit the read limit, got %v", err)
 	}
 }

@@ -34,7 +34,7 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-08** When a scenario tag names an identifier that shares a SPEC requirement's stem (the identifier without its final number, including any hyphen) but that the SPEC does not define, the system shall report an unknown-requirement-tag finding.
 
-**RQC-09** When a feature file is not valid Gherkin or a SPEC, feature, or configuration file exceeds the read limit, the system shall return an error instead of a coverage result.
+**RQC-09** When a feature file is not valid Gherkin or a SPEC, feature, coverage configuration, or `.earslint.yml` file exceeds the read limit, the system shall return an error instead of a coverage result.
 
 **RQC-10** When a coverage configuration entry matches no regular `.feature` file, the system shall return an error naming the entry.
 
@@ -46,7 +46,7 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-14** When an Examples block of a tagged scenario has no rows, the system shall not count that block's tags as coverage, and when no Examples block of the scenario has rows, the system shall report an empty-scenario finding.
 
-**RQC-18** When a tagged scenario has no Examples block and is declared as a Scenario Outline or Scenario Template, the system shall report an empty-scenario finding and shall not count it as coverage.
+**RQC-18** When a tagged scenario has no Examples block and is declared with a Scenario Outline keyword of its feature's Gherkin dialect, the system shall report an empty-scenario finding and shall not count it as coverage.
 
 **RQC-15** When a requirement identifier has no hyphen before its number, the system shall match scenario tags to that identifier exactly as it matches hyphenated identifiers.
 

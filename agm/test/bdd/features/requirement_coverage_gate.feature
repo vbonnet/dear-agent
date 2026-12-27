@@ -148,6 +148,22 @@ Feature: Requirement coverage gate
     And requirement coverage reports a "uncovered-requirement" finding for "DEMO-02"
     And requirement coverage reports 2 findings
 
+  @RQC-18
+  Scenario: A localized outline without Examples does not count
+    Given the coverage project has feature "demo.feature":
+      """
+      # language: fr
+      Fonctionnalité: Démo
+        @DEMO-01 @DEMO-02
+        Plan du scénario: Enregistrer
+          Quand un utilisateur enregistre <n>
+          Alors la fiche est conservée
+      """
+    And the coverage config lists "demo.feature"
+    When requirement coverage is checked
+    Then requirement coverage reports a "empty-scenario" finding for "DEMO-01,DEMO-02"
+    And requirement coverage reports 3 findings
+
   @RQC-15
   Scenario: Identifiers without a hyphen are matched
     Given the coverage project SPEC is replaced with:

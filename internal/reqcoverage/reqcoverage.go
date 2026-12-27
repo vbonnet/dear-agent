@@ -183,14 +183,15 @@ func scanFeature(path string, known map[string]earsbdd.Requirement, prefixes map
 	if doc.Feature == nil {
 		return nil
 	}
+	outlines := outlineKeywords(doc.Feature.Language)
 	for _, child := range doc.Feature.Children {
 		if child.Scenario != nil {
-			scanScenario(path, child.Scenario, known, prefixes, report)
+			scanScenario(path, child.Scenario, outlines, known, prefixes, report)
 		}
 		if child.Rule != nil {
 			for _, rc := range child.Rule.Children {
 				if rc.Scenario != nil {
-					scanScenario(path, rc.Scenario, known, prefixes, report)
+					scanScenario(path, rc.Scenario, outlines, known, prefixes, report)
 				}
 			}
 		}
@@ -198,7 +199,7 @@ func scanFeature(path string, known map[string]earsbdd.Requirement, prefixes map
 	return nil
 }
 
-func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.Requirement, prefixes map[string]bool, report *Report) {
+func scanScenario(path string, sc *messages.Scenario, outlines map[string]bool, known map[string]earsbdd.Requirement, prefixes map[string]bool, report *Report) {
 	// A scenario's own tags apply to every instance it produces. An Examples
 	// block's tags apply only to that block's rows, so a block without rows
 	// contributes no runnable coverage.
@@ -206,7 +207,7 @@ func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.R
 	named := slices.Clone(runnable)
 	// Without Examples, Gherkin runs a scenario once with its <placeholders>
 	// left literal, so an outline with no example data is not real coverage.
-	producesInstances := len(sc.Examples) == 0 && !isUnfilledOutline(sc)
+	producesInstances := len(sc.Examples) == 0 && !outlines[strings.TrimSpace(sc.Keyword)]
 	for _, ex := range sc.Examples {
 		blockIDs := requirementTags(path, ex.Tags, known, prefixes, report)
 		named = append(named, blockIDs...)
@@ -245,13 +246,21 @@ func scanScenario(path string, sc *messages.Scenario, known map[string]earsbdd.R
 	}
 }
 
-// isUnfilledOutline reports whether a scenario without Examples was declared
-// as an outline (Scenario Outline or Scenario Template). Gherkin still runs
-// it once, with its <placeholders> left literal. A plain Scenario is left
-// alone, since angle brackets in its text can be meant literally.
-func isUnfilledOutline(sc *messages.Scenario) bool {
-	kw := strings.ToLower(sc.Keyword)
-	return strings.Contains(kw, "outline") || strings.Contains(kw, "template")
+// outlineKeywords returns the Scenario Outline keywords of a feature's
+// Gherkin dialect ("Scenario Outline" and "Scenario Template" in English,
+// "Plan du scénario" in French). Gherkin still runs an outline without
+// Examples once, with its <placeholders> left literal. A plain Scenario is
+// left alone, since angle brackets in its text can be meant literally.
+func outlineKeywords(language string) map[string]bool {
+	dialect := gherkin.DialectsBuiltin().GetDialect(language)
+	if dialect == nil {
+		dialect = gherkin.DialectsBuiltin().GetDialect(gherkin.DefaultDialect)
+	}
+	out := map[string]bool{}
+	for _, kw := range dialect.ScenarioOutlineKeywords() {
+		out[strings.TrimSpace(kw)] = true
+	}
+	return out
 }
 
 // requirementTags returns the SPEC requirement IDs that tags name, and
@@ -414,7 +423,11 @@ func earsKeyword(projectDir string) (string, error) {
 		}
 		return "", fmt.Errorf("check %s: %w", path, err)
 	}
-	cfg, err := earslint.LoadConfig(path)
+	data, err := readBounded(path)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := earslint.ParseConfig(path, data)
 	if err != nil {
 		return "", fmt.Errorf("invalid %s: %w", path, err)
 	}
