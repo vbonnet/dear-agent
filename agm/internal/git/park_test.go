@@ -398,6 +398,29 @@ func TestParkWorktree_NoticesGitChangesDuringTheSave(t *testing.T) {
 	}
 }
 
+// A detached checkout is saved unless main has its commit, and another
+// repository's HEAD on main says nothing about that.
+func TestParkWorktree_AsksItsOwnRepositoryWhetherMainHasTheCommit(t *testing.T) {
+	r, other := newParkRepo(t), newParkRepo(t)
+	r.git(r.wt, "checkout", "-q", "--detach")
+	r.write("tracked.txt", "committed nowhere else\n")
+	r.git(r.wt, "commit", "-qam", "detached work")
+	head := r.git(r.wt, "rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(other.repo, ".git"))
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ref == "" {
+		t.Fatal("the detached commit has no ref, so removing the worktree loses it")
+	}
+	if got := r.git(r.repo, "rev-parse", ref); got != head {
+		t.Errorf("the ref holds %s, not the detached commit %s", got, head)
+	}
+}
+
 // Git's hooks get GIT_DIR and more, and a sweep is started by one.
 func TestParkWorktree_IgnoresTheRepositoryOfAHook(t *testing.T) {
 	r, other := newParkRepo(t), newParkRepo(t)

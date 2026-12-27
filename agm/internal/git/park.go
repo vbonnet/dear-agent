@@ -2,13 +2,13 @@ package git
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -647,8 +647,8 @@ func gitLine(dir string, env []string, args ...string) (string, error) {
 
 func gitOutput(dir string, env []string, args ...string) ([]byte, error) {
 	// Optional locks would rewrite the index of a worktree this only reads.
-	cmd := exec.Command("git", append([]string{"--no-optional-locks", "-C", dir}, args...)...)
-	cmd.Env = append(withoutRepository(os.Environ()), env...)
+	cmd := gitCommand(context.Background(), dir, append([]string{"--no-optional-locks"}, args...)...)
+	cmd.Env = append(cmd.Env, env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -656,33 +656,4 @@ func gitOutput(dir string, env []string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("git %s in %s: %w: %s", args[0], dir, err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
-}
-
-// repositoryVariables say which repository git works on, whatever folder it is
-// given. Git sets some of them for its hooks, and a sweep is started by one.
-// The list is that of `git rev-parse --local-env-vars`, less the ones that carry
-// settings and no path.
-var repositoryVariables = []string{
-	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
-	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
-	"GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
-	"GIT_INTERNAL_SUPER_PREFIX", "GIT_IMPLICIT_WORK_TREE",
-}
-
-func withoutRepository(environ []string) []string {
-	return slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		return slices.Contains(repositoryVariables, name)
-	})
-}
-
-// ForgetInheritedRepository makes every git command of this process work on the
-// repository of the folder it is given. A command that visits many repositories
-// calls it before the first one.
-func ForgetInheritedRepository() error {
-	var errs []error
-	for _, name := range repositoryVariables {
-		errs = append(errs, os.Unsetenv(name))
-	}
-	return errors.Join(errs...)
 }

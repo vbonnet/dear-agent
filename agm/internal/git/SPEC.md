@@ -37,7 +37,7 @@ inspection plus guarded manifest commits and cleanup operations.
 
 **GIT-14** If a worktree holds another repository, an ignored file that may have secrets in it, a git operation that waits to be continued, unresolved conflicts, a `HEAD` without a commit, a file whose changes git was told to hide, or more than 200 MiB of files to save, or its files, index or `HEAD` change while it is being saved, then the system shall refuse to park it and shall create no ref.
 
-**GIT-16** When parking a worktree, the system shall work on the repository that the worktree belongs to, whichever repository the environment names.
+**GIT-16** When running git or gh for a folder, the system shall work on the repository that the folder belongs to, whichever repository the environment names.
 
 **GIT-15** When parking leaves ignored build output out, the system shall name it in the saved commit's message.
 
