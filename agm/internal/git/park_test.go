@@ -554,6 +554,16 @@ func TestUncommittedActivity(t *testing.T) {
 		t.Errorf("after moving a file in: %v, %v; want %v", got, err, moved)
 	}
 
+	// A folder that is moved in keeps its old time as well, however deep the file
+	// is. The first folder that was here before is the one that changes.
+	r.write("here/in/deep/notes.md", "x")
+	setTime(recent.Add(-48*time.Hour), "here/in/deep/notes.md", "here/in/deep", "here/in", ".")
+	movedFolder := recent.Add(7 * time.Minute)
+	setTime(movedFolder, "here")
+	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(movedFolder) {
+		t.Errorf("after moving a folder in: %v, %v; want %v", got, err, movedFolder)
+	}
+
 	// An ignored file that would be saved counts, and build output does not.
 	newer := recent.Add(10 * time.Minute)
 	commitFile(t, r.wt, ".gitignore", "*.log\nsettings.json\n", "ignore settings")
@@ -582,6 +592,64 @@ func TestUncommittedActivity(t *testing.T) {
 	}
 	if got, err := UncommittedActivity(r.wt); err != nil || time.Since(got) > time.Minute {
 		t.Errorf("after deleting a folder: %v, %v; want just now", got, err)
+	}
+	// With a file in its place, the path below it is no directory any more.
+	r.write("docs", "x")
+	setTime(recent, "docs", ".")
+	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(newer) {
+		t.Errorf("with a file where a folder was: %v, %v; want %v", got, err, newer)
+	}
+}
+
+// Staged content is saved as well where the disk no longer has it, so its size
+// counts, and once only where the disk still has it.
+func TestCheckParkable_CountsStagedContent(t *testing.T) {
+	const half = MaxParkedBytes/2 + 1
+	r := newParkRepo(t)
+	big := filepath.Join(r.wt, "big.bin")
+	r.write("big.bin", "")
+	if err := os.Truncate(big, half); err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.wt, "add", "big.bin")
+	if err := CheckParkable(r.wt); err != nil {
+		t.Fatalf("a staged file that is still on disk: %v, want it counted once", err)
+	}
+
+	// The same size with other content: what is staged and what is on disk are
+	// two files to save, and together too much.
+	f, err := os.OpenFile(big, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("changed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const want = "201 MiB of uncommitted files is more than the 200 MiB limit"
+	if err := CheckParkable(r.wt); !errors.Is(err, ErrCannotPark) || !strings.Contains(err.Error(), want) {
+		t.Errorf("staged and edited since: %v, want %q", err, want)
+	}
+
+	// Removed from disk, one of them is left, and that fits.
+	if err := os.Remove(big); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckParkable(r.wt); err != nil {
+		t.Errorf("staged and then deleted: %v, want it to fit", err)
+	}
+	r.write("big.bin", "")
+	if err := os.Truncate(big, MaxParkedBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.wt, "add", "big.bin")
+	if err := os.Remove(big); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckParkable(r.wt); !errors.Is(err, ErrCannotPark) || !strings.Contains(err.Error(), want) {
+		t.Errorf("too much staged and then deleted: %v, want %q", err, want)
 	}
 }
 

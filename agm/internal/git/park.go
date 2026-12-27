@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -32,7 +34,7 @@ const maxDroppedPaths = 200
 var ErrCannotPark = errors.New("worktree cannot be parked")
 
 // UncommittedActivity returns the newest modification time among the files of a
-// worktree that ParkWorktree would save, the folders they are in, and the index
+// worktree that ParkWorktree would save, every folder above them, and the index
 // when something is staged. It returns the zero time when there is nothing.
 // Work that is never committed leaves no other trace of when it happened.
 func UncommittedActivity(worktreePath string) (time.Time, error) {
@@ -61,37 +63,41 @@ func UncommittedActivity(worktreePath string) (time.Time, error) {
 		}
 		latest = info.ModTime()
 	}
+	seen := map[string]bool{}
 	for _, f := range slices.Concat(files, ignored.save) {
-		info, err := lstatOrParent(worktreePath, f)
+		t, err := newestOnPath(worktreePath, f, seen)
 		if err != nil {
 			return time.Time{}, fmt.Errorf("stat %s: %w", f, err)
 		}
-		// A file that was moved or copied here can keep an old time, but not
-		// without a trace on the folder it was put in.
-		folder, err := lstatOrParent(worktreePath, filepath.Dir(f))
-		if err != nil {
-			return time.Time{}, fmt.Errorf("stat the folder of %s: %w", f, err)
-		}
-		for _, t := range []time.Time{info.ModTime(), folder.ModTime()} {
-			if t.After(latest) {
-				latest = t
-			}
+		if t.After(latest) {
+			latest = t
 		}
 	}
 	return latest, nil
 }
 
-// lstatOrParent describes a file, or the nearest folder that is left where a
-// deleted file was. Deleting an entry updates its folder's time, and that is the
-// only trace of when it happened.
-func lstatOrParent(root, name string) (fs.FileInfo, error) {
-	for {
+// newestOnPath returns the newest modification time of a file and the folders
+// above it, up to the root. What is moved or copied here can keep an old time,
+// a whole folder as well, and what is deleted leaves none. Both change the
+// folder it happened in. Paths in seen are skipped, and those it looks at are
+// added.
+func newestOnPath(root, name string, seen map[string]bool) (time.Time, error) {
+	var latest time.Time
+	for ; !seen[name]; name = filepath.Dir(name) {
+		seen[name] = true
 		info, err := os.Lstat(filepath.Join(root, name))
-		if !errors.Is(err, fs.ErrNotExist) || name == "." {
-			return info, err
+		switch {
+		case err == nil:
+			if t := info.ModTime(); t.After(latest) {
+				latest = t
+			}
+		// ENOTDIR: a file has taken the place of a folder on the way.
+		case name != "." && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)):
+		default:
+			return time.Time{}, err
 		}
-		name = filepath.Dir(name)
 	}
+	return latest, nil
 }
 
 // ParkWorktree saves everything in a worktree that exists nowhere else, so that
@@ -320,27 +326,51 @@ func verifySaved(worktreePath string, env []string, head string) error {
 }
 
 func checkRepositoryLinks(worktreePath string, env []string, head string) error {
-	changed, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "--no-renames", "-z", head)
+	changes, err := stagedChanges(worktreePath, env, head)
 	if err != nil {
 		return err
 	}
-	// With rename detection off each raw record has one metadata field
-	// and one path. A filename can contain any byte except NUL.
-	for len(changed) > 0 {
-		meta, rest, ok := bytes.Cut(changed, []byte{0})
-		fields := bytes.Fields(meta)
-		if !ok || len(fields) != 5 {
-			return fmt.Errorf("%w: malformed diff metadata", ErrCannotPark)
-		}
-		if bytes.Equal(fields[1], []byte("160000")) {
+	for _, c := range changes {
+		if c.mode == repositoryLinkMode {
 			return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
-		}
-		_, changed, ok = bytes.Cut(rest, []byte{0})
-		if !ok {
-			return fmt.Errorf("%w: missing diff path", ErrCannotPark)
 		}
 	}
 	return nil
+}
+
+// Modes that git gives an entry which is no file.
+const (
+	repositoryLinkMode = "160000"
+	deletedMode        = "000000"
+)
+
+// stagedChange is a path whose entry in the index differs from a commit.
+type stagedChange struct {
+	mode, object, path string // as they are in the index
+}
+
+func stagedChanges(worktreePath string, env []string, head string) ([]stagedChange, error) {
+	out, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "--no-renames", "-z", head)
+	if err != nil {
+		return nil, err
+	}
+	var changes []stagedChange
+	// With rename detection off each raw record has one metadata field
+	// and one path. A filename can contain any byte except NUL.
+	for len(out) > 0 {
+		meta, rest, ok := bytes.Cut(out, []byte{0})
+		fields := strings.Fields(string(meta))
+		if !ok || len(fields) != 5 {
+			return nil, fmt.Errorf("%w: malformed diff metadata", ErrCannotPark)
+		}
+		path, next, ok := bytes.Cut(rest, []byte{0})
+		if !ok {
+			return nil, fmt.Errorf("%w: missing diff path", ErrCannotPark)
+		}
+		changes = append(changes, stagedChange{mode: fields[1], object: fields[3], path: string(path)})
+		out = next
+	}
+	return changes, nil
 }
 
 func commitTree(worktreePath, tree string, date time.Time, message string, parents ...string) (string, error) {
@@ -420,12 +450,57 @@ func CheckParkable(worktreePath string) error {
 			total += info.Size()
 		}
 	}
+	staged, err := stagedOnlyBytes(worktreePath)
+	if err != nil {
+		return err
+	}
+	total += staged
 	if total > MaxParkedBytes {
 		const mib = 1 << 20
 		return fmt.Errorf("%w: %d MiB of uncommitted files is more than the %d MiB limit",
 			ErrCannotPark, (total+mib-1)/mib, MaxParkedBytes/mib)
 	}
 	return nil
+}
+
+// stagedOnlyBytes returns the size of the staged content that the files on disk
+// no longer have. ParkWorktree saves it beside them.
+func stagedOnlyBytes(worktreePath string) (int64, error) {
+	staged, err := stagedChanges(worktreePath, nil, "HEAD")
+	if err != nil || len(staged) == 0 {
+		return 0, err
+	}
+	out, err := gitOutput(worktreePath, nil, "diff", "--name-only", "--no-renames", "-z")
+	if err != nil {
+		return 0, err
+	}
+	differs := map[string]bool{}
+	for _, f := range splitNUL(out) {
+		differs[f] = true
+	}
+	objects := map[string]bool{}
+	for _, c := range staged {
+		if differs[c.path] && c.mode != deletedMode {
+			objects[c.object] = true
+		}
+	}
+	if len(objects) == 0 {
+		return 0, nil
+	}
+	list := strings.Join(slices.Sorted(maps.Keys(objects)), "\n") + "\n"
+	out, err = gitWithInput(worktreePath, nil, strings.NewReader(list), "cat-file", "--batch-check=%(objectsize)")
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for line := range strings.FieldsSeq(string(out)) {
+		size, err := strconv.ParseInt(line, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("size of staged content in %s: git says %q", worktreePath, out)
+		}
+		total += size
+	}
+	return total, nil
 }
 
 // unfinishedOperations are what git keeps in a worktree's own metadata while a
@@ -671,9 +746,14 @@ func gitLine(dir string, env []string, args ...string) (string, error) {
 }
 
 func gitOutput(dir string, env []string, args ...string) ([]byte, error) {
+	return gitWithInput(dir, env, nil, args...)
+}
+
+func gitWithInput(dir string, env []string, input io.Reader, args ...string) ([]byte, error) {
 	// Optional locks would rewrite the index of a worktree this only reads.
 	cmd := gitCommand(context.Background(), dir, append([]string{"--no-optional-locks"}, args...)...)
 	cmd.Env = append(cmd.Env, env...)
+	cmd.Stdin = input
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
