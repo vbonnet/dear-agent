@@ -81,7 +81,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-36** When a phase after RESEARCH is started, the system shall not re-check the Prior lessons section, so a session that completed RESEARCH before the requirement existed continues.
 
-## Traceability
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`

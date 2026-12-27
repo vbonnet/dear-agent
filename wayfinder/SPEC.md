@@ -63,10 +63,10 @@
 
 **WAY-29** When RESEARCH is completed, the system shall require a Prior lessons section that says where past retrospectives were searched and what was found.
 
-## Traceability
+## BDD Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
 - Gates: `wayfinder/cmd/wayfinder-session/internal/validator`
 - Stop behavior: `wayfinder/hooks/cmd/stop-wayfinder-guard`
-- Cross-surface contracts: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
-- Strict-spec linkage: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- Feature: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
