@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/vbonnet/dear-agent/internal/specguard"
 )
@@ -17,6 +19,7 @@ import (
 type input struct {
 	Event   string `json:"hook_event_name"`
 	Session string `json:"session_id"`
+	Dir     string `json:"cwd"`
 	Active  *bool  `json:"stop_hook_active"`
 }
 
@@ -27,12 +30,12 @@ type response struct {
 }
 
 func main() {
-	root, err := os.Getwd()
+	project, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
-	out := review(root, os.Stdin, func() specguard.Result {
+	out := review(project, os.Stdin, func(root string) specguard.Result {
 		return specguard.Evaluate(context.Background(), specguard.Request{Repository: root, Mode: specguard.ModeStaged})
 	})
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
@@ -40,7 +43,7 @@ func main() {
 	}
 }
 
-func review(root string, r io.Reader, evaluate func() specguard.Result) response {
+func review(project string, r io.Reader, evaluate func(root string) specguard.Result) response {
 	const limit = 1 << 20
 	var in input
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
@@ -48,7 +51,7 @@ func review(root string, r io.Reader, evaluate func() specguard.Result) response
 	if err != nil || len(data) > limit || json.Unmarshal(data, &in) != nil || in.Session == "" || len(in.Session) > 4096 {
 		return invalid
 	}
-	session := fmt.Sprintf("%x", sha256.Sum256([]byte(root+"\x00"+in.Session)))
+	session := fmt.Sprintf("%x", sha256.Sum256([]byte(project+"\x00"+in.Session)))
 	if in.Event == "UserPromptSubmit" {
 		if _, err := claim(session, ""); err != nil {
 			return response{SystemMessage: "Could not reset SPEC feedback for this prompt."}
@@ -58,10 +61,34 @@ func review(root string, r io.Reader, evaluate func() specguard.Result) response
 	if (in.Event != "Stop" && in.Event != "SubagentStop") || in.Active == nil {
 		return invalid
 	}
-	return feedback(session, *in.Active, evaluate())
+	root := workingRoot(project, in.Dir)
+	return feedback(session, root, *in.Active, evaluate(root))
 }
 
-func feedback(session string, active bool, result specguard.Result) response {
+// workingRoot finds the worktree where the session is working, which may not be
+// the checkout where it started. Another repository's files are not ours to check.
+func workingRoot(project, dir string) string {
+	own, _, err := locate(project)
+	if err != nil || dir == "" {
+		return project
+	}
+	shared, root, err := locate(dir)
+	if err != nil || shared != own {
+		return project
+	}
+	return root
+}
+
+func locate(dir string) (shared, root string, err error) {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel").Output()
+	if err != nil {
+		return "", "", err
+	}
+	shared, root, _ = strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+	return shared, root, nil
+}
+
+func feedback(session, root string, active bool, result specguard.Result) response {
 	if result.Decision == specguard.DecisionAllow {
 		return response{}
 	}
@@ -69,7 +96,7 @@ func feedback(session string, active bool, result specguard.Result) response {
 	if err != nil {
 		return response{SystemMessage: "Could not identify SPEC feedback."}
 	}
-	fresh, err := claim(session, fmt.Sprintf("%x", sha256.Sum256(identity)))
+	fresh, err := claim(session, fmt.Sprintf("%x", sha256.Sum256(append([]byte(root+"\x00"), identity...))))
 	// Another hook can cause an active stop. Use that flag only if local
 	// state is unavailable, so a sibling cannot suppress new feedback.
 	if err != nil {
