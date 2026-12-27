@@ -33,12 +33,15 @@ func newQuotaMeterCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// At drops the samples that have run out, and they are what the
+			// warning is about.
+			overdue := state.RefreshWarning(time.Now())
 			state = state.At(time.Now(), quota.DefaultMaxSnapshotAge)
 			if err := validateReading(state, time.Now()); err != nil {
 				return err
 			}
-			if msg := state.RefreshWarning(time.Now()); msg != "" {
-				fmt.Fprintln(cmd.ErrOrStderr(), msg)
+			if overdue != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), overdue)
 			}
 			if family != "" {
 				p, ok := state.Provider(family)

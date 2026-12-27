@@ -773,3 +773,34 @@ func TestManualRefreshWarnsAboutAnOldSample(t *testing.T) {
 		}
 	}
 }
+
+// One plan's sample can run out while another's is fresh. The command goes on to
+// answer for the fresh one, and still says that something has stopped.
+func TestQuotaMeterWarnsAboutAPlanThatHasRunOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "latest.json")
+	now := time.Now().UTC()
+	plan := func(family, tool string, age time.Duration) quota.ProviderState {
+		return quota.ProviderState{Family: family, SourceID: tool, UpdatedAt: now.Add(-age), Readable: true, Windows: []quota.WindowState{{RemainingPercent: 60}}}
+	}
+	installSchedule(t, path)
+	for age, want := range map[time.Duration]string{time.Minute: "", 16 * time.Minute: "quota stale"} {
+		state := &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{plan("gemini", "antigravity", age), plan("openai", "codex", 0)}}
+		if err := quota.WriteScheduledState(path, state); err != nil {
+			t.Fatal(err)
+		}
+		var warn bytes.Buffer
+		c := newQuotaMeterCommand()
+		c.SetOut(&bytes.Buffer{})
+		c.SetErr(&warn)
+		c.SetContext(t.Context())
+		if err := c.ParseFlags([]string{"--state-file", path}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RunE(c, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := warn.String(); (got != "") != (want != "") || !strings.Contains(got, want) {
+			t.Errorf("sampled %s ago: warning %q, want %q", age, got, want)
+		}
+	}
+}
