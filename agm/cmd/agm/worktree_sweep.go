@@ -43,9 +43,10 @@ classifies each, and — only with --execute — removes the ones that are prova
 MERGED and clean, deleting their orphaned local branch.
 
 It cleans ~/worktrees, the worktrees sessions add to $CODEX_HOME/worktrees, and
-.claude/worktrees and .gemini/worktrees in the repositories found there. The
-Codex app removes the ones it makes for its own chats. --worktrees-dir replaces
-all of these. Worktrees registered anywhere else are listed and never touched.
+.claude/worktrees and .gemini/worktrees in the repositories found there and in
+~/src. The Codex app removes the ones it makes for its own chats. --worktrees-dir
+replaces all of these. Worktrees registered anywhere else are listed and never
+touched.
 
 This is the backfill the #120 on-Stop reaper cannot do: it runs over the
 whole pre-existing population regardless of which session (if any) created a

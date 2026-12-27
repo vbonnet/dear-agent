@@ -17,18 +17,19 @@ import (
 // repository has registered somewhere the sweep does not clean.
 const outsideSweptFolders = "outside-swept-folders"
 
-// Discover returns the linked worktrees of every repository that has at least
-// one of them in the given locations. Main checkouts are left out, and so are
-// registrations whose folder is gone, which `git worktree prune` handles.
+// Discover returns the linked worktrees of every repository that is in one of
+// the given locations or has a worktree there. Main checkouts are left out, and
+// so are registrations whose folder is gone, which `git worktree prune` handles.
 //
 // Git lists a repository's worktrees wherever they are. One outside the given
 // locations is returned with Outside set, so that a place nobody cleans shows
-// up in the report instead of filling the disk unseen.
+// up in the report instead of filling the disk unseen. The same goes for a path
+// that cannot be read, which is returned with its LookupError.
 func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktree, error) {
 	where = resolveLocations(where)
 	var out []DiscoveredWorktree
 	seen := map[string]bool{}
-	for _, folder := range slices.Concat(where.Folders, where.OwnChildren) {
+	for _, folder := range slices.Concat(where.Folders, where.OwnChildren, where.Repositories) {
 		probes, err := worktreeProbes(folder)
 		if err != nil {
 			return nil, err
@@ -38,37 +39,63 @@ func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktr
 			if seen[canonicalPath(probe)] {
 				continue
 			}
-			wts, err := gitpkg.ListWorktrees(probe)
-			if err != nil || len(wts) == 0 {
-				continue
-			}
-			mainCheckout := wts[0].Path
-			for _, wt := range wts {
-				if wt.IsMain || seen[wt.Path] {
-					continue
+			for _, dw := range registeredWorktrees(where, probe) {
+				if !seen[dw.Path] {
+					seen[dw.Path] = true
+					out = append(out, dw)
 				}
-				if _, err := os.Stat(wt.Path); err != nil {
-					continue
-				}
-				seen[wt.Path] = true
-				out = append(out, DiscoveredWorktree{
-					Path:       wt.Path,
-					Repo:       repoLabel(folder, wt.Path, mainCheckout),
-					Branch:     wt.Branch,
-					Locked:     wt.Locked,
-					LockReason: wt.LockReason,
-					Outside:    !coveredBy(where, wt.Path, mainCheckout),
-				})
 			}
 		}
 	}
 	return out, nil
 }
 
-// repoLabel names the repository as its folder under the base does, and
-// otherwise after its main checkout.
-func repoLabel(folder, worktreePath, mainCheckout string) string {
-	if rel, err := filepath.Rel(folder, worktreePath); err == nil && !strings.HasPrefix(rel, "..") {
+// registeredWorktrees returns the linked worktrees of the repository that probe
+// belongs to.
+func registeredWorktrees(where agent.WorktreeLocations, probe string) []DiscoveredWorktree {
+	wts, err := gitpkg.ListWorktrees(probe)
+	if err == nil && len(wts) == 0 {
+		err = errors.New("git lists no worktree, not even the main checkout")
+	}
+	if err != nil {
+		return []DiscoveredWorktree{{Path: probe, Repo: filepath.Base(probe), LookupError: err.Error()}}
+	}
+	mainCheckout := wts[0].Path
+	var out []DiscoveredWorktree
+	for _, wt := range wts {
+		if wt.IsMain {
+			continue
+		}
+		dw := DiscoveredWorktree{
+			Path:       wt.Path,
+			Repo:       repoLabel(where, wt.Path, mainCheckout),
+			Branch:     wt.Branch,
+			Locked:     wt.Locked,
+			LockReason: wt.LockReason,
+			Outside:    !coveredBy(where, wt.Path, mainCheckout),
+		}
+		if _, err := os.Stat(wt.Path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			dw.LookupError = err.Error()
+		}
+		out = append(out, dw)
+	}
+	return out
+}
+
+// repoLabel names the repository as its folder in ~/worktrees/<repo>/<name>
+// does, and otherwise after its main checkout. The folders of a harness app are
+// named after its own chats.
+func repoLabel(where agent.WorktreeLocations, worktreePath, mainCheckout string) string {
+	for _, folder := range where.Folders {
+		if !underBase(worktreePath, folder) {
+			continue
+		}
+		rel, err := filepath.Rel(folder, worktreePath)
+		if err != nil {
+			continue
+		}
 		if repo, _, nested := strings.Cut(rel, string(filepath.Separator)); nested {
 			return repo
 		}
@@ -98,11 +125,15 @@ func coveredBy(where agent.WorktreeLocations, worktreePath, mainCheckout string)
 // does not look inside a checkout, whose subfolders would all give the same
 // answer.
 //
-// A missing folder has nothing to sweep and is not an error.
+// A missing folder has nothing to sweep and is not an error. An unreadable one
+// further down is a probe itself, so that the failure to look is reported.
 func worktreeProbes(folder string) ([]string, error) {
 	entries, err := os.ReadDir(folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, nil //nolint:nilerr // absence is the empty result, by design
+		return nil, fmt.Errorf("look for worktrees: %w", err)
 	}
 	var probes []string
 	for _, entry := range entries {
@@ -120,6 +151,7 @@ func worktreeProbes(folder string) ([]string, error) {
 		}
 		children, err := os.ReadDir(path)
 		if err != nil {
+			probes = append(probes, path)
 			continue
 		}
 		for _, child := range children {
@@ -171,6 +203,8 @@ func resolveLocations(where agent.WorktreeLocations) agent.WorktreeLocations {
 		Folders:     canonicalPaths(where.Folders),
 		OwnChildren: canonicalPaths(where.OwnChildren),
 		InRepo:      where.InRepo,
+
+		Repositories: canonicalPaths(where.Repositories),
 	}
 }
 

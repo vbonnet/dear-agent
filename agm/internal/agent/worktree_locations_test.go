@@ -30,6 +30,9 @@ func TestAllWorktreeLocations(t *testing.T) {
 	if !slices.Equal(got.OwnChildren, []string{"/home/u/.codex/worktrees"}) {
 		t.Errorf("OwnChildren = %v", got.OwnChildren)
 	}
+	if !slices.Equal(got.Repositories, []string{"/home/u/src"}) {
+		t.Errorf("Repositories = %v", got.Repositories)
+	}
 	want := []string{filepath.Join(".claude", "worktrees"), filepath.Join(".gemini", "worktrees")}
 	if !slices.Equal(got.InRepo, want) {
 		t.Errorf("InRepo = %v, want %v, each once", got.InRepo, want)
