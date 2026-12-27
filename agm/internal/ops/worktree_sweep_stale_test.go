@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
@@ -177,7 +178,7 @@ func TestSweep_MergedRealWorktreeKeepsItsIgnoredFiles(t *testing.T) {
 	}
 
 	res, err := Sweep(SweepOptions{
-		WorktreesBase: base, Execute: true, ActiveSessionsKnown: true, MinIdle: time.Hour,
+		Where: agent.WorktreeLocations{Folders: []string{base}}, Execute: true, ActiveSessionsKnown: true, MinIdle: time.Hour,
 		Now: func() time.Time { return time.Now().Add(24 * time.Hour) },
 	}, NewRealSweepDeps(), nil)
 	if err != nil {
@@ -234,7 +235,7 @@ func TestSweep_StaleRealRepositoryLosesNothing(t *testing.T) {
 	write(filepath.Join(env, ".env"))
 
 	opts := SweepOptions{
-		WorktreesBase: base, Execute: true, ActiveSessionsKnown: true,
+		Where: agent.WorktreeLocations{Folders: []string{base}}, Execute: true, ActiveSessionsKnown: true,
 		MinIdle: time.Hour, StaleAfter: fortnight,
 		Now: func() time.Time { return time.Now().Add(30 * 24 * time.Hour) },
 	}

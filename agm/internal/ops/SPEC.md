@@ -287,6 +287,12 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-151** When `Sweep` executes on a `MERGED` worktree, the system shall save its ignored files other than build output in the owning repository before it removes the folder, and shall report the ref that holds them.
 
+**OPS-148** When `Sweep` finds a worktree registered by a swept repository outside the folders it cleans, the system shall report it as `outside-swept-folders` and shall not remove it.
+
+**OPS-149** When `Discover` reads a harness's folder whose app removes its own nested worktrees, the system shall treat only worktrees directly inside that folder as the sweep's.
+
+**OPS-153** If `Discover` cannot read a folder, cannot list the worktrees of a checkout that it found, or finds that a registered worktree has no readable `.git` file, then the system shall report that path as `lookup-failed` under its repository, shall not remove it, and shall go on with the others, in whichever order it comes to them.
+
 **OPS-152** If Git refuses to remove a worktree after `Sweep` saved its work and unlocked it, then the system shall restore the lock with its reason, shall keep the saved work, and shall report both the refusal and the ref.
 
 **OPS-147** While no stale age is configured, the system shall keep every unmerged worktree.

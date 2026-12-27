@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
@@ -68,7 +69,7 @@ func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	opts := SweepOptions{
-		WorktreesBase: base, Execute: true, ActiveSessionsKnown: true, CheckPR: true,
+		Where: agent.WorktreeLocations{Folders: []string{base}}, Execute: true, ActiveSessionsKnown: true, CheckPR: true,
 		MinIdle: 6 * time.Hour,
 	}
 	// Right after they were made, every one of them counts as in use.

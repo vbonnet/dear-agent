@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/agm/internal/agent"
 )
 
 // fakeSweepDeps drives the classification matrix with no real repo. Every
@@ -72,7 +74,7 @@ type fakeSweepDeps struct {
 	removeArgs map[string]bool // path -> force used
 }
 
-func (f *fakeSweepDeps) Discover(string) ([]DiscoveredWorktree, error) {
+func (f *fakeSweepDeps) Discover(agent.WorktreeLocations) ([]DiscoveredWorktree, error) {
 	f.discoverCalls++
 	return f.discovered, f.discoverErr
 }

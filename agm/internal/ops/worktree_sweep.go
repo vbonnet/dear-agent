@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/ops/wtpolicy"
 )
@@ -62,13 +63,17 @@ const (
 // Reapable reports whether execute-mode is allowed to remove this class.
 func (c Classification) Reapable() bool { return c == ClassMerged || c == ClassStale }
 
-// DiscoveredWorktree is one linked worktree found beneath the sweep base.
+// DiscoveredWorktree is one linked worktree of a swept repository.
 type DiscoveredWorktree struct {
 	Path       string // absolute worktree path
 	Repo       string // owning repo (the <repo> segment of ~/worktrees/<repo>/<name>)
 	Branch     string // checked-out branch ("" if detached)
 	Locked     bool   // git worktree lock state
 	LockReason string // lock reason, if locked
+	Outside    bool   // registered, but in none of the folders the sweep cleans
+	// LookupError says why the path could not be read or its repository not
+	// listed. Nothing else about it is known then.
+	LookupError string
 }
 
 // WorktreeStatus is the fully-classified record for one worktree — the row
@@ -115,9 +120,9 @@ type WorktreeStatus struct {
 // the cross-repo, filesystem-discovered case the on-Stop reaper structurally
 // cannot cover.
 type SweepDeps interface {
-	// Discover walks base (~/worktrees) and returns the linked,
-	// git-registered worktrees beneath it (main checkouts excluded).
-	Discover(base string) ([]DiscoveredWorktree, error)
+	// Discover returns the linked, git-registered worktrees of every repository
+	// with one in the given locations (main checkouts excluded).
+	Discover(where agent.WorktreeLocations) ([]DiscoveredWorktree, error)
 	IsDirty(worktreePath string) (bool, error)
 	LastCommit(worktreePath string) (when time.Time, subject string, err error)
 	MainRepo(worktreePath string) (string, error)
@@ -164,8 +169,8 @@ var _ wtpolicy.GitProbe = (SweepDeps)(nil)
 
 // SweepOptions configures one sweep pass.
 type SweepOptions struct {
-	// WorktreesBase is the directory to scan (default ~/worktrees).
-	WorktreesBase string
+	// Where lists the folders to clean.
+	Where agent.WorktreeLocations
 	// Execute removes ClassMerged worktrees. False (the zero value) is
 	// dry-run: classify and report, mutate nothing.
 	Execute bool
@@ -244,7 +249,7 @@ func (r *SweepResult) Counts() map[Classification]int {
 // (…/<name>/.worktrees/<uuid>); it belongs to a live parent and is ACTIVE.
 const nestedWorktreeMarker = "/.worktrees/"
 
-// Sweep discovers every worktree under opts.WorktreesBase, classifies each,
+// Sweep discovers every worktree in opts.Where, classifies each,
 // and (only when opts.Execute) removes the ones that are provably MERGED and
 // clean, deleting their now-orphaned local branch too. With opts.StaleAfter it
 // also removes long-unused ones after saving their work; those keep their
@@ -267,7 +272,7 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 	res := &SweepResult{Failed: map[string]string{}}
 	started := opts.now()
 
-	discovered, err := deps.Discover(opts.WorktreesBase)
+	discovered, err := deps.Discover(opts.Where)
 	if err != nil {
 		return nil, err
 	}
@@ -560,6 +565,10 @@ const detachedHead = "detached-head"
 // marked to be preserved. ok=false means "keep going".
 func ownershipClass(opts SweepOptions, dw DiscoveredWorktree, selfPath string) (Classification, string, bool) {
 	switch {
+	case dw.LookupError != "":
+		return ClassUnknown, "lookup-failed: " + dw.LookupError, true
+	case dw.Outside:
+		return ClassUnknown, outsideSweptFolders, true
 	case selfPath != "" && cleanPath(dw.Path) == selfPath:
 		return ClassActive, "self-worktree", true
 	case strings.Contains(dw.Path, nestedWorktreeMarker):
@@ -787,92 +796,6 @@ func (d RealSweepDeps) pullRequest(repoPath, branch string) (gitpkg.PullRequestH
 		return gitpkg.PullRequestHead{}, false
 	}
 	return gitpkg.PullRequestForBranch(repoPath, branch)
-}
-
-// Discover walks base for ~/worktrees/<repo>/<name> dirs and resolves each
-// repo's linked worktrees via git (main checkouts and anything not physically
-// under base excluded). Worktree dirs that git no longer registers are
-// skipped — those are `agm audit resources --fix` / prune territory, not the
-// sweep's (it only acts on live registered worktrees).
-func (RealSweepDeps) Discover(base string) ([]DiscoveredWorktree, error) {
-	base = cleanPath(base)
-	// git reports canonical (symlink-resolved) worktree paths, so the
-	// underBase location allowlist only holds if base is resolved the same
-	// way (~/worktrees, or macOS /var→/private/var, may be a symlink).
-	if resolved, rerr := filepath.EvalSymlinks(base); rerr == nil {
-		base = resolved
-	}
-	repoEntries, err := os.ReadDir(base)
-	if err != nil {
-		// Missing base ⇒ nothing to sweep, not an error.
-		return nil, nil //nolint:nilerr // absence is the empty result, by design
-	}
-
-	var out []DiscoveredWorktree
-	seen := map[string]bool{}
-	for _, repoEnt := range repoEntries {
-		if !repoEnt.IsDir() {
-			continue
-		}
-		repoName := repoEnt.Name()
-		repoDir := filepath.Join(base, repoName)
-
-		// One ListWorktrees per repo dir is enough — it enumerates every
-		// linked worktree of that repo. Probe via the first child that is
-		// itself a git worktree.
-		children, err := os.ReadDir(repoDir)
-		if err != nil {
-			continue
-		}
-		for _, ch := range children {
-			if !ch.IsDir() {
-				continue
-			}
-			probe := filepath.Join(repoDir, ch.Name())
-			// Dot-prefixed children may be linked worktrees (which contain a
-			// .git file) or standalone clones/husks (which contain a .git
-			// directory or no git metadata). Only probe dot-prefixed children
-			// if they are genuine linked worktrees.
-			if strings.HasPrefix(ch.Name(), ".") {
-				gitPath := filepath.Join(probe, ".git")
-				fi, err := os.Stat(gitPath)
-				if err != nil {
-					if errors.Is(err, os.ErrNotExist) {
-						continue
-					}
-					return nil, fmt.Errorf("stat %s: %w", gitPath, err)
-				}
-				if fi.IsDir() {
-					continue
-				}
-			}
-			resolvedProbe := probe
-			if resolved, rerr := filepath.EvalSymlinks(probe); rerr == nil {
-				resolvedProbe = resolved
-			}
-			if seen[resolvedProbe] {
-				continue
-			}
-			wts, err := gitpkg.ListWorktrees(probe)
-			if err != nil || wts == nil {
-				continue
-			}
-			for _, wt := range wts {
-				if wt.IsMain || seen[wt.Path] || !underBase(wt.Path, base) {
-					continue
-				}
-				seen[wt.Path] = true
-				out = append(out, DiscoveredWorktree{
-					Path:       wt.Path,
-					Repo:       repoName,
-					Branch:     wt.Branch,
-					Locked:     wt.Locked,
-					LockReason: wt.LockReason,
-				})
-			}
-		}
-	}
-	return out, nil
 }
 
 // IsDirty reports whether the worktree has uncommitted/untracked changes.

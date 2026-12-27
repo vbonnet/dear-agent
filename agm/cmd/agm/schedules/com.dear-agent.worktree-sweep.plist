@@ -28,12 +28,17 @@
         <string>worktree</string>
         <string>sweep</string>
         <string>--execute</string>
+        <!-- After two weeks without use, save a worktree's work in its
+             repository and remove the folder. Without this, only merged ones
+             ever go. -->
+        <string>--stale-after</string>
+        <string>336h</string>
     </array>
 
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>__USER_HOME__/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+        <string>__USER_HOME__/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin</string>
         <key>HOME</key>
         <string>__USER_HOME__</string>
     </dict>
