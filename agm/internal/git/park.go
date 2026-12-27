@@ -444,9 +444,20 @@ func CheckParkable(worktreePath string) error {
 	if err != nil {
 		return err
 	}
+	// Removing a tracked file from the index can also make it ignored.
+	// Count its on-disk copy once even if both lists mention it.
+	paths := slices.Concat(files, ignored.save)
+	slices.Sort(paths)
 	var total int64
-	for _, f := range slices.Concat(files, ignored.save) {
-		if info, err := os.Lstat(filepath.Join(worktreePath, f)); err == nil && info.Mode().IsRegular() {
+	for _, f := range slices.Compact(paths) {
+		info, err := os.Lstat(filepath.Join(worktreePath, f))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("size of %s: %w", f, err)
+		}
+		if info.Mode().IsRegular() {
 			total += info.Size()
 		}
 	}

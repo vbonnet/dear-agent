@@ -601,6 +601,31 @@ func TestUncommittedActivity(t *testing.T) {
 	}
 }
 
+// An ignored file removed from the index can appear as both a staged
+// deletion and ignored work on disk. There is only one file to save.
+func TestCheckParkableCountsIgnoredFileOnce(t *testing.T) {
+	r := newParkRepo(t)
+	r.write("notes", "tracked\n")
+	r.git(r.wt, "add", "notes")
+	r.write(".gitignore", "/notes\n")
+	r.git(r.wt, "add", ".gitignore")
+	r.git(r.wt, "commit", "-m", "track ignored file")
+	r.git(r.wt, "rm", "--cached", "notes")
+	path := filepath.Join(r.wt, "notes")
+	if err := os.Truncate(path, MaxParkedBytes/2+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckParkable(r.wt); err != nil {
+		t.Errorf("one file under the limit was refused: %v", err)
+	}
+	if err := os.Truncate(path, MaxParkedBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckParkable(r.wt); !errors.Is(err, ErrCannotPark) {
+		t.Errorf("oversized ignored file was not counted: %v", err)
+	}
+}
+
 // Staged content is saved as well where the disk no longer has it, so its size
 // counts, and once only where the disk still has it.
 func TestCheckParkable_CountsStagedContent(t *testing.T) {
