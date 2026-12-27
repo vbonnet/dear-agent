@@ -1,0 +1,67 @@
+//go:build windows
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+func TestWindowsLogInspectionFailure(t *testing.T) {
+	for _, withNeighbor := range []bool{false, true} {
+		name := "only locked log"
+		if withNeighbor {
+			name = "locked log and eligible neighbor"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			setLogHome(t, home)
+			dir := filepath.Join(home, ".local", "state", "dear-agent")
+			locked := filepath.Join(dir, "a.log")
+			history := locked + ".20000101-000000.gz"
+			other := filepath.Join(dir, "b.log")
+			putLog(t, locked)
+			putLog(t, history)
+			if withNeighbor {
+				putLog(t, other)
+			}
+			func() {
+				path, err := windows.UTF16PtrFromString(locked)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Windows still permits attribute lookup, but an exclusive handle
+				// prevents a second reader from inspecting the link count.
+				handle, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer windows.CloseHandle(handle)
+				if info, err := os.Lstat(locked); err != nil || !info.Mode().IsRegular() {
+					t.Fatalf("expected readable attributes: %v, %v", info, err)
+				}
+				if f, err := os.Open(locked); err == nil {
+					f.Close()
+					t.Fatal("exclusive handle allowed a second reader")
+				} else if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+					t.Fatalf("unexpected open failure: %v", err)
+				}
+				var out, stderr bytes.Buffer
+				code, err := run([]string{"--max-size", "1B"}, &out, &stderr)
+				if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte(locked)) || bytes.Contains(out.Bytes(), []byte("no matching log files")) {
+					t.Errorf("exit %d, error %v, output %q, stderr %q", code, err, out.String(), stderr.String())
+				}
+			}()
+			wantLog(t, locked, testLogContent)
+			wantLog(t, history, testLogContent)
+			if withNeighbor {
+				wantLog(t, other, "")
+			}
+		})
+	}
+}
