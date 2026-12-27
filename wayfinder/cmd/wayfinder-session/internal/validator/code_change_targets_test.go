@@ -117,18 +117,43 @@ func TestCanCompletePhase_TestdataModulesAreFixtures(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go build and go test in temporary modules")
 	}
-	repo := repoWithChange(t, map[string]string{
+	root := map[string]string{
 		"go.mod": "module example.com/root\n\ngo 1.26\n", "root.go": "package root\n\nfunc Root() int { return 1 }\n", "root_test.go": rootUsesTest,
-	}, map[string]string{
+	}
+	fixture := map[string]string{
 		"testdata/broken/go.mod":   "module example.com/broken\n\ngo 1.26\n",
 		"testdata/broken/input.go": "package broken\n\nthis is not go on purpose\n",
-		"root.go":                  "package root\n\n// Root is one.\nfunc Root() int { return 1 }\n",
-	})
-	stamp, err := buildChange(t, repo, "off")
-	if err != nil {
-		t.Fatalf("a fixture module was built as a target: %v", err)
 	}
-	wantGates(t, stamp, "build=passed", "tests=passed")
+	t.Run("a changed fixture module", func(t *testing.T) {
+		repo := repoWithChange(t, root, mergeFiles(fixture, map[string]string{
+			"root.go": "package root\n\n// Root is one.\nfunc Root() int { return 1 }\n",
+		}))
+		stamp, err := buildChange(t, repo, "off")
+		if err != nil {
+			t.Fatalf("a fixture module was built as a target: %v", err)
+		}
+		wantGates(t, stamp, "build=passed", "tests=passed")
+	})
+	// A build script no one language owns, such as a Makefile, is a fixture
+	// too when it sits under testdata: it belongs to the project around it.
+	t.Run("a changed Makefile in a fixture module", func(t *testing.T) {
+		repo := repoWithChange(t, mergeFiles(root, fixture), map[string]string{"testdata/broken/Makefile": "all:\n\tgo build ./...\n"})
+		stamp, err := buildChange(t, repo, "off")
+		if err != nil {
+			t.Fatalf("a fixture module was built as a target: %v", err)
+		}
+		wantGates(t, stamp, "build=passed;", "tests=passed")
+		if strings.Contains(stamp, "testdata") {
+			t.Errorf("stamp %q: the fixture was built", stamp)
+		}
+	})
+}
+
+// mergeFiles returns the files of a and b in one map, b's winning.
+func mergeFiles(a, b map[string]string) map[string]string {
+	merged := maps.Clone(a)
+	maps.Copy(merged, b)
+	return merged
 }
 
 // A root package.json beside a go.work that lists nested modules is still a

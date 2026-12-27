@@ -58,12 +58,14 @@ directory is built with Go, or a project of a language a selected directory is
 built in, so a root that uses a changed nested module or crate, through a
 replace directive, the workspace or a path dependency, is compiled against it.
 A changed `Makefile`, which no one language owns, selects its own directory
-when that directory is a project. A changed
+when that directory is a project, or under `testdata` the fixture's owning
+project, as a fixture's code does. A changed
 `go.work` selects the modules it uses, since a root that is only a workspace is
 no place `go build ./...` can run, and the members' builds count as building
 the `go.work` itself. No directory where the go command builds no module is
 ever a Go target (`goWithoutModule`): one with no `go.mod` at or above it, or,
-with a `go.work` active there (`GOWORK`, else the nearest `go.work` above),
+with a `go.work` active there (the file `GOWORK` names, else, with `GOWORK`
+unset or `auto`, the nearest `go.work` above),
 one in no module that `go.work` uses; a `go.work` the go command cannot
 parse excludes nothing, so the build runs and reports it. A deleted `go.work`
 belongs to the module around it, whose build shows it is not needed; a deleted

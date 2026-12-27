@@ -83,3 +83,26 @@ func TestCanCompletePhase_ActiveWorkspaceDecidesTheModule(t *testing.T) {
 	}
 	wantGates(t, stamp, "build=skipped (Go workspace root with no go.mod")
 }
+
+// A go.work at the root that leaves the root module out is the workspace the
+// go command reads, whether GOWORK is unset or auto: a change to the nested
+// module it uses builds that module alone, not the excluded root.
+func TestCanCompletePhase_WorkspaceDiscoveryLeavesOutAnUnusedRoot(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	base := map[string]string{
+		"go.mod": "module example.com/root\n\ngo 1.26\n", "root.go": "package root\n",
+		"go.work": "go 1.26\n\nuse ./sub\n", "sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest,
+	}
+	for _, gowork := range []string{"", "auto"} {
+		t.Run("GOWORK="+gowork, func(t *testing.T) {
+			repo := repoWithChange(t, base, map[string]string{"sub/sub.go": subWorking + "\n// changed\n"})
+			stamp, err := buildIn(t, repo, ".", gowork, status.ProjectTypeFeature)
+			if err != nil {
+				t.Fatalf("a working change to the workspace's module was rejected: %v", err)
+			}
+			wantGates(t, stamp, "build=passed ("+filepath.Join(repo.dir, "sub")+")")
+		})
+	}
+}

@@ -90,8 +90,8 @@ func consumes(dir string, languages []string) bool {
 // languages it is built in there: its owning project, or repo when that
 // project is above repo; the modules a live go.work uses, or repo when it
 // cannot be read; and, for a build script no one language owns, such as a
-// Makefile, the projects of its own directory. Nothing for a file no project
-// holds.
+// Makefile, the projects of its own directory, or under testdata the fixture's
+// owning project. Nothing for a file no project holds.
 func fileTargets(root, repo, file string) ([]string, []string) {
 	language := codeLanguage(root, file)
 	if language == "" {
@@ -99,7 +99,11 @@ func fileTargets(root, repo, file string) ([]string, []string) {
 		if !isBuildInput(file) || !within(repo, dir) {
 			return nil, nil
 		}
-		return []string{dir}, projectLanguages(filepath.Join(root, filepath.FromSlash(dir)))
+		// A fixture's build script, like its code, belongs to the project
+		// around the testdata directory, which owningProject finds.
+		if !isFixtureDir(repo, dir) {
+			return []string{dir}, projectLanguages(filepath.Join(root, filepath.FromSlash(dir)))
+		}
 	}
 	owner, checkers, owned := owningProject(root, repo, file, language)
 	switch {
@@ -199,13 +203,15 @@ func workspaceUses(workFile string) ([]string, bool) {
 }
 
 // activeGoWork is the go.work the go command reads in dir, as it finds it:
-// none with GOWORK=off, the file GOWORK names, else the nearest go.work at or
-// above dir. "" when there is none.
+// none with GOWORK=off, the file any other GOWORK but auto names, else, with
+// GOWORK unset or auto, the nearest go.work at or above dir. "" when there is
+// none.
 func activeGoWork(dir string) string {
-	switch gowork := os.Getenv("GOWORK"); {
-	case gowork == "off":
+	switch gowork := os.Getenv("GOWORK"); gowork {
+	case "off":
 		return ""
-	case gowork != "":
+	case "", "auto":
+	default:
 		return gowork
 	}
 	for parent := dir; ; parent = filepath.Dir(parent) {
