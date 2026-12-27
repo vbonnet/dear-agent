@@ -1018,7 +1018,7 @@ func TestArchiveSession_AsyncClaudeUUIDUsesResolvedIdentities(t *testing.T) {
 
 	oldSpawnReaper := spawnReaperFn
 	var gotSessionID, gotTmuxSession, gotHarness string
-	spawnReaperFn = func(stableID, resolvedTmux, harness string, _ manifest.SessionOutcome, _ bool) error {
+	spawnReaperFn = func(stableID, resolvedTmux, harness string, _ manifest.SessionOutcome, _ bool, _ string) error {
 		gotSessionID = stableID
 		gotTmuxSession = resolvedTmux
 		gotHarness = harness
@@ -1068,7 +1068,7 @@ func TestArchiveSession_AsyncAllowsAuthorizedSupervisorReap(t *testing.T) {
 
 	oldSpawnReaper := spawnReaperFn
 	var gotAllow bool
-	spawnReaperFn = func(stableID, resolvedTmux, harness string, _ manifest.SessionOutcome, allow bool) error {
+	spawnReaperFn = func(stableID, resolvedTmux, harness string, _ manifest.SessionOutcome, allow bool, _ string) error {
 		if stableID != sessionID || resolvedTmux != sessionName || harness != "codex-cli" {
 			t.Fatalf("spawnReaper identities = (%q, %q, %q), want (%q, %q, %q)",
 				stableID, resolvedTmux, harness, sessionID, sessionName, "codex-cli")

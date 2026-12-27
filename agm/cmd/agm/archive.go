@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/cleanup"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
+	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
 	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
@@ -249,6 +250,8 @@ func archiveSession(cmd *cobra.Command, args []string) (retErr error) {
 		fmt.Printf("  Project: %s\n", getResult.Session.Project)
 	}
 
+	// Archiving may remove the worktree this is read from.
+	sweepRepo := repositoryToSweep(getResult)
 	archiveResult, archiveErr := ops.ArchiveSession(
 		opCtx,
 		newSingleSessionArchiveRequest(getResult.Session.ID, outcome, false),
@@ -273,10 +276,7 @@ func archiveSession(cmd *cobra.Command, args []string) (retErr error) {
 	// Best-effort cleanup of stale additionalDirectories in Claude settings
 	runSettingsCleanup()
 
-	// Clean up merged worktrees if requested (legacy flag, additional to automatic cleanup)
-	if cleanupWorktrees && getResult.Session.WorkingDirectory != "" {
-		cleanupMergedWorktrees(getResult.Session.WorkingDirectory)
-	}
+	sweepRepositoryAfterArchive(sweepRepo)
 
 	return nil
 }
@@ -379,7 +379,7 @@ func handleAlreadyArchivedOrAsync(opCtx *ops.OpContext, sessionName string, getR
 		if tmuxSession == "" {
 			tmuxSession = getResult.Session.Name
 		}
-		return true, spawnReaperFn(getResult.Session.ID, tmuxSession, getResult.Session.Harness, outcome, allowSupervisorReap)
+		return true, spawnReaperFn(getResult.Session.ID, tmuxSession, getResult.Session.Harness, outcome, allowSupervisorReap, repositoryToSweep(getResult))
 	}
 	return false, nil
 }
@@ -471,19 +471,48 @@ func reportSessionCleanup(cleanupResult *cleanup.Result) {
 	}
 }
 
-// cleanupMergedWorktrees removes worktrees whose branches have been merged into
-// main, printing per-result messages to stderr.
-func cleanupMergedWorktrees(workingDirectory string) {
-	results, err := gitpkg.RemoveMergedWorktrees(workingDirectory, "main")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: worktree cleanup failed: %v\n", err)
+// repositoryToSweep returns the main checkout of the session's repository when
+// --cleanup-worktrees asks for it, and "" otherwise.
+func repositoryToSweep(session *ops.GetSessionResult) string {
+	if !cleanupWorktrees {
+		return ""
 	}
-	for _, r := range results {
-		if r.Removed {
-			fmt.Fprintf(os.Stderr, "Cleaned up merged worktree: %s\n", r.Branch)
-		} else if r.Err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not clean worktree %s: %v\n", r.Branch, r.Err)
+	for _, dir := range []string{session.Session.WorkingDirectory, session.Session.Project} {
+		if dir == "" {
+			continue
 		}
+		if repo, err := gitpkg.MainWorktreePath(dir); err == nil {
+			return repo
+		}
+	}
+	fmt.Fprintln(os.Stderr, "Warning: --cleanup-worktrees found no repository for this session")
+	return ""
+}
+
+// sweepRepositoryAfterArchive cleans the worktrees of one repository the way the
+// periodic sweep does. The archived session's own worktree is already gone by
+// then; this takes the other ones that it or an earlier session finished with.
+// The archive stands whatever happens here, so a failure is only a warning, and
+// the report goes beside the archive's own output and not into it.
+func sweepRepositoryAfterArchive(repo string) {
+	if repo == "" {
+		return
+	}
+	// The archive may have removed the folder it was started in, and git does not
+	// work from there. A folder that still exists stays, because the sweep keeps
+	// the worktree it runs in.
+	if _, err := fileutil.WorkingDir(); err != nil {
+		if err := os.Chdir(repo); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: the session is archived, but its repository cannot be opened for cleanup: %v\n", err)
+			return
+		}
+	}
+	request := sweepRequest{
+		repository: repo, execute: true,
+		minIdle: defaultSweepMinIdle, maxDuration: defaultSweepMaxDuration,
+	}
+	if err := request.run(os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the session is archived, but its repository's worktrees were not cleaned up: %v\n", err)
 	}
 }
 
@@ -815,7 +844,7 @@ func init() {
 	archiveCmd.Flags().BoolVar(&dryRun, "dry-run", false,
 		"Preview the session or sessions to be archived without executing")
 	archiveCmd.Flags().BoolVar(&cleanupWorktrees, "cleanup-worktrees", false,
-		"Clean up merged git worktrees after archiving")
+		"After archiving, also remove finished worktrees of the session's repository that nothing uses")
 	archiveCmd.Flags().BoolVarP(&forceArchive, "force", "f", false,
 		"Skip pre-archive verification checks (uncommitted changes, unmerged branch) — requires --reason")
 	archiveCmd.Flags().StringVar(&archiveReason, "reason", "", "justification for --force, recorded in the override audit log")

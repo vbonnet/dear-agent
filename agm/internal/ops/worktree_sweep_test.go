@@ -74,7 +74,7 @@ type fakeSweepDeps struct {
 	removeArgs map[string]bool // path -> force used
 }
 
-func (f *fakeSweepDeps) Discover(agent.WorktreeLocations) ([]DiscoveredWorktree, error) {
+func (f *fakeSweepDeps) Discover(agent.WorktreeLocations, string) ([]DiscoveredWorktree, error) {
 	f.discoverCalls++
 	return f.discovered, f.discoverErr
 }

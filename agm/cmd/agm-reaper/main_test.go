@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -172,5 +173,84 @@ func TestAcknowledgeStartupWritesReadyAndClosesDescriptor(t *testing.T) {
 func TestAcknowledgeStartupAllowsDisabledChannel(t *testing.T) {
 	if err := acknowledgeStartup(-1); err != nil {
 		t.Fatalf("acknowledgeStartup(-1) error = %v", err)
+	}
+}
+
+func TestSweepRepository_RunsTheAGMInstalledBesideTheReaper(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "args")
+	stub := "#!/bin/sh\n{ echo \"$*\"; /bin/pwd -P; } > '" + record + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, "agm"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := executablePath
+	executablePath = func() (string, error) { return filepath.Join(dir, "agm-reaper"), nil }
+	t.Cleanup(func() { executablePath = old })
+
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Running from a different checkout must keep the caller's path for
+	// the sweep's self-protection. --repo still selects what to inspect.
+	caller, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	if err := sweepRepository(repo); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "worktree sweep --execute --repo " + repo + "\n" + caller + "\n"; string(first) != want {
+		t.Errorf("sweep lost the live caller directory, got %q, want %q", first, want)
+	}
+
+	// Self-archival can remove the folder the reaper was started in.
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sweepRepository(repo); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "worktree sweep --execute --repo " + repo + "\n" + repo + "\n"; string(got) != want {
+		t.Errorf("agm ran with %q, want %q", got, want)
+	}
+}
+
+// A cleanup that fails is written to the log. The archive before it stands.
+func TestSweepAfterArchive_FailureIsLoggedOnly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agm"), []byte("#!/bin/sh\necho no space left\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath, oldLogger := executablePath, logger
+	t.Cleanup(func() { executablePath, logger = oldPath, oldLogger })
+	executablePath = func() (string, error) { return filepath.Join(dir, "agm-reaper"), nil }
+	var log strings.Builder
+	logger = slog.New(slog.NewTextHandler(&log, nil))
+
+	sweepAfterArchive("")
+	if log.Len() != 0 {
+		t.Errorf("nothing was to be cleaned up, and the log says %q", log.String())
+	}
+	sweepAfterArchive(dir)
+	for _, want := range []string{"cleanup after archive failed", "no space left"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log %q does not mention %q", log.String(), want)
+		}
 	}
 }

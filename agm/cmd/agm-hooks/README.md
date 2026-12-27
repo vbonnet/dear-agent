@@ -28,8 +28,8 @@ easy to extend.
 environment and writes it to the status-line file, subject to a 5 s debounce.
 
 `posttool-worktree-tracker` watches Bash tool calls for `git worktree add` and `git worktree remove`
-commands. When detected, it records the worktree path and lifecycle event in the `agm_worktrees` Dolt
-table. The hook fails open (exit 0) when Dolt is unavailable, so it never blocks the agent.
+commands and logs them. It does not write to the `agm_worktrees` Dolt table yet. The hook fails open
+(exit 0), so it never blocks the agent.
 
 ---
 

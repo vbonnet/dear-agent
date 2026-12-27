@@ -117,6 +117,7 @@ var (
 	sweepMinIdle      time.Duration
 	sweepMaxDuration  time.Duration
 	sweepStaleAfter   time.Duration
+	sweepRepository   string
 )
 
 const (
@@ -135,6 +136,8 @@ func init() {
 		"Actually remove provably-merged worktrees (default: dry-run only)")
 	worktreeSweepCmd.Flags().StringArrayVar(&sweepWorktreesDir, "worktrees-dir", nil,
 		"Clean only this directory of worktrees; repeatable (default: where every harness puts them)")
+	worktreeSweepCmd.Flags().StringVar(&sweepRepository, "repo", "",
+		"Clean only the repository that this checkout or worktree belongs to")
 	worktreeSweepCmd.Flags().BoolVar(&sweepNoPRCheck, "no-pr-check", false,
 		"Disable the gh PR-state oracle; squash-merged husks kept conservatively")
 	worktreeSweepCmd.Flags().BoolVar(&sweepOrphanOnly, "orphan-only", false,
@@ -155,20 +158,52 @@ var (
 	sweepWorktrees                = ops.Sweep
 )
 
-func runWorktreeSweep(cmd *cobra.Command, args []string) error {
+// sweepRequest is one run of the sweep. Other commands start one with a request of
+// their own, because the flags of `agm worktree sweep` are shared by the process:
+// setting --execute there would turn a later dry run into a deletion.
+type sweepRequest struct {
+	folders     []string // instead of the default locations
+	repository  string   // any path in it; "" for every repository
+	execute     bool
+	noPRCheck   bool
+	orphanOnly  bool
+	asJSON      bool
+	minIdle     time.Duration
+	maxDuration time.Duration
+	staleAfter  time.Duration
+}
+
+func runWorktreeSweep(cmd *cobra.Command, _ []string) error {
+	return sweepRequest{
+		folders: sweepWorktreesDir, repository: sweepRepository,
+		execute: sweepExecute, noPRCheck: sweepNoPRCheck, orphanOnly: sweepOrphanOnly,
+		asJSON:  outputFormat == "json",
+		minIdle: sweepMinIdle, maxDuration: sweepMaxDuration, staleAfter: sweepStaleAfter,
+	}.run(cmd.OutOrStdout())
+}
+
+func (r sweepRequest) run(out io.Writer) error {
 	// The post-merge hook starts this, and git gives hooks a repository to work on.
 	if err := gitpkg.ForgetInheritedRepository(); err != nil {
 		return err
 	}
 	ctx := context.Background()
 
-	where := agent.WorktreeLocations{Folders: sweepWorktreesDir}
-	if len(sweepWorktreesDir) == 0 {
+	where := agent.WorktreeLocations{Folders: r.folders}
+	if len(r.folders) == 0 {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return fmt.Errorf("locate the home directory: %w", err)
 		}
 		where = agent.AllWorktreeLocations(home)
+	}
+
+	repository := ""
+	if r.repository != "" {
+		var err error
+		if repository, err = gitpkg.MainWorktreePath(r.repository); err != nil {
+			return fmt.Errorf("resolve --repo: %w", err)
+		}
 	}
 
 	// Active-session set: dry-run reporting may fall back to tmux, but --execute
@@ -179,13 +214,13 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 	// merge/dirty guards do not compensate, because a live worktree sitting
 	// clean at origin/main classifies as MERGED (ce-3ch7).
 	lookup := sweepActiveSessions
-	if sweepExecute {
+	if r.execute {
 		lookup = sweepExecutableActiveSessions
 	}
 	active, err := lookup(ctx)
 	activeKnown := err == nil
 	if err != nil {
-		if sweepExecute {
+		if r.execute {
 			return fmt.Errorf("could not query active sessions (%w): refusing to execute a "+
 				"sweep that cannot prove which worktrees are live — re-run without --execute "+
 				"to classify only", err)
@@ -205,14 +240,15 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 
 	opts := ops.SweepOptions{
 		Where:               where,
-		Execute:             sweepExecute,
-		CheckPR:             !sweepNoPRCheck,
+		Repository:          repository,
+		Execute:             r.execute,
+		CheckPR:             !r.noPRCheck,
 		ActiveSessions:      active,
 		ActiveSessionsKnown: activeKnown,
 		SelfPath:            currentWorktreeTopLevel(selfRepo),
-		MinIdle:             sweepMinIdle,
-		MaxDuration:         sweepMaxDuration,
-		StaleAfter:          sweepStaleAfter,
+		MinIdle:             r.minIdle,
+		MaxDuration:         r.maxDuration,
+		StaleAfter:          r.staleAfter,
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -221,12 +257,12 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("sweep failed: %w", err)
 	}
 
-	if outputFormat == "json" {
-		enc := json.NewEncoder(cmd.OutOrStdout())
+	if r.asJSON {
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
 	}
-	printSweepReport(cmd.OutOrStdout(), res, sweepExecute, sweepOrphanOnly)
+	printSweepReport(out, res, r.execute, r.orphanOnly)
 	return nil
 }
 

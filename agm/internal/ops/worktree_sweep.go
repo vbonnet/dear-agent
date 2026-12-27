@@ -122,7 +122,7 @@ type WorktreeStatus struct {
 type SweepDeps interface {
 	// Discover returns the linked, git-registered worktrees of every repository
 	// with one in the given locations (main checkouts excluded).
-	Discover(where agent.WorktreeLocations) ([]DiscoveredWorktree, error)
+	Discover(where agent.WorktreeLocations, repository string) ([]DiscoveredWorktree, error)
 	IsDirty(worktreePath string) (bool, error)
 	LastCommit(worktreePath string) (when time.Time, subject string, err error)
 	MainRepo(worktreePath string) (string, error)
@@ -171,6 +171,9 @@ var _ wtpolicy.GitProbe = (SweepDeps)(nil)
 type SweepOptions struct {
 	// Where lists the folders to clean.
 	Where agent.WorktreeLocations
+	// Repository, when set, is the main checkout of the only repository to
+	// clean.
+	Repository string
 	// Execute removes ClassMerged worktrees. False (the zero value) is
 	// dry-run: classify and report, mutate nothing.
 	Execute bool
@@ -272,7 +275,7 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 	res := &SweepResult{Failed: map[string]string{}}
 	started := opts.now()
 
-	discovered, err := deps.Discover(opts.Where)
+	discovered, err := deps.Discover(opts.Where, opts.Repository)
 	if err != nil {
 		return nil, err
 	}

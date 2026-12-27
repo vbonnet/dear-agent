@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,6 +52,17 @@ func restoreSweepFlags(t *testing.T) {
 	})
 }
 
+// setLastUsed ages everything git wrote for a worktree.
+func setLastUsed(t *testing.T, wt string, lastUsed time.Time) {
+	t.Helper()
+	gitDir := strings.TrimSpace(gittest.Run(t, wt, "rev-parse", "--absolute-git-dir"))
+	for _, f := range []string{filepath.Join(wt, ".git"), filepath.Join(gitDir, "HEAD"), filepath.Join(gitDir, "logs", "HEAD")} {
+		if err := os.Chtimes(f, lastUsed, lastUsed); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The daily sweep is the only thing that reaches worktrees no archive ever
 // happens for. This runs the command as the schedule has it, on a home folder of
 // its own.
@@ -74,12 +84,7 @@ func TestDailySweepScheduleRemovesWhatNobodyUsesAndKeepsTheRest(t *testing.T) {
 		wt := filepath.Join(home, "worktrees", "project", name)
 		gittest.Run(t, repo, "worktree", "add", "-b", name, wt)
 		gittest.Run(t, wt, "commit", "--allow-empty", "-m", "unfinished "+name)
-		gitDir := strings.TrimSpace(gittest.Run(t, wt, "rev-parse", "--absolute-git-dir"))
-		for _, f := range []string{filepath.Join(wt, ".git"), filepath.Join(gitDir, "HEAD"), filepath.Join(gitDir, "logs", "HEAD")} {
-			if err := os.Chtimes(f, lastUsed, lastUsed); err != nil {
-				t.Fatal(err)
-			}
-		}
+		setLastUsed(t, wt, lastUsed)
 		return wt
 	}
 	day := 24 * time.Hour
@@ -89,8 +94,7 @@ func TestDailySweepScheduleRemovesWhatNobodyUsesAndKeepsTheRest(t *testing.T) {
 	// Git hooks are given a repository, and one of them starts the sweep.
 	t.Setenv("GIT_DIR", filepath.Join(home, "not-this-one"))
 	restoreSweepFlags(t)
-	noSessions := func(context.Context) (map[string]bool, error) { return map[string]bool{}, nil }
-	withSweepLookups(t, "", false, noSessions, noSessions)
+	withSweepLookups(t, "", false, noActiveSessions, noActiveSessions)
 	cmd, flags, err := rootCmd.Find(args)
 	if err != nil || cmd != worktreeSweepCmd {
 		t.Fatalf("agm %v runs %v (err=%v), want the sweep", args, cmd, err)

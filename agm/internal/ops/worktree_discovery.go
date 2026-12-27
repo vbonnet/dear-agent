@@ -25,8 +25,19 @@ const outsideSweptFolders = "outside-swept-folders"
 // locations is returned with Outside set, so that a place nobody cleans shows
 // up in the report instead of filling the disk unseen. The same goes for a path
 // that cannot be read, which is returned with its LookupError.
-func (RealSweepDeps) Discover(where agent.WorktreeLocations) ([]DiscoveredWorktree, error) {
+//
+// With a repository it returns that one's worktrees only, and asks the
+// repository itself, wherever it is. One that cannot be listed is an error,
+// because the caller named it.
+func (RealSweepDeps) Discover(where agent.WorktreeLocations, repository string) ([]DiscoveredWorktree, error) {
 	where = resolveLocations(where)
+	if repository != "" {
+		wts, err := worktreeProbe{path: repository}.worktrees()
+		if err != nil {
+			return nil, fmt.Errorf("list the worktrees of %s: %w", repository, err)
+		}
+		return registeredWorktrees(where, wts), nil
+	}
 	var out, failures []DiscoveredWorktree
 	seen := map[string]int{}
 	for _, folder := range slices.Concat(where.Folders, where.OwnChildren, where.Repositories) {

@@ -4,7 +4,7 @@
 
 ## Overview
 
-`agm/internal/fileutil` provides crash-resistant atomic file replacement.
+`agm/internal/fileutil` provides crash-resistant atomic file replacement and the folder a process still runs in.
 
 ## Requirements
 
@@ -15,6 +15,8 @@
 **AFU-03** When a write succeeds, the system shall apply the requested permissions and remove temporary artifacts.
 
 **AFU-04** When any write stage fails, the system shall return the failure and clean up the temporary file.
+
+**AFU-05** When asked for the folder a process runs in, the system shall return an error if that folder was deleted, even if the operating system still names it.
 
 ## BDD Traceability
 

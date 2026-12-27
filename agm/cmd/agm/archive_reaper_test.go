@@ -100,7 +100,7 @@ func TestSpawnReaper_SessionNameSanitization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Note: spawnReaper() will fail because agm-reaper binary doesn't exist
 			// in test environment. We're testing the path sanitization logic.
-			err := spawnReaper("stable-session-id", tc.sessionName, "codex-cli", manifest.OutcomeUnknown, false)
+			err := spawnReaper("stable-session-id", tc.sessionName, "codex-cli", manifest.OutcomeUnknown, false, "")
 
 			// Should get error about missing binary (expected in tests)
 			if err == nil {
@@ -133,6 +133,7 @@ func TestBuildReaperArgsSeparatesStableAndTmuxIdentities(t *testing.T) {
 		true,
 		true,
 		manifest.OutcomeKilled,
+		"/src/project",
 	)
 	got := strings.Join(args, " ")
 	for _, want := range []string{
@@ -142,6 +143,7 @@ func TestBuildReaperArgsSeparatesStableAndTmuxIdentities(t *testing.T) {
 		"--keep-sandbox",
 		"--allow-supervisor-reap",
 		"--outcome killed",
+		"--sweep-repo /src/project",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("reaper args %q do not contain %q", got, want)

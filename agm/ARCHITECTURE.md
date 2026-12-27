@@ -135,14 +135,18 @@ ALTER TABLE agm_sessions
 
 ### Worktree Lifecycle Management
 
-AGM tracks git worktree creation and removal to prevent orphaned worktrees from accumulating:
+Sessions of every harness leave git worktrees behind, and most of those sessions are never known to
+AGM. Cleanup therefore looks at the worktrees on disk and at signs that something uses them, not at
+session records:
 
-1. **Tracking**: The `posttool-worktree-tracker` hook detects `git worktree add/remove` in Bash tool
-   calls and records events in the `agm_worktrees` Dolt table.
-2. **Exit Gate**: `agm admin check-worktrees` runs as a session exit gate, warning when worktrees
-   created during a session have not been removed.
-3. **Cleanup**: `agm admin cleanup-worktrees` finds and removes orphaned worktrees (worktrees whose
-   sessions have ended without removing them).
+1. **Periodic sweep**: `agm worktree sweep` cleans the folders that the harness registry
+   (`internal/agent/worktree_locations.go`) declares. It removes merged worktrees, and with
+   `--stale-after` also long-unused ones after saving their work under `refs/agm/parked/`.
+2. **Archive**: archiving removes the session's own worktree. With `--cleanup-worktrees` it then runs
+   the same sweep for that repository, synchronously or from the detached reaper.
+3. **Tracking (not in use)**: the `posttool-worktree-tracker` hook only logs `git worktree` commands
+   it sees. Nothing fills the `agm_worktrees` table, so `agm admin check-worktrees` and
+   `agm admin cleanup-worktrees`, which read it, find nothing.
 
 ### Async Message Delivery Flow
 
