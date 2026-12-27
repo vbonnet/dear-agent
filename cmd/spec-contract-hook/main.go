@@ -638,10 +638,18 @@ func reminderStateDirectory() (string, error) {
 	if !filepath.IsAbs(directory) {
 		return "", fmt.Errorf("reminder state path must be absolute")
 	}
+	// Check the operator's path before Clean can erase a parent component.
+	for component := range strings.SplitSeq(filepath.ToSlash(directory), "/") {
+		if component == ".." {
+			return "", fmt.Errorf("reminder state path contains a parent component")
+		}
+	}
 	directory = filepath.Clean(directory)
+	// #nosec G703 -- The operator selects the absolute state directory. Parent components were rejected above. No hook data enters the path.
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return "", err
 	}
+	// #nosec G703 -- Inspect that same directory without following the final link, before accepting it as private state.
 	info, err := os.Lstat(directory)
 	if err != nil {
 		return "", err

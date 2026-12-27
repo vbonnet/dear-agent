@@ -18,6 +18,32 @@ import (
 
 const reminderLockCrashHelperEnv = "DEAR_AGENT_REMINDER_LOCK_CRASH_HELPER"
 
+func TestReminderStateDirectoryRequiresAnUnambiguousPrivatePath(t *testing.T) {
+	requirePersistentReminderState(t)
+	parent := t.TempDir()
+	leaf := filepath.Join(parent, "state")
+	configured := filepath.Join(parent, "unused") + string(filepath.Separator) + ".." + string(filepath.Separator) + "state"
+	t.Setenv(reminderStateEnv, configured)
+	if _, err := reminderStateDirectory(); err == nil {
+		t.Fatal("accepted a state path with a parent component")
+	}
+	if _, err := os.Stat(leaf); !os.IsNotExist(err) {
+		t.Fatalf("rejected path should leave the filesystem unchanged, got %v", err)
+	}
+
+	t.Setenv(reminderStateEnv, leaf+string(filepath.Separator))
+	got, err := reminderStateDirectory()
+	if err != nil || got != leaf {
+		t.Fatalf("create private state: got %q, %v", got, err)
+	}
+	if err := os.Chmod(leaf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reminderStateDirectory(); err == nil {
+		t.Fatal("accepted a shared reminder directory")
+	}
+}
+
 func TestAntigravityReminderClaimIsScopedToConversationAndSnapshot(t *testing.T) {
 	requirePersistentReminderState(t)
 	t.Setenv(reminderStateEnv, privateStateDirectory(t))
