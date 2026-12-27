@@ -59,7 +59,7 @@ func interruptedRebuild(t *testing.T, repo, tmpDir string, sig syscall.Signal) {
 func linkedWorktrees(t *testing.T, repo string) []string {
 	t.Helper()
 	var paths []string
-	for _, line := range strings.SplitSeq(gitOutput(t, repo, "worktree", "list", "--porcelain"), "\n") {
+	for line := range strings.SplitSeq(gitOutput(t, repo, "worktree", "list", "--porcelain"), "\n") {
 		if p, ok := strings.CutPrefix(line, "worktree "); ok {
 			paths = append(paths, p)
 		}
