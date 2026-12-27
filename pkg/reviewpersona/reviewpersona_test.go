@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -68,7 +71,9 @@ func TestResolvePicksOneBackendUnlessTheUserNamesThem(t *testing.T) {
 		{"subscription login only", nil, true, []Backend{BackendOAuth}, false},
 		{"api key only", map[string]string{APIKeyEnv: "k"}, false, []Backend{BackendAPI}, false},
 		{"both: the subscription alone, never a silent move to the key", map[string]string{APIKeyEnv: "k"}, true, []Backend{BackendOAuth}, false},
-		{"vertex with the CLI: the subscription alone", vertex, true, []Backend{BackendOAuth}, false},
+		{"vertex configured with the CLI: vertex alone", vertex, true, []Backend{BackendVertex}, false},
+		{"vertex configured, an api key too: vertex alone", map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5", APIKeyEnv: "k"}, true, []Backend{BackendVertex}, false},
+		{"vertex settings without the switch: the subscription", map[string]string{"ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5"}, true, []Backend{BackendOAuth}, false},
 		{"explicit api", map[string]string{BackendEnv: "api", APIKeyEnv: "k"}, true, []Backend{BackendAPI}, true},
 		{"explicit order", map[string]string{BackendEnv: "api, oauth", APIKeyEnv: "k"}, true, []Backend{BackendAPI, BackendOAuth}, true},
 		{"turned off", map[string]string{BackendEnv: "none", APIKeyEnv: "k"}, true, nil, true},
@@ -85,14 +90,29 @@ func TestResolvePicksOneBackendUnlessTheUserNamesThem(t *testing.T) {
 	}
 }
 
+// TestResolveRejectsMisconfiguration: a backend the user named, or asked for
+// with CLAUDE_CODE_USE_VERTEX=1, that cannot run is a configuration error and
+// never a quiet switch to another backend (REVIEWPERSONA-05, 15).
 func TestResolveRejectsMisconfiguration(t *testing.T) {
-	for name, vars := range map[string]map[string]string{
-		"unknown backend":    {BackendEnv: "gpt"},
-		"api without a key":  {BackendEnv: "api"},
-		"same backend twice": {BackendEnv: "oauth,oauth"},
-	} {
-		if _, err := Resolve(fakeEnv(vars, true)); err == nil {
-			t.Errorf("%s accepted", name)
+	vertexFull := map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5"}
+	cases := map[string]struct {
+		vars map[string]string
+		cli  bool
+	}{
+		"unknown backend":                       {map[string]string{BackendEnv: "gpt"}, true},
+		"api without a key":                     {map[string]string{BackendEnv: "api"}, true},
+		"same backend twice":                    {map[string]string{BackendEnv: "oauth,oauth"}, true},
+		"explicit oauth without the CLI":        {map[string]string{BackendEnv: "oauth", APIKeyEnv: "k"}, false},
+		"explicit vertex without the CLI":       {merge(vertexFull, map[string]string{BackendEnv: "vertex"}), false},
+		"explicit vertex without the switch":    {map[string]string{BackendEnv: "vertex", "ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5"}, true},
+		"explicit vertex without the project":   {map[string]string{BackendEnv: "vertex", "CLAUDE_CODE_USE_VERTEX": "1", "CLOUD_ML_REGION": "us-east5"}, true},
+		"auto vertex switch, no project":        {map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "CLOUD_ML_REGION": "us-east5"}, true},
+		"auto vertex switch, no region":         {map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "p"}, true},
+		"auto vertex switch, no CLI, a key set": {merge(vertexFull, map[string]string{APIKeyEnv: "k"}), false},
+	}
+	for name, tc := range cases {
+		if sel, err := Resolve(fakeEnv(tc.vars, tc.cli)); err == nil {
+			t.Errorf("%s resolved to %+v", name, sel)
 		}
 	}
 }
@@ -200,14 +220,96 @@ func TestCLIEnvKeepsEachBackendOnItsOwnPath(t *testing.T) {
 }
 
 func TestCLIArgsTurnToolsOff(t *testing.T) {
-	args := strings.Join(cliArgs("", "sys"), " ")
-	for _, want := range []string{"--output-format json", "--tools ", "--strict-mcp-config", "--no-session-persistence"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("args %q lack %q", args, want)
+	flagValue := func(args []string, flag string) (string, bool) {
+		for i, a := range args {
+			if a == flag && i+1 < len(args) {
+				return args[i+1], true
+			}
+		}
+		return "", false
+	}
+	args := cliArgs("", "sys")
+	if v, ok := flagValue(args, "--tools"); !ok || v != "" {
+		t.Errorf("--tools is followed by %q, want an empty argument: %q", v, args)
+	}
+	if v, ok := flagValue(args, "--output-format"); !ok || v != "json" {
+		t.Errorf("--output-format is %q: %q", v, args)
+	}
+	if v, ok := flagValue(args, "--system-prompt"); !ok || v != "sys" {
+		t.Errorf("--system-prompt is %q: %q", v, args)
+	}
+	for _, flag := range []string{"-p", "--strict-mcp-config", "--no-session-persistence"} {
+		if !slices.Contains(args, flag) {
+			t.Errorf("args %q lack %s", args, flag)
 		}
 	}
-	if strings.Contains(args, "--model") {
+	if slices.Contains(args, "--model") {
 		t.Error("an unset model was passed")
+	}
+
+	withModel := cliArgs("claude-opus-4-8", "sys")
+	if v, ok := flagValue(withModel, "--model"); !ok || v != "claude-opus-4-8" {
+		t.Errorf("--model is %q: %q", v, withModel)
+	}
+	if v, _ := flagValue(withModel, "--tools"); v != "" {
+		t.Errorf("--tools lost its empty argument with a model set: %q", withModel)
+	}
+}
+
+// TestReviewCancelledMidRunIsNotAnAnswer: a CLI run that returns a good
+// answer as the caller cancels is a failure, never an approval.
+func TestReviewCancelledMidRunIsNotAnAnswer(t *testing.T) {
+	p, _ := Lookup("tech-lead")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := Runner{Backends: []Backend{BackendOAuth}, Environ: []string{}, RunCLI: func(context.Context, []string, []string, string) (string, error) {
+		cancel()
+		line, _ := json.Marshal(map[string]any{"type": "result", "is_error": false, "result": goodAnswer})
+		return string(line), nil
+	}}
+	if review, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a review cancelled mid-run gave %+v, %v", review, err)
+	}
+}
+
+// TestReviewKilledByCancelIsNotAMissingLogin: a child killed by the
+// caller's cancel reports an exit error, not the context's. Even when it had
+// already printed "not signed in", the review is a cancelled failure, never
+// ErrNoCredentials (REVIEWPERSONA-16).
+func TestReviewKilledByCancelIsNotAMissingLogin(t *testing.T) {
+	p, _ := Lookup("tech-lead")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := Runner{Backends: []Backend{BackendOAuth}, Environ: []string{}, RunCLI: func(context.Context, []string, []string, string) (string, error) {
+		cancel()
+		return notSignedIn, &exec.ExitError{}
+	}}
+	_, err := r.Review(ctx, p, "PLAN", "PLAN-design.md", "doc")
+	if errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrCredentials) || !errors.Is(err, context.Canceled) {
+		t.Errorf("a review killed by cancel gave %v, want context.Canceled and no credentials error", err)
+	}
+}
+
+// TestCLIResultPutsExecutionFailuresFirst: a run that was cancelled, timed
+// out or truncated is a failure even when its output reads "not signed in",
+// so it never becomes a missing login (a skip) or a move to the next backend.
+func TestCLIResultPutsExecutionFailuresFirst(t *testing.T) {
+	for name, runErr := range map[string]error{
+		"cancelled": fmt.Errorf("stopped: %w", context.Canceled),
+		"timed out": fmt.Errorf("timed out: %w", context.DeadlineExceeded),
+		"truncated": fmt.Errorf("output: %w", ErrCLIOutputTruncated),
+	} {
+		_, err := cliResult(notSignedIn, runErr)
+		if err == nil || errors.Is(err, ErrCredentials) {
+			t.Errorf("%s: got %v, want an execution failure", name, err)
+		}
+		if !errors.Is(err, runErr) {
+			t.Errorf("%s: %v does not wrap the run error", name, err)
+		}
+	}
+	// An ordinary refused login is still a credentials refusal.
+	if _, err := cliResult(notSignedIn, errors.New("exit status 1")); !errors.Is(err, ErrCredentials) {
+		t.Errorf("refused login gave %v", err)
 	}
 }
 
@@ -251,4 +353,10 @@ func TestReviewRejectsOversizeArtifacts(t *testing.T) {
 	if _, err := r.Review(context.Background(), p, "PLAN", "big.md", strings.Repeat("x", MaxArtifactBytes+1)); err == nil {
 		t.Error("oversize artifact reviewed")
 	}
+}
+
+func merge(a, b map[string]string) map[string]string {
+	out := maps.Clone(a)
+	maps.Copy(out, b)
+	return out
 }

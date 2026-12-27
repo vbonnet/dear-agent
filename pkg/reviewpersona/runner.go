@@ -116,6 +116,18 @@ func (r Runner) generate(ctx context.Context, b Backend, system, user string) (s
 			environ = os.Environ()
 		}
 		out, err := run(ctx, cliArgs(r.Model, system), cliEnv(environ, b), user)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// The caller gave up while the run was going or as it ended.
+			// A killed child reports an exit error rather than the
+			// context's, so the caller's error is kept on top of it: a
+			// cut-short review never counts, and its output, a "not signed
+			// in" line included, is not read (REVIEWPERSONA-16).
+			if err == nil {
+				err = ctxErr
+			} else if !errors.Is(err, ctxErr) {
+				err = fmt.Errorf("%w: %w", ctxErr, err)
+			}
+		}
 		return cliResult(out, err)
 	}
 	return "", fmt.Errorf("unknown review backend %q", b)
@@ -204,22 +216,19 @@ func looksLikeAuthFailure(text string) bool {
 	return false
 }
 
-// cliResult finds the CLI's JSON result line in its output, which may also
-// hold stderr lines, and returns the answer text.
+// ErrCLIOutputTruncated marks a CLI run whose output was cut to fit a limit,
+// so what it printed cannot be read as the whole answer.
+var ErrCLIOutputTruncated = errors.New("claude CLI output was truncated")
+
+// cliResult reads the CLI's answer. A run that was cancelled, timed out or
+// had its output cut is a failure first, whatever the output says: reading a
+// "not signed in" line from it would turn a review that was cut short into a
+// missing login, a skip, or a move to the next backend.
 func cliResult(out string, runErr error) (string, error) {
-	var res *cliResultLine
-	sc := bufio.NewScanner(strings.NewReader(out))
-	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 || line[0] != '{' {
-			continue
-		}
-		var candidate cliResultLine
-		if json.Unmarshal(line, &candidate) == nil && candidate.Type == "result" {
-			res = &candidate
-		}
+	if cutShort(runErr) {
+		return "", fmt.Errorf("claude CLI did not finish: %w", runErr)
 	}
+	res := lastResultLine(out)
 	switch {
 	case res != nil && res.IsError:
 		if looksLikeAuthFailure(res.Result) {
@@ -234,6 +243,29 @@ func cliResult(out string, runErr error) (string, error) {
 		return "", fmt.Errorf("claude CLI failed: %w (output: %s)", runErr, tail(out, 600))
 	}
 	return "", fmt.Errorf("claude CLI printed no result (output: %s)", tail(out, 600))
+}
+
+func cutShort(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrCLIOutputTruncated)
+}
+
+// lastResultLine finds the CLI's last JSON result line in its output, which
+// may also hold stderr lines.
+func lastResultLine(out string) *cliResultLine {
+	var res *cliResultLine
+	sc := bufio.NewScanner(strings.NewReader(out))
+	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var candidate cliResultLine
+		if json.Unmarshal(line, &candidate) == nil && candidate.Type == "result" {
+			res = &candidate
+		}
+	}
+	return res
 }
 
 func tail(s string, n int) string {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -275,6 +276,10 @@ func TestPlanGateKeepsEarlierVerdictsWhenCredentialsRunOut(t *testing.T) {
 			if !strings.Contains(err.Error(), "could not run") {
 				t.Errorf("block does not say a later review could not run: %v", err)
 			}
+			// Every persona left unreviewed is named (WFVALID-39).
+			if !strings.Contains(err.Error(), "qa-engineer") {
+				t.Errorf("block does not name the trailing unrun persona: %v", err)
+			}
 		})
 	}
 
@@ -372,5 +377,123 @@ func TestBoundedCLIUsesWhatIsLeftOfTheDeadline(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	if _, err := boundedCLI(ctx, []string{"-p"}, nil, "prompt"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("boundedCLI after the deadline gave %v", err)
+	}
+}
+
+// TestCancellingTheGateStopsARunningCLIReview runs a real child in place of
+// the Claude Code CLI. Once it has started, the caller cancels: the gate
+// returns promptly, blocks, and starts no review for the next persona
+// (WFVALID-43).
+func TestCancellingTheGateStopsARunningCLIReview(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh")
+	}
+	bin := t.TempDir()
+	starts := filepath.Join(bin, "starts")
+	// The child prints a "not signed in" result before it is killed, so a
+	// cancel that lost to the exit error would read as a missing login and
+	// skip PLAN (REVIEWPERSONA-16).
+	script := "#!/bin/sh\necho '{\"type\":\"result\",\"is_error\":true,\"result\":\"Invalid API key · Please run /login\"}'\necho started >> \"" + starts + "\"\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	runner := reviewpersona.Runner{Backends: []reviewpersona.Backend{reviewpersona.BackendOAuth}, RunCLI: boundedCLI}
+	withReview(t, []reviewpersona.Backend{reviewpersona.BackendOAuth}, nil, reviewWith(runner))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(starts); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	begin := time.Now()
+	err := ValidateGateContext(ctx, writePlan(t), "PLAN", nil, &GateLedger{})
+	if took := time.Since(begin); took > 15*time.Second {
+		t.Fatalf("gate took %s after the caller cancelled", took)
+	}
+	if err == nil {
+		t.Fatal("a cancelled PLAN review passed")
+	}
+	data, readErr := os.ReadFile(starts)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if n := strings.Count(string(data), "started"); n != 1 {
+		t.Errorf("the CLI started %d times; no review should follow a cancellation", n)
+	}
+}
+
+func writeOneApproachPlan(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	plan := "# PLAN Design\n\n## Approach A: Monolith\n\nOne approach only.\n\n## Decision\n\nMonolith.\n"
+	if err := os.WriteFile(filepath.Join(dir, "PLAN-design.md"), []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestMissingLoginSkipsBeforeLateralThinking: a claude CLI on PATH that is
+// not signed in resolves as a backend. PLAN must still reach the missing-login
+// skip, not block on lateral thinking first (WFVALID-35). Once a login works,
+// lateral thinking is enforced as before.
+func TestMissingLoginSkipsBeforeLateralThinking(t *testing.T) {
+	oauth := []reviewpersona.Backend{reviewpersona.BackendOAuth}
+	withReview(t, oauth, nil, scripted(nil))
+	l := &GateLedger{}
+	if err := ValidateGate(writeOneApproachPlan(t), "PLAN", nil, l); err != nil {
+		t.Fatalf("PLAN blocked on lateral thinking before the missing login skipped it: %v", err)
+	}
+	if e := l.Entries(); len(e) != 1 || e[0].Result != ResultSkipped {
+		t.Fatalf("want one skipped review, got %v", e)
+	}
+
+	withReview(t, oauth, nil, voteAs(allGO()))
+	if err := ValidateGate(writeOneApproachPlan(t), "PLAN", nil, &GateLedger{}); err == nil {
+		t.Fatal("a one-approach PLAN passed with a working login")
+	}
+}
+
+// TestIncompleteReviewKeepsAnAdvisoryNoGo: a NO-GO from a persona that
+// cannot block, then a missing login, is incomplete, and the ledger keeps
+// that persona's concern (WFVALID-41).
+func TestIncompleteReviewKeepsAnAdvisoryNoGo(t *testing.T) {
+	withReview(t, api(), nil, scripted(map[string]func() (*Vote, error){
+		"tech-lead": func() (*Vote, error) {
+			return &Vote{Persona: "tech-lead", Verdict: "NO-GO", CanBlock: false}, nil
+		},
+	}))
+	l := &GateLedger{}
+	if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
+		t.Fatalf("an advisory NO-GO blocked PLAN: %v", err)
+	}
+	e := l.Entries()
+	if len(e) != 1 || e[0].Result != ResultNotPassed || !strings.Contains(e[0].Reason, "advisory NO-GO from tech-lead") {
+		t.Fatalf("ledger lost the advisory NO-GO: %v", e)
+	}
+}
+
+// TestAdvisoryGateWithNoVotesWarns: an advisory gate whose personas all
+// failed reports CAUTION, not the blocking gate's CONDITIONAL (WFVALID-41),
+// while a blocking gate with no votes keeps CONDITIONAL.
+func TestAdvisoryGateWithNoVotesWarns(t *testing.T) {
+	g := &MultiPersonaGate{}
+	failed := []string{"tech-lead review failed: boom", "product-manager review failed: boom"}
+	advisory := &GateConfig{Tier: GateTierAdvisory, RequiredPersonas: []string{"tech-lead", "product-manager"}}
+	if r := g.aggregateVotes(nil, failed, advisory); r.Status != "CAUTION" || len(r.Blockers) != len(failed) {
+		t.Errorf("advisory gate with no votes gave %+v", r)
+	}
+	blocking := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"tech-lead", "security-engineer"}}
+	if r := g.aggregateVotes(nil, failed, blocking); r.Status != "CONDITIONAL" {
+		t.Errorf("blocking gate with no votes gave %+v", r)
 	}
 }

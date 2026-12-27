@@ -124,26 +124,31 @@ func ValidateGateContext(ctx context.Context, projectDir, phaseName string, st *
 	}
 	gate.reviewer = newReviewer(sel)
 
-	// Check if Lateral Thinking required
+	// Execute Multi-Persona Review
+	ctx, cancel := context.WithTimeout(ctx, gateReviewBudget)
+	defer cancel()
+	result := gate.executeReview(ctx, phaseName, config)
+	if result.Status == statusUnavailable {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate: %s\n", result.Message)
+		ledger.skip(GateReview, result.Message)
+		return nil
+	}
+
+	// Lateral thinking is a prerequisite of the review, so it is enforced
+	// only once a review backend is known to work. A claude CLI on PATH
+	// that is not signed in resolves as a backend, and checking first
+	// would block a phase that the missing login should skip (WFVALID-35).
 	if config.LateralThinkingRequired {
 		if err := gate.validateLateralThinking(phaseName); err != nil {
 			return err
 		}
 	}
 
-	// Execute Multi-Persona Review
-	ctx, cancel := context.WithTimeout(ctx, gateReviewBudget)
-	defer cancel()
-	result := gate.executeReview(ctx, phaseName, config)
-	switch result.Status {
-	case statusUnavailable:
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping multi-persona gate: %s\n", result.Message)
-		ledger.skip(GateReview, result.Message)
-		return nil
-	case statusIncomplete:
-		// Approvals came in before the login ran out. That cannot block
-		// (the owner's rule for a missing login), but it is not a skip and
-		// not a pass either, so the ledger says what is missing.
+	if result.Status == statusIncomplete {
+		// Votes came in before the login ran out, none of them a blocking
+		// NO-GO. That cannot block (the owner's rule for a missing login),
+		// but it is not a skip and not a pass either, so the ledger says
+		// what is missing and keeps any advisory NO-GO.
 		fmt.Fprintf(os.Stderr, "⚠️  Multi-persona gate incomplete: %s\n", result.Message)
 		ledger.notPassed(GateReview, "incomplete: "+result.Message)
 		return nil
@@ -293,7 +298,7 @@ func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, 
 
 	broken := false
 
-	for _, persona := range config.RequiredPersonas {
+	for i, persona := range config.RequiredPersonas {
 		vote, err := g.reviewer(ctx, persona, filepath.Base(deliverablePath), string(content), phaseName)
 		if errors.Is(err, reviewpersona.ErrNoCredentials) {
 			// The login ran out, so the remaining personas cannot run
@@ -304,13 +309,16 @@ func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, 
 				if len(votes) == 0 {
 					return &GateResult{Status: statusUnavailable, Message: err.Error()}
 				}
-				return &GateResult{
-					Status:  statusIncomplete,
-					Message: fmt.Sprintf("%d of %d personas reviewed before the login ran out: %v", len(votes), len(config.RequiredPersonas), err),
-					Votes:   votes,
+				msg := fmt.Sprintf("%d of %d personas reviewed before the login ran out: %v", len(votes), len(config.RequiredPersonas), err)
+				if concerns := advisoryNoGos(votes); len(concerns) > 0 {
+					msg += "; advisory NO-GO from " + strings.Join(concerns, ", ")
 				}
+				return &GateResult{Status: statusIncomplete, Message: msg, Votes: votes}
 			}
-			blockers = append(blockers, fmt.Sprintf("%s review could not run: %v", persona, err))
+			// Name every persona left unreviewed, not just the one that hit
+			// the missing login (WFVALID-39).
+			unrun := config.RequiredPersonas[i:]
+			blockers = append(blockers, fmt.Sprintf("%s review could not run: %v", strings.Join(unrun, ", "), err))
 			break
 		}
 		if err != nil {
@@ -332,6 +340,18 @@ func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, 
 
 	// Aggregate votes based on gate tier
 	return g.aggregateVotes(votes, blockers, config)
+}
+
+// advisoryNoGos names the personas that voted NO-GO without the power to
+// block, so an incomplete review still carries their concern.
+func advisoryNoGos(votes []Vote) []string {
+	var out []string
+	for _, v := range votes {
+		if v.Verdict == "NO-GO" && !v.CanBlock {
+			out = append(out, v.Persona)
+		}
+	}
+	return out
 }
 
 // votedAmong counts the required personas that cast at least one vote.
@@ -402,8 +422,10 @@ func (g *MultiPersonaGate) enforceGate(result *GateResult, config *GateConfig) e
 
 // aggregateVotes applies decision rules to collected votes
 func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, config *GateConfig) *GateResult {
-	if len(votes) == 0 {
-		// No votes collected (all personas abstained or failed)
+	if len(votes) == 0 && config.Tier != GateTierAdvisory {
+		// No votes collected (all personas abstained or failed). An
+		// advisory gate goes on to its missing-vote path, which reports
+		// CAUTION instead (WFVALID-41).
 		return &GateResult{
 			Status:   "CONDITIONAL",
 			Message:  "No persona votes collected (review failures)",

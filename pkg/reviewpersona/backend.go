@@ -11,9 +11,9 @@ import (
 // credentials only; it never changes whether a persona can block.
 type Backend string
 
-// Review backends, in the order auto resolution looks for them; it picks the
-// first that can run and only that one. OAuth comes first because a Claude
-// subscription login costs nothing per call.
+// Review backends. Automatic resolution picks one of them (see Resolve);
+// the subscription login comes before the API key because it costs nothing
+// per call.
 const (
 	// BackendOAuth runs the Claude Code CLI on the user's subscription login
 	// (an interactive login or CLAUDE_CODE_OAUTH_TOKEN).
@@ -38,6 +38,9 @@ const (
 	// APIKeyEnv is the Anthropic API key.
 	APIKeyEnv = "ANTHROPIC_API_KEY" //nolint:gosec // G101: a variable name, not a credential
 )
+
+// vertexSwitchEnv is Claude Code's own switch for running on Vertex AI.
+const vertexSwitchEnv = "CLAUDE_CODE_USE_VERTEX"
 
 // claudeCLI is the Claude Code executable the OAuth and Vertex backends run.
 const claudeCLI = "claude"
@@ -80,7 +83,7 @@ func (e Env) available(b Backend) bool {
 	case BackendAPI:
 		return e.has(APIKeyEnv)
 	case BackendVertex:
-		return e.hasCLI() && e.Getenv("CLAUDE_CODE_USE_VERTEX") == "1" &&
+		return e.hasCLI() && e.Getenv(vertexSwitchEnv) == "1" &&
 			e.has("ANTHROPIC_VERTEX_PROJECT_ID") && e.has("CLOUD_ML_REGION")
 	}
 	return false
@@ -98,16 +101,30 @@ type Selection struct {
 }
 
 // Resolve picks the backends to try. Automatic resolution picks exactly one,
-// the most preferred that can run, so a review never moves from the
-// subscription to a paid API key on its own. An empty selection with a nil
-// error means no credentials are configured (or reviews were turned off with
-// "none"). An error means the configuration itself is wrong, such as an
-// unknown backend name or a named backend that cannot run.
+// so a review never moves from one billing path to another on its own:
+//
+//   - CLAUDE_CODE_USE_VERTEX=1 means the user put Claude Code on Vertex AI,
+//     so Vertex is the one backend, and incomplete Vertex settings or a
+//     missing CLI are a configuration error rather than a quiet switch to
+//     the subscription;
+//   - otherwise the subscription login, when the claude CLI is on PATH;
+//   - otherwise the Anthropic API, when ANTHROPIC_API_KEY is set.
+//
+// An empty selection with a nil error means no credentials are configured
+// (or reviews were turned off with "none"). An error means the configuration
+// itself is wrong, such as an unknown backend name or a named backend that
+// cannot run.
 func Resolve(env Env) (Selection, error) {
 	choice := strings.TrimSpace(strings.ToLower(env.Getenv(BackendEnv)))
 	switch choice {
 	case "", "auto":
-		for _, b := range []Backend{BackendOAuth, BackendAPI, BackendVertex} {
+		if env.Getenv(vertexSwitchEnv) == "1" {
+			if !env.available(BackendVertex) {
+				return Selection{}, fmt.Errorf("%s=1 asks for Vertex AI, but it cannot run here: %s", vertexSwitchEnv, missing(BackendVertex))
+			}
+			return Selection{Backends: []Backend{BackendVertex}}, nil
+		}
+		for _, b := range []Backend{BackendOAuth, BackendAPI} {
 			if env.available(b) {
 				return Selection{Backends: []Backend{b}}, nil
 			}

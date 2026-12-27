@@ -154,6 +154,72 @@ func TestRunFeedsInput(t *testing.T) {
 	}
 }
 
+// TestRunStopsWhenTheCallerCancels: cancelling the caller's context after
+// the command started ends it at once, not at its timeout.
+func TestRunStopsWhenTheCallerCancels(t *testing.T) {
+	t.Parallel()
+
+	started := filepath.Join(t.TempDir(), "started")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Result, 1)
+	go func() {
+		done <- Command{
+			Label:    "cancelled child",
+			Name:     "sh",
+			Args:     []string{"-c", `touch "$1"; sleep 30`, "sh", started},
+			Timeout:  time.Minute,
+			Context:  ctx,
+			Progress: &bytes.Buffer{},
+		}.Run()
+	}()
+	waitForFile(t, started)
+	cancel()
+	select {
+	case res := <-done:
+		if !errors.Is(res.Err, context.Canceled) || res.TimedOut {
+			t.Errorf("cancelled run gave err %v, timed out %v", res.Err, res.TimedOut)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("command kept running after the caller cancelled")
+	}
+}
+
+// TestRunNeverStartsForACancelledCaller: a command whose caller is already
+// done must not start.
+func TestRunNeverStartsForACancelledCaller(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "ran")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := Command{
+		Label:    "never",
+		Name:     "sh",
+		Args:     []string{"-c", `touch "$1"`, "sh", marker},
+		Context:  ctx,
+		Progress: &bytes.Buffer{},
+	}.Run()
+	if !errors.Is(res.Err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", res.Err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the command ran for a caller that was already cancelled")
+	}
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s never appeared", path)
+}
+
 // TestRunReportsExitCode keeps failure reporting intact: a gate that bounds its
 // command must still surface why the command failed.
 func TestRunReportsExitCode(t *testing.T) {

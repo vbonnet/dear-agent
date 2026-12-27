@@ -85,20 +85,22 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-38** If the review backend configuration is invalid, then the system shall hold a blocking gate and record an advisory gate as not passed.
 
-**WFVALID-39** If review credentials run out after a persona that can block voted NO-GO or after a persona's review failed, then the system shall decide the gate on the votes already collected and name the reviews that could not run.
+**WFVALID-39** If review credentials run out after a persona that can block voted NO-GO or after a persona's review failed, then the system shall decide the gate on the votes already collected and name every required persona whose review could not run.
 
 **WFVALID-40** If every review backend named in `DEAR_AGENT_REVIEW_BACKEND` turns its credentials down, then the system shall treat it as a failed review rather than missing credentials.
 
-**WFVALID-41** If a multi-persona review ends with a required persona missing a vote, then the system shall not record the review gate as passed: when only approvals were collected before credentials ran out, the system shall record it as not passed and incomplete without blocking, and an advisory gate shall report CAUTION.
+**WFVALID-41** If a multi-persona review ends with a required persona missing a vote, then the system shall not record the review gate as passed: when credentials ran out with no blocking NO-GO and no failed review collected, the system shall record it as not passed and incomplete without blocking, naming any NO-GO from a persona that cannot block, and an advisory gate shall report CAUTION.
 
 **WFVALID-42** When a blocking multi-persona gate counts its quorum, the system shall count each required persona once, however many votes it cast.
 
-**WFVALID-43** When a multi-persona review gate runs, the system shall hold the caller's cancellation and one total deadline across every persona review and the commands they start, and a review cut short by either shall count as failed.
+**WFVALID-43** When a multi-persona review gate runs, the system shall hold the caller's cancellation and one total deadline across every persona review and the commands they start, killing a running review command when either ends, starting no further review, and counting a review cut short by either as failed.
+
+**WFVALID-44** When a multi-persona gate requires lateral thinking, the system shall enforce it only after a review has run or failed, so a login that turns out to be missing skips the review instead of blocking on lateral thinking.
 
 ## Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
-- Persona registry and review backends (WFVALID-35 to WFVALID-43): `pkg/reviewpersona/SPEC.md`
+- Persona registry and review backends (WFVALID-35 to WFVALID-44): `pkg/reviewpersona/SPEC.md`
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
 - Fail-first proof (WFVALID-26 to WFVALID-34): `fail_first_gate_test.go` and `fail_first_isolation_test.go` run the real gate against temporary Git repositories, and `fail_first_interrupt_test.go` covers WFVALID-21 and WFVALID-24 for it. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.
