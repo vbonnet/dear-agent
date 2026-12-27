@@ -39,6 +39,44 @@ func laneTick(t *testing.T, d *Driver) TickResult {
 	return res
 }
 
+type interruptedUpdate struct{ cancel context.CancelFunc }
+
+func (r interruptedUpdate) Rebase(ctx context.Context, _ string, pr int) error {
+	if pr == 3 {
+		r.cancel()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func TestInterruptedUpdateCanRetry(t *testing.T) {
+	for name, prs := range map[string][]PR{
+		"last":   behindPRs(1, 3),
+		"middle": behindPRs(1, 3, 4),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, tr, working, _ := laneDriver(t, prs, 2)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			d.Deps.Rebaser = interruptedUpdate{cancel}
+			if res, err := d.Tick(ctx); !errors.Is(err, context.Canceled) || res.Rebased != 1 {
+				t.Errorf("interrupted tick rebased %d, error %v", res.Rebased, err)
+			}
+			// On restart the first update still occupies one slot. The
+			// interrupted PR should get the other one without a backoff.
+			restarted, err := LoadTracker(d.Repo, tr.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Tracker, d.Deps.Rebaser = restarted, working
+			laneTick(t, d)
+			if !slices.Equal(working.calls, []int{3}) {
+				t.Errorf("updates after restart = %v, want only PR 3", working.calls)
+			}
+		})
+	}
+}
+
 // MLP-27: main moves once per merge, so bringing every behind PR up to date
 // starts one CI run per PR and all but one of them is wasted.
 func TestOnlyAsManyUpdatesAsSlots(t *testing.T) {

@@ -252,8 +252,8 @@ func (d *Driver) audit(ev AuditEvent) {
 
 // Tick performs one idempotent pass over all open PRs. It never returns an
 // error for an individual PR's failure — those are audited and the loop
-// continues (anti-stall: keep going). It returns an error only when the world
-// is unworkable (cannot even list PRs).
+// continues. Caller cancellation stops the pass and returns the context
+// error after saving completed actions. Listing failures also end the pass.
 func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	ctx, endSpan := d.Deps.Metrics.StartTickSpan(ctx, d.Repo)
 	defer endSpan()
@@ -292,12 +292,11 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 		return res, nil
 	}
 
-	res.updatesInFlight = d.updatesInFlight(prs, d.now())
-	for _, pr := range d.orderForUpdates(prs, d.now()) {
-		select {
-		case <-ctx.Done():
-			return res, ctx.Err()
-		default:
+	now := d.now()
+	res.updatesInFlight = d.updatesInFlight(prs, now)
+	for _, pr := range d.orderForUpdates(prs, now) {
+		if ctx.Err() != nil {
+			break // Persist completed updates before returning the cancellation.
 		}
 		st := d.drivePR(ctx, pr, &res)
 		res.Actions[st]++
@@ -315,13 +314,13 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	// doMerge then calls RecordAction, recordMerge and Forget. Enumerating
 	// call sites kept missing one; withholding the save cannot.
 	if d.DryRun {
-		return res, nil
+		return res, ctx.Err()
 	}
 	if err := d.Tracker.Save(); err != nil {
 		d.audit(AuditEvent{Action: "state_save_error", Detail: err.Error()})
 	}
 	d.saveMergeBudget(d.now())
-	return res, nil
+	return res, ctx.Err()
 }
 
 // drivePR classifies one PR and performs at most one action. It returns the
@@ -394,6 +393,9 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	escalatedBefore := res.Escalated
 
 	state, refusalActive := d.act(ctx, pr, cls, now, res, inventoryErr)
+	if ctx.Err() != nil {
+		return state
+	}
 	d.checkPendingAge(ctx, pr, cls, pendingSince, now, res)
 
 	progressed := res.Merged+res.Rebased+res.AgentsSpawn != progressBefore
@@ -597,6 +599,10 @@ func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickRe
 	}
 	err := d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
 	if err != nil {
+		if ctx.Err() != nil {
+			d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_interrupted", Detail: ctx.Err().Error()})
+			return false
+		}
 		// A failed rebase is not progress: it starts no CI run, so it neither
 		// starts the CI cooldown nor resets the stall clock.
 		d.Tracker.RecordRebaseFailure(pr.Number, now)
