@@ -114,7 +114,8 @@ func phaseRunsCodeVerification(phaseName string) bool {
 	return phaseName == "BUILD"
 }
 
-// findCodeFiles recursively finds all code files in project directory.
+// findCodeFiles recursively finds all code files in project directory, whatever
+// the directory itself is called: a session can live in a hidden worktree.
 // Returns list of absolute file paths.
 func findCodeFiles(projectDir string) ([]string, error) {
 	var codeFiles []string
@@ -139,7 +140,7 @@ func findCodeFiles(projectDir string) ([]string, error) {
 
 		// Skip directories
 		if info.IsDir() {
-			if skipsCodeDir(info.Name()) {
+			if path != projectDir && skipsCodeDir(info.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

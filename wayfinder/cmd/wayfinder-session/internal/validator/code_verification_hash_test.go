@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -133,6 +135,7 @@ func TestGate9HashCoversWorkspaceBuildInputs(t *testing.T) {
 		"modules/api/go.mod", "go.work", "packages/client/package.json", "pnpm-workspace.yaml", "yarn.lock",
 		"packages/client/tsconfig.json", "crates/core/Cargo.toml", "rust-toolchain.toml", "services/api/pyproject.toml",
 		"api/pom.xml", "settings.gradle.kts", "Makefile", "src/include/api.h",
+		".npmrc", "packages/client/.pnpmfile.cjs",
 	} {
 		t.Run(input, func(t *testing.T) {
 			t.Parallel()
@@ -168,6 +171,35 @@ func TestGate9HashCoversWorkspaceBuildInputs(t *testing.T) {
 			t.Error("a file the code search skips changed the Gate 9 hash")
 		}
 	})
+}
+
+// TestGate9FindsCodeInHiddenProjectRoot pins that the rule for skipping hidden
+// directories is about what is inside the project. A session in a worktree
+// such as .worktree used to find no code and skip the build and tests.
+func TestGate9FindsCodeInHiddenProjectRoot(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.Join(t.TempDir(), ".worktree")
+	writeTree(t, root, map[string]string{"main.go": "package main\n", ".cache/gen.go": "package gen\n"})
+	got, err := findCodeFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(root, "main.go")}; !slices.Equal(got, want) {
+		t.Errorf("findCodeFiles(%s) = %v, want %v", root, got, want)
+	}
+}
+
+// TestGate9HashRejectsAFileThatChangesSize pins that content which is not the
+// length already written to the hash gives an error, and so no cache entry.
+func TestGate9HashRejectsAFileThatChangesSize(t *testing.T) {
+	t.Parallel()
+
+	for content, wantErr := range map[string]bool{"abc": false, "ab": true, "abcd": true} {
+		if err := hashExactly(sha256.New(), strings.NewReader(content), 3); (err != nil) != wantErr {
+			t.Errorf("hashExactly(%q, 3) error = %v, want error %v", content, err, wantErr)
+		}
+	}
 }
 
 // TestGate9CachesOnlyAnUnchangedTree runs the real gate on a Go module. A pass

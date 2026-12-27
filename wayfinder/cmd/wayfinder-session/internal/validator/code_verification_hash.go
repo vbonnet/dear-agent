@@ -3,6 +3,7 @@ package validator
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -29,6 +30,7 @@ var buildInputPatterns = []string{
 	// JavaScript and TypeScript
 	"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
 	"pnpm-lock.yaml", "pnpm-workspace.yaml", "turbo.json", "tsconfig*.json",
+	".npmrc", ".pnpmfile.cjs", ".yarnrc", ".yarnrc.yml",
 	// Rust
 	"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
 	// Python
@@ -143,8 +145,22 @@ func hashFileInto(hasher hash.Hash, rel, path string) error {
 	_, _ = hasher.Write([]byte{0})
 	_, _ = io.WriteString(hasher, strconv.FormatInt(size, 10))
 	_, _ = hasher.Write([]byte{0})
-	if _, err := io.CopyN(hasher, file, size); err != nil {
+	if err := hashExactly(hasher, file, size); err != nil {
 		return fmt.Errorf("hash %s: %w", path, err)
+	}
+	return nil
+}
+
+// hashExactly adds content to hasher and fails unless it is size bytes long.
+// The length is part of the hash, so a file that shrinks or grows while it is
+// read must not produce one.
+func hashExactly(hasher hash.Hash, content io.Reader, size int64) error {
+	n, err := io.Copy(hasher, io.LimitReader(content, size+1))
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return errors.New("file size changed while it was read")
 	}
 	return nil
 }
