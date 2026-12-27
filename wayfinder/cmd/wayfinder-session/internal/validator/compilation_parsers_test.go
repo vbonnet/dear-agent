@@ -307,6 +307,21 @@ Tests run: 1,  Failures: 0
 			wantTests:    3,
 			wantFailures: 1,
 		},
+		{
+			name: "counts quoted inside a test's log line are not a summary",
+			output: `Example output: Tests run: 3, Failures: 0
+Expected "Tests run: 3, Failures: 0, Errors: 0" in stdout
+Tests run: 3, Failures: 0 was the expected text
+`,
+		},
+		{
+			name: "timestamped Maven lines, and a total that reports flaky tests",
+			output: `2026-12-27 10:15:30,123 [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.1 s -- in com.example.AppTest
+2026-12-27 10:15:31,456 [ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Flakes: 1
+`,
+			wantTests:    3,
+			wantFailures: 1,
+		},
 	})
 }
 
@@ -572,6 +587,70 @@ Tests:       3 passed, 3 total
 Test Suites: 1 failed, 1 total
 `,
 			wantFailures: 3,
+		},
+		{
+			name: "a quoted log line with an email address does not start a new package",
+			output: `> demo@1.0.0 test
+> jest --verbose
+
+  ✓ first (2 ms)
+> ops@example.com retried
+Tests:       1 passed, 1 total
+`,
+			wantTests: 1,
+		},
+		{
+			name: "npm workspaces without a version, and with a scoped name and a prerelease",
+			output: `> cli@2.0.0 test
+> mocha
+
+  ✓ parses
+
+> api@ test
+> mocha
+
+  1 passing (4ms)
+
+> @acme/web@1.0.0-rc.1 test
+> mocha
+
+  ✓ renders
+`,
+			wantTests: 3,
+		},
+		{
+			name: "status marks from pretest and posttest scripts are not tests",
+			output: `> demo@1.0.0 pretest
+> eslint . && echo "✓ lint"
+
+✓ lint
+
+> demo@1.0.0 test
+> jest --passWithNoTests
+
+Tests:       0 total
+
+> demo@1.0.0 posttest
+> ./report.sh
+
+✗ no coverage to upload
+`,
+		},
+		{
+			name: "tests that a pretest script runs still count",
+			output: `> demo@1.0.0 pretest
+> mocha unit
+
+  2 passing (4ms)
+  1 failing
+
+> demo@1.0.0 test
+> mocha integration
+
+  1 passing (9ms)
+`,
+			wantTests:    4,
+			wantFailures: 1,
 		},
 	})
 }

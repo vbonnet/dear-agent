@@ -387,8 +387,9 @@ var (
 	workspacePrefix = regexp.MustCompile(`^\S+[: ]test[\w:-]*: ?`)
 	// The line npm prints before it runs a package's script, which is all that
 	// separates one package from the next under npm workspaces:
-	// "> demo@1.0.0 test".
-	npmScriptHeader = regexp.MustCompile(`^> \S+@\S* \S+`)
+	// "> demo@1.0.0 test", or "> demo@ test" for a package without a version.
+	// The group is the script's name.
+	npmScriptHeader = regexp.MustCompile(`^> (?:@[^\s@/]+/)?[^\s@/]+@(?:\d+\.\d+\.\d+\S*)? (\S+)`)
 	// Jest: "Tests:       1 failed, 1 skipped, 2 passed, 4 total".
 	// Vitest: "      Tests  1 failed | 3 passed (4)" and "      Tests  no tests".
 	jsTestsSummary = regexp.MustCompile(`^\s*Tests:?\s+(?:no tests|\d+ (?:passed|failed|skipped|todo|total|expected))\b`)
@@ -410,6 +411,9 @@ var (
 // jsTally counts one package's test results, from its runner's summary and,
 // separately, from its per-test status marks.
 type jsTally struct {
+	// hook is set for a pretest or posttest script, whose marks are more likely
+	// a linter's or a build's than a test's. A runner's summary still counts.
+	hook                     bool
 	summary                  bool
 	tests, failures          int
 	marksPassed, marksFailed int
@@ -462,10 +466,14 @@ func (t *jsTally) addSummary(passed, failed int) {
 // counts returns the tests the package ran and its failures.
 func (t *jsTally) counts() (tests, failures int) {
 	suites := t.lostSuites + t.suitesFailed
-	if !t.summary {
+	switch {
+	case t.summary:
+		return t.tests, t.failures + suites
+	case t.hook:
+		return 0, suites
+	default:
 		return t.marksPassed + t.marksFailed, max(t.marksFailed, suites)
 	}
-	return t.tests, t.failures + suites
 }
 
 // parseJSTestOutput parses Jest, Vitest, Mocha and node:test output. It reads
@@ -481,8 +489,12 @@ func parseJSTestOutput(lines []string) (testCount, failureCount int) {
 		prefix := workspacePrefix.FindString(line)
 		line = line[len(prefix):]
 		tally := current[prefix]
-		if tally == nil || npmScriptHeader.MatchString(line) {
+		script := npmScriptHeader.FindStringSubmatch(line)
+		if tally == nil || script != nil {
 			tally = &jsTally{}
+			if script != nil {
+				tally.hook = script[1] == "pretest" || script[1] == "posttest"
+			}
 			current[prefix] = tally
 			tallies = append(tallies, tally)
 		}
@@ -517,10 +529,14 @@ func parseRustTestOutput(lines []string) (testCount, failureCount int) {
 	return testCount, failureCount
 }
 
-// mavenTestsRun matches a Surefire count line anywhere in the line, so the
-// "[INFO] " and "[ERROR] " prefixes Maven adds do not hide it. JUnit's own text
-// runner prints only the first two counts: "Tests run: 3,  Failures: 1".
-var mavenTestsRun = regexp.MustCompile(`Tests run: (\d+),\s+Failures: (\d+)(?:, Errors: (\d+)(?:, Skipped: (\d+))?)?`)
+// mavenTestsRun matches a Surefire count line, with the "[INFO] " or "[ERROR] "
+// that Maven 3 puts before it and the time a logger can add before that. JUnit's
+// own text runner prints only the first two counts: "Tests run: 3,  Failures: 1".
+// The whole line has to match, so that a count a test quotes in its own output,
+// such as an expected message, is not read as a result.
+var mavenTestsRun = regexp.MustCompile(`^[-\d:.,TZ ]*(?:\[(?:INFO|WARNING|ERROR)\] +)?` +
+	`Tests run: (\d+),\s+Failures: (\d+)(?:, Errors: (\d+)(?:, Skipped: (\d+))?(?:, Flakes: \d+)?)?` +
+	`(,? Time elapsed: .*)?\s*$`)
 
 // mavenModuleHeader matches the line that opens each module of a reactor build:
 // "[INFO] Building api 1.0 [2/2]".
@@ -575,7 +591,7 @@ func parseJavaTestOutput(lines []string) (testCount, failureCount int) {
 			continue
 		}
 		junit = javaCounts{}
-		if strings.Contains(line, "Time elapsed") {
+		if m[5] != "" {
 			classes.add(counts)
 			continue
 		}
