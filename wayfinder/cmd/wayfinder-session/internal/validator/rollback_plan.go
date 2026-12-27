@@ -69,7 +69,7 @@ func validateRollbackPlan(projectDir string, st *status.StatusV2) error {
 
 // rollbackSectionWords counts the words under the first Rollback heading.
 func rollbackSectionWords(content string) (int, bool) {
-	lines, found := sectionLines(content, rollbackHeadingRe)
+	lines, found := sectionLines(content, rollbackHeadingRe, true)
 	return len(strings.Fields(strings.Join(lines, "\n"))), found
 }
 
@@ -78,7 +78,8 @@ func rollbackSectionWords(content string) (int, bool) {
 // level. The first group of heading must capture the "#" markers. Lines inside
 // fenced code blocks are never headings, so a shell comment such as
 // "# restore the previous release" in a code example does not end the section.
-func sectionLines(content string, heading *regexp.Regexp) ([]string, bool) {
+// A rollback may contain shell commands. A lesson requires prose outside examples.
+func sectionLines(content string, heading *regexp.Regexp, includeFenced bool) ([]string, bool) {
 	level := 0
 	fence := ""
 	var lines []string
@@ -92,7 +93,7 @@ func sectionLines(content string, heading *regexp.Regexp) ([]string, bool) {
 			}
 		}
 		if fence != "" || fenceRe.MatchString(line) {
-			if level > 0 {
+			if level > 0 && includeFenced {
 				lines = append(lines, line)
 			}
 			continue

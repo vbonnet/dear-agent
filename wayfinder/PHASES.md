@@ -17,7 +17,8 @@ Wayfinder has one active phase sequence.
 RESEARCH must include a `## Prior lessons` section with two fields:
 `Searched:` says where you looked for past retrospectives and for which terms,
 and `Found:` names each lesson that applies and what this session does
-differently because of it, or `none`.
+differently because of it, or `none`. Write the answers outside code fences.
+A blank field, an example or an unfilled placeholder does not count.
 
 RESEARCH ends with a `Decision:` line. `reuse`, `adapt` and `build` continue
 the session. `redirect` means another approach fits better (plain code, an

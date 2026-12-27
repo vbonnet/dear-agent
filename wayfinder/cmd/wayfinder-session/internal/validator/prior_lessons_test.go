@@ -30,6 +30,7 @@ func writeLessonsSection(t *testing.T, section string) string {
 func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 	cases := map[string]string{
 		"nothing found": "## Prior lessons\n\nSearched: the archive for \"lock\"; 0 matched\nFound: none",
+		"bold labels":   "## Prior lessons\n**Searched**: the archive for lock\n__Found__: none",
 		"bold":          "## Prior lessons\n\n**Searched:** the archive for lock\n\n**Found:** none",
 		"nested list":   "### Prior Lessons and incidents\n\n- Searched: the archive for lock\n- Found:\n  - RETRO-a.md: locks go stale, so this one expires",
 		"subsections":   "## Prior lessons\n\n### How\n\nSearched: the archive for lock\n\n### What\n\nFound: none",
@@ -44,14 +45,19 @@ func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
 	const noSection, noSearch, noFinding = "no Prior lessons section", "after 'Searched:'", "after 'Found:'"
 	cases := map[string]struct{ section, want string }{
-		"no section":         {"", noSection},
-		"heading in a fence": {"```\n## Prior lessons\nSearched: x\nFound: none\n```", noSection},
-		"empty section":      {"## Prior lessons", noSearch},
-		"no search":          {"## Prior lessons\n\nFound: none", noSearch},
-		"empty search":       {"## Prior lessons\n\nSearched:\nFound: none", noSearch},
-		"no finding":         {"## Prior lessons\n\nSearched: the archive for lock", noFinding},
-		"placeholder":        {"## Prior lessons\n\nSearched: the archive for lock\nFound: <lessons or none>", noFinding},
-		"answer elsewhere":   {"## Prior lessons\n\nSearched: the archive for lock\n\n## Other\n\nFound: none", noFinding},
+		"no section":                    {"", noSection},
+		"heading in a fence":            {"```\n## Prior lessons\nSearched: x\nFound: none\n```", noSection},
+		"heading after blank":           {"## Prior lessons\nSearched:\n### Findings\nFound: none", noSearch},
+		"fenced template":               {"## Prior lessons\n```md\nSearched: our archive for queue\nFound: none\n```", noSearch},
+		"blank before routing decision": {"## Prior lessons\nSearched: archive for queue\nFound:\nDecision: build", noFinding},
+		"wrapped placeholder":           {"## Prior lessons\nSearched: archive for queue\nFound: `<lesson or none>`", noFinding},
+		"empty section":                 {"## Prior lessons", noSearch},
+		"no search":                     {"## Prior lessons\n\nFound: none", noSearch},
+		"CRLF blank line":               {"## Prior lessons\r\nSearched:\r\n\r\nFound: none", noSearch},
+		"empty search":                  {"## Prior lessons\n\nSearched:\nFound: none", noSearch},
+		"no finding":                    {"## Prior lessons\n\nSearched: the archive for lock", noFinding},
+		"placeholder":                   {"## Prior lessons\n\nSearched: the archive for lock\nFound: <lessons or none>", noFinding},
+		"answer elsewhere":              {"## Prior lessons\n\nSearched: the archive for lock\n\n## Other\n\nFound: none", noFinding},
 	}
 	for name, tc := range cases {
 		err := validateResearchCompletion(writeLessonsSection(t, tc.section))
