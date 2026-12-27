@@ -54,7 +54,7 @@ func TestProcessDirsFromProc_FailsWhenAProcessOfTheUserCannotBeRead(t *testing.T
 			if err := os.Chmod(process, 0); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.Chmod(process, 0o700) }) //nolint:gosec // lets the test remove it
+			t.Cleanup(func() { _ = os.Chmod(process, 0o700) })
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
