@@ -35,10 +35,10 @@ file and decides each call with the same matching rules as `piadapter`.
 
 - The hooks path, payload (`toolCall.name`, `toolCall.args`), decision output
   and named-hook layout follow Google's published AGY hooks reference, read on
-  2026-12-24. The gate has not run inside a real AGY yet. Confirm that it
-  denies a call under `--dangerously-skip-permissions` on the installed version
-  before relying on it: AGY 1.1.21 was reported not to run hooks under that
-  flag, and later versions were reported to run them.
+  2026-12-24. The live check below passed on AGY 1.6.4 for macOS on
+  2026-12-26: under `--dangerously-skip-permissions` in print mode, a denied
+  write left no file and an allowlisted command ran. Run it again after an AGY
+  upgrade, because AGY 1.1.21 was reported not to run hooks under that flag.
 - AGY runs the tool when a user hook cannot start or times out. The launch-time
   check covers a missing or changed registration, not an agm binary removed
   while the session runs. Only organization-managed AGY hooks fail closed.
