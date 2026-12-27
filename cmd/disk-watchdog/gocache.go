@@ -148,15 +148,19 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 			}
 			continue
 		}
-		if !g.Trim {
-			for _, m := range measured {
-				res.Skipped[m.root] = fmt.Sprintf("dry run (%s over budget)",
+		for _, m := range measured {
+			if m.total == 0 {
+				if len(m.errs) == 0 {
+					res.Skipped[m.root] = "no cold bytes to remove"
+				}
+				continue
+			}
+			if !g.Trim {
+				res.Skipped[m.root] = fmt.Sprintf("dry run (configured path %s over budget)",
 					humanBytes(total-cfg.MaxBytes))
 				res.BytesReclaimable += m.total
+				continue
 			}
-			continue
-		}
-		for _, m := range measured {
 			res.BytesReclaimed += trimCacheShards(m, g, &res)
 		}
 	}
@@ -374,56 +378,41 @@ func (p *cachePass) entry(path string) (int64, error) {
 	return info.Size(), nil
 }
 
-// Go marks executable directories on use. Leave the whole entry alone if
-// either its directory or any of its contents is recent. Unlink only the
-// files we examined, so a newly created file is never swept up recursively.
+// Go's DiskCache.OutputFile accepts exactly one file per executable entry.
+// A different layout may still be under construction. Never count or remove
+// any of it. Go marks the directory itself when it uses the binary.
 func (p *cachePass) executable(path string, recent bool) (int64, error) {
 	files, err := readCacheDir(path)
-	if err != nil {
+	if err != nil || len(files) != 1 {
 		return 0, err
 	}
-	var total int64
-	for _, file := range files {
-		info, err := file.Info()
-		if err != nil || !info.Mode().IsRegular() {
+	if p.remove != nil {
+		dir, err := os.Lstat(path)
+		if err != nil || !dir.IsDir() || !dir.ModTime().Before(p.cutoff) {
 			return 0, err
 		}
-		recent = recent || !info.ModTime().Before(p.cutoff)
-		total += info.Size()
 	}
-	if recent {
-		p.recent += total
+	name := filepath.Join(path, files[0].Name())
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, err
+	}
+	if recent || !info.ModTime().Before(p.cutoff) {
+		p.recent += info.Size()
 		return 0, nil
 	}
 	if p.remove == nil {
-		return total, nil
+		return info.Size(), nil
 	}
-	return p.removeExecutable(path, files)
-}
-
-func (p *cachePass) removeExecutable(path string, files []os.DirEntry) (int64, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || !info.ModTime().Before(p.cutoff) {
+	if err := p.unlink(name); err != nil {
 		return 0, err
 	}
-	var reclaimed int64
-	for _, file := range files {
-		name := filepath.Join(path, file.Name())
-		info, err := os.Lstat(name)
-		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(p.cutoff) {
-			return reclaimed, err
-		}
-		if err := p.unlink(name); err != nil {
-			return reclaimed, err
-		}
-		reclaimed += info.Size()
-	}
-	// All listed files were removed. A new child belongs to a later build.
+	// A new child belongs to a later build. Never remove it recursively.
 	err = p.unlink(path)
 	if errors.Is(err, fs.ErrExist) { // ENOTEMPTY or EEXIST on Unix.
-		return reclaimed, nil
+		return info.Size(), nil
 	}
-	return reclaimed, err
+	return info.Size(), err
 }
 
 // humanBytes renders a reclaim figure in a unit that shows it. "0.0 GiB" for a

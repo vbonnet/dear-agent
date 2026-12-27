@@ -298,6 +298,9 @@ func TestTrimMixedCheckoutAges(t *testing.T) {
 	eligible, recent := cacheBytes(t, cold), cacheBytes(t, warm)
 	cfg := canonicalCacheConfig{Dirs: []string{parent}, MaxBytes: eligible - 1}
 	dry := trimCanonicalCaches(cfg)
+	if dry.Skipped[warm] == "" || strings.Contains(dry.Skipped[warm], "over budget") {
+		t.Errorf("a checkout with only recent files is not over budget: %q", dry.Skipped[warm])
+	}
 	if dry.BytesReclaimable != eligible || dry.BytesRecent != recent || len(dry.Errors) > 0 {
 		t.Fatalf("dry-run totals do not separate the two checkouts: %+v", dry)
 	}
@@ -332,5 +335,42 @@ func TestTrimDryRunExcludesVanishedObject(t *testing.T) {
 	dry := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}})
 	if !removed || len(dry.Errors) != 0 || dry.BytesReclaimable != cacheBytes(t, root) || dry.BytesReclaimed != 0 {
 		t.Fatalf("vanished object must not count as an error or a reclaim: %+v", dry)
+	}
+}
+
+// Go's DiskCache.OutputFile accepts exactly one file in an executable
+// entry. Never guess which file to remove when that invariant is lost.
+func TestTrimLeavesAmbiguousExecutableIntact(t *testing.T) {
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	dir := filepath.Join(root, "00", shardEntryName("00"))
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "second"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		aged(t, path, 48*time.Hour)
+	}
+	aged(t, dir, 48*time.Hour)
+	old := filepath.Join(root, "01", shardEntryName("01"))
+	aged(t, old, 48*time.Hour)
+	cfg := canonicalCacheConfig{Dirs: []string{root}}
+	if dry := trimCanonicalCaches(cfg); dry.BytesReclaimable != 10 || len(dry.Errors) > 0 {
+		t.Errorf("only the ordinary cold archive should be reclaimable: %+v", dry)
+	}
+	cfg.Trim = true
+	res := trimCanonicalCaches(cfg)
+	if res.BytesReclaimed != 10 || len(res.Errors) > 0 {
+		t.Errorf("unexpected trim: %+v", res)
+	}
+	for _, name := range []string{"first", "second"} {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != name {
+			t.Errorf("lost %s: %v", name, err)
+		}
 	}
 }

@@ -188,7 +188,7 @@ would worsen an outage rather than resolve it.
 
 **DW-54** When trimming a canonical Go build cache, the system shall require the same structural proof it requires of an abandoned cache (DW-33) and shall never rely on the directory's name, so a GOCACHE mis-set to a source tree reclaims nothing.
 
-**DW-55** When measuring or trimming a canonical Go build cache, the system shall preserve each shard and exclude entries modified within 25 hours of the start of the pass. This protects a day of recent lookups plus Go's one-hour timestamp granularity. The system shall recheck each entry before deletion, preserve executables with a recent directory or file, and exclude concurrent deletions from the reclaimed byte count. It shall report the logical size of recent entries at measurement separately and list a root as trimmed only after removing an entry.
+**DW-55** When measuring or trimming a canonical Go build cache, the system shall preserve each shard and exclude entries modified within 25 hours of the start of the pass. This protects a day of recent lookups plus Go's one-hour timestamp granularity. The system shall recheck each entry before deletion, preserve executables with a recent directory or file, and exclude concurrent deletions from the reclaimed byte count. An executable directory is eligible only if it contains exactly one regular file, as required by Go's cache reader. It shall report the logical size of recent entries at measurement separately and list a root as trimmed only after removing an entry.
 
 **DW-56** If deletion of an eligible cache entry fails, then the system shall record an error for the shard and count only the logical size of successfully removed files.
 
