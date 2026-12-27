@@ -1,11 +1,13 @@
 package ops
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeProc is a /proc in which process 100 works in /work.
@@ -65,6 +67,46 @@ func TestProcessDirsFromProc_FailsWhenAProcessOfTheUserCannotBeRead(t *testing.T
 
 			if err == nil || !strings.Contains(err.Error(), "process 102") {
 				t.Errorf("got %v, %v, want an error that names process 102", dirs, err)
+			}
+		})
+	}
+}
+
+// lsof exits with 1 whenever one process could not be inspected, which is most
+// of the time. What it did list still counts, unless it never finished.
+func TestProcessDirsFromLsof(t *testing.T) {
+	const listing = `printf 'p100\nfcwd\nn/work\np101\nfcwd\nn/other\n'`
+	for name, tc := range map[string]struct {
+		lsof string
+		want []string
+		err  string
+	}{
+		"everything listed":           {listing, []string{"/work", "/other"}, ""},
+		"one process left out":        {listing + "; exit 1", []string{"/work", "/other"}, ""},
+		"nothing listed":              {"exit 0", nil, "no working directory"},
+		"nothing listed and an error": {"exit 1", nil, "exit status 1"},
+		"cut off after a part":        {listing + "; exec sleep 60", nil, context.DeadlineExceeded.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "lsof"), []byte("#!/bin/sh\n"+tc.lsof+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			limit := time.Minute
+			if tc.err == context.DeadlineExceeded.Error() {
+				limit = time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+
+			dirs, err := processDirsFromLsof(ctx)
+
+			if !slices.Equal(dirs, tc.want) {
+				t.Errorf("dirs = %v, want %v", dirs, tc.want)
+			}
+			if (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("err = %v, want %q", err, tc.err)
 			}
 		})
 	}

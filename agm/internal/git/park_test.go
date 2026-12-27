@@ -198,7 +198,7 @@ func TestParkWorktree_RefusesWhatGitWouldNotSave(t *testing.T) {
 			if err := f.Truncate(MaxParkedBytes + 1); err != nil {
 				r.t.Fatal(err)
 			}
-		}, "limit"},
+		}, "201 MiB of uncommitted files is more than the 200 MiB limit"},
 		{"an edit hidden by assume-unchanged", func(r parkRepo) {
 			r.git(r.wt, "update-index", "--assume-unchanged", "tracked.txt")
 			r.write("tracked.txt", "hidden edit\n")

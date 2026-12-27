@@ -502,7 +502,7 @@ func confirmReapable(opts SweepOptions, deps SweepDeps, st WorktreeStatus) Workt
 		if err != nil {
 			return setClass(st, ClassUnknown, "activity-check-failed")
 		}
-		if opts.now().Sub(edited) < opts.MinIdle {
+		if !edited.IsZero() && opts.now().Sub(edited) < opts.MinIdle {
 			return setClass(st, ClassActive, "recently-used")
 		}
 	}
