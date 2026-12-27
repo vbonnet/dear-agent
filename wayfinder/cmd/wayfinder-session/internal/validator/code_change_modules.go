@@ -77,8 +77,8 @@ func buildDirs(root, dir string, files []string) []string {
 // above repo, and the modules a changed go.work uses, without repeats.
 func changedProjects(root, repo string, files []string) []string {
 	var picked []string
-	pick := func(project, language string) {
-		if language == "go" && goWithoutModule(filepath.Join(root, filepath.FromSlash(project))) != "" {
+	pick := func(project string, languages []string) {
+		if slices.Equal(languages, []string{"go"}) && goWithoutModule(filepath.Join(root, filepath.FromSlash(project))) != "" {
 			return
 		}
 		if !slices.Contains(picked, project) {
@@ -90,21 +90,21 @@ func changedProjects(root, repo string, files []string) []string {
 		if language == "" {
 			continue
 		}
-		owner, owned := owningProject(root, repo, file, language)
+		owner, checkers, owned := owningProject(root, repo, file, language)
 		switch {
 		case !owned:
 		case isWorkspaceFile(file) && owner == path.Dir(file):
 			members, readable := workspaceMembers(root, repo, owner)
 			if !readable {
-				pick(repo, language)
+				pick(repo, checkers)
 			}
 			for _, member := range members {
-				pick(member, language)
+				pick(member, checkers)
 			}
 		case within(repo, owner):
-			pick(owner, language)
+			pick(owner, checkers)
 		default:
-			pick(repo, language)
+			pick(repo, checkers)
 		}
 	}
 	return picked

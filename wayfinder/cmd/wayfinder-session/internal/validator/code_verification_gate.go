@@ -240,6 +240,8 @@ var codeFileExtensions = map[string]bool{
 	".rs":   true,
 	".c":    true,
 	".cpp":  true,
+	".cc":   true,
+	".cxx":  true,
 	".java": true,
 }
 
@@ -385,7 +387,7 @@ func detectLanguage(filePaths []string) (string, error) {
 			langCounts["javascript"]++
 		case ".rs":
 			langCounts["rust"]++
-		case ".c", ".cpp":
+		case ".c", ".cpp", ".cc", ".cxx":
 			langCounts["c++"]++
 		}
 	}

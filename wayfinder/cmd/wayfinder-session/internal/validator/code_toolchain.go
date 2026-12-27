@@ -2,6 +2,7 @@ package validator
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 var sourceLanguages = map[string]string{
 	".go": "go", ".py": "python", ".rs": "rust", ".java": "java",
 	".js": "javascript", ".jsx": "javascript", ".ts": "javascript", ".tsx": "javascript",
-	".c": "c++", ".cpp": "c++",
+	".c": "c++", ".cpp": "c++", ".cc": "c++", ".cxx": "c++",
 }
 
 // fileLanguage is the language whose toolchain reads a slash-separated changed
@@ -53,7 +54,7 @@ func gateLanguage(dir string, codeFiles []string) (string, error) {
 		if err != nil {
 			return false
 		}
-		module, inModule := owningProject(dir, ".", filepath.ToSlash(relative), "go")
+		module, _, inModule := owningProject(dir, ".", filepath.ToSlash(relative), "go")
 		return inModule && module != "."
 	}))
 }
@@ -146,22 +147,33 @@ func codeLanguage(root, file string) string {
 }
 
 // owningProject is the owning project directory of a changed file in
-// language, all slash-separated from the top of the worktree at root, and
-// whether there is one. A directory below repo with a testdata element on its
-// path below repo is a fixture: its files belong to the project around the
-// testdata directory, whatever manifest it holds. repo itself may sit under a
-// testdata directory and is then an ordinary project. A go.work or go.work.sum
-// belongs to the directory that holds it, the workspace its go command reads.
-func owningProject(root, repo, file, language string) (string, bool) {
-	if isWorkspaceFile(file) && !isFixtureDir(repo, path.Dir(file)) {
-		return path.Dir(file), true
+// language, both slash-separated from the top of the worktree at root, the
+// languages whose builds there check the file, and whether there is one. A
+// directory below repo with a testdata element on its path below repo is a
+// fixture: its files, in any language, belong to the nearest project around
+// the testdata directory, of whatever language, since that project's tests
+// read them, and a manifest inside the fixture is ignored. repo itself may sit
+// under a testdata directory and is then an ordinary project. A go.work or
+// go.work.sum belongs to the directory that holds it, the workspace its go
+// command reads.
+func owningProject(root, repo, file, language string) (string, []string, bool) {
+	fixture := isFixtureDir(repo, path.Dir(file))
+	if isWorkspaceFile(file) && !fixture {
+		return path.Dir(file), []string{language}, true
+	}
+	candidates := []string{language}
+	if fixture {
+		candidates = slices.Sorted(maps.Keys(projectManifests))
 	}
 	for dir := path.Dir(file); ; dir = path.Dir(dir) {
-		if !isFixtureDir(repo, dir) && hasManifest(filepath.Join(root, filepath.FromSlash(dir)), language) {
-			return dir, true
+		if !isFixtureDir(repo, dir) {
+			at := filepath.Join(root, filepath.FromSlash(dir))
+			if found := slices.DeleteFunc(slices.Clone(candidates), func(l string) bool { return !hasManifest(at, l) }); len(found) > 0 {
+				return dir, found, true
+			}
 		}
 		if dir == "." {
-			return "", false
+			return "", nil, false
 		}
 	}
 }
@@ -181,6 +193,24 @@ func isFixtureDir(repo, dir string) bool {
 func isWorkspaceFile(file string) bool {
 	name := path.Base(file)
 	return name == "go.work" || name == "go.work.sum"
+}
+
+// goIgnores reports whether go build ./... and go test ./... run in the
+// directory at skip file, both slash-separated from the top of the worktree:
+// the go command ignores directory and file names that begin with a dot or an
+// underscore. A testdata fixture is read by the tests, not built, and is not
+// skipped this way.
+func goIgnores(at, file string) bool {
+	below := file
+	if at != "." {
+		below = strings.TrimPrefix(file, at+"/")
+	}
+	if isTestdata(path.Dir(below)) {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(below, "/"), func(name string) bool {
+		return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+	})
 }
 
 // within reports whether the slash-separated path p is parent or below it.
@@ -212,7 +242,7 @@ func unbuiltCode(root, repo string, dirs, files []string) []unbuiltFile {
 		if language == "" {
 			continue
 		}
-		owner, owned := owningProject(root, worktreePath(root, repo), file, language)
+		owner, checkers, owned := owningProject(root, worktreePath(root, repo), file, language)
 		if !owned && !pathExists(filepath.Join(root, filepath.FromSlash(file))) {
 			continue
 		}
@@ -223,7 +253,9 @@ func unbuiltCode(root, repo string, dirs, files []string) []unbuiltFile {
 				// uses build it, each reading the file.
 				return slices.Contains(built[dir], "go") && readsWorkspace(root, dir, file)
 			}
-			return slices.Contains(built[dir], language) && within(owner, at) && within(at, file)
+			return within(owner, at) && within(at, file) && slices.ContainsFunc(checkers, func(checker string) bool {
+				return slices.Contains(built[dir], checker) && (checker != "go" || !goIgnores(at, file))
+			})
 		})
 		if !checked {
 			unbuilt = append(unbuilt, unbuiltFile{file: file, language: language, owner: owner})
