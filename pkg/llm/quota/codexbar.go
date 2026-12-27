@@ -255,7 +255,7 @@ func ParseCodexBarDashboard(data []byte, aliases map[string]string) (*Snapshot, 
 
 	snapshot.Providers = make([]ProviderQuota, 0, len(order))
 	for _, family := range order {
-		snapshot.Providers = append(snapshot.Providers, byFamily[family])
+		snapshot.Providers = append(snapshot.Providers, nameBySource(byFamily[family]))
 	}
 	sort.SliceStable(snapshot.Providers, func(i, j int) bool {
 		return snapshot.Providers[i].Family < snapshot.Providers[j].Family
@@ -419,28 +419,36 @@ func mergeFamily(existing, incoming ProviderQuota, now time.Time) ProviderQuota 
 }
 
 // joinSources adds the looser source's windows to the tighter source's entry.
-// Each window keeps its own sample time, because only the policy that reads the
-// snapshot knows how old is too old. A source without one is as old as the
-// dashboard. With three sources, an entry can be joined already, and its windows
-// are dated.
+// Each window keeps its own source and sample time, because only the policy that
+// reads the snapshot knows how old is too old. A source without a time is as old
+// as the dashboard. With three sources, an entry can be joined already.
 func joinSources(tight, loose ProviderQuota, generated time.Time) ProviderQuota {
-	tight.UpdatedAt = firstTime(tight.UpdatedAt, generated)
-	loose.UpdatedAt = firstTime(loose.UpdatedAt, generated)
 	windows := make([]Window, 0, len(tight.Windows)+len(loose.Windows))
-	for _, w := range tight.Windows {
-		w.UpdatedAt = firstTime(w.UpdatedAt, tight.UpdatedAt)
-		windows = append(windows, w)
-	}
-	for _, w := range loose.Windows {
-		w.UpdatedAt = firstTime(w.UpdatedAt, loose.UpdatedAt)
-		w.ID, w.Label = loose.SourceID+"-"+w.ID, loose.SourceID+" "+windowName(w)
-		windows = append(windows, w)
+	for _, p := range []*ProviderQuota{&tight, &loose} {
+		p.UpdatedAt = firstTime(p.UpdatedAt, generated)
+		for _, w := range p.Windows {
+			if w.source == "" {
+				w.source, w.UpdatedAt = p.SourceID, p.UpdatedAt
+			}
+			windows = append(windows, w)
+		}
 	}
 	tight.Windows = windows
 	if loose.UpdatedAt.After(tight.UpdatedAt) {
 		tight.UpdatedAt = loose.UpdatedAt
 	}
 	return tight
+}
+
+// nameBySource marks the windows that a joined entry got from another source.
+// Which source is the entry's own is only known after the last join.
+func nameBySource(p ProviderQuota) ProviderQuota {
+	for i, w := range p.Windows {
+		if w.source != "" && w.source != p.SourceID {
+			p.Windows[i].ID, p.Windows[i].Label = w.source+"-"+w.ID, w.source+" "+windowName(w)
+		}
+	}
+	return p
 }
 
 // parseTime accepts RFC3339 and returns the zero time for anything else,

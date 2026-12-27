@@ -419,3 +419,42 @@ func TestPublicationReplacesAnUnreadableFile(t *testing.T) {
 		})
 	}
 }
+
+// A new reading that is already over by the time it is written says nothing
+// about any plan. It must not take the place of one that does.
+func TestPublicationKeepsAGoodReadingOverAnExpiredOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "latest.json")
+	now := time.Now().UTC()
+	reading := func(dashboard, sampled time.Time, remaining float64, reset time.Time) *quota.State {
+		return &quota.State{Version: quota.StateFileVersion, GeneratedAt: dashboard, Providers: []quota.ProviderState{{
+			Family: "openai", UpdatedAt: sampled, Readable: true, RoutingClass: "healthy", BreakerState: "closed", RemainingPercent: remaining, ResetsAt: &reset,
+			Windows: []quota.WindowState{{ID: "weekly", RemainingPercent: remaining, UsedPercent: 100 - remaining, ResetAt: &reset}},
+		}}}
+	}
+	later := now.Add(time.Hour)
+	if err := publishQuotaReading(path, reading(now.Add(-5*time.Minute), now.Add(-5*time.Minute), 80, later)); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minuteAgo := now.Add(-time.Minute)
+	for name, next := range map[string]*quota.State{
+		"its only window just reset": reading(minuteAgo, minuteAgo, 65, now.Add(-time.Second)),
+		"its sample is too old":      reading(minuteAgo, now.Add(-20*time.Minute), 65, later),
+		"its sample is not yet":      reading(minuteAgo, now.Add(time.Minute), 65, later),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := publishQuotaReading(path, next); err == nil {
+				t.Error("published a reading with nothing in it")
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != string(good) {
+				t.Errorf("the good reading is gone (%v): %s", err, after)
+			}
+		})
+	}
+	if err := publishQuotaReading(path, reading(minuteAgo, minuteAgo, 65, later)); err != nil {
+		t.Errorf("a usable reading was refused: %v", err)
+	}
+}

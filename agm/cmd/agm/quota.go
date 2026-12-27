@@ -173,12 +173,13 @@ func publishQuotaReading(path string, next *quota.State) error {
 		return err
 	}
 	now := time.Now()
+	// Settle what still counts before asking whether anything does. A plan that
+	// ran out on the way here, or has an impossible date, is no reading, and
+	// with nothing else in it next must not replace what is there.
+	*next = *next.At(now, quota.DefaultMaxSnapshotAge)
 	if err := validateReading(next, now); err != nil {
 		return err
 	}
-	// One plan with an impossible date must not go out as a reading, or no
-	// correctly dated sample could replace it.
-	*next = *next.At(now, quota.DefaultMaxSnapshotAge)
 	// A file this build can't parse holds nothing worth protecting. Refusing to
 	// replace it would leave the guardrail off until someone deleted it by hand.
 	if prev, err := quota.ReadStateFile(path); err == nil {

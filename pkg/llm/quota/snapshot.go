@@ -180,6 +180,9 @@ type Window struct {
 	// UpdatedAt is when this window was sampled, in a family that two sources
 	// feed. Zero means the provider's own UpdatedAt.
 	UpdatedAt time.Time
+
+	// source is the SourceID this window came from, in such a family.
+	source string
 }
 
 // Age reports how old the snapshot is relative to now. A zero

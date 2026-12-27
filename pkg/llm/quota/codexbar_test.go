@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -370,6 +371,32 @@ func TestParseCodexBarDashboardKeepsSampleTimesAcrossThreeSources(t *testing.T) 
 		}
 		if p, _ := snapshot.Provider("gemini"); len(p.Windows) != 3 {
 			t.Errorf("order %v: %d windows, want all three", order, len(p.Windows))
+		}
+	}
+}
+
+// A window's name says which source it is from, once, whichever source turns out
+// to be the tightest and whenever it arrives.
+func TestParseCodexBarDashboardNamesEachSourceOnce(t *testing.T) {
+	sources := []string{
+		`{"id":"gemini","enabled":true,"windows":[{"kind":"daily","label":"Daily","remainingPercent":40,"usedPercent":60}]}`,
+		`{"id":"antigravity","enabled":true,"windows":[{"kind":"weekly","label":"Weekly","remainingPercent":70,"usedPercent":30}]}`,
+		`{"id":"vertexai","enabled":true,"windows":[{"kind":"weekly","label":"Weekly","remainingPercent":10,"usedPercent":90}]}`,
+	}
+	want := map[string]string{"weekly": "Weekly", "gemini-daily": "gemini Daily", "antigravity-weekly": "antigravity Weekly"}
+	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		payload := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[%s,%s,%s]}`, sources[order[0]], sources[order[1]], sources[order[2]])
+		snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		p, _ := snapshot.Provider("gemini")
+		got := map[string]string{}
+		for _, w := range p.Windows {
+			got[w.ID] = w.Label
+		}
+		if p.SourceID != "vertexai" || !maps.Equal(got, want) {
+			t.Errorf("order %v: %s with %v, want vertexai with %v", order, p.SourceID, got, want)
 		}
 	}
 }
