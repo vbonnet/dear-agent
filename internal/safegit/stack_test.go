@@ -43,13 +43,6 @@ func TestResolveStackMembership_AbsentFieldUsesOrdinaryTransport(t *testing.T) {
 	}
 }
 
-// SAFEGIT-32 still holds for a payload that cannot be read at all.
-func TestParseStackMembership_UnreadablePayloadBlocksTheMerge(t *testing.T) {
-	if _, err := parseStackMembership([]byte(`not json`), 1510); err == nil {
-		t.Fatal("an unreadable payload must block the merge per SAFEGIT-32")
-	}
-}
-
 // SAFEGIT-32: only a PR object for the PR asked about, with the stack key
 // absent, null or an object, may choose a route. Every other reply blocks,
 // both when parsed and when it comes back from the provider probe.
@@ -85,12 +78,6 @@ func TestParseStackMembership_StackObjectIsStacked(t *testing.T) {
 	if !stacked {
 		t.Fatal("a stack object must be read as stack membership — GraphQL merge " +
 			"is refused for these PRs and the merge would fail at the transport")
-	}
-}
-
-func TestParseStackMembership_RejectsInvalidPayload(t *testing.T) {
-	if _, err := parseStackMembership([]byte(`not json`), 1510); err == nil {
-		t.Fatal("an unparseable PR payload must be an error, not a silent 'not stacked'")
 	}
 }
 
