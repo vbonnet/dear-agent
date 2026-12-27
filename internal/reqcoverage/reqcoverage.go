@@ -325,7 +325,14 @@ func ResolveFeatures(baseDir string, cfg Config) ([]string, error) {
 	for _, entry := range cfg.Features {
 		pattern := entry
 		if !filepath.IsAbs(pattern) {
-			pattern = filepath.Join(baseDir, pattern)
+			// Only the configured entry is a glob. The project's own
+			// directory name can contain literal pattern characters.
+			base := baseDir
+			if filepath.Separator != '\\' {
+				base = strings.ReplaceAll(base, `\`, `\\`)
+			}
+			base = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]").Replace(base)
+			pattern = filepath.Join(base, pattern)
 		}
 		matches, err := filepath.Glob(pattern)
 		if err != nil {

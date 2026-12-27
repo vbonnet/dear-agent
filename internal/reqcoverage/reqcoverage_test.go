@@ -480,3 +480,18 @@ func TestCheckProjectBoundsEARSConfigSize(t *testing.T) {
 		t.Fatalf("expected an oversized .earslint.yml to hit the read limit, got %v", err)
 	}
 }
+
+// Only the configured entry is a pattern. A project directory named project[1]
+// must not take its coverage from project1 beside it.
+func TestFeatureGlobUsesLiteralProjectPath(t *testing.T) {
+	root := t.TempDir()
+	d := filepath.Join(root, "project[1]")
+	write(t, d, ConfigFile, "features: ['*.feature']\n")
+	write(t, d, "SPEC.md", twoReqSpec)
+	write(t, d, "a.feature", "Feature: No coverage\n")
+	write(t, root, "project1/a.feature", "Feature: Other\n  @DEMO-01 @DEMO-02\n  Scenario: Both\n    Then ok\n")
+	r, paths, err := CheckProject(d, "SPEC.md")
+	if err != nil || r.Passed() || kinds(r)[KindUncovered] != 2 {
+		t.Fatalf("checked %v: %+v %v", paths, r, err)
+	}
+}
