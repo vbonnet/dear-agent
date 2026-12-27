@@ -389,6 +389,7 @@ func TestSpawnGateExpiresEachPlanOnItsOwnClock(t *testing.T) {
 		{0, "claude-opus", false, true},
 		{2 * time.Minute, "claude-opus", true, false},
 		{2 * time.Minute, "gpt-6", false, true},
+		{-time.Second, "gpt-6", true, false},
 	} {
 		var warned string
 		gate := &quota.SpawnGate{
@@ -400,7 +401,7 @@ func TestSpawnGateExpiresEachPlanOnItsOwnClock(t *testing.T) {
 		if got.Allowed != tc.allowed || got.Evaluated != tc.evaluated {
 			t.Errorf("%s after %s: allowed %t, evaluated %t (%s)", tc.model, tc.after, got.Allowed, got.Evaluated, got.Reason)
 		}
-		if !tc.evaluated && !strings.Contains(warned, "16m0s old") {
+		if want := map[bool]string{true: "16m0s old", false: "in the future"}[tc.after > 0]; !tc.evaluated && !strings.Contains(warned, want) {
 			t.Errorf("%s after %s passed unchecked without saying why: %q", tc.model, tc.after, warned)
 		}
 	}

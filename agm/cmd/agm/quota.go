@@ -172,16 +172,20 @@ func publishQuotaReading(path string, next *quota.State) error {
 	if err := fl.Lock(); err != nil {
 		return err
 	}
-	if err := validateReading(next, time.Now()); err != nil {
+	now := time.Now()
+	if err := validateReading(next, now); err != nil {
 		return err
 	}
+	// One plan with an impossible date must not go out as a reading, or no
+	// correctly dated sample could replace it.
+	*next = *next.At(now, quota.DefaultMaxSnapshotAge)
 	// A file this build can't parse holds nothing worth protecting. Refusing to
 	// replace it would leave the guardrail off until someone deleted it by hand.
 	if prev, err := quota.ReadStateFile(path); err == nil {
 		if next.GeneratedAt.Before(prev.GeneratedAt) {
 			return errors.New("refusing to publish an older quota reading")
 		}
-		keepEarlierPlans(prev, next, time.Now())
+		keepEarlierPlans(prev, next, now)
 	}
 	return quota.WriteStateFile(path, next)
 }
@@ -191,18 +195,17 @@ func publishQuotaReading(path string, next *quota.State) error {
 // can't be read never holds back a newer reading of the others. A carried entry
 // keeps its sample time and runs out when that sample would have.
 func keepEarlierPlans(prev, next *quota.State, now time.Time) {
-	sameDashboard := next.GeneratedAt.Equal(prev.GeneratedAt)
 	for _, old := range prev.At(now, quota.DefaultMaxSnapshotAge).Providers {
-		i := slices.IndexFunc(next.Providers, func(p quota.ProviderState) bool { return p.Family == old.Family })
-		if !old.Readable || i >= 0 && !earlierStands(old, next.Providers[i], sameDashboard) {
-			continue
-		}
 		if old.UpdatedAt.IsZero() {
 			old.UpdatedAt = prev.GeneratedAt
 		}
+		i := slices.IndexFunc(next.Providers, func(p quota.ProviderState) bool { return p.Family == old.Family })
 		switch {
+		case !old.Readable:
 		case i >= 0:
-			next.Providers[i] = old
+			if earlierStands(old, next.Providers[i]) {
+				next.Providers[i] = old
+			}
 		case old.BreakerState == string(quota.BreakerOpen):
 			next.Providers = append(next.Providers, old)
 		}
@@ -211,7 +214,7 @@ func keepEarlierPlans(prev, next *quota.State, now time.Time) {
 
 // earlierStands reports whether a readable published entry outranks a new one
 // for the same plan.
-func earlierStands(old, p quota.ProviderState, sameDashboard bool) bool {
+func earlierStands(old, p quota.ProviderState) bool {
 	exhausted := old.BreakerState == string(quota.BreakerOpen)
 	if !p.Readable {
 		// A failed read must not lift a fresh exhaustion. A plan that had room
@@ -221,10 +224,5 @@ func earlierStands(old, p quota.ProviderState, sameDashboard bool) bool {
 	if p.UpdatedAt.Before(old.UpdatedAt) {
 		return true
 	}
-	// The dashboard's time only stands in for a sample that carries none.
-	sameSample := sameDashboard
-	if !old.UpdatedAt.IsZero() && !p.UpdatedAt.IsZero() {
-		sameSample = p.UpdatedAt.Equal(old.UpdatedAt)
-	}
-	return sameSample && exhausted && p.BreakerState != old.BreakerState
+	return p.UpdatedAt.Equal(old.UpdatedAt) && exhausted && p.BreakerState != old.BreakerState
 }

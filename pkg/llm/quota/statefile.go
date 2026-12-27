@@ -170,15 +170,19 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) Prov
 	}
 	sampled := firstTime(p.SampledAt, p.UpdatedAt, generatedAt)
 	age := now.Sub(sampled)
-	tooOld := maxAge > 0 && !sampled.IsZero() && age > maxAge
-	if !tooOld && (p.ResetsAt == nil || now.Before(*p.ResetsAt)) {
+	dated := maxAge > 0 && !sampled.IsZero()
+	tooOld, future := dated && age > maxAge, dated && age < 0
+	if !tooOld && !future && (p.ResetsAt == nil || now.Before(*p.ResetsAt)) {
 		return p
 	}
 	if current, ok := p.rejudge(now, firstTime(p.UpdatedAt, generatedAt), maxAge); ok {
 		return current
 	}
-	if tooOld {
+	switch {
+	case tooOld:
 		return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
+	case future:
+		return p.unreadable(p.Family + " reading is dated in the future")
 	}
 	return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
 }

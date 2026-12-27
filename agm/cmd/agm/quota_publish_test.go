@@ -232,11 +232,13 @@ func TestFailedReadCannotLiftExhaustionOrHoldBackOtherPlans(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "quota.json")
 			claude := plan("anthropic", tc.before)
 			claude.UpdatedAt = now.Add(tc.sampled)
-			first := &quota.State{Version: quota.StateFileVersion, GeneratedAt: now, Providers: []quota.ProviderState{claude, plan("openai", "closed")}}
+			before, after := plan("openai", "closed"), plan("openai", "open")
+			before.UpdatedAt, after.UpdatedAt = now, now.Add(time.Second)
+			first := &quota.State{Version: quota.StateFileVersion, GeneratedAt: now, Providers: []quota.ProviderState{claude, before}}
 			if err := publishQuotaReading(path, first); err != nil {
 				t.Fatal(err)
 			}
-			second := &quota.State{Version: quota.StateFileVersion, GeneratedAt: now.Add(time.Second), Providers: append([]quota.ProviderState{plan("openai", "open")}, tc.next...)}
+			second := &quota.State{Version: quota.StateFileVersion, GeneratedAt: now.Add(time.Second), Providers: append([]quota.ProviderState{after}, tc.next...)}
 			if err := publishQuotaReading(path, second); err != nil {
 				t.Fatal(err)
 			}
@@ -255,6 +257,69 @@ func TestFailedReadCannotLiftExhaustionOrHoldBackOtherPlans(t *testing.T) {
 				t.Errorf("a carried reading was redated from %s to %s", claude.UpdatedAt, p.UpdatedAt)
 			}
 		})
+	}
+}
+
+// A file from before plans carried their own time: the dashboard's time is the
+// exhausted sample's, so an older recovery in a newer dashboard can't lift it.
+func TestUndatedExhaustionIsAsOldAsItsDashboard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quota.json")
+	now := time.Now().UTC()
+	plan := func(at time.Time, breaker string) *quota.State {
+		return &quota.State{Version: quota.StateFileVersion, GeneratedAt: now.Add(-time.Minute), Providers: []quota.ProviderState{
+			{Family: "anthropic", UpdatedAt: at, Readable: true, RoutingClass: "avoid", BreakerState: breaker},
+		}}
+	}
+	if err := quota.WriteStateFile(path, plan(time.Time{}, "open")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sampled time.Duration
+		want    string
+	}{{-2 * time.Minute, "open"}, {-30 * time.Second, "closed"}} {
+		next := plan(now.Add(tc.sampled), "closed")
+		next.GeneratedAt = now
+		if err := publishQuotaReading(path, next); err != nil {
+			t.Fatal(err)
+		}
+		s, err := quota.ReadStateFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, _ := s.Provider("anthropic"); p.BreakerState != tc.want {
+			t.Errorf("a recovery sampled %s ago left the breaker %s, want %s", -tc.sampled, p.BreakerState, tc.want)
+		}
+	}
+}
+
+// One plan dated in the future, beside a good one, must not block launches and
+// must not outrank the correctly dated samples that follow.
+func TestFutureDatedPlanIsNotPublishedAsAReading(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quota.json")
+	now := time.Now().UTC()
+	publish := func(generated, claude time.Time, breaker string) quota.ProviderState {
+		t.Helper()
+		if err := publishQuotaReading(path, &quota.State{Version: quota.StateFileVersion, GeneratedAt: generated, Providers: []quota.ProviderState{
+			{Family: "anthropic", UpdatedAt: claude, Readable: true, RoutingClass: "avoid", BreakerState: breaker},
+			{Family: "openai", UpdatedAt: generated, Readable: true, RoutingClass: "healthy", BreakerState: "closed"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		s, err := quota.ReadStateFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, _ := s.Provider("openai"); !p.Readable {
+			t.Errorf("lost the good plan: %+v", p)
+		}
+		p, _ := s.Provider("anthropic")
+		return p
+	}
+	if p := publish(now.Add(-time.Minute), now.Add(time.Hour), "open"); p.Readable || p.BreakerState != "closed" {
+		t.Errorf("published a plan dated in the future: %+v", p)
+	}
+	if p := publish(now, now, "closed"); !p.Readable {
+		t.Errorf("the next good sample didn't get through: %+v", p)
 	}
 }
 

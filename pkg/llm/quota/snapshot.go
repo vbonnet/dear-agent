@@ -254,12 +254,13 @@ func (p ProviderQuota) MostConstrainedActive(now time.Time) (Window, bool) {
 	return worst, found
 }
 
-// recent drops the windows sampled longer than maxAge ago. The caller has
+// recent drops the windows sampled longer than maxAge ago, or in the future,
+// where no later sample could ever replace them. The caller has
 // already judged the provider's own UpdatedAt, which covers undated windows.
 func (p ProviderQuota) recent(now time.Time, maxAge time.Duration) ProviderQuota {
 	if maxAge > 0 {
 		p.Windows = slices.DeleteFunc(slices.Clone(p.Windows), func(w Window) bool {
-			return !w.UpdatedAt.IsZero() && now.Sub(w.UpdatedAt) > maxAge
+			return !w.UpdatedAt.IsZero() && (now.Sub(w.UpdatedAt) > maxAge || w.UpdatedAt.After(now))
 		})
 	}
 	return p
