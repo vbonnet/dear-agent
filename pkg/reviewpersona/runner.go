@@ -73,6 +73,16 @@ func (r Runner) Review(ctx context.Context, p Persona, phase, artifactName, cont
 			return Review{}, fmt.Errorf("%s review: %w", p.ID, err)
 		}
 		text, err := r.generate(ctx, b, system, user)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// The caller gave up while the backend was answering. Whatever
+			// came back, an answer or a refusal, is not read: a cut-short
+			// review never passes and never becomes a missing login
+			// (REVIEWPERSONA-16).
+			if err != nil && !errors.Is(err, ctxErr) {
+				return Review{}, fmt.Errorf("%s review via %s: %w: %w", p.ID, b, ctxErr, err)
+			}
+			return Review{}, fmt.Errorf("%s review via %s: %w", p.ID, b, ctxErr)
+		}
 		if errors.Is(err, ErrCredentials) {
 			refused = append(refused, fmt.Sprintf("%s: %v", b, err))
 			continue
