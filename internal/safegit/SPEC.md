@@ -104,7 +104,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-44** If a required persona's review cannot run for want of a sign-in or a usable backend, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again, and shall report a caller's own cancellation or deadline as such.
 
-**SAFEGIT-45** When a persona has already reviewed the same diff in the same repository under the same instructions, the system shall reuse its newest recorded review, and shall ask for a new one when any of those changes or when the record is not a complete review by that persona.
+**SAFEGIT-45** When a persona has already reviewed the same diff in the same repository under the same instructions, the system shall reuse its newest recorded review, and shall ask for a new one when any of those changes when the record is not a complete review by that persona, or when a later part of the record log cannot be read.
 
 **SAFEGIT-46** If a listed persona is unknown, is listed twice, or cannot block, then the system shall reject the configuration.
 

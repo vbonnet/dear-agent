@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -220,7 +221,8 @@ func personaReviewDigest(repo string, p reviewpersona.Persona, diff []byte) stri
 
 // findPersonaReview returns the newest usable review with this digest. An
 // unreadable log, or a record that isn't a complete review by this persona,
-// only costs another review.
+// only costs another review. A line that can't be read may hold a later
+// decision, so nothing before it counts.
 func findPersonaReview(digest, personaID string) (reviewpersona.Review, bool) {
 	f, err := os.Open(filepath.Join(auditLogDir(), personaReviewLog))
 	if err != nil {
@@ -229,15 +231,24 @@ func findPersonaReview(digest, personaID string) (reviewpersona.Review, bool) {
 	defer func() { _ = f.Close() }()
 	var found personaReviewRecord
 	ok := false
-	lines := bufio.NewScanner(f)
-	lines.Buffer(nil, 4<<20)
-	for lines.Scan() {
-		var record personaReviewRecord
-		if json.Unmarshal(lines.Bytes(), &record) == nil && record.Digest == digest {
-			found, ok = record, record.Review.Persona == personaID && record.Review.Validate() == nil
+	lines := bufio.NewReader(f)
+	for {
+		line, err := lines.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return reviewpersona.Review{}, false
+		}
+		if len(line) > 0 {
+			var record personaReviewRecord
+			if json.Unmarshal(line, &record) != nil {
+				ok = false
+			} else if record.Digest == digest {
+				found, ok = record, record.Review.Persona == personaID && record.Review.Validate() == nil
+			}
+		}
+		if err != nil {
+			return found.Review, ok
 		}
 	}
-	return found.Review, ok
 }
 
 // recordPersonaReview appends one finished review. Failing to record it is an

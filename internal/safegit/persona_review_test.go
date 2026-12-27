@@ -2,6 +2,7 @@ package safegit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -183,6 +184,54 @@ func TestRecordedReviewIsCheckedBeforeItCounts(t *testing.T) {
 	}
 	if err := f.check("qa-engineer"); err == nil || !strings.Contains(err.Error(), "drops data") {
 		t.Errorf("err = %v, want the newest record's block", err)
+	}
+}
+
+func TestRecordedReviewDoesNotCountPastAnUnreadableLine(t *testing.T) {
+	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
+	useFakeReviews(t, f)
+	if err := f.check("qa-engineer"); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(auditLogDir(), personaReviewLog)
+	appendLog := func(text string) {
+		t.Helper()
+		old, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(log, append(old, text...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The cut-off line could be a later block, so the earlier pass is no proof.
+	appendLog(string(pass[:len(pass)/2]) + "\n")
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := f.check("qa-engineer"); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.asked) != 2 {
+			t.Fatalf("attempt %d: %d reviews, want one new review that then counts", attempt, len(f.asked))
+		}
+	}
+
+	// A very long record must not hide the decision after it.
+	appendLog(`{"digest":"` + strings.Repeat("x", 5<<20) + "\"}\n")
+	var record personaReviewRecord
+	if err := json.Unmarshal(pass, &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Review.Findings = finding("HIGH", "drops data")
+	if err := recordPersonaReview(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.check("qa-engineer"); err == nil || !strings.Contains(err.Error(), "drops data") {
+		t.Errorf("err = %v, want the block recorded last", err)
 	}
 }
 
