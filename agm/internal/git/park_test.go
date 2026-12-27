@@ -398,6 +398,53 @@ func TestParkWorktree_NoticesGitChangesDuringTheSave(t *testing.T) {
 	}
 }
 
+// Git's hooks get GIT_DIR and more, and a sweep is started by one.
+func TestParkWorktree_IgnoresTheRepositoryOfAHook(t *testing.T) {
+	r, other := newParkRepo(t), newParkRepo(t)
+	r.write("tracked.txt", "edited\n")
+	hook := map[string]string{
+		"GIT_DIR": filepath.Join(other.repo, ".git"), "GIT_WORK_TREE": other.repo,
+		"GIT_INDEX_FILE": filepath.Join(other.repo, ".git", "index"),
+	}
+	for name, value := range hook {
+		t.Setenv(name, value)
+	}
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.git(r.repo, "show", ref+":tracked.txt"); got != "edited" {
+		t.Errorf("the saved file reads %q", got)
+	}
+	if refs := other.git(other.repo, "for-each-ref", ParkedRefPrefix); refs != "" {
+		t.Errorf("the hook's repository got the ref: %s", refs)
+	}
+
+	if err := ForgetInheritedRepository(); err != nil {
+		t.Fatal(err)
+	}
+	for name := range hook {
+		if value, set := os.LookupEnv(name); set {
+			t.Errorf("%s is still %q", name, value)
+		}
+	}
+}
+
+func TestParkWorktree_RefusesASecretThatAppearsMeanwhile(t *testing.T) {
+	r := newParkRepo(t)
+	state, err := readGitState(r.wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(".env", "KEY=made-up\n") // after the first look, in a clean worktree
+
+	if keep, err := commitToKeep(r.wt, state, "wt"); !errors.Is(err, ErrCannotPark) {
+		t.Errorf("commitToKeep = %q, %v; want a refusal", keep, err)
+	}
+}
+
 // A folder that cannot be removed is saved again by the next sweep, which must
 // not pile up refs.
 func TestParkWorktree_SavingTheSameWorkAgainGivesTheSameRef(t *testing.T) {
