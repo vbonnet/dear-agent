@@ -79,43 +79,57 @@ func installArchiveClient(t *testing.T, script string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// Pause the client while it asks for a PID. The target is a real live
-// session, and cancellation must prevent a subsequent stop request.
+// Pause the client at each step of a stop. The target is a real live session.
+// Cancellation must prevent a subsequent stop request, and must not read as a
+// fault of the server.
 func TestArchiveCancellationKeepsSession(t *testing.T) {
-	agm, _ := tmuxServers(t)
-	startSession(t, agm, "work")
-	marker := filepath.Join(t.TempDir(), "prompt")
-	t.Setenv("QUERY_MARKER", marker)
-	script := `#!/bin/sh
-case " $* " in
- *" display-message "*) : > "$QUERY_MARKER"; exec sleep 30 ;;
+	for step, hangs := range map[string]string{
+		"asking for the process": `display-message) hang ;;`,
+		"stopping the session":   `kill-session) hang ;;`,
+		"confirming the stop":    `kill-session) : > "$REFUSED"; exit 1 ;; has-session) [ -e "$REFUSED" ] && hang ;;`,
+	} {
+		t.Run(step, func(t *testing.T) {
+			agm, _ := tmuxServers(t)
+			startSession(t, agm, "work")
+			marker := filepath.Join(t.TempDir(), "prompt")
+			t.Setenv("QUERY_MARKER", marker)
+			t.Setenv("REFUSED", marker+"-refused")
+			installArchiveClient(t, `#!/bin/sh
+hang() { : > "$QUERY_MARKER"; exec sleep 30; }
+case "$3" in
+`+hangs+`
 esac
 exec "$REAL_TMUX" "$@"
-`
-	installArchiveClient(t, script)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	go func() {
-		tick := time.NewTicker(time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				if _, err := os.Stat(marker); err == nil {
-					cancel()
-					return
+`)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			go func() {
+				tick := time.NewTicker(time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-tick.C:
+						if _, err := os.Stat(marker); err == nil {
+							cancel()
+							return
+						}
+					}
 				}
+			}()
+			err := killTmuxAndProcessGroup(ctx, workSession())
+			if ctx.Err() != context.Canceled {
+				t.Fatalf("did not cancel the live query: %v", ctx.Err())
 			}
-		}
-	}()
-	err := killTmuxAndProcessGroup(ctx, workSession())
-	if ctx.Err() != context.Canceled {
-		t.Fatalf("did not cancel the live query: %v", ctx.Err())
-	}
-	if got := sessionsOf(agm); !errors.Is(err, context.Canceled) || !slices.Equal(got, []string{"work"}) {
-		t.Fatalf("stop continued after cancellation, sessions %v, error %v", got, err)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("reported a cancelled stop as %v", err)
+			}
+			// The later steps come after the signal that ends the session.
+			if step == "asking for the process" && !slices.Equal(sessionsOf(agm), []string{"work"}) {
+				t.Errorf("stop continued after cancellation, sessions %v", sessionsOf(agm))
+			}
+		})
 	}
 }
 

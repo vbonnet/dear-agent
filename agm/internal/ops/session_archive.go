@@ -568,6 +568,9 @@ func killTmuxAndProcessGroup(caller context.Context, m *manifest.Manifest) error
 		return err
 	}
 	if err := inttmux.KillSessionCheckedContext(ctx, name); err != nil && sessionMayStillRun(ctx, name) {
+		if cancelled := caller.Err(); cancelled != nil {
+			return cancelled
+		}
 		slog.Warn("Could not stop the tmux session during archive", "session", m.SessionID, "tmux", name, "error", err)
 		return err
 	}
