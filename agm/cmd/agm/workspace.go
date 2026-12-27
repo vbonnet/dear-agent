@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -24,7 +25,7 @@ import (
 type workspaceInfo struct {
 	name         string
 	path         string
-	sessionCount int
+	sessionCount *int
 	isCurrent    bool
 }
 
@@ -66,16 +67,16 @@ Examples:
 
 var workspaceListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List all configured workspaces",
-	Long: `Display a table of all configured workspaces showing:
+	Short: "List enabled workspaces",
+	Long: `Display a table of enabled workspaces showing:
 - Name: Workspace identifier
 - Path: Root directory path
-- Sessions: Number of sessions in workspace
+- Sessions: count for the current workspace, or unknown when not queried or unavailable
 
 The current workspace (if detectable) is marked with an indicator.
 
 Examples:
-  agm workspace list    # Show all workspaces`,
+  agm workspace list    # Show enabled workspaces`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Determine workspace config path
 		workspaceConfigPath := cfg.WorkspaceConfigPath
@@ -125,27 +126,10 @@ Examples:
 			// Check if this is the current workspace
 			isCurrent := cfg.Workspace == ws.Name
 
-			// Count sessions in workspace
-			sessionCount := 0
-
-			// Only query Dolt for the current workspace
-			// Non-current workspaces show 0 (Phase 3 limitation - will be fixed in Phase 4)
-			if isCurrent {
-				adapter, err := getStorage()
-				if err == nil {
-					defer func() { _ = adapter.Close() }()
-					manifests, err := adapter.ListSessions(&dolt.SessionFilter{})
-					if err == nil {
-						sessionCount = len(manifests)
-					}
-				}
-			}
-			// Note: sessionCount remains 0 for non-current workspaces
-
 			workspaceList = append(workspaceList, workspaceInfo{
 				name:         ws.Name,
 				path:         ws.Root,
-				sessionCount: sessionCount,
+				sessionCount: workspaceSessionCount(ws.Name),
 				isCurrent:    isCurrent,
 			})
 		}
@@ -202,11 +186,11 @@ func formatWorkspaceTable(workspaces []workspaceInfo) string {
 			indicator = "● " // Current workspace indicator
 		}
 
-		_, _ = fmt.Fprintf(w, "%s%s\t%s\t%d\n",
+		_, _ = fmt.Fprintf(w, "%s%s\t%s\t%s\n",
 			indicator,
 			ws.name,
 			displayPath,
-			ws.sessionCount)
+			displaySessionCount(ws.sessionCount))
 	}
 
 	_ = w.Flush()
@@ -272,7 +256,8 @@ var workspaceShowCmd = &cobra.Command{
 	Use:   "show <name>",
 	Short: "Show detailed workspace information",
 	Long: `Display detailed information about a workspace including its configuration,
-path, session count, and list of sessions.
+path, session count, and list of sessions. Only the current workspace is queried.
+A missing count is shown as unknown.
 
 Examples:
   agm workspace show oss         # Show OSS workspace details
@@ -320,13 +305,9 @@ Examples:
 		fmt.Printf("Sessions:  %s\n", sessionsDir)
 
 		// Count and list sessions
-		sessionCount, sessions, err := countWorkspaceSessions(workspaceName, sessionsDir)
+		sessionCount, sessions, err := countWorkspaceSessions(workspaceName)
 		if err != nil {
-			if os.IsNotExist(err) {
-				fmt.Printf("Count:     0 (no sessions directory)\n")
-			} else {
-				fmt.Printf("Count:     error reading sessions: %v\n", err)
-			}
+			fmt.Printf("Count:     unknown (%v)\n", err)
 		} else {
 			fmt.Printf("Count:     %d\n", sessionCount)
 			if sessionCount > 0 {
@@ -394,7 +375,7 @@ Examples:
 
 		// Count sessions for informational message
 		sessionsDir := filepath.Join(ws.Root, ".agm", "sessions")
-		sessionCount, _, _ := countWorkspaceSessions(workspaceName, sessionsDir)
+		sessionCount := workspaceSessionCount(workspaceName)
 
 		// Show confirmation prompt
 		confirmed, err := confirmWorkspaceDeletion(workspaceName, ws.Root, sessionCount)
@@ -424,8 +405,10 @@ Examples:
 		fmt.Printf("\n")
 		ui.PrintSuccess(fmt.Sprintf("Removed workspace '%s' from configuration", workspaceName))
 		fmt.Printf("\n")
-		if sessionCount > 0 {
-			fmt.Printf("Note: %d session(s) remain in %s\n", sessionCount, sessionsDir)
+		if sessionCount == nil {
+			fmt.Println("Session count unknown. Removing the configuration leaves session data intact.")
+		} else if *sessionCount > 0 {
+			fmt.Printf("Note: %d session(s) remain in %s\n", *sessionCount, sessionsDir)
 			fmt.Printf("      Sessions are not deleted, only removed from workspace config.\n")
 			fmt.Printf("      To access them, use: agm --sessions-dir %s\n", sessionsDir)
 		}
@@ -657,9 +640,26 @@ func formatWorkspaceStatus(ws *workspace.Workspace, isDefault bool) string {
 	return status
 }
 
+// Unqueried and unavailable stores have no count. Reserve zero for a
+// successful query that returned an empty inventory.
+func workspaceSessionCount(name string) *int {
+	count, _, err := countWorkspaceSessions(name)
+	if err != nil {
+		return nil
+	}
+	return &count
+}
+
+func displaySessionCount(count *int) string {
+	if count == nil {
+		return "unknown"
+	}
+	return strconv.Itoa(*count)
+}
+
 // countWorkspaceSessions counts sessions in a workspace using Dolt
 // Note: Only works for the current workspace (Phase 3 limitation)
-func countWorkspaceSessions(workspaceName string, _ string) (int, []*manifest.Manifest, error) {
+func countWorkspaceSessions(workspaceName string) (int, []*manifest.Manifest, error) {
 	// Only query Dolt for the current workspace
 	if cfg.Workspace == workspaceName {
 		adapter, err := getStorage()
@@ -680,21 +680,18 @@ func countWorkspaceSessions(workspaceName string, _ string) (int, []*manifest.Ma
 	return 0, nil, fmt.Errorf("cannot query non-current workspace (current: %s)", cfg.Workspace)
 }
 
-// confirmWorkspaceDeletion prompts user for confirmation before deleting workspace
-func confirmWorkspaceDeletion(name, root string, sessionCount int) (bool, error) {
-	var confirmed bool
+func workspaceRemovalDescription(root string, sessionCount *int) string {
+	return fmt.Sprintf("Root: %s\nSessions: %s\n\nThis only removes the workspace from config.\nSession files will remain intact.",
+		root, displaySessionCount(sessionCount))
+}
 
-	desc := fmt.Sprintf("Root: %s\n", root)
-	if sessionCount > 0 {
-		desc += fmt.Sprintf("Sessions: %d (will NOT be deleted)\n", sessionCount)
-	} else {
-		desc += "Sessions: 0\n"
-	}
-	desc += "\nThis only removes the workspace from config.\nSession files will remain intact."
+// confirmWorkspaceDeletion prompts user for confirmation before deleting workspace
+func confirmWorkspaceDeletion(name, root string, sessionCount *int) (bool, error) {
+	var confirmed bool
 
 	err := huh.NewConfirm().
 		Title(fmt.Sprintf("Remove workspace '%s'?", name)).
-		Description(desc).
+		Description(workspaceRemovalDescription(root, sessionCount)).
 		Affirmative("Yes, remove").
 		Negative("Cancel").
 		Value(&confirmed).

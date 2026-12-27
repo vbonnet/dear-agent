@@ -6,6 +6,8 @@
 
 **WSR-02** If workspace detection is unavailable, then the workspace command shall return an explicit fallback or error without exposing another workspace's sessions.
 
+**WSR-03** When a workspace session count is unavailable or has not been queried, the command shall display `unknown` in the listing, details and removal prompt. A zero count requires a successful query.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/legacy_spec_strictness_guardrails.feature`
@@ -35,7 +37,7 @@ This specification defines workspace-aware session management features for AGM, 
 1. ✅ `agm session list` displays workspace column showing session's workspace context
 2. ✅ `agm session new --workspace=auto` detects workspace from current directory
 3. ✅ `agm session new --workspace=oss` explicitly creates session in OSS workspace
-4. ✅ `agm workspace list` shows all configured workspaces from ~/.agm/config.yaml
+4. ✅ `agm workspace list` shows all enabled workspaces from the workspace configuration
 5. ✅ `agm workspace new <name>` creates new workspace configuration
 6. ✅ `agm workspace del <name>` removes workspace from config (sessions preserved)
 7. ✅ `agm workspace show <name>` displays workspace details and session listing
@@ -192,13 +194,13 @@ ACTIVE (5)
 **Behavior**:
 - Displays table with NAME, PATH, SESSIONS columns
 - Shows all enabled workspaces from config
-- Counts sessions per workspace
+- Queries only the current workspace. Other workspaces and failed queries show `unknown`.
 
 **Example Output**:
 ```
 NAME     PATH                           SESSIONS
-oss      ~/projects/myworkspace                   42
-acme   ~/src/ws/acme                18
+● oss    ~/projects/myworkspace         42
+  acme   ~/src/ws/acme                  unknown
 ```
 
 #### 4.2. Show Workspace Details
@@ -207,17 +209,19 @@ acme   ~/src/ws/acme                18
 
 **Behavior**:
 - Displays workspace name, path, session count
-- Lists all sessions in workspace with status
+- Lists sessions with status after a successful current-workspace query. Otherwise displays `Count: unknown` with the reason.
 
 **Example Output**:
 ```
 Workspace: oss
-Path: ~/projects/myworkspace
-Sessions: 42
+Root:      ~/projects/myworkspace
+Status:    enabled
+Sessions:  ~/projects/myworkspace/.agm/sessions
+Count:     42
 
-Sessions in workspace:
-- my-coding-task (active)
-- research-urls (stopped)
+Sessions:
+  • my-coding-task (stopped)
+  • research-urls (archived)
 ...
 ```
 
@@ -242,7 +246,7 @@ Sessions in workspace:
 **Command**: `agm workspace del <name>`
 
 **Behavior**:
-- Prompts for confirmation
+- Prompts for confirmation with the current workspace's verified count or `unknown` if unqueried or unavailable
 - Removes workspace from config
 - **Sessions NOT deleted** (only config updated)
 - Atomic config update with backup
