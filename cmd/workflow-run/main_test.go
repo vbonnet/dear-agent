@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/vbonnet/dear-agent/internal/sqlite"
+	"github.com/vbonnet/dear-agent/pkg/llm/router"
 )
 
 // minimalBashWorkflow returns a one-node bash workflow YAML body that
@@ -174,8 +175,12 @@ nodes:
 // repository root, so an AI workflow has to get past loading it.
 func TestBuildExecutor_LoadsShippedRoles(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
-	if _, err := buildExecutor(filepath.Join("..", "..", "config", "roles.yaml"), logger); err != nil {
+	executor, err := buildExecutor(filepath.Join("..", "..", "config", "roles.yaml"), logger)
+	if err != nil {
 		t.Fatalf("buildExecutor: %v", err)
+	}
+	if _, ok := executor.(*router.AIExecutor); !ok {
+		t.Errorf("executor is a %T, want the role router", executor)
 	}
 }
 

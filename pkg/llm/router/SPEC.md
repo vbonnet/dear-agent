@@ -44,7 +44,7 @@ attempt history.
 
 **LLM-ROUTER-16** When quota policy evaluates a provider, the system shall use the most constrained active quota window and shall distinguish avoid, deprioritize, stale, and unavailable quota states.
 
-**LLM-ROUTER-17** When a roles file is parsed, the system shall accept every tier form that `pkg/workflow/roles` accepts, and shall reject a tier that names no model.
+**LLM-ROUTER-17** When a roles file is parsed, the system shall accept every tier form that `pkg/workflow/roles` accepts, shall leave a null tier unset, and shall reject any other tier that names no model.
 
 ## BDD Traceability
 

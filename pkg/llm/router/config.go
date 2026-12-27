@@ -19,9 +19,9 @@ import (
 // An empty rung is skipped; the router walks Primary → Secondary →
 // Tertiary in order.
 type RoleSpec struct {
-	Primary   string
-	Secondary string
-	Tertiary  string
+	Primary   string `yaml:"primary,omitempty"`
+	Secondary string `yaml:"secondary,omitempty"`
+	Tertiary  string `yaml:"tertiary,omitempty"`
 }
 
 // Candidates returns the non-empty rungs of a RoleSpec in order.
@@ -37,11 +37,13 @@ func (s RoleSpec) Candidates() []string {
 }
 
 // Config is what the router needs from a roles file: each role's models in
-// order. Effort, context and cost stay with pkg/workflow/roles.
+// order. Effort, context and cost stay with pkg/workflow/roles. Marshaled, it
+// is a valid roles file of bare model ids; read one with ParseConfig, which
+// also takes tier objects.
 type Config struct {
-	Version     int
-	DefaultRole string
-	Roles       map[string]RoleSpec
+	Version     int                 `yaml:"version"`
+	DefaultRole string              `yaml:"default_role,omitempty"`
+	Roles       map[string]RoleSpec `yaml:"roles"`
 }
 
 // LoadConfig reads and validates a roles config file. The validation is
