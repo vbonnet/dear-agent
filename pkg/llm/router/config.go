@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"os"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/vbonnet/dear-agent/pkg/workflow/roles"
 )
 
@@ -66,43 +64,24 @@ func LoadConfig(path string) (*Config, error) {
 // tests and for callers that have already loaded the file themselves
 // (e.g. an embedded fs).
 //
-// The file format belongs to pkg/workflow/roles. Decoding through its types
-// keeps the two packages from disagreeing on how a tier is written.
+// The file format and its checks belong to pkg/workflow/roles. Loading through
+// it keeps this package from refusing a file that `workflow-roles validate`
+// accepts, or the reverse.
 func ParseConfig(data []byte) (*Config, error) {
-	var file struct {
-		roles.Registry `yaml:",inline"`
-		DefaultRole    string `yaml:"default_role"`
-	}
-	if err := yaml.Unmarshal(data, &file); err != nil {
+	reg, err := roles.LoadBytes(data)
+	if err != nil {
 		return nil, err
 	}
-	if err := file.Validate(); err != nil {
-		return nil, err
-	}
-
 	cfg := &Config{
-		Version:     file.Version,
-		DefaultRole: file.DefaultRole,
-		Roles:       make(map[string]RoleSpec, len(file.Roles)),
+		Version:     roles.SchemaVersion,
+		DefaultRole: reg.DefaultRole,
+		Roles:       make(map[string]RoleSpec, len(reg.Roles)),
 	}
-	if cfg.Version == 0 {
-		// Treat missing version as v1; bump only when an incompatible
-		// change ships.
-		cfg.Version = 1
-	}
-	if cfg.Version != 1 {
-		return nil, fmt.Errorf("unsupported roles config version: %d (this binary supports 1)", cfg.Version)
-	}
-	for name, role := range file.Roles {
+	for name, role := range reg.Roles {
 		cfg.Roles[name] = RoleSpec{
 			Primary:   modelOf(role.Primary),
 			Secondary: modelOf(role.Secondary),
 			Tertiary:  modelOf(role.Tertiary),
-		}
-	}
-	if cfg.DefaultRole != "" {
-		if _, ok := cfg.Roles[cfg.DefaultRole]; !ok {
-			return nil, fmt.Errorf("default_role %q is not defined in roles", cfg.DefaultRole)
 		}
 	}
 	return cfg, nil

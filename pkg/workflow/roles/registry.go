@@ -31,10 +31,18 @@ import (
 // Registry is treated as "no roles defined" — Resolver.Resolve will
 // fall back to BuiltinRegistry.
 type Registry struct {
-	Version  int             `yaml:"version,omitempty"`
-	Defaults Defaults        `yaml:"defaults,omitempty"`
-	Roles    map[string]Role `yaml:"roles"`
+	// Version is the file format, SchemaVersion or unset.
+	Version int `yaml:"version,omitempty"`
+	// DefaultRole is the role pkg/llm/router uses for a node that names
+	// neither a role nor a model. Optional.
+	DefaultRole string          `yaml:"default_role,omitempty"`
+	Defaults    Defaults        `yaml:"defaults,omitempty"`
+	Roles       map[string]Role `yaml:"roles"`
 }
+
+// SchemaVersion is the roles file format this package reads. A file without
+// a version is taken as this one. Bump it only for an incompatible change.
+const SchemaVersion = 1
 
 // Defaults are the fallback values applied to a tier when the per-tier
 // fields are unset. Every field is optional — empty strings/zero values
@@ -146,6 +154,14 @@ func AutoLoad(envPath, cwd, home string) (*Registry, string, error) {
 func (r *Registry) Validate() error {
 	if r == nil {
 		return nil
+	}
+	if r.Version != 0 && r.Version != SchemaVersion {
+		return fmt.Errorf("roles: unsupported version: %d (this binary supports %d)", r.Version, SchemaVersion)
+	}
+	if r.DefaultRole != "" {
+		if _, ok := r.Roles[r.DefaultRole]; !ok {
+			return fmt.Errorf("roles: default_role %q is not defined in roles", r.DefaultRole)
+		}
 	}
 	for name, role := range r.Roles {
 		if name == "" {

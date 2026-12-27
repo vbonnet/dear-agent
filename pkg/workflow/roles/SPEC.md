@@ -24,6 +24,10 @@ satisfies override, capability, capacity, and budget constraints.
 
 **WORKFLOW-ROLES-PKG-15** When a tier is written as a bare model id, the system shall load it as a tier with that model and no other settings.
 
+**WORKFLOW-ROLES-PKG-16** When a registry declares a version other than 1, the system shall reject the registry, and shall take a missing version as 1.
+
+**WORKFLOW-ROLES-PKG-17** When a registry names a default role, the system shall reject the registry unless that role is defined in it.
+
 **WORKFLOW-ROLES-PKG-07** When role names are listed, the system shall return them in deterministic alphabetical order.
 
 **WORKFLOW-ROLES-PKG-08** When a model override is provided in a resolution request, the system shall return that model with tier name `override`.
