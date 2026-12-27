@@ -60,6 +60,7 @@ type Command struct {
 	Name    string        // executable
 	Args    []string      // arguments, excluding argv[0]
 	Timeout time.Duration // wall-clock bound; zero means no deadline
+	Env     []string      // "KEY=value" settings that override the inherited environment
 
 	// WaitDelay, Heartbeat and Progress are overridable for tests; zero values
 	// select the package defaults, and a nil Progress writes to stderr.
@@ -72,11 +73,18 @@ type Command struct {
 	// which would otherwise flood the progress output. Heartbeats and timeouts
 	// are still reported, so a stalled probe is never silent.
 	Quiet bool
+
+	// SplitStderr captures stderr in Result.Stderr instead of mixing it into
+	// Result.Output. It is for commands whose stdout is parsed, where a warning
+	// from a command that succeeded would otherwise read as data. Gates that
+	// quote their output leave it off, which keeps the two streams in order.
+	SplitStderr bool
 }
 
 // Result is the outcome of one Command.
 type Result struct {
 	Output   string        // combined stdout and stderr; beyond MaxOutputBytes the middle is dropped
+	Stderr   string        // stderr alone, under the same limit; empty unless SplitStderr moved it out of Output
 	Elapsed  time.Duration // how long the command actually ran
 	TimedOut bool          // the wall-clock bound expired
 	// Truncated reports that the middle of Output was dropped to stay within
@@ -125,6 +133,7 @@ func (c Command) Run() Result {
 	// Callers pass fixed per-language command tables, never user input.
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
+	cmd.Env = append(cmd.Environ(), c.Env...)
 	// Explicitly detach stdin. A gate must never block waiting on a terminal
 	// that a non-interactive host session does not have.
 	cmd.Stdin = nil
@@ -152,8 +161,12 @@ func (c Command) Run() Result {
 	cmd.WaitDelay = waitDelay
 
 	out := &cappedWriter{limit: MaxOutputBytes}
+	errOut := out
+	if c.SplitStderr {
+		errOut = &cappedWriter{limit: MaxOutputBytes}
+	}
 	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stderr = errOut
 
 	sink := newProgressSink(progress)
 	defer sink.close()
@@ -223,7 +236,11 @@ func (c Command) Run() Result {
 	signal.Stop(arrived)
 	endIfInterrupted(cmd, arrived, interrupted)
 
-	return Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Truncated: out.dropped > 0, Err: err}
+	result := Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Truncated: out.dropped > 0, Err: err}
+	if c.SplitStderr {
+		result.Stderr = errOut.String()
+	}
+	return result
 }
 
 // endIfInterrupted ends Wayfinder with the signal that arrived, if one did,
