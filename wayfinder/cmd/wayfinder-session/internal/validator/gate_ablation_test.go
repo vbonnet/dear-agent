@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"text/tabwriter"
 	"time"
@@ -264,15 +263,31 @@ func isolateAblation(t *testing.T) *gittest.Sandbox {
 		}
 		t.Setenv(name, strings.TrimSpace(string(out)))
 	}
-	home := t.TempDir()
+	// The validator starts its own Git processes, separate from the commands
+	// used to create the fixture. Give both the same isolated environment.
+	sandbox := gittest.New(t)
+	for _, pair := range os.Environ() {
+		name, _, _ := strings.Cut(pair, "=")
+		if strings.HasPrefix(name, "GIT_") {
+			t.Setenv(name, "") // restore the inherited value at cleanup
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, pair := range sandbox.Env() {
+		name, value, _ := strings.Cut(pair, "=")
+		if strings.HasPrefix(name, "GIT_") || name == "HOME" || name == "XDG_CONFIG_HOME" {
+			t.Setenv(name, value)
+		}
+	}
 	for name, value := range map[string]string{
-		"HOME": home, "XDG_CONFIG_HOME": home, "GIT_CONFIG_NOSYSTEM": "1",
 		"GOWORK": "off", "GOFLAGS": "",
-		"ANTHROPIC_API_KEY": "", "ANTHROPIC_VERTEX_PROJECT_ID": "", "VERTEX_PROJECT_ID": "",
+		"ANTHROPIC_API_KEY": "", "ANTHROPIC_VERTEX_PROJECT_ID": "", "VERTEX_PROJECT_ID": "", "CLAUDE_CODE_USE_VERTEX": "",
 	} {
 		t.Setenv(name, value)
 	}
-	return gittest.New(t)
+	return sandbox
 }
 
 // approvingReviewers sets reviewer credentials and puts a reviewer that always
@@ -297,25 +312,18 @@ func TestGateAblation(t *testing.T) {
 	cases := allAblationCases()
 	results := make([][]ablationRun, len(cases))
 
-	// BUILD completions compile and test a module, so they run side by side.
-	// The other transitions depend on the working directory and are quick.
-	var wg sync.WaitGroup
+	// Only selected subtests may build projects or contribute to the report.
+	// Cleanup runs after all parallel BUILD completions finish.
+	t.Cleanup(func() { reportAblation(t, cases, results) })
 	slots := make(chan struct{}, max(2, runtime.NumCPU()/2))
 	for i, c := range cases {
-		if c.phase == "BUILD" && !c.start {
-			root := t.TempDir()
-			wg.Go(func() {
+		t.Run(c.name, func(t *testing.T) {
+			if c.phase == "BUILD" && !c.start && !c.reviewers && !c.fromRoot {
+				t.Parallel()
 				slots <- struct{}{}
 				defer func() { <-slots }()
-				results[i] = runCase(git, root, c)
-			})
-		}
-	}
-	wg.Wait()
-
-	for i, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if results[i] == nil {
+				results[i] = runCase(git, t.TempDir(), c)
+			} else {
 				if c.reviewers {
 					approvingReviewers(t)
 				}
@@ -324,7 +332,6 @@ func TestGateAblation(t *testing.T) {
 			checkAblation(t, c, results[i])
 		})
 	}
-	reportAblation(t, cases, results)
 }
 
 // runCaseFromItsDirectory runs a case with the working directory an operator
@@ -355,11 +362,14 @@ func runCaseFromItsDirectory(t *testing.T, git *gittest.Sandbox, c ablationCase)
 func checkAblation(t *testing.T, c ablationCase, runs []ablationRun) {
 	t.Helper()
 	for _, run := range runs {
+		if _, unnamed := run.Took[""]; unnamed {
+			t.Error("timing data contains an unnamed gate")
+		}
 		if run.err != nil {
 			t.Fatalf("gate off %q: %v", run.GateOff, run.err)
 		}
-		marked := strings.HasPrefix(run.Verified, "gate-off="+run.GateOff+"; ")
-		if (run.GateOff != "") != marked {
+		prefix, marked := strings.CutPrefix(run.Verified, "gate-off=")
+		if marked != (run.GateOff != "") || (marked && !strings.HasPrefix(prefix, run.GateOff+"; ")) {
 			t.Errorf("gate off %q: the record says %q", run.GateOff, run.Verified)
 		}
 	}
@@ -374,10 +384,75 @@ func checkAblation(t *testing.T, c ablationCase, runs []ablationRun) {
 	}
 }
 
+func TestCompletionInitializesMissingLedger(t *testing.T) {
+	v := &Validator{}
+	if err := v.CanCompletePhase("UNKNOWN", t.TempDir(), ""); err == nil {
+		t.Fatal("invalid phase was accepted")
+	}
+	if v.Ledger() == nil || v.Ledger().Stamp() != "none" {
+		t.Fatal("invalid phase should leave an empty verification record")
+	}
+}
+
+func TestAblationIgnoresParentGitEnvironment(t *testing.T) {
+	outside := t.TempDir()
+	t.Setenv("GIT_DIR", filepath.Join(outside, "absent.git"))
+	t.Setenv("GIT_WORK_TREE", outside)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(outside, "index"))
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(outside, "config"))
+	git := isolateAblation(t)
+	repo := git.NewRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "new.go"), []byte("package demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateGitCommitStatus(repo, "BUILD"); err == nil || !strings.Contains(err.Error(), "new.go") {
+		t.Fatalf("validator did not detect the fixture repository's untracked code: %v", err)
+	}
+}
+
 type gateTally struct {
 	onlySubstance, onlyForm, backedUp, through, falseAlarm int
 	longest                                                time.Duration
 	missed                                                 []string
+}
+
+func TestAblationReportOmitsIncompleteComparisons(t *testing.T) {
+	cases := []ablationCase{
+		{name: "setup failed", kind: substance, aim: GateTests},
+		{name: "missing rerun", kind: substance, aim: GateTests},
+		{name: "wrong rerun", kind: substance, aim: GateTests},
+		{name: "rerun failed", kind: substance, aim: GateTests},
+		{name: "finished", kind: sound},
+	}
+	reportAblation(t, cases, [][]ablationRun{
+		{{Case: "setup failed", err: errors.New("fixture failed")}},
+		{{Case: "missing rerun", RejectedBy: GateTests}},
+		{{Case: "wrong rerun", RejectedBy: GateTests}, {Case: "wrong rerun", GateOff: GateBuild}},
+		{{Case: "rerun failed", RejectedBy: GateTests}, {Case: "rerun failed", GateOff: GateTests, err: errors.New("rerun failed")}},
+		{{Case: "finished", Label: sound, Verified: "none"}},
+	})
+	data, err := os.ReadFile(filepath.Join(t.ArtifactDir(), "gate-ablation.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result ablationRun
+	if err := json.Unmarshal(data, &result); err != nil || result.Case != "finished" {
+		t.Fatalf("report should contain just the complete comparison, got %s", data)
+	}
+}
+
+func TestAblatingFrontmatterStillChecksValidMetadata(t *testing.T) {
+	project := &ablationProject{dir: t.TempDir()}
+	project.writeAgainstMethod("# Method\n\nDescribe the problem.\n")
+	project.write(methodFile, "# Method\n\nDescribe the problem and its cost.\n")
+	if project.err != nil {
+		t.Fatal(project.err)
+	}
+	ledger := &GateLedger{switchedOff: gateFrontmatter}
+	err := validateMethodologyFreshness(project.dir, "PROBLEM", "", ledger)
+	if err == nil || !strings.Contains(err.Error(), "hash mismatch") {
+		t.Fatalf("the independent methodology check did not detect stale evidence: %v", err)
+	}
 }
 
 // reportAblation writes one record per run and prints the per-gate table.
@@ -388,7 +463,20 @@ func reportAblation(t *testing.T, cases []ablationCase, results [][]ablationRun)
 		tallies[gate] = &gateTally{}
 	}
 	var records strings.Builder
+	executed := 0
 	for i, c := range cases {
+		// A failed fixture or incomplete comparison is a test failure, never
+		// evidence that a defect passed or that only one gate stopped it.
+		if len(results[i]) == 0 || slices.ContainsFunc(results[i], func(run ablationRun) bool { return run.err != nil }) {
+			continue
+		}
+		rows := results[i]
+		caught := rows[0].RejectedBy
+		if rows[0].GateOff != "" || (caught == "" && len(rows) != 1) ||
+			(caught != "" && (len(rows) != 2 || rows[1].GateOff != caught)) {
+			continue
+		}
+		executed++
 		for _, run := range results[i] {
 			line, err := json.Marshal(run)
 			if err != nil {
@@ -402,18 +490,20 @@ func reportAblation(t *testing.T, cases []ablationCase, results [][]ablationRun)
 			}
 		}
 		switch {
-		case c.caught == "" && c.kind != sound:
+		case caught == "" && c.kind != sound:
 			tallies[c.aim].through++
 			tallies[c.aim].missed = append(tallies[c.aim].missed, c.name)
-		case c.caught == "":
+		case caught == "":
+		case tallies[caught] == nil:
+			t.Errorf("unlisted rejection by %q for %q", caught, c.name)
 		case c.kind == sound:
-			tallies[c.caught].falseAlarm++
-		case c.backup != "":
-			tallies[c.caught].backedUp++
+			tallies[caught].falseAlarm++
+		case len(results[i]) == 2 && results[i][1].RejectedBy != "":
+			tallies[caught].backedUp++
 		case c.kind == form:
-			tallies[c.caught].onlyForm++
+			tallies[caught].onlyForm++
 		default:
-			tallies[c.caught].onlySubstance++
+			tallies[caught].onlySubstance++
 		}
 	}
 	if err := os.WriteFile(filepath.Join(t.ArtifactDir(), "gate-ablation.jsonl"), []byte(records.String()), 0o600); err != nil {
@@ -430,7 +520,7 @@ func reportAblation(t *testing.T, cases []ablationCase, results [][]ablationRun)
 	if err := tw.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%d labeled projects\n%s", len(cases), table.String())
+	t.Logf("%d labeled projects\n%s", executed, table.String())
 	for _, gate := range switchableGates {
 		if missed := tallies[gate].missed; len(missed) > 0 {
 			t.Logf("gets past %s: %s", gate, strings.Join(missed, "; "))
@@ -442,11 +532,16 @@ func reportAblation(t *testing.T, cases []ablationCase, results [][]ablationRun)
 // defect for it, so a new gate cannot skip the comparison.
 func TestAblationCoversEveryGate(t *testing.T) {
 	aimed := map[string]bool{}
-	for _, c := range ablationCases {
+	for _, c := range allAblationCases() {
+		if c.kind == sound && c.aim == "" {
+			continue // Generic phase-transition controls have no target.
+		}
 		if !slices.Contains(switchableGates, c.aim) {
 			t.Errorf("%s: aims at unknown gate %q", c.name, c.aim)
 		}
-		aimed[c.aim] = true
+		if c.kind != sound {
+			aimed[c.aim] = true
+		}
 	}
 	for _, gate := range switchableGates {
 		if !aimed[gate] {
@@ -475,31 +570,103 @@ func TestSwitchedOffGateStaysOnTheRecord(t *testing.T) {
 	}
 }
 
-// TestNoShippedCodeSwitchesAGateOff pins WFVALID-38. The only non-test code
-// that may set the field is next, which carries it from one ledger to another.
+// The production validator may propagate an existing ledger, but it must
+// never manufacture an ablation. Exercise the guard with parsed Go snippets.
+func TestAblationGuardRejectsIntroducedOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		bad        bool
+	}{
+		{"ordinary init", "var x = GateLedger{}", false},
+		{"keyed", `var x = GateLedger{switchedOff:"tests"}`, true},
+		{"positional", `var x = GateLedger{nil,"tests",nil}`, true},
+		{"field pointer", `func f(l *GateLedger) { x:=&l.switchedOff;*x="tests" }`, true},
+		{"parenthesized write", `func f(l *GateLedger) { (l.switchedOff)="tests" }`, true},
+		{"slice element", `var x = []GateLedger{{nil,"tests",nil}}`, true},
+		{"map element", `var x = map[int]*GateLedger{1:{nil,"tests",nil}}`, true},
+		{"array element", `var x = [1]*GateLedger{{nil,"tests",nil}}`, true},
+		{"other type", `var x = []string{"tests"}`, false},
+		{"unrelated next", `func next(l *GateLedger) { l.switchedOff="tests" }`, true},
+		{"overridden next", `func (l *GateLedger) next() GateLedger { return GateLedger{switchedOff:"tests"} }`, true},
+		{"read only", "func next(l *GateLedger) string {return l.switchedOff}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", "package validator\n"+tc.code, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(ablationOverrides(file)) > 0; got != tc.bad {
+				t.Fatalf("override detected=%t, want %t", got, tc.bad)
+			}
+		})
+	}
+}
+
 func TestNoShippedCodeSwitchesAGateOff(t *testing.T) {
 	forEachShippedFile(t, func(fset *token.FileSet, file *ast.File) {
-		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "next" {
-				continue
-			}
-			ast.Inspect(decl, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.KeyValueExpr:
-					if key, ok := n.Key.(*ast.Ident); ok && key.Name == "switchedOff" {
-						t.Errorf("%s: shipped code sets switchedOff", fset.Position(n.Pos()))
-					}
-				case *ast.AssignStmt:
-					for _, lhs := range n.Lhs {
-						if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "switchedOff" {
-							t.Errorf("%s: shipped code sets switchedOff", fset.Position(n.Pos()))
-						}
-					}
-				}
-				return true
-			})
+		for _, pos := range ablationOverrides(file) {
+			t.Errorf("%s: shipped code sets switchedOff", fset.Position(pos))
 		}
 	})
+}
+
+// Inspect field writes and pointer escapes. For a composite literal, infer
+// the types of nested elements whose Go syntax leaves the type implicit.
+func ablationOverrides(file *ast.File) []token.Pos {
+	var findings []token.Pos
+	checkWrite := func(expr ast.Expr) {
+		if sel, ok := ast.Unparen(expr).(*ast.SelectorExpr); ok && sel.Sel.Name == "switchedOff" {
+			findings = append(findings, sel.Pos())
+		}
+	}
+	implicit := make(map[ast.Expr]ast.Expr)
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.CompositeLit:
+			typ := n.Type
+			if typ == nil {
+				typ = implicit[n]
+			}
+			if ptr, ok := typ.(*ast.StarExpr); ok {
+				typ = ptr.X
+			}
+			switch t := typ.(type) {
+			case *ast.Ident:
+				if t.Name == "GateLedger" && len(n.Elts) > 0 {
+					if _, keyed := n.Elts[0].(*ast.KeyValueExpr); !keyed {
+						findings = append(findings, n.Pos())
+					}
+				}
+			case *ast.ArrayType:
+				for _, el := range n.Elts {
+					if pair, ok := el.(*ast.KeyValueExpr); ok {
+						el = pair.Value
+					}
+					implicit[el] = t.Elt
+				}
+			case *ast.MapType:
+				for _, el := range n.Elts {
+					if pair, ok := el.(*ast.KeyValueExpr); ok {
+						implicit[pair.Value] = t.Value
+					}
+				}
+			}
+		case *ast.KeyValueExpr:
+			if key, ok := n.Key.(*ast.Ident); ok && key.Name == "switchedOff" {
+				findings = append(findings, n.Pos())
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				checkWrite(lhs)
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				checkWrite(n.X)
+			}
+		}
+		return true
+	})
+	return findings
 }
 
 // gatesRunByTheValidator returns the name constant passed to every ledger.run

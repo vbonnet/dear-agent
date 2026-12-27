@@ -52,7 +52,7 @@ func docQualityGate(phaseName string) string {
 // run applies one named gate, unless that gate is the one switched off for an
 // ablation run. A nil ledger always applies the gate.
 func (l *GateLedger) run(gate string, check func() error) error {
-	if l == nil {
+	if l == nil || gate == "" {
 		return check()
 	}
 	if l.switchedOff != "" && l.switchedOff == gate {

@@ -155,6 +155,10 @@ var ablationCases = []ablationCase{
 	// research-content
 	{name: "no overlap assessment", phase: "RESEARCH", kind: substance, aim: gateResearchContent, caught: gateResearchContent, why: "missing overlap assessment",
 		change: swap(researchDeliverable, "**Overlap:** 87%", "")},
+	{name: "impossible overlap", phase: "RESEARCH", kind: substance, aim: gateResearchContent, caught: gateResearchContent, why: "overlap assessment is invalid",
+		change: swap(researchDeliverable, "**Overlap:** 87%", "**Overlap:** 999%")},
+	{name: "methodology heading only in an example", phase: "RESEARCH", kind: substance, aim: gateResearchContent, caught: gateResearchContent, why: "missing search methodology",
+		change: swap(researchDeliverable, "## Search Methodology", "~~~markdown\n## Search Methodology\n~~~")},
 	{name: "search never described", phase: "RESEARCH", kind: substance, aim: gateResearchContent, caught: gateResearchContent, why: "missing search methodology",
 		change: swap(researchDeliverable, "## Search Methodology", "## Notes")},
 	{name: "three-line research", phase: "RESEARCH", kind: substance, aim: gateResearchContent, caught: gateResearchContent, why: "too short",
@@ -255,6 +259,13 @@ var ablationCases = []ablationCase{
 		change: func(p *ablationProject) { p.child(status.StatusV2Completed) }},
 
 	// build, tests, code-verification
+	{name: "native build missing a required header", phase: "BUILD", kind: substance, aim: GateCodeVerification, caught: GateCodeVerification, why: "retry_policy.h",
+		change: func(p *ablationProject) {
+			p.remove("go.mod", "retry.go", "retry_test.go")
+			p.write("retry.c", "#include \"retry_policy.h\"\nint retry(void) { return MAX_ATTEMPTS; }\n")
+			p.write("Makefile", "build: retry.c retry_policy.h\n\t$(CC) -c retry.c\n")
+			p.commit("forget the retry policy header")
+		}},
 	{name: "code does not compile", phase: "BUILD", kind: substance, aim: GateBuild, caught: GateBuild, why: "compilation errors", backup: GateTests,
 		change: committed("retry.go", goodCode+"\nfunc Broken() int { return \"x\" }\n")},
 	{name: "tests fail", phase: "BUILD", kind: substance, aim: GateTests, caught: GateTests, why: "tests failed", backup: GateCodeVerification,

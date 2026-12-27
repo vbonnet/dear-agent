@@ -57,7 +57,14 @@ type GateLedger struct {
 // next returns an empty ledger for another transition of the same run, so a
 // switched-off gate stays off and stays on the record.
 func (l *GateLedger) next() *GateLedger {
-	return &GateLedger{switchedOff: l.switchedOff, observe: l.observe}
+	if l == nil {
+		return &GateLedger{}
+	}
+	// Keep the run settings without creating a second writer for the
+	// test-only switch. Each transition owns its own entries.
+	next := *l
+	next.entries = nil
+	return &next
 }
 
 func (l *GateLedger) record(gate, result, reason string) {

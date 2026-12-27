@@ -57,10 +57,11 @@ func validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason stri
 
 	deliverablePath := matches[0]
 
-	// Extract frontmatter from deliverable
-	fm, frontmatterErr := extractFrontmatter(deliverablePath)
+	var fm *DeliverableFrontmatter
 	if err := ledger.run(gateFrontmatter, func() error {
+		parsed, frontmatterErr := extractFrontmatter(deliverablePath)
 		if frontmatterErr == nil {
+			fm = parsed
 			return nil
 		}
 		return NewValidationError(
@@ -72,7 +73,14 @@ func validateMethodologyFreshness(projectDir, phaseName, hashMismatchReason stri
 		return err
 	}
 	if fm == nil {
-		return nil // the frontmatter gate is switched off, so there is no hash to compare
+		// Only the ablated run skipped parsing. Valid metadata still belongs
+		// to the independent methodology check, even with this gate off.
+		if parsed, parseErr := extractFrontmatter(deliverablePath); parseErr == nil {
+			fm = parsed
+		}
+	}
+	if fm == nil {
+		return nil // no usable metadata and frontmatter is not being enforced
 	}
 	return ledger.run(gateMethodologyHash, func() error {
 		return validateMethodologyHash(projectDir, phaseName, hashMismatchReason, fm)
