@@ -80,10 +80,16 @@ func main() {
 		"--mode", "default",
 		"--no-sandbox",
 	)
-	command.Env = append(command.Env,
+	// This lifecycle launches one local input loop. Runner-wide build load
+	// should not veto that fixture. Scope the higher CPU ceiling to these
+	// two isolated spawns. The circuit breaker still checks probe errors
+	// and the other resources, and its own tests cover the default limit.
+	codexEnv := []string{
 		"OPENAI_API_KEY=sk-test-only-not-real",
 		"AGM_CODEX_REMOTE_CONTROL=0",
-	)
+		"AGM_MAX_LOAD5=1000",
+	}
+	command.Env = append(command.Env, codexEnv...)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("create isolated Codex session with source AGM: %v\n%s", err, output)
@@ -162,10 +168,7 @@ func main() {
 	}
 
 	resume := env.Command("session", "resume", sessionName, "--detached")
-	resume.Env = append(resume.Env,
-		"OPENAI_API_KEY=sk-test-only-not-real",
-		"AGM_CODEX_REMOTE_CONTROL=0",
-	)
+	resume.Env = append(resume.Env, codexEnv...)
 	resumeOutput, err := resume.CombinedOutput()
 	if err != nil {
 		t.Fatalf("resume isolated Codex session with source AGM: %v\n%s", err, resumeOutput)
