@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,7 +21,43 @@ import (
 	"time"
 )
 
-// waitGone polls until pid no longer exists, or fails the test.
+// A Linux container may have no init process to reap orphans. Signal 0
+// still succeeds for a zombie, but the child has already stopped executing.
+func childStopped(pid int) bool {
+	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return true
+	}
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return false // An unreadable status is not evidence that the child exited.
+	}
+	for line := range strings.SplitSeq(string(status), "\n") {
+		if state, ok := strings.CutPrefix(line, "State:"); ok {
+			fields := strings.Fields(state)
+			return len(fields) > 0 && fields[0] == "Z"
+		}
+	}
+	return false
+}
+
+func TestRunningChildIsNotMistakenForAnExit(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	if childStopped(cmd.Process.Pid) {
+		t.Fatal("a live child was reported as stopped")
+	}
+}
+
+// waitGone polls until the fixture's background process stops.
 func waitGone(t *testing.T, recDir string) {
 	t.Helper()
 	pid, err := strconv.Atoi(strings.TrimSpace(readRec(t, recDir, "bgpid")))
@@ -29,7 +66,7 @@ func waitGone(t *testing.T, recDir string) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		if childStopped(pid) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
