@@ -566,18 +566,20 @@ fetch_trunk_commit() {
 # build_parent_prefix names the temporary directory that holds a build checkout.
 build_parent_prefix="dear-agent-post-merge."
 build_parent=""
-build_candidate=""
 
 # remove_build_checkout removes <parent>/build and then <parent>. It never
 # deletes files itself: git refuses a locked checkout, and rmdir a directory that
 # holds anything else, and whatever is refused stays where it is. It fails when
-# the checkout is still there, or when git still lists one whose folder is gone.
+# the checkout is still there.
 remove_build_checkout() {
-  local _parent="$1" _listed
+  local _parent="$1" _registered
 
   if ! git -C "${repo_root}" worktree remove --force "${_parent}/build" 2>/dev/null; then
-    _listed="$(git -C "${repo_root}" worktree list --porcelain 2>/dev/null)"
-    if [ -e "${_parent}/build" ] || grep -Fxq "worktree ${_parent}/build" <<<"${_listed}"; then
+    # A locked worktree can still be registered on an offline volume.
+    # Setup interrupted before worktree add leaves only our empty parent.
+    if [ -e "${_parent}/build" ] || [ -L "${_parent}/build" ] ||
+       ! _registered="$(git -C "${repo_root}" worktree list --porcelain 2>/dev/null)" ||
+       grep -Fqx "worktree ${_parent}/build" <<<"${_registered}"; then
       echo "[post-merge:rebuild] Kept ${_parent}/build: git would not remove it" >&2 || true
       return 1
     fi
@@ -615,18 +617,23 @@ create_detached_build_dir() {
   local _source_label="$1" _tmp="${TMPDIR:-/tmp}"
 
   [ -n "${build_commit}" ] || return 1
+  # Git reports physical worktree paths even if TMPDIR is an alias.
+  _tmp="$(CDPATH= cd -P -- "${_tmp}" && pwd -P)" || return 1
   reclaim_abandoned_build_dirs
   # The owner's PID is part of the name so a later run can tell a build that is
   # still going from one whose hook was killed (see reclaim_abandoned_build_dirs).
-  # The name is recorded as a candidate first, so that a signal right after mkdir
-  # finds it. Only a directory that mkdir made becomes build_parent, whose
-  # checkout the cleanup may remove; mkdir fails on a name that is taken.
-  build_candidate="${_tmp%/}/${build_parent_prefix}$$.${RANDOM}${RANDOM}"
-  if ! mkdir -m 700 "${build_candidate}" 2>/dev/null; then
-    build_candidate="" # someone else's
-    return 1
+  # Defer a signal until mkdir tells us whether we own this directory.
+  # The EXIT trap must never act on a name that another process claimed.
+  local _candidate="${_tmp%/}/${build_parent_prefix}$$.${RANDOM}${RANDOM}" _signal=0
+  trap '_signal=129' HUP
+  trap '_signal=130' INT
+  trap '_signal=143' TERM
+  if mkdir -m 700 "${_candidate}" 2>/dev/null; then
+    build_parent="${_candidate}"
   fi
-  build_parent="${build_candidate}"
+  trap_build_signals
+  [ "${_signal}" -eq 0 ] || exit "${_signal}"
+  [ -n "${build_parent}" ] || return 1
   if ! git -C "${repo_root}" worktree add --quiet --detach "${build_parent}/build" "${build_commit}" 2>/dev/null; then
     cleanup_build_dir
     return 1
@@ -675,24 +682,23 @@ ensure_agm_pair_build_dir() {
 # cleanup_build_dir: remove the throwaway build worktree (if one was created).
 # Best-effort; never fatal.
 cleanup_build_dir() {
-  if [ -z "${build_parent}" ]; then
-    [ -z "${build_candidate}" ] || rmdir "${build_candidate}" 2>/dev/null || true
-    return 0
-  fi
+  [ -n "${build_parent}" ] || return 0
   remove_build_checkout "${build_parent}" || true
   build_dir=""
   build_worktree=""
   build_parent=""
-  build_candidate=""
 }
 
 # A merge that times out or is cancelled ends the hook between creating the build
 # checkout and the explicit cleanup calls, so cleanup is also tied to exit. The
 # signal traps turn a signal into an ordinary exit, which runs the EXIT trap.
+trap_build_signals() {
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
 trap cleanup_build_dir EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap_build_signals
 
 rebuild_changed_binaries() {
   [ "${DEAR_AGENT_POST_MERGE_REBUILD:-1}" = "0" ] && return 0

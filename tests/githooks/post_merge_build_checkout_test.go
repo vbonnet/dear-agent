@@ -261,6 +261,9 @@ func TestRebuild_KeepsWhatGitRefusesToRemove(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(checkout, "cmd")); err != nil {
 		t.Fatalf("the hook deleted its locked checkout: %v", err)
 	}
+	if got := linkedWorktrees(t, local); !slices.Equal(got, []string{checkout}) {
+		t.Errorf("the interrupted hook lost the registration: %v", got)
+	}
 	if !strings.Contains(output.String(), "Kept "+checkout) {
 		t.Errorf("the hook does not say what it kept:\n%s", output.String())
 	}
