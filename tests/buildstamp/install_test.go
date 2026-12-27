@@ -14,6 +14,24 @@ import (
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
+func TestRootInstallerBytesRetainTrailingNewlines(t *testing.T) {
+	requireMake(t)
+	root := sourceRoot(t)
+	script, err := os.ReadFile(filepath.Join(root, "scripts", "install-root-artifact.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use the same recipe fragment as all three installs. Print only the
+	// captured bytes, never execute the command or request elevated access.
+	cmd := exec.Command("make", "--no-print-directory", "-f", "Makefile", "-f", "-", "print-installer-bytes")
+	cmd.Dir = root
+	cmd.Stdin = strings.NewReader("print-installer-bytes:\n\t@set -eu; $(read-root-installer); printf '%s' \"$$root_installer\"\n")
+	out, err := cmd.Output()
+	if err != nil || !bytes.Equal(out, script) {
+		t.Fatalf("installer capture: %v, got %d bytes, reviewed file has %d", err, len(out), len(script))
+	}
+}
+
 func TestRootArtifactInstallerProbeReachesSentinel(t *testing.T) {
 	script, err := os.ReadFile(filepath.Join(sourceRoot(t), "scripts", "install-root-artifact.sh"))
 	if err != nil {

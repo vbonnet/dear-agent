@@ -650,6 +650,10 @@ build-spec-contract-hook-status:
 status-spec-contract-hook: build-spec-contract-hook build-spec-contract-hook-status
 	@"$(abspath $(SPEC_CONTRACT_HOOK_STATUS_ARTIFACT))" --artifact "$(abspath $(SPEC_CONTRACT_HOOK_ARTIFACT))" --deployed "$(SPEC_CONTRACT_HOOK_DEPLOYED)"
 
+# Command substitution strips trailing newlines. Preserve them so that the
+# confirmed bytes match both the reviewed file and the command passed to sh.
+override read-root-installer = root_installer="$$(/bin/cat scripts/install-root-artifact.sh && printf .)"; root_installer=$${root_installer%.}
+
 # Antigravity source invokes the stable OS-owned helper. The same transaction
 # publishes a no-clobber digest path that AGM invokes for unattended Codex so a
 # later stable-path activation cannot change a running session's executable.
@@ -659,11 +663,9 @@ install-spec-contract-hook: build-spec-contract-hook
 	@set -eu; \
 		test -t 0 || { echo "refusing non-interactive privileged Antigravity hook helper installation" >&2; exit 2; }; \
 		root_gid="$$(/usr/bin/id -g 0)"; \
-		repo_root="$$(pwd -P)"; \
 		artifact="$(abspath $(SPEC_CONTRACT_HOOK_ARTIFACT))"; \
 		helper="/usr/local/libexec/dear-agent-spec-contract-hook"; \
-		root_installer_path="$$repo_root/scripts/install-root-artifact.sh"; \
-		root_installer="$$(/bin/cat "$$root_installer_path")"; \
+		$(read-root-installer); \
 		test -n "$$root_installer" || { echo "fixed privileged installer is empty" >&2; exit 2; }; \
 		expected_hash="$$(/usr/bin/openssl dgst -sha256 -r "$$artifact")"; \
 		expected_hash="$${expected_hash%% *}"; \
@@ -702,8 +704,7 @@ install-codex-hook-json: build-codex-hook-json
 		repo_root="$$(pwd -P)"; \
 		artifact="$$repo_root/bin/codex-hook-json"; \
 		helper="/usr/local/libexec/dear-agent-codex-hook-json"; \
-		root_installer_path="$$repo_root/scripts/install-root-artifact.sh"; \
-		root_installer="$$(/bin/cat "$$root_installer_path")"; \
+		$(read-root-installer); \
 		test -n "$$root_installer" || { echo "fixed privileged installer is empty" >&2; exit 2; }; \
 		expected_hash="$$(/usr/bin/openssl dgst -sha256 -r "$$artifact")"; \
 		expected_hash="$${expected_hash%% *}"; \
@@ -744,8 +745,7 @@ install-bead-close-guard: build-bead-close-guard
 		repo_root="$$(pwd -P)"; \
 		artifact="$$repo_root/bin/bead-close-guard"; \
 		guard="/usr/local/libexec/dear-agent-bead-close-guard"; \
-		root_installer_path="$$repo_root/scripts/install-root-artifact.sh"; \
-		root_installer="$$(/bin/cat "$$root_installer_path")"; \
+		$(read-root-installer); \
 		test -n "$$root_installer" || { echo "fixed privileged installer is empty" >&2; exit 2; }; \
 		expected_hash="$$(/usr/bin/openssl dgst -sha256 -r "$$artifact")"; \
 		expected_hash="$${expected_hash%% *}"; \

@@ -99,6 +99,17 @@ func TestRootArtifactInstallerContract(t *testing.T) {
 		t.Fatalf("expected probe exit 42, got %v", err)
 	}
 	count(0)
+	// Do not publish an unconfirmed artifact, even on an otherwise clean host.
+	if err := invoke("INSTALL", second, stable); !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("expected staged digest rejection, got %v", err)
+	}
+	count(0)
+	must("", "chmod", "0777", dir)
+	if err := invoke("INSTALL", first, stable); !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Fatalf("expected writable ancestry rejection, got %v", err)
+	}
+	count(0)
+	must("", "chmod", "0755", dir)
 	results := make(chan error, 6)
 	for range cap(results) {
 		go func() { results <- invoke("INSTALL", first, stable) }()

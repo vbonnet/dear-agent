@@ -23,7 +23,6 @@ func TestCodexHookJSONHelperUsesDigestBoundOperatorInstall(t *testing.T) {
 	for _, required := range []string{
 		"test -t 0",
 		`expected_hash="$$(/usr/bin/openssl dgst -sha256 -r "$$artifact")"`,
-		`root_installer="$$(/bin/cat "$$root_installer_path")"`,
 		`expected_installer_hash="$$(printf '%s' "$$root_installer" | /usr/bin/openssl dgst -sha256 -r)"`,
 		"IFS= read -r confirmed_hash",
 		"IFS= read -r confirmed_installer_hash",
