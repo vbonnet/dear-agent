@@ -29,7 +29,7 @@ had roughly 70 GiB free.
 
 ### Ledger
 
-**DL-07** When a run opens an entry, the system shall record the run id, the owner, the kind, the path, and the usage measured at that moment.
+**DL-07** When a run opens an entry, the system shall record the run id, the owner, the kind, the absolute path resolved at open, and the usage measured at that moment.
 
 **DL-08** When a run closes an entry, the system shall charge only positive growth in referenced blocks since a complete opening measurement. If the baseline is incomplete, the system shall identify growth as unknown and charge zero.
 
@@ -77,11 +77,11 @@ had roughly 70 GiB free.
 
 ### Recovery
 
-**DL-27** When a run closed with leaked bytes, the system shall re-measure its path and attribute any growth beyond its baseline that is still present, unless a later open of the same path supersedes that close.
+**DL-27** When a run closed with leaked bytes or reconciliation persisted a leak, the system shall re-measure its path and attribute any growth beyond its baseline that is still present, unless a later open of the same path supersedes that finding.
 
 **DL-28** When a close names a run whose open record was written by another process, the system shall take the baseline from that durable open record.
 
-**DL-29** If the closing measurement is incomplete or the close record cannot be written, then the system shall keep the run closable so the close can be retried.
+**DL-29** If the closing measurement is incomplete or the close record cannot be written or synced, then the system shall keep the run closable so the close can be retried.
 
 **DL-30** If a ledger line is malformed, then the system shall skip that line and keep every valid record after it.
 

@@ -84,7 +84,8 @@ type Record struct {
 //
 // Cooperating writers use the same durable history for every transition.
 type Ledger struct {
-	path string
+	path     string
+	syncFile func(*os.File) error
 }
 
 // DefaultPath returns ~/.agm/logs/diskledger.jsonl.
@@ -98,10 +99,17 @@ func DefaultPath() (string, error) {
 
 // New creates a Ledger writing to path, creating the parent directory.
 func New(path string) (*Ledger, error) {
+	if path == "" {
+		return nil, fmt.Errorf("diskledger: ledger path is required")
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve ledger path: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create ledger dir: %w", err)
 	}
-	return &Ledger{path: path}, nil
+	return &Ledger{path: path, syncFile: (*os.File).Sync}, nil
 }
 
 // NewDefault creates a Ledger at DefaultPath.
@@ -121,7 +129,14 @@ func (l *Ledger) Open(run Run) error {
 	if run.RunID == "" {
 		return fmt.Errorf("diskledger: RunID is required")
 	}
-	u, err := Measure(run.Path)
+	if run.Path == "" {
+		return fmt.Errorf("diskledger: run path is required")
+	}
+	path, err := filepath.Abs(run.Path)
+	if err != nil {
+		return fmt.Errorf("resolve run path: %w", err)
+	}
+	u, err := Measure(path)
 	if err != nil {
 		// Record the attempt even when measurement degraded, so a run is never
 		// invisible to reconciliation just because its baseline was unreadable.
@@ -129,7 +144,7 @@ func (l *Ledger) Open(run Run) error {
 	}
 	rec := Record{
 		Op: OpOpen, At: time.Now(), RunID: run.RunID, Owner: run.Owner,
-		Kind: run.Kind, Path: run.Path, Usage: u,
+		Kind: run.Kind, Path: path, Usage: u,
 		BaselineBytes: u.AllocatedBytes,
 	}
 	// The on-disk transition is authoritative across all writers.
@@ -139,7 +154,7 @@ func (l *Ledger) Open(run Run) error {
 // Close measures outside the writer lock. The append checks that the durable
 // baseline is still current, including when a second process closes first.
 func (l *Ledger) Close(runID string) error {
-	f, err := os.Open(l.path)
+	f, err := openSnapshot(l.path)
 	if err != nil {
 		return fmt.Errorf("read ledger: %w", err)
 	}
@@ -236,27 +251,61 @@ func (l *Ledger) append(rec Record) (err error) {
 	if rec.Op == OpOpen && last.Op != "" {
 		return fmt.Errorf("diskledger: duplicate run %q", rec.RunID)
 	}
-	if rec.Op == OpClose && last.Op != OpOpen {
+	if (rec.Op == OpClose || rec.Op == OpLeak) && last.Op != OpOpen {
 		return fmt.Errorf("diskledger: close of unknown run %q", rec.RunID)
 	}
 	if separator {
 		data = append([]byte{'\n'}, data...)
 	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		return fmt.Errorf("write ledger: %w", err)
+	return l.commitLine(f, append(data, '\n'))
+}
+
+// Keep the exclusive lock until the record is durable or its bytes have
+// been rolled back. A delayed disk error can arrive after a complete write.
+func (l *Ledger) commitLine(f *os.File, line []byte) error {
+	end, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
 	}
-	return f.Sync()
+	if _, err = f.Write(line); err == nil {
+		err = l.syncFile(f)
+	}
+	if err == nil {
+		return nil
+	}
+	failure := fmt.Errorf("commit ledger record: %w", err)
+	if rollback := f.Truncate(end); rollback != nil {
+		return errors.Join(failure, fmt.Errorf("rollback failed, ledger state uncertain: %w", rollback))
+	}
+	return errors.Join(failure, f.Sync())
+}
+
+// Readers must never observe an append which a cooperating writer is
+// about to roll back after a failed sync. Close releases the shared lock.
+func openSnapshot(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
 }
 
 // ReadRecords parses a ledger file. A malformed line is skipped rather than
 // failing the whole read, so one bad append cannot blind the reconciler.
 func ReadRecords(path string) ([]Record, error) {
-	data, err := os.ReadFile(path)
+	f, err := openSnapshot(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	data, err := io.ReadAll(f)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return nil, errors.Join(err, closeErr)
 	}
 	// A torn append (a crash mid-write) leaves a fragment, and later runs keep
 	// appending after it, so the fragment can sit mid-file. Parse line by line
@@ -325,13 +374,13 @@ func Reconcile(open []Record, alive AliveFunc, grace time.Duration) []Record {
 		leaks = append(leaks, Record{
 			Op: OpLeak, At: now, RunID: r.RunID, Owner: r.Owner, Kind: r.Kind,
 			Path: r.Path, Usage: u, LeakedBytes: growth,
-			BaselineBytes: r.BaselineBytes,
+			BaselineBytes: r.BaselineBytes, BaselinePartial: r.Usage.Partial || r.BaselinePartial,
 		})
 	}
 	return leaks
 }
 
-// ClosedLeaks re-measures runs whose close record charged them leaked bytes.
+// ClosedLeaks re-measures closed runs and persisted reconciliation findings.
 //
 // Reconcile only sees runs that never closed. A run that closed normally while
 // leaving bytes behind is the common leak, and its close record is the only
@@ -354,10 +403,8 @@ func ClosedLeaks(recs []Record) []Record {
 		case OpOpen:
 			lastOpen[r.Path] = i
 			delete(latest, r.RunID)
-		case OpClose:
+		case OpClose, OpLeak:
 			latest[r.RunID] = closed{rec: r, idx: i}
-		case OpLeak:
-			delete(latest, r.RunID)
 		}
 	}
 
@@ -392,6 +439,6 @@ func remeasureClosed(r Record, now time.Time) (Record, bool) {
 	return Record{
 		Op: OpLeak, At: now, RunID: r.RunID, Owner: r.Owner, Kind: r.Kind,
 		Path: r.Path, Usage: u, LeakedBytes: leaked,
-		BaselineBytes: r.BaselineBytes,
+		BaselineBytes: r.BaselineBytes, BaselinePartial: r.BaselinePartial,
 	}, true
 }
