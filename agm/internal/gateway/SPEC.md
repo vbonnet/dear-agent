@@ -23,6 +23,8 @@ audit, dual-mode routing, and handoff policy around tool gateway calls.
 
 **GTW-07** When generating a handoff, the system shall validate confidence, preserve artifacts and next steps, and support deterministic context serialization.
 
+**GTW-08** If a tool call carries no readable tool name, then the system shall reject the call under every scope policy.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/agm_product_surface_guardrails.feature`

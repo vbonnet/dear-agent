@@ -2,9 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -45,7 +45,7 @@ func NewScopeEnforcer(policy ScopePolicy, allowlist, denylist []string, logger *
 }
 
 // Middleware returns an MCP middleware that enforces tool scope.
-// Only applies to tools/call and tools/list methods.
+// Only applies to the tools/call method.
 func (s *ScopeEnforcer) Middleware() mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -54,10 +54,12 @@ func (s *ScopeEnforcer) Middleware() mcp.Middleware {
 				return next(ctx, method, req)
 			}
 
-			// Extract tool name from params
+			// A call whose tool can't be read can't be checked against either
+			// list, so it is refused whatever the policy says.
 			toolName := extractToolName(req)
 			if toolName == "" {
-				return next(ctx, method, req)
+				s.logger.WarnContext(ctx, "gateway.scope: tool call without a readable name refused", "policy", s.policy)
+				return nil, errors.New("tool call without a readable tool name is not permitted by gateway scope policy")
 			}
 
 			if !s.isAllowed(toolName) {
@@ -88,25 +90,22 @@ func (s *ScopeEnforcer) isAllowed(tool string) bool {
 	}
 }
 
-// extractToolName attempts to get the tool name from request params.
+// extractToolName returns the tool a tools/call request names, or "" when the
+// request carries no readable name.
+//
+// A server hands receiving middleware *mcp.CallToolParamsRaw, because it routes
+// the call before it unmarshals the arguments. *mcp.CallToolParams is the
+// client-side shape of the same request.
 func extractToolName(req mcp.Request) string {
-	params := req.GetParams()
-	if params == nil {
-		return ""
-	}
-
-
-	// Try to get name from the params interface
-	switch p := params.(type) {
-	case *mcp.CallToolParams:
-		return p.Name
-	default:
-		// Fallback: try to find Name via fmt
-		s := fmt.Sprintf("%+v", p)
-		if strings.Contains(s, "Name:") {
-			// Best effort extraction
-			return ""
+	switch p := req.GetParams().(type) {
+	case *mcp.CallToolParamsRaw:
+		if p != nil {
+			return p.Name
 		}
-		return ""
+	case *mcp.CallToolParams:
+		if p != nil {
+			return p.Name
+		}
 	}
+	return ""
 }

@@ -18,9 +18,11 @@ var testLogger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Le
 
 // helpers to create MCP-compatible request/result values
 
+// toolCallReq builds the request a server passes to receiving middleware for a
+// tools/call. The integration tests check that a live server sends this type.
 func toolCallReq(name string) mcp.Request {
-	return &mcp.ServerRequest[*mcp.CallToolParams]{
-		Params: &mcp.CallToolParams{Name: name},
+	return &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: name},
 	}
 }
 

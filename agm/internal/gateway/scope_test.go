@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -41,15 +42,23 @@ func TestIsAllowed_DenyPolicy_DenylistOverridesAllowlist(t *testing.T) {
 	assert.False(t, scope.isAllowed("tool"))
 }
 
-func TestScope_EmptyToolName_Passthrough(t *testing.T) {
-	scope := NewScopeEnforcer(PolicyDeny, nil, nil, testLogger)
-	mw := scope.Middleware()
-	handler := mw(successHandler)
+func TestScope_UnreadableToolName_Refused(t *testing.T) {
+	requests := map[string]mcp.Request{
+		"params of another method": initReq(),
+		"empty name":               toolCallReq(""),
+		"nil params":               &mcp.CallToolRequest{},
+	}
 
-	// initReq has no CallToolParams, so extractToolName returns ""
-	result, err := handler(context.Background(), "tools/call", initReq())
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
+	for _, policy := range []ScopePolicy{PolicyAllow, PolicyDeny} {
+		handler := NewScopeEnforcer(policy, nil, nil, testLogger).Middleware()(successHandler)
+		for name, req := range requests {
+			t.Run(string(policy)+"/"+name, func(t *testing.T) {
+				result, err := handler(context.Background(), "tools/call", req)
+				assert.ErrorContains(t, err, "without a readable tool name")
+				assert.Nil(t, result)
+			})
+		}
+	}
 }
 
 func TestScope_MultipleAllowlist(t *testing.T) {
@@ -108,8 +117,13 @@ func TestScope_MultipleDenylist(t *testing.T) {
 	}
 }
 
-func TestExtractToolName_CallToolParams(t *testing.T) {
+func TestExtractToolName_ServerRequest(t *testing.T) {
 	req := toolCallReq("my_tool")
+	assert.Equal(t, "my_tool", extractToolName(req))
+}
+
+func TestExtractToolName_ClientRequest(t *testing.T) {
+	req := &mcp.ClientRequest[*mcp.CallToolParams]{Params: &mcp.CallToolParams{Name: "my_tool"}}
 	assert.Equal(t, "my_tool", extractToolName(req))
 }
 
