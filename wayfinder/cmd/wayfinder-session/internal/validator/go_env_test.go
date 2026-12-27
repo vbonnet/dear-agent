@@ -228,8 +228,10 @@ func TestGoGateEnvChangesOnlyGoFlags(t *testing.T) {
 		Env:      goGateEnv(dir, "go"),
 		Progress: io.Discard,
 	}.Run()
+	// The child prints Wayfinder's whole environment. Report only the command
+	// error and the three values below, so unrelated settings stay out of logs.
 	if res.Err != nil {
-		t.Fatalf("env in the child: %v\n%s", res.Err, res.Output)
+		t.Fatalf("env in the child: %v", res.Err)
 	}
 	seen := map[string]string{}
 	for line := range strings.SplitSeq(res.Output, "\n") {
