@@ -2,6 +2,14 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "Bash|apply_patch|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [{
+          "type": "command",
+          "command": "${AGM_CODEX_HOOK_ROOT:-${CLAUDE_PROJECT_DIR:-./$(git rev-parse --show-cdup 2>/dev/null)}}/.codex/hooks/pretool-supervisor-guard",
+          "timeout": 5
+        }]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {

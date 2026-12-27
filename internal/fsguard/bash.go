@@ -722,14 +722,14 @@ func (g *Guard) InspectCommand(command, cwd string) (allowed bool, message strin
 	return g.inspect(command, cwd, 0, g.pathCommandPolicy())
 }
 
-// commandPolicy supplies the two judgements the segment walker cannot make on
-// its own: how to classify a write target, and how to judge a git invocation.
+// commandPolicy supplies target and git checks and an optional command filter.
 // The walker itself — tokenising, runner stripping, shell nesting, redirection
 // handling, `cd` tracking, write-target extraction — is policy-free and shared,
 // so a second policy reuses all of it rather than reimplementing it.
 type commandPolicy struct {
-	classify func(target, dir string) (allowed bool, message string)
-	git      func(args []string, dir string) (allowed bool, message string)
+	supervisor string
+	classify   func(target, dir string) (allowed bool, message string)
+	git        func(args []string, dir string) (allowed bool, message string)
 }
 
 // pathCommandPolicy is the worktree-only filesystem policy: the default that
@@ -744,6 +744,9 @@ func (g *Guard) pathCommandPolicy() commandPolicy {
 func (g *Guard) inspect(command, cwd string, depth int, pol commandPolicy) (allowed bool, message string) {
 	if depth > maxShellDepth {
 		return true, "" // runaway nesting -> fail open, deny rules backstop
+	}
+	if pol.supervisor != "" {
+		return g.inspectSupervisor(command, cwd, depth, pol)
 	}
 	if strings.TrimSpace(command) == "" {
 		return true, ""
@@ -918,6 +921,9 @@ func (g *Guard) checkSimpleCommand(
 	pol commandPolicy,
 	classify func(string) (bool, string),
 ) (allowed bool, message string) {
+	if pol.supervisor != "" && cmd != "git" && !supervisorCommandAllowed(cmd, args[1:]) {
+		return false, supervisorGuidance(pol.supervisor, "run `"+cmd+"`")
+	}
 	switch cmd {
 	case "git":
 		return pol.git(args[1:], currentDir)

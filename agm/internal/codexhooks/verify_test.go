@@ -646,6 +646,7 @@ func TestTrustedHookAssetsAllowLiteralCommandsAndExpandedArguments(t *testing.T)
 		"#!/bin/sh\n/bin/printf '%s\\n' \"$HOME\"\n",
 		"#!/bin/bash\n/bin/printf '%s\\n' \"$((1 + 2))\"\n",
 		"#!/bin/sh\ncommand -v jq\n",
+		"#!/bin/sh\ncommand -v pretool-supervisor-guard >/dev/null 2>&1 || exit 0\nexec pretool-supervisor-guard\n",
 		"#!/bin/sh\n/usr/bin/env -i /bin/true\n",
 		"#!/bin/bash\nbuiltin source /usr/bin/true\n",
 		"#!/bin/sh\n/usr/bin/sed --sandbox -n 's/a/b/p'\n",

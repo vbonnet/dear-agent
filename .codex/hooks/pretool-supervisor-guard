@@ -1,0 +1,5 @@
+#!/bin/sh
+# Attested launches resolve this on AGM's operator-owned PATH.
+[ -n "${AGM_SESSION_NAME:-}${AGM_SUPERVISOR_ID:-}" ] || exit 0
+command -v pretool-supervisor-guard >/dev/null 2>&1 || exit 0
+exec pretool-supervisor-guard

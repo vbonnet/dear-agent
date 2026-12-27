@@ -2235,7 +2235,7 @@ func trustedHookCommandAllowed(command string, args []*syntax.Word) bool {
 		"git", "gsed", "gtar", "sed", "tar",
 		// Operator-owned hook helpers with fixed installed capabilities.
 		"agm", "bd", "bead-close-guard", "dear-agent-bead-close-guard",
-		"dear-agent-codex-hook-json":
+		"dear-agent-codex-hook-json", "pretool-supervisor-guard":
 		return true
 	case "awk", "gawk", "mawk", "nawk", "cat", "grep", "egrep", "fgrep", "head", "tail", "sort", "cut", "wc":
 		return trustedHookFileOperandsAreSafe(filepath.Base(command), args)

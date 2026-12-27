@@ -41,7 +41,7 @@ func runHook(t *testing.T, envelope string, getenv func(string) string) (int, st
 	// test process's HOME must match the one the fake getenv reports.
 	t.Setenv("HOME", testHome)
 	var errBuf bytes.Buffer
-	code := run(strings.NewReader(envelope), &errBuf, getenv)
+	code := run(strings.NewReader(envelope), &errBuf, &errBuf, getenv)
 	return code, errBuf.String()
 }
 
@@ -73,6 +73,8 @@ func TestWorkerIsUnaffected(t *testing.T) {
 		name string
 		json string
 	}{
+		{"patch", `{"tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch"}}`},
+		{"agy", `{"toolCall":{"name":"run_command","args":{"CommandLine":"git commit"}}}`},
 		{"edit", `{"tool_name":"Edit","cwd":"/Users/tester/worktrees/dear-agent/b",
 			"tool_input":{"file_path":"/Users/tester/worktrees/dear-agent/b/SPEC.md"}}`},
 		{"write", `{"tool_name":"Write","cwd":"/Users/tester/worktrees/dear-agent/b",
@@ -86,7 +88,7 @@ func TestWorkerIsUnaffected(t *testing.T) {
 	for _, e := range envelopes {
 		t.Run(e.name, func(t *testing.T) {
 			code, stderr := runHook(t, e.json, workerEnv)
-			if code != 0 {
+			if code != 0 || stderr != "" {
 				t.Errorf("worker call blocked with exit %d; the guard must be role-scoped.\n%s", code, stderr)
 			}
 		})
@@ -99,6 +101,7 @@ func TestSupervisorToolCoverage(t *testing.T) {
 		envelope string
 		wantCode int
 	}{
+		{"unreadable Codex patch", `{"tool_name":"apply_patch","tool_input":"patch"}`, 2},
 		{
 			name: "Write into a worktree is blocked",
 			envelope: `{"tool_name":"Write","cwd":"/Users/tester/worktrees/dear-agent/b",
@@ -191,7 +194,7 @@ func TestFailsOpen(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			code, stderr := runHook(t, tt.envelope, tt.getenv)
-			if code != 0 {
+			if code != 0 || stderr != "" {
 				t.Errorf("exit code = %d, want 0 (fail open); stderr: %s", code, stderr)
 			}
 		})

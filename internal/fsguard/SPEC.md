@@ -194,7 +194,7 @@ prompt, so a modal raised by its own tool call wedges it and stalls dispatch for
 the whole mesh, and implementation detail consumes the context window the
 coordination role depends on.
 
-**FSG-70** When `AGM_SUPERVISOR_ID` is non-empty and `AGM_SESSION_NAME` is empty or equals it case-insensitively, the system shall classify the session as a supervisor and return that value as the identity, including a value that is not canonical, because that variable is set only for supervisors. When `AGM_SESSION_NAME` names a different, non-supervisor session, the system shall not trust `AGM_SUPERVISOR_ID`, because `harnessexec.ClaudeEnvironment` passes it through to every child and a worker a supervisor spawns inherits it under its own session name.
+**FSG-79** When `AGM_SUPERVISOR_ID` is non-empty and `AGM_SESSION_NAME` is empty or equals it case-insensitively, the system shall classify the session as a supervisor and return that value as the identity, including a value that is not canonical, because that variable is set only for supervisors. When `AGM_SESSION_NAME` names a different, non-supervisor session, the system shall not trust `AGM_SUPERVISOR_ID`, because `harnessexec.ClaudeEnvironment` passes it through to every child and a worker a supervisor spawns inherits it under its own session name.
 
 **FSG-71** When `AGM_SESSION_NAME` matches a canonical VROOM supervisor identity or compact alias, case-insensitively and as an exact match rather than a prefix, the system shall classify the session as a supervisor. Both markers are checked because `agm supervisor run` sets the first while `vroom-dispatch` spawns through `agm session new` and sets only the second.
 
@@ -211,6 +211,10 @@ coordination role depends on.
 **FSG-77** When a supervisor's Bash command cannot be tokenised, the system shall fail open, matching `InspectCommand`, so a guard defect can never brick a supervisor's read and dispatch path.
 
 **FSG-78** The role policy shall have no graduated enforcement. Every refusal is a hard block, because an `ask` decision would raise the very modal the policy exists to prevent.
+
+**FSG-80** When a supervisor fetches, the system shall allow plain fetch and source refs but refuse destination refspecs, explicit tag writes and options outside the supported observation flags.
+
+**FSG-81** When a supervisor runs a shell command, the system shall admit only recognised observations, reviews, coordination tools and path-checked scratch operations in each pipeline stage. It shall refuse the forms of `find`, `sort`, `uniq`, `sed`, `rg` and `gh api` that write a file, run a program or send a change. It shall reject inline patches and command substitutions before tokenisation.
 ---
 
 ## Key Invariants

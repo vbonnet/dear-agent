@@ -1,7 +1,10 @@
 package fsguard
 
 import (
+	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -102,7 +105,7 @@ func DetectSupervisor(getenv func(string) string) (identity string, ok bool) {
 // a raw write into the tracker store is never the intended path.
 func supervisorWritableRoots(home string) []string {
 	return []string{
-		"/dev",
+		"/dev", os.TempDir(),
 		"/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
 		"/var/folders", "/private/var/folders",
 		filepath.Join(home, ".agm"),
@@ -151,9 +154,6 @@ var supervisorGitRead = map[string]bool{
 	"diff-tree": true, "diff-index": true, "check-ignore": true,
 	"count-objects": true, "verify-commit": true, "annotate": true,
 	"var": true, "version": true, "help": true,
-	// fetch updates remote-tracking refs but never the working tree or local
-	// history, so it stays an observation.
-	"fetch": true,
 }
 
 // gitReadGrammar describes the read mode of one dual-mode git subcommand. An
@@ -193,7 +193,7 @@ var refFilterValueFlags = stringSet(
 // supervisor but whose write mode is not.
 var supervisorDualModeGit = map[string]gitReadGrammar{
 	"branch": {
-		flags:      stringSet("-v", "-vv", "--verbose", "-a", "--all", "-r", "--remotes", "--show-current"),
+		flags:      stringSet("-v", "-vv", "-avv", "--verbose", "-a", "--all", "-r", "--remotes", "--show-current"),
 		valueFlags: refFilterValueFlags,
 		listFlags:  stringSet("-l", "--list"),
 	},
@@ -206,14 +206,14 @@ var supervisorDualModeGit = map[string]gitReadGrammar{
 		verbs: stringSet("show", "get-url"),
 	},
 	"worktree": {
-		flags: stringSet("-v", "--verbose", "--porcelain"),
+		flags: stringSet("-v", "--verbose", "--porcelain", "-z"),
 		verbs: stringSet("list"),
 	},
 	"config": {
 		// --get and friends consume the key, so the `user.email` of
 		// `git config --get user.email` is not mistaken for the key of a
 		// `git config <key> <value>` write.
-		flags:      stringSet("-l", "--list"),
+		flags:      stringSet("-l", "--list", "--local"),
 		valueFlags: stringSet("--get", "--get-all", "--get-regexp"),
 		verbs:      stringSet("list", "get"),
 	},
@@ -251,7 +251,7 @@ func supervisorGuidance(identity, attempt string) string {
 func (g *Guard) CheckSupervisorWrite(identity, tool, path, cwd string) (allowed bool, message string) {
 	attempt := "edit " + path + " with the " + tool + " tool"
 	if strings.TrimSpace(path) == "" {
-		return false, supervisorGuidance(identity, attempt)
+		return false, supervisorGuidance(identity, "use "+tool)
 	}
 	resolved := g.Resolve(path, cwd)
 	if !filepath.IsAbs(resolved) {
@@ -290,9 +290,34 @@ func (g *Guard) CheckSupervisorCommand(identity, command, cwd string) (allowed b
 	return g.inspect(command, cwd, 0, g.supervisorCommandPolicy(identity))
 }
 
+// Enter the shared walker before any worker-specific shell guidance. In
+// particular, switching to a file tool is never a remedy for a supervisor.
+func (g *Guard) inspectSupervisor(command, cwd string, depth int, pol commandPolicy) (bool, string) {
+	// A quoted substitution hides a command from the segment walker. A
+	// patch body can also contain unmatched quotes that defeat tokenisation.
+	if strings.Contains(command, "$(") || strings.Contains(command, "`") ||
+		strings.Contains(command, "*** Begin Patch") {
+		return false, supervisorGuidance(pol.supervisor, "run a command substitution or inline patch")
+	}
+	tokens, ok := tokenize(command)
+	if !ok {
+		return true, ""
+	}
+	for i, tok := range tokens {
+		if tok == "|&" {
+			tokens[i] = "|"
+		}
+	}
+	return g.checkSegments(tokens, cwd, depth, pol)
+}
+
 func (g *Guard) supervisorCommandPolicy(identity string) commandPolicy {
 	return commandPolicy{
+		supervisor: identity,
 		classify: func(target, dir string) (bool, string) {
+			if tmp := os.Getenv("TMPDIR"); filepath.IsAbs(tmp) {
+				target = strings.NewReplacer("$TMPDIR/", tmp+"/", "${TMPDIR}/", tmp+"/").Replace(target)
+			}
 			resolved := g.Resolve(target, dir)
 			if !filepath.IsAbs(resolved) || !g.supervisorWritable(resolved) {
 				return false, supervisorGuidance(identity, "write "+target+" from a shell command")
@@ -305,6 +330,113 @@ func (g *Guard) supervisorCommandPolicy(identity string) commandPolicy {
 	}
 }
 
+// Typed coordination tools own their state changes. Keep the path checks
+// for mkdir and tee. Unknown programs (including formatters) require a worker.
+var supervisorCommands = stringSet(
+	"agm", "wayfinder", "bd", "vroom-dispatch-direct", "pr-blockers",
+	"ls", "cat", "head", "tail", "wc", "grep", "jq", "cut", "tr", "stat",
+	"pwd", "date", "echo", "printf", "true", "false", "mkdir", "tee",
+	"diff", "cmp", "comm", "basename", "dirname", "realpath", "readlink",
+	"which", "type", "test", "[", "sleep", "du", "df", "ps",
+)
+
+var supervisorGH = stringSet(
+	"pr view", "pr list", "pr checks", "pr diff", "pr status", "pr review", "pr comment",
+	"run view", "run list", "run watch", "issue view", "issue list", "repo view",
+)
+
+// Restrict sed to printing lines or ranges. Even -n permits w and e scripts.
+var sedPrint = regexp.MustCompile(`^([0-9]+|\$|/[^/]+/)?(,([0-9]+|\$|/[^/]+/))?p$`)
+
+func supervisorSedRead(args []string) bool {
+	if len(args) < 2 || args[0] != "-n" {
+		return false
+	}
+	if args[1] == "-e" {
+		args = args[1:]
+	}
+	return len(args) >= 2 && sedPrint.MatchString(args[1]) && !slices.ContainsFunc(args[2:], isOption)
+}
+
+// sortOption matches the sort options that only order or compare. Left out are
+// -o, which writes a file, and --compress-program, which runs one.
+var sortOption = regexp.MustCompile(`^-([bcCdfghiMnRrsuVz]+|[bdfghiMnRrsuVz]*[kt].*)$`)
+
+// findAction matches the find actions that run a program or change a file.
+var findAction = regexp.MustCompile(`^-(exec|ok|delete|fprint|fls)`)
+
+// supervisorGHAPIRead reports whether a gh api call only reads. Sending a field
+// or a body turns the request into a POST unless it names GET.
+func supervisorGHAPIRead(args []string) bool {
+	method, sends := "", false
+	for i, a := range args {
+		switch {
+		case a == "graphql":
+			return false
+		case a == "--method" && i+1 < len(args):
+			method = args[i+1]
+		case strings.HasPrefix(a, "--method="):
+			method = strings.TrimPrefix(a, "--method=")
+		case strings.HasPrefix(a, "--field"), strings.HasPrefix(a, "--raw-field"), strings.HasPrefix(a, "--input"):
+			sends = true
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--"):
+			j := strings.IndexAny(a, "XfF")
+			if j < 0 {
+				continue
+			}
+			if a[j] != 'X' {
+				sends = true
+			} else if method = strings.TrimPrefix(a[j+1:], "="); method == "" && i+1 < len(args) {
+				method = args[i+1]
+			}
+		}
+	}
+	return strings.EqualFold(method, "GET") || method == "" && !sends
+}
+
+// supervisorReadForms judges the programs that only read in some of their forms.
+var supervisorReadForms = map[string]func(args []string) bool{
+	"gh":  supervisorGHAllowed,
+	"sed": supervisorSedRead,
+	"dear-deploy": func(args []string) bool {
+		return len(args) >= 1 && args[0] == "status"
+	},
+	"find": func(args []string) bool {
+		return !slices.ContainsFunc(args, findAction.MatchString)
+	},
+	"sort": func(args []string) bool {
+		return !slices.ContainsFunc(args, func(a string) bool { return isOption(a) && !sortOption.MatchString(a) })
+	},
+	"uniq": func(args []string) bool {
+		// A second operand is the file uniq writes to.
+		return len(slices.DeleteFunc(slices.Clone(args), isOption)) <= 1
+	},
+	"rg": func(args []string) bool {
+		return !slices.ContainsFunc(args, func(a string) bool { return a == "--pre" || strings.HasPrefix(a, "--pre=") })
+	},
+}
+
+func supervisorGHAllowed(args []string) bool {
+	if len(args) >= 2 && (args[0] == "-R" || args[0] == "--repo") {
+		args = args[2:]
+	}
+	if len(args) >= 1 && args[0] == "api" {
+		return supervisorGHAPIRead(args[1:])
+	}
+	return len(args) >= 2 && supervisorGH[args[0]+" "+args[1]]
+}
+
+func supervisorCommandAllowed(cmd string, args []string) bool {
+	if reads, ok := supervisorReadForms[cmd]; ok {
+		return reads(args)
+	}
+	if shellCmds[cmd] {
+		_, ok := shellWrapped(cmd, args)
+		return ok
+	}
+	return supervisorCommands[cmd]
+}
+
 // supervisorGitAllowed judges one git invocation for a supervisor. Read
 // subcommands pass; every mutation is refused wherever it runs, including
 // inside a worktree, because creating the commit is the worker's job.
@@ -312,6 +444,9 @@ func supervisorGitAllowed(identity string, args []string) (allowed bool, message
 	_, sub, subArgs := parseGit(args)
 	if sub == "" {
 		return true, "" // bare `git` or flags only: nothing to judge
+	}
+	if sub == "fetch" && supervisorFetchSafe(subArgs) {
+		return true, ""
 	}
 	if supervisorGitRead[sub] {
 		if supervisorGitReadArgsSafe(sub, subArgs) {
@@ -328,6 +463,21 @@ func supervisorGitAllowed(identity string, args []string) (allowed bool, message
 		}
 	}
 	return false, supervisorGuidance(identity, "run `git "+sub+"`")
+}
+
+// Permit plain fetch and source refs, never a destination, a ref map, or
+// options such as -u and --stdin that change or hide the refs being updated.
+func supervisorFetchSafe(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--all", "--prune", "-p", "--no-tags", "--quiet", "-q", "--verbose", "-v", "--dry-run", "--":
+			continue
+		}
+		if strings.HasPrefix(a, "-") || strings.Contains(a, ":") || a == "tag" {
+			return false
+		}
+	}
+	return true
 }
 
 // supervisorGitReadArgsSafe screens a read subcommand's arguments for the

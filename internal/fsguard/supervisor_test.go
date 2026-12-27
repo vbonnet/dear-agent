@@ -262,6 +262,7 @@ func TestCheckSupervisorWrite(t *testing.T) {
 }
 
 func TestCheckSupervisorCommand(t *testing.T) {
+	t.Setenv("TMPDIR", "/home/tester/scratch")
 	g := testGuard()
 	const wt = "/home/tester/worktrees/dear-agent/b"
 
@@ -292,6 +293,42 @@ func TestCheckSupervisorCommand(t *testing.T) {
 		{"git global -c option before a read", "git -c color.ui=false -C " + wt + " status", "/home/tester", true},
 		{"git branch pattern listing", "git -C " + wt + " branch --list 'release/*'", "/home/tester", true},
 		{"git tag pattern listing", "git -C " + wt + " tag -l 'v1.*'", "/home/tester", true},
+		{"worktrees", "git worktree list --porcelain -z", wt, true},
+		{"origin", "git config --local --get remote.origin.url", wt, true},
+		{"branches", "git branch -avv", wt, true},
+		{"review", "gh pr checks 42 | grep pass | head -5", wt, true},
+		{"session scratch", "rg -n TODO | sed -n '1,4p' > \"$TMPDIR/hits\"", wt, true},
+		{"patch as data", "git log --grep=apply_patch | cat", wt, true},
+		{"formatter", "gofmt -w main.go", wt, false},
+		{"patch", "apply_patch <<'EOF'\n*** Begin Patch\n+don't\n*** End Patch\nEOF", wt, false},
+		{"pipeline writer", "git diff | patch -p1", wt, false},
+		{"stderr pipeline", "git diff |& patch -p1", wt, false},
+		{"preprocessor", "rg --pre fix.sh x", wt, false},
+		{"redirect traversal", "git status > ${TMPDIR}/../main.go", wt, false},
+		{"nested writer", "bash -c 'env goimports -w main.go'", wt, false},
+		{"substitution", "echo \"$(gofmt -w a.go)\"", wt, false},
+		{"sed write", "sed -n 'w copy' main.go", wt, false},
+		{"second script", "sed -n '1p' -e 'w copy' main.go", wt, false},
+		{"print expression", "sed -n -e '1,3p' main.go", wt, true},
+		{"shell patch", "apply_patch < patch.txt", wt, false},
+		{"download", "gh run download 42", wt, false},
+		{"interpreter", "python3 fix.py", wt, false},
+		{"artifact drift", "dear-deploy status --json --repo-root ~/src/dear-agent", wt, true},
+		{"artifact sync", "dear-deploy sync", wt, false},
+		{"counted lines", "git log --format=%an | sort -k1,1 | uniq -c | sort -rn", wt, true},
+		{"sort in place", "sort -uo names names", wt, false},
+		{"sort helper program", "sort --compress-program=./x names", wt, false},
+		{"uniq output file", "uniq names main.go", wt, false},
+		{"file search", "find . -name '*.go' -newer go.mod", wt, true},
+		{"find delete", "find . -name '*.go' -delete", wt, false},
+		{"find exec", "find . -name '*.go' -execdir gofmt -w {} +", wt, false},
+		{"file checks", "test -f go.mod && diff -u a.go b.go", wt, true},
+		{"api read", "gh api 'repos/o/r/pulls/42/comments?per_page=100' --jq '.[].body'", wt, true},
+		{"api read with fields", "gh api -X GET search/issues -f q=is:open", wt, true},
+		{"api post", "gh api -XPOST repos/o/r/pulls", wt, false},
+		{"api implicit post", "gh api repos/o/r/pulls -f title=x", wt, false},
+		{"api delete", "gh api --method=DELETE repos/o/r/git/refs/heads/x", wt, false},
+		{"api graphql", "gh api graphql -f query=x", wt, false},
 
 		// Implementation work is refused wherever it is attempted.
 		{"redirect into a worktree file", "echo hi > " + wt + "/SPEC.md", wt, false},
@@ -399,6 +436,14 @@ func TestSupervisorDualModeGit(t *testing.T) {
 		wantAllowed bool
 	}{
 		{[]string{"branch", "--list"}, true},
+		{[]string{"fetch"}, true},
+		{[]string{"fetch", "--prune", "origin", "main"}, true},
+		{[]string{"fetch", "origin", "+main:main"}, false},
+		{[]string{"fetch", "--", "origin", "v1:refs/tags/v1"}, false},
+		{[]string{"fetch", "--update-head-ok", "origin"}, false},
+		{[]string{"fetch", "-qu", "origin"}, false},
+		{[]string{"fetch", "--refmap=+refs/heads/*:refs/heads/*", "origin"}, false},
+		{[]string{"fetch", "--stdin", "origin"}, false},
 		{[]string{"branch", "-a"}, true},
 		{[]string{"branch", "--contains", "HEAD"}, true},
 		{[]string{"branch", "--format=%(refname)"}, true},

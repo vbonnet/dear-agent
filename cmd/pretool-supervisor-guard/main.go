@@ -1,4 +1,4 @@
-// Command pretool-supervisor-guard is a Claude Code PreToolUse hook that keeps
+// Command pretool-supervisor-guard is a PreToolUse hook that keeps
 // VROOM supervisors out of implementation work.
 //
 // A supervisor (Meta-Orchestrator, Orchestrator, Overseer) coordinates workers.
@@ -18,7 +18,7 @@
 // comment tools are untouched.
 //
 // Unlike the write guards, this hook has no graduated enforcement. It always
-// hard-blocks with exit 2, and never emits permissionDecision "ask": an "ask"
+// hard-blocks (AGY JSON denial or exit 2), and never emits permissionDecision "ask": an "ask"
 // would raise exactly the modal the rule exists to prevent. FSGUARD_ENFORCEMENT
 // is deliberately not consulted.
 //
@@ -37,23 +37,20 @@ import (
 )
 
 type envelope struct {
-	ToolName  string `json:"tool_name"`
-	CWD       string `json:"cwd"`
-	ToolInput struct {
-		Command      string `json:"command"`
-		FilePath     string `json:"file_path"`
-		Path         string `json:"path"`
-		NotebookPath string `json:"notebook_path"`
-	} `json:"tool_input"`
+	ToolName  string          `json:"tool_name"`
+	CWD       string          `json:"cwd"`
+	ToolInput json.RawMessage `json:"tool_input"`
+	ToolCall  struct {
+		Name string
+		Args struct{ CommandLine, Path, TargetFile string }
+	}
 }
 
 func main() {
-	os.Exit(run(os.Stdin, os.Stderr, os.Getenv))
+	os.Exit(run(os.Stdin, os.Stdout, os.Stderr, os.Getenv))
 }
 
-// run reads an envelope, applies the supervisor role policy, and returns the
-// process exit code: 0 to allow, 2 to block.
-func run(in io.Reader, errOut io.Writer, getenv func(string) string) int {
+func run(in io.Reader, out, errOut io.Writer, getenv func(string) string) int {
 	var env envelope
 	if err := json.NewDecoder(in).Decode(&env); err != nil {
 		return 0 // unparseable -> fail open
@@ -65,36 +62,54 @@ func run(in io.Reader, errOut io.Writer, getenv func(string) string) int {
 	}
 
 	g := fsguard.New()
-
+	if env.ToolCall.Name != "" {
+		return runAGY(g, env, identity, out)
+	}
+	var input struct {
+		Command      string
+		FilePath     string `json:"file_path"`
+		Path         string
+		NotebookPath string `json:"notebook_path"`
+	}
+	if err := json.Unmarshal(env.ToolInput, &input); err != nil && env.ToolName != "apply_patch" {
+		return 0
+	}
+	var msg string
 	switch env.ToolName {
 	case "Edit", "Write", "MultiEdit", "NotebookEdit":
-		path := firstNonEmpty(
-			env.ToolInput.FilePath,
-			env.ToolInput.Path,
-			env.ToolInput.NotebookPath,
-		)
+		path := firstNonEmpty(input.FilePath, input.Path, input.NotebookPath)
 		if path == "" {
 			return 0 // nothing to judge
 		}
-		if allowed, msg := g.CheckSupervisorWrite(identity, env.ToolName, path, env.CWD); !allowed {
-			return block(errOut, msg)
-		}
+		_, msg = g.CheckSupervisorWrite(identity, env.ToolName, path, env.CWD)
+	case "apply_patch":
+		// The patch itself is implementation work, even without readable targets.
+		_, msg = g.CheckSupervisorWrite(identity, env.ToolName, "", env.CWD)
 	case "Bash":
-		if env.ToolInput.Command == "" {
-			return 0
-		}
-		if allowed, msg := g.CheckSupervisorCommand(identity, env.ToolInput.Command, env.CWD); !allowed {
-			return block(errOut, msg)
-		}
+		_, msg = g.CheckSupervisorCommand(identity, input.Command, env.CWD)
+	}
+	if msg != "" {
+		_, _ = fmt.Fprintln(errOut, msg)
+		return 2
 	}
 	return 0
 }
 
-// block writes the delegation guidance and returns the hard-block exit code.
-// There is deliberately no softer outcome: see the package comment.
-func block(errOut io.Writer, msg string) int {
-	_, _ = fmt.Fprintln(errOut, msg)
-	return 2
+// AGY ignores nonzero exits. A denial must be a successful JSON response.
+func runAGY(g *fsguard.Guard, env envelope, identity string, out io.Writer) int {
+	call := env.ToolCall
+	var msg string
+	switch call.Name {
+	case "run_command":
+		_, msg = g.CheckSupervisorCommand(identity, call.Args.CommandLine, env.CWD)
+	case "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
+		path := firstNonEmpty(call.Args.Path, call.Args.TargetFile)
+		_, msg = g.CheckSupervisorWrite(identity, call.Name, path, env.CWD)
+	}
+	if msg != "" {
+		_ = json.NewEncoder(out).Encode(map[string]string{"decision": "deny", "reason": msg})
+	}
+	return 0
 }
 
 func firstNonEmpty(values ...string) string {

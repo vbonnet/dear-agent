@@ -41,11 +41,13 @@ Feature: Hook harness parity
       | codex-cli    | pretool-bead-close-guard   |
       | codex-cli    | pretool-bypass-guard       |
       | codex-cli    | pretool-pr-guard           |
+      | codex-cli    | pretool-supervisor-guard   |
       | codex-cli    | stop-guardrail-feedback    |
       | agy          | pretool-spawn-routing      |
       | agy          | pretool-bead-close-guard   |
       | agy          | pretool-bypass-guard       |
       | agy          | pretool-pr-guard           |
+      | agy          | pretool-supervisor-guard   |
       | agy          | stop-guardrail-feedback    |
       | opencode-cli | pretool-spawn-routing      |
       | opencode-cli | pretool-bead-close-guard   |

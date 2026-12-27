@@ -904,6 +904,7 @@ install-write-guards: build-write-guards
 	$(call install-go-bin,bin/pretool-fs-write-guard,$(HOOKS_DIR))
 	$(call install-go-bin,bin/pretool-bash-write-guard,$(HOOKS_DIR))
 	$(call install-go-bin,bin/pretool-supervisor-guard,$(HOOKS_DIR))
+	$(call install-go-bin,bin/pretool-supervisor-guard)
 
 # Uninstall AGM components
 uninstall:

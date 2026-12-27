@@ -69,8 +69,9 @@ the bead and the PR. "It was a one-line fix" is not an exception; the modal and
 the context cost do not scale with the size of the edit.
 
 You keep every read, inspect, dispatch, message, and comment tool. The guard
-refuses only mutation, and it refuses rather than asking, because asking would
-raise the modal this rule exists to prevent.
+knows those by name and refuses any other program, along with `$(...)`: run the
+inner command first and use its output. It refuses rather than asking, because
+asking would raise the modal this rule exists to prevent.
 
 ## Permission safety
 
