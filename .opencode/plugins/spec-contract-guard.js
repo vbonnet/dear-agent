@@ -546,8 +546,11 @@ export const SpecContractGuard = async ({client, worktree, directory}) => {
     if (sessionID && !state) { discloseSessionCapacity(); return; }
     if (state?.attempted || state?.exhausted) return;
     if (state) state.attempted = true;
+    // Each distinct real message starts a turn. A previous result may
+    // arrive after a newer turn has claimed its own follow-up.
+    const turn = state?.real.size;
     const result = await runAdapter(worktree || directory);
-    if (sessionID && sessions.get(sessionID) !== state) return;
+    if (sessionID && (sessions.get(sessionID) !== state || state.exhausted || state.real.size !== turn)) return;
     if (result.noop) { if (state) state.attempted = false; return; }
     const level = result.error || result.blocked ? "warn" : "info";
     const message = result.error ? `OpenCode SPEC contract reminder unavailable: ${result.error}` : `OpenCode SPEC contract bounded follow-up: ${result.message}`;

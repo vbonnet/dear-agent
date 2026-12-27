@@ -266,6 +266,27 @@ writeFileSync(pendingTrigger, "go\n");
 await pendingIdle;
 if (prompts.length !== promptsBeforePendingIdle + 1 || !prompts.at(-1).body.parts[0].text.includes("async repair")) throw new Error("pending streamed adapter did not complete one bounded follow-up");
 
+// A real user can begin a new turn while the previous adapter is in flight.
+const staleTrigger = planFile + ".stale-trigger";
+const beforeOverlap = readCalls().length;
+const beforeOverlapPrompts = prompts.length;
+writePlan({...blockPlan, wait: staleTrigger});
+const staleIdle = hooks.event({event: {type: "session.idle", properties: {sessionID: "overlap"}}});
+const waitUntil = Date.now() + 5000;
+while (readCalls().length === beforeOverlap && Date.now() < waitUntil) await delay(10);
+try {
+  if (readCalls().length !== beforeOverlap + 1) throw new Error("pending adapter never started");
+  await hooks.event({event: {type: "message.updated", properties: {info: {role: "user", sessionID: "overlap", id: "new-turn"}}}});
+  writePlan({stdout: JSON.stringify({decision: "block", systemMessage: "current turn"}), exitCode: 0});
+  await hooks.event({event: {type: "session.idle", properties: {sessionID: "overlap"}}});
+} finally {
+  writeFileSync(staleTrigger, "release\n");
+}
+await staleIdle;
+await hooks.event({event: {type: "session.idle", properties: {sessionID: "overlap"}}});
+if (prompts.length !== beforeOverlapPrompts + 1 || !prompts.at(-1).body.parts[0].text.includes("current turn")) throw new Error("stale follow-up crossed into the next user turn");
+if (readCalls().length !== beforeOverlap + 2) throw new Error("stale completion reset the new attempt");
+
 const signalsBeforeStderrLimit = groupSignals.length;
 const logsBeforeStderrLimit = logs.length;
 writePlan({exitCode: 0, stderr: "e".repeat(70000)});
