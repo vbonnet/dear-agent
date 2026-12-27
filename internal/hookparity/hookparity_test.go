@@ -153,6 +153,9 @@ func TestSourceHooksRunOutsideTheModule(t *testing.T) {
 }
 
 func TestCodexSourceSPECContractTransportResolvesRootFromNestedCWD(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
 	root := repoRoot(t)
 	settings := readHookSettings(t, filepath.Join(root, ".codex", "hooks.json"))
 	for _, event := range []string{"Stop", "SubagentStop"} {

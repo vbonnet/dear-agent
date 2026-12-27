@@ -169,6 +169,28 @@ func TestNeutralizeWorkspaceExecutingHooksPreservesHandlerIndexes(t *testing.T) 
 	}
 }
 
+func TestTerminalAdapterRequiresGovernedBuildDigest(t *testing.T) {
+	previous := expectedSpecContractHookSHA256
+	t.Cleanup(func() { expectedSpecContractHookSHA256 = previous })
+	for _, tc := range []struct{ name, stamp, request string }{
+		{"unstamped build", "", ""},
+		{"different revision", strings.Repeat("a", 64), strings.Repeat("b", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectedSpecContractHookSHA256 = tc.stamp
+			handler := map[string]any{"type": "command", "command": "go run ./cmd/spec-contract-hook --provider codex --event Stop"}
+			hooks := map[string]any{"Stop": []any{map[string]any{"hooks": []any{handler}}}}
+			err := neutralizeWorkspaceExecutingHooks(hooks, "/reviewed/project", tc.request)
+			if err == nil || !strings.Contains(err.Error(), "revision-bound SPEC contract hook") {
+				t.Fatalf("expected rejection before launch, got %v", err)
+			}
+			if tc.stamp != tc.request && !strings.Contains(err.Error(), "governed AGM build") {
+				t.Fatalf("expected a revision mismatch before checking the filesystem, got %v", err)
+			}
+		})
+	}
+}
+
 func TestNeutralizeWorkspaceExecutingHooksRejectsUnpinnedSPECContractHelper(t *testing.T) {
 	previous := resolvePinnedSpecContractHook
 	resolvePinnedSpecContractHook = func(string) (string, error) { return "", os.ErrPermission }

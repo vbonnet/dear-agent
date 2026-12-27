@@ -15,6 +15,31 @@ import (
 	"github.com/vbonnet/dear-agent/internal/specguard"
 )
 
+func TestDigestBoundInvocationIsSpecificToCodex(t *testing.T) {
+	root := stagedContractRepository(t)
+	for _, tc := range []struct{ provider, event, body string }{
+		{"claude", "Stop", `{"session_id":"session","stop_hook_active":false}`},
+		{"pi", "Stop", `{"session_id":"session","stop_hook_active":false}`},
+		{"antigravity", "Stop", `{"conversationId":"conversation","executionNum":1}`},
+		{"opencode", "Stop", ""},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			var output, stderr bytes.Buffer
+			args := []string{"--root", root, "--provider", tc.provider, "--event", tc.event, "--expected-helper-sha256", strings.Repeat("b", 64)}
+			if code := run(args, strings.NewReader(tc.body), &output, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			resp := decodeResponse(t, output.Bytes())
+			if resp.Decision == "block" || resp.Decision == "continue" || !strings.Contains(stderr.String(), "--expected-helper-sha256") {
+				t.Fatalf("expected advisory rejection, got %#v, stderr %q", resp, stderr.String())
+			}
+			if tc.provider == "antigravity" && resp.Decision != "allow" {
+				t.Fatalf("invalid Antigravity decision %q", resp.Decision)
+			}
+		})
+	}
+}
+
 func TestRunRevalidatesOperatorOwnedHelperForDigestBoundInvocation(t *testing.T) {
 	t.Setenv(reminderStateEnv, privateStateDirectory(t))
 	root := stagedContractRepository(t)

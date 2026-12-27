@@ -117,6 +117,11 @@ func run(args []string, input io.Reader, output, stderr io.Writer) int {
 	if !supportedProviderEvent(protocol, *event) {
 		return emitJSON(output, protocolFailure(protocol, *event, "Cooperative SPEC contract check unavailable: native provider protocol does not support the requested terminal event"))
 	}
+	if *expectedHelperSHA256 != "" && protocol != protocolCodex {
+		const reason = "Cooperative SPEC contract check unavailable: --expected-helper-sha256 requires the Codex terminal protocol"
+		_, _ = fmt.Fprintln(stderr, reason)
+		return emitJSON(output, protocolFailure(protocol, *event, reason))
+	}
 	payload, err := readBoundedInput(input, maxHookInputBytes)
 	if err != nil {
 		return emitJSON(output, protocolFailure(protocol, *event, "Cooperative SPEC contract check unavailable: hook input exceeded its safety limit"))
@@ -147,9 +152,6 @@ func run(args []string, input io.Reader, output, stderr io.Writer) int {
 	}
 	if *expectedHelperSHA256 != "" {
 		if err := verifyOperatorOwnedHelperDigest(*expectedHelperSHA256); err != nil {
-			if protocol != protocolCodex {
-				return emitJSON(output, hookResponse{Decision: "block", Reason: operatorOwnedHelperDigestMismatchMessage})
-			}
 			alreadyClaimed, claimUnavailable := false, false
 			claimed, claimErr := codexHelperDigestMismatchAlreadyClaimed(resolvedRepository, payload, *expectedHelperSHA256)
 			if claimErr == nil {
