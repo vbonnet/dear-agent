@@ -26,9 +26,9 @@
     3 usage
 
   absence-alarm watches the heartbeat this job writes (pulse
-  disk-ledger-heartbeat in deploy/absence-alarm/pulses.json), so a check that
-  stops running alarms. The exit verdict itself is recorded in that heartbeat
-  and in the logs below; no pulse runs the command for its exit code yet.
+  disk-ledger-heartbeat in deploy/absence-alarm/pulses.json). The latest
+  report carries healthy_at only on success. A failed check replaces the
+  previous success and a missed schedule lets the timestamp expire.
 
   The plist is a TEMPLATE: __HOME__ is substituted before staging into
   ~/Library/LaunchAgents.

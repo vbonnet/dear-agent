@@ -30,7 +30,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-09** When the json flag is given, the system shall emit the roots, the health verdict, the leaks, and the exit code as JSON.
 
-**CMD-DISK-LEDGER-10** When the heartbeat flag names a path, the system shall write a heartbeat there so its own absence is detectable.
+**CMD-DISK-LEDGER-10** When the heartbeat flag names a path, the system shall atomically publish each verdict with its observation time and include a healthy timestamp only on exit 0.
 
 **CMD-DISK-LEDGER-11** If the heartbeat cannot be written, then the system shall report that to stderr and shall not change the health verdict.
 
@@ -44,11 +44,13 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-16** If arguments include a positional value, a negative grace period, a nonpositive window or a reclaim value below the default sentinel of -1, then the system shall exit 3 before writing a report or heartbeat.
 
+**CMD-DISK-LEDGER-17** If the latest scheduled report is missing, unhealthy or older than one hour, then the registered absence alarm shall report a missing or undetermined health signal.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/disk_ledger_guardrails.feature`
 - Test consequence: the feature enforces that both disk-ledger packages keep co-located SPEC coverage; a package that drops its SPEC fails the scenario.
-- Command tests: `cmd/disk-ledger/main_test.go`, `cmd/disk-ledger/owner_evidence_test.go`
+- Command tests: `cmd/disk-ledger/main_test.go`, `cmd/disk-ledger/owner_evidence_test.go`, `cmd/disk-ledger/heartbeat_contract_test.go`
 - Library spec: `pkg/diskledger/SPEC.md`
 - Schedule: `deploy/launchd/com.dear-agent.disk-ledger.plist`
 - Heartbeat pulse: `disk-ledger-heartbeat` in `deploy/absence-alarm/pulses.json`

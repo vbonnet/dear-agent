@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/fileutil"
 	"github.com/vbonnet/dear-agent/pkg/diskledger"
 )
 
@@ -296,15 +297,19 @@ func writeHeartbeat(path string, rep report) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"at":                 rep.At,
 		"exit":               rep.Exit,
 		"status":             rep.status(),
 		"unverified_owners":  rep.UnverifiedOwners,
 		"leaked_bytes_total": rep.LeakedBytes,
-	})
+	}
+	if rep.Exit == exitHealthy {
+		fields["healthy_at"] = rep.At
+	}
+	data, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o600)
+	return fileutil.AtomicWrite(path, append(data, '\n'), 0o600)
 }

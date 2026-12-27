@@ -44,10 +44,11 @@
     },
     {
       "name": "disk-ledger-heartbeat",
-      "type": "file_mtime",
+      "type": "json_timestamp",
+      "field": "healthy_at",
       "path": "~/.local/state/dear-agent/disk-ledger.heartbeat.json",
       "window": "1h",
-      "expect": "a disk-ledger check within 1h (4 missed 15-min launchd intervals)"
+      "expect": "a healthy disk-ledger verdict within 1h, with no later failing check"
     },
     {
       "name": "gobin-guard-heartbeat",
