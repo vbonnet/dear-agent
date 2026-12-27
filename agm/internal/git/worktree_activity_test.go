@@ -59,6 +59,22 @@ func TestWorktreeActivity(t *testing.T) {
 		t.Errorf("after a commit: %v, %v; want just now", got, err)
 	}
 
+	// Replacing the logs folder with a file makes the reflog unreadable for any
+	// user, where a permission bit would not stop root.
+	logs := filepath.Join(gitDir, "logs")
+	if err := os.RemoveAll(logs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WorktreeActivity(wt); err != nil {
+		t.Errorf("without a reflog: %v; a repository can have reflogs off", err)
+	}
+	if err := os.WriteFile(logs, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := WorktreeActivity(wt); err == nil {
+		t.Errorf("unreadable reflog gave %v; want an error, because it may hide a recent commit", got)
+	}
+
 	if _, err := WorktreeActivity(repo); err == nil {
 		t.Error("a main checkout has no worktree link and must be an error")
 	}

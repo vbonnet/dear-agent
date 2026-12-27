@@ -1,7 +1,9 @@
 package git
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,9 +44,14 @@ func WorktreeActivity(worktreePath string) (time.Time, error) {
 	if head.ModTime().After(latest) {
 		latest = head.ModTime()
 	}
-	// The reflog moves with every commit. A repository can have reflogs off.
+	// The reflog moves with every commit. A repository can have reflogs off,
+	// but one that is there and cannot be read may hide recent work.
 	reflog, err := os.Stat(filepath.Join(gitDir, "logs", "HEAD")) //nolint:gosec // only stats the folder git links to
-	if err == nil && reflog.ModTime().After(latest) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return time.Time{}, fmt.Errorf("stat worktree reflog: %w", err)
+	case reflog.ModTime().After(latest):
 		latest = reflog.ModTime()
 	}
 	return latest, nil
