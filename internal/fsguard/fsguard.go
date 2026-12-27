@@ -207,7 +207,7 @@ func (g *Guard) isClaudeMemory(p string) bool {
 	rel := strings.Split(strings.TrimPrefix(p, projects+string(os.PathSeparator)),
 		string(os.PathSeparator))
 	for _, seg := range rel {
-		if seg == ".." {
+		if seg == "" || seg == "." || seg == ".." {
 			return false
 		}
 	}

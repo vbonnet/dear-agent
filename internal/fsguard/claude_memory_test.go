@@ -1,6 +1,7 @@
 package fsguard
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -57,7 +58,8 @@ func TestClaudeMemoryCarveout_NoTraversal(t *testing.T) {
 	projects := filepath.Join(home, ".claude", "projects")
 
 	for _, p := range []string{
-		projects + "/..|memory",
+		projects + "/slug/memory/../notes.md",
+		projects + "/slug/memory/../../../settings.json",
 		projects + "/../memory/settings.json",
 		projects + "/x/../../memory/settings.json",
 	} {
@@ -69,8 +71,37 @@ func TestClaudeMemoryCarveout_NoTraversal(t *testing.T) {
 		}
 	}
 
-	// A literal ".." segment handed straight to ClassifyResolved is rejected too.
-	if ok, _ := g.ClassifyResolved(projects + "/slug/../../memory/x"); ok {
-		t.Error("unresolved traversal must not be exempt")
+	for _, slug := range []string{"", ".", ".."} {
+		if ok, _ := g.ClassifyResolved(projects + "/" + slug + "/memory/x"); ok {
+			t.Errorf("invalid project slug %q must not be exempt", slug)
+		}
+	}
+}
+
+func TestClaudeMemoryClassifiesResolvedDestination(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	policy := DefaultPolicy(home)
+	policy.Writable = nil // The test home itself lives under the temporary directory.
+	g := NewWithPolicy(policy)
+	project := filepath.Join(home, ".claude", "projects", "example")
+	memory := filepath.Join(project, "memory")
+	if err := os.MkdirAll(memory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".claude"), filepath.Join(memory, "config")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path    string
+		allowed bool
+	}{
+		{"memory/MEMORY.md", true},
+		{"memory/../notes.md", false},
+		{"memory/config/settings.json", false},
+	} {
+		if got, msg := g.Classify(tc.path, project); got != tc.allowed {
+			t.Errorf("Classify(%q) = %t (%s), want %t", tc.path, got, msg, tc.allowed)
+		}
 	}
 }
