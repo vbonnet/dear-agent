@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,9 @@ func TestCanonicalCacheReportsVolumeMovementSeparately(t *testing.T) {
 }
 
 func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
 	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
 	ageTrimEntries(t, root)
 	shard := filepath.Join(root, "00")
@@ -82,9 +86,6 @@ func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses directory permissions")
-	}
 	other := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
 	ageTrimEntries(t, other)
 	skipped := t.TempDir()
@@ -105,6 +106,80 @@ func TestCacheFailedTrimCannotReportSuccessfulReclaim(t *testing.T) {
 	}
 	if !strings.Contains(summarizeCanonicalCacheTrim(res), obs.Error) {
 		t.Errorf("missing cause of unavailable measurement: %s", summarizeCanonicalCacheTrim(res))
+	}
+}
+
+// The cache can remain traversable for a trim after losing permission to
+// open its root for sampling. Only the volume observation should fail.
+func TestUnreadableVolumeDoesNotCancelTrim(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	ageTrimEntries(t, root)
+	cfg := canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1, Trim: true}.withDefaults()
+	m, ok := measureRemovable(root, cfg)
+	if !ok || m.total == 0 || len(m.errs) > 0 {
+		t.Fatal("could not measure populated cache")
+	}
+	if err := os.Chmod(root, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(root, 0o700)
+	if f, err := os.Open(root); err == nil {
+		f.Close()
+		t.Skip("platform permits opening a search-only directory")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	res := canonicalCacheTrimResult{Errors: make(map[string]string)}
+	res.VolumeSpace = map[string]volumeReceipt{root: reportCacheTrim(m, cfg, &res)}
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := readTrimReceipt(t, res)
+	sample := got.Volumes[root]
+	if len(res.Errors) != 0 || nonEmptyShards(t, root) != 0 || got.Removed != m.total {
+		t.Fatalf("missing volume reading changed the trim: %+v", res)
+	}
+	if sample.Error == "" || sample.Delta != nil || sample.Before != nil || sample.After != nil {
+		t.Fatalf("unexpected measurement for unreadable cache: %+v", sample)
+	}
+}
+
+func TestFailedGrowingShardCannotSubtractFromOtherRemovals(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	ageTrimEntries(t, root)
+	cfg := canonicalCacheConfig{Dirs: []string{root}, MaxBytes: 1, Trim: true}.withDefaults()
+	shard := filepath.Join(root, "00")
+	initial := cacheBytes(t, root)
+	bad := filepath.Join(shard, shardEntryName("00"))
+	prior, err := os.Stat(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := measureRemovable(root, cfg)
+	if !ok || len(m.errs) != 0 || m.total != initial {
+		t.Fatal("could not measure populated cache")
+	}
+	if err := os.WriteFile(bad, make([]byte, 8192), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aged(t, bad, 48*time.Hour)
+	if err := os.Chmod(shard, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(shard, 0o700)
+	res := canonicalCacheTrimResult{Errors: make(map[string]string)}
+	sample := reportCacheTrim(m, cfg, &res)
+	if sample.Error == "" || res.Errors[shard] == "" || nonEmptyShards(t, root) != 1 {
+		t.Fatalf("expected one failed shard: %+v, %+v", sample, res)
+	}
+	if want := initial - prior.Size(); res.BytesReclaimed != want {
+		t.Errorf("failed growth changed logical removals: got %d, want %d", res.BytesReclaimed, want)
 	}
 }
 

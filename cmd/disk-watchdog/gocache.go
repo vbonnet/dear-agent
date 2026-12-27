@@ -105,8 +105,9 @@ type canonicalCacheTrimResult struct {
 	Trimmed []string `json:"trimmed,omitempty"`
 	// BytesReclaimed retains the legacy logical estimate from shard file lengths.
 	// Shared inodes and clones can leave those same blocks allocated.
-	BytesReclaimed int64                    `json:"bytes_reclaimed"`
-	VolumeSpace    map[string]volumeReceipt `json:"volume_space,omitempty"`
+	BytesReclaimed int64 `json:"bytes_reclaimed"`
+	// VolumeSpace records signed changes or a measurement error per attempted root.
+	VolumeSpace map[string]volumeReceipt `json:"volume_space,omitempty"`
 	// BytesReclaimable is what a non-dry-run pass would have deleted.
 	BytesReclaimable int64             `json:"bytes_reclaimable,omitempty"`
 	Skipped          map[string]string `json:"skipped,omitempty"`
@@ -182,10 +183,10 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 			}
 			continue
 		}
+		if res.VolumeSpace == nil {
+			res.VolumeSpace = make(map[string]volumeReceipt, len(measured))
+		}
 		for _, m := range measured {
-			if res.VolumeSpace == nil {
-				res.VolumeSpace = make(map[string]volumeReceipt)
-			}
 			res.VolumeSpace[m.root] = reportCacheTrim(m, g, &res)
 			res.Trimmed = append(res.Trimmed, m.root)
 		}

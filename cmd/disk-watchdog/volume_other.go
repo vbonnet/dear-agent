@@ -2,6 +2,9 @@
 
 package main
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
-func availableBytes(*os.File) (int64, error) { return 0, os.ErrInvalid }
+func availableBytes(*os.File) (int64, error) { return 0, errors.ErrUnsupported }

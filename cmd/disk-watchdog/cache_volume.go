@@ -23,8 +23,8 @@ func observedMovement(before, after int64) volumeReceipt {
 	return volumeReceipt{spaceSample: &spaceSample{Before: before, After: after, Delta: after - before}}
 }
 
-// A measurement failure cannot change which caches may be trimmed. Keep
-// the attempt's error visible separately from the admission brake decision.
+// reportCacheTrim records volume movement separately from logical removals.
+// A measurement failure does not change which caches may be trimmed.
 func reportCacheTrim(m cacheMeasurement, g canonicalCacheConfig, res *canonicalCacheTrimResult) volumeReceipt {
 	file, err := os.Open(m.root)
 	var before int64
