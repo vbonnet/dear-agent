@@ -23,6 +23,8 @@ signals so session creation cannot hang indefinitely.
 
 **READY-06** When launching Claude, the system shall apply `AGM_READY_TIMEOUT_SECONDS` to the composer wait within 5 to 600 seconds and to the association wait within 5 to 120 seconds. Missing or invalid overrides shall keep their respective 90-second and 15-second defaults.
 
+An existing override below 90 seconds now shortens the composer wait. For example, 30 seconds raises the association budget from 15 but cuts the composer budget from 90. Unset the override to keep both defaults.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/harness_parity.feature`
