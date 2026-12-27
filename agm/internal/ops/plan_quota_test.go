@@ -2,6 +2,7 @@ package ops
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -138,24 +139,49 @@ func TestEmptyPlansDoNotStopHarnessesWithoutOne(t *testing.T) {
 	wantRefusal(t, CheckPlanQuota("claude-code", "sonnet"))
 }
 
-// Antigravity runs Claude models on the Google plan, so an empty Claude plan is
-// no reason to stop it.
-func TestPartnerModelIgnoresTheModelMakersEmptyPlan(t *testing.T) {
-	savedPlans(t, time.Now(),
-		quota.ProviderState{Family: "anthropic", Readable: true, BreakerState: "open", Reason: "empty"},
-		quota.ProviderState{Family: "gemini", Readable: true, BreakerState: "closed", RemainingPercent: 80})
-	var out strings.Builder
-	if err := checkPlanQuota("agy", "claude-opus-4.6-thinking", &out); err != nil {
-		t.Fatal(err)
-	}
-	if out.Len() != 0 {
-		t.Errorf("the Google plan was there to check: %s", out.String())
-	}
+type dashboard string
+
+func (d dashboard) Read(context.Context) (*quota.Snapshot, error) {
+	return quota.ParseCodexBarDashboard([]byte(d), nil)
 }
 
-func TestEmptyPlanUsesHarnessForPartnerModel(t *testing.T) {
+// Antigravity runs Claude and GPT models on the Google plan and counts them
+// apart from its Gemini ones. Each launch is judged by the budget its model
+// draws on, and an empty Claude or ChatGPT plan is no reason to stop it.
+func TestAGYLaunchUsesItsModelsBudget(t *testing.T) {
+	partner := map[string]bool{
+		"": false, "sonnet": false, "3.1-pro-high": false, "Gemini 3.5 Flash (High)": false,
+		"claude-opus-4.6-thinking": true, "opus": true, "gpt-oss-120b-medium": true,
+	}
+	for _, left := range []struct{ gemini, partner int }{{0, 70}, {70, 0}, {70, 70}, {0, 0}} {
+		now := time.Now().UTC()
+		meter := quota.New(quota.Options{RefreshInterval: -1, Reader: dashboard(fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%q,"providers":[
+			{"id":"claude","enabled":true,"windows":[{"label":"Weekly","remainingPercent":0}]},
+			{"id":"codex","enabled":true,"windows":[{"label":"Weekly","remainingPercent":0}]},
+			{"id":"antigravity","enabled":true,"windows":[{"label":"Gemini weekly","remainingPercent":%d},{"label":"Claude/GPT weekly","remainingPercent":%d}]}]}`,
+			now.Format(time.RFC3339), left.gemini, left.partner))})
+		snapshot, err := meter.Refresh(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		savedPlans(t, now, quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now).Providers...)
+		for model, isPartner := range partner {
+			room := left.gemini
+			if isPartner {
+				room = left.partner
+			}
+			var out strings.Builder
+			if err := checkPlanQuota("agy", model, &out); (err != nil) != (room == 0) || out.Len() > 0 {
+				t.Errorf("%+v, model %q: %v %s", left, model, err, out.String())
+			}
+		}
+	}
+	// A dashboard without that budget says nothing about it.
 	emptyPlan(t, "gemini")
-	wantRefusal(t, CheckPlanQuota("agy", "claude-opus-4.6-thinking"))
+	var out strings.Builder
+	if err := checkPlanQuota("agy", "opus", &out); err != nil || !strings.Contains(out.String(), quota.PartnerFamily) {
+		t.Errorf("unmeasured budget: %v %q", err, out.String())
+	}
 }
 
 func TestEmptyPlanBlocksBeforeCodexThread(t *testing.T) {

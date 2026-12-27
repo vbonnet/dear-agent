@@ -121,9 +121,9 @@ lives, so refusing to start one is the control that actually bounds cost;
 refusing a call inside a session already running mostly just breaks that
 session. The check is `ops.CheckPlanQuota`, on the shared path that CLI, MCP,
 child, fallback and resume launches all take, plus one call before a supervisor
-starts. It reads the harness, not the model name, to decide whose plan pays: a
-Claude model run through AGY spends the Google plan. A reading older than 15
-minutes doesn't count.
+starts. The harness, not the model name, decides whose plan pays: a Claude model
+run through AGY spends the Google plan's separate budget for such models. A
+reading older than 15 minutes doesn't count.
 
 The circuit breaker was meant to hold this gate, and `provider_quota` still
 exists there with no caller. The breaker is asked about a session name and not
