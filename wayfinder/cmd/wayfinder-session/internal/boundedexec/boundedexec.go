@@ -101,6 +101,14 @@ type Result struct {
 // Run executes the command. It always returns: either the command finished, or
 // the deadline expired and WaitDelay released the wait.
 func (c Command) Run() Result {
+	// A caller that is already done gets no command at all: AfterFunc below
+	// cancels asynchronously, so without this check a cancelled caller could
+	// still see the command start.
+	if c.Context != nil {
+		if err := c.Context.Err(); err != nil {
+			return Result{Err: fmt.Errorf("%s not started: %w", c.Label, err)}
+		}
+	}
 	progress := c.Progress
 	if progress == nil {
 		progress = os.Stderr

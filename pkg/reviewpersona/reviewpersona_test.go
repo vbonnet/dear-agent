@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -87,14 +88,29 @@ func TestResolvePicksOneBackendUnlessTheUserNamesThem(t *testing.T) {
 	}
 }
 
+// TestResolveRejectsMisconfiguration: a backend the user named, or asked for
+// with CLAUDE_CODE_USE_VERTEX=1, that cannot run is a configuration error and
+// never a quiet switch to another backend (REVIEWPERSONA-05, 15).
 func TestResolveRejectsMisconfiguration(t *testing.T) {
-	for name, vars := range map[string]map[string]string{
-		"unknown backend":    {BackendEnv: "gpt"},
-		"api without a key":  {BackendEnv: "api"},
-		"same backend twice": {BackendEnv: "oauth,oauth"},
-	} {
-		if _, err := Resolve(fakeEnv(vars, true)); err == nil {
-			t.Errorf("%s accepted", name)
+	vertexFull := map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5"}
+	cases := map[string]struct {
+		vars map[string]string
+		cli  bool
+	}{
+		"unknown backend":                       {map[string]string{BackendEnv: "gpt"}, true},
+		"api without a key":                     {map[string]string{BackendEnv: "api"}, true},
+		"same backend twice":                    {map[string]string{BackendEnv: "oauth,oauth"}, true},
+		"explicit oauth without the CLI":        {map[string]string{BackendEnv: "oauth", APIKeyEnv: "k"}, false},
+		"explicit vertex without the CLI":       {merge(vertexFull, map[string]string{BackendEnv: "vertex"}), false},
+		"explicit vertex without the switch":    {map[string]string{BackendEnv: "vertex", "ANTHROPIC_VERTEX_PROJECT_ID": "p", "CLOUD_ML_REGION": "us-east5"}, true},
+		"explicit vertex without the project":   {map[string]string{BackendEnv: "vertex", "CLAUDE_CODE_USE_VERTEX": "1", "CLOUD_ML_REGION": "us-east5"}, true},
+		"auto vertex switch, no project":        {map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "CLOUD_ML_REGION": "us-east5"}, true},
+		"auto vertex switch, no region":         {map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "p"}, true},
+		"auto vertex switch, no CLI, a key set": {merge(vertexFull, map[string]string{APIKeyEnv: "k"}), false},
+	}
+	for name, tc := range cases {
+		if sel, err := Resolve(fakeEnv(tc.vars, tc.cli)); err == nil {
+			t.Errorf("%s resolved to %+v", name, sel)
 		}
 	}
 }
@@ -253,4 +269,10 @@ func TestReviewRejectsOversizeArtifacts(t *testing.T) {
 	if _, err := r.Review(context.Background(), p, "PLAN", "big.md", strings.Repeat("x", MaxArtifactBytes+1)); err == nil {
 		t.Error("oversize artifact reviewed")
 	}
+}
+
+func merge(a, b map[string]string) map[string]string {
+	out := maps.Clone(a)
+	maps.Copy(out, b)
+	return out
 }

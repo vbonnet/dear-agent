@@ -424,3 +424,53 @@ func TestCancellingTheGateStopsARunningCLIReview(t *testing.T) {
 		t.Errorf("the CLI started %d times; no review should follow a cancellation", n)
 	}
 }
+
+func writeOneApproachPlan(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	plan := "# PLAN Design\n\n## Approach A: Monolith\n\nOne approach only.\n\n## Decision\n\nMonolith.\n"
+	if err := os.WriteFile(filepath.Join(dir, "PLAN-design.md"), []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestMissingLoginSkipsBeforeLateralThinking: a claude CLI on PATH that is
+// not signed in resolves as a backend. PLAN must still reach the missing-login
+// skip, not block on lateral thinking first (WFVALID-35). Once a login works,
+// lateral thinking is enforced as before.
+func TestMissingLoginSkipsBeforeLateralThinking(t *testing.T) {
+	oauth := []reviewpersona.Backend{reviewpersona.BackendOAuth}
+	withReview(t, oauth, nil, scripted(nil))
+	l := &GateLedger{}
+	if err := ValidateGate(writeOneApproachPlan(t), "PLAN", nil, l); err != nil {
+		t.Fatalf("PLAN blocked on lateral thinking before the missing login skipped it: %v", err)
+	}
+	if e := l.Entries(); len(e) != 1 || e[0].Result != ResultSkipped {
+		t.Fatalf("want one skipped review, got %v", e)
+	}
+
+	withReview(t, oauth, nil, voteAs(allGO()))
+	if err := ValidateGate(writeOneApproachPlan(t), "PLAN", nil, &GateLedger{}); err == nil {
+		t.Fatal("a one-approach PLAN passed with a working login")
+	}
+}
+
+// TestIncompleteReviewKeepsAnAdvisoryNoGo: a NO-GO from a persona that
+// cannot block, then a missing login, is incomplete, and the ledger keeps
+// that persona's concern (WFVALID-41).
+func TestIncompleteReviewKeepsAnAdvisoryNoGo(t *testing.T) {
+	withReview(t, api(), nil, scripted(map[string]func() (*Vote, error){
+		"tech-lead": func() (*Vote, error) {
+			return &Vote{Persona: "tech-lead", Verdict: "NO-GO", CanBlock: false}, nil
+		},
+	}))
+	l := &GateLedger{}
+	if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
+		t.Fatalf("an advisory NO-GO blocked PLAN: %v", err)
+	}
+	e := l.Entries()
+	if len(e) != 1 || e[0].Result != ResultNotPassed || !strings.Contains(e[0].Reason, "advisory NO-GO from tech-lead") {
+		t.Fatalf("ledger lost the advisory NO-GO: %v", e)
+	}
+}

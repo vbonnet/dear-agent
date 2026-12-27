@@ -185,6 +185,29 @@ func TestRunStopsWhenTheCallerCancels(t *testing.T) {
 	}
 }
 
+// TestRunNeverStartsForACancelledCaller: a command whose caller is already
+// done must not start.
+func TestRunNeverStartsForACancelledCaller(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "ran")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := Command{
+		Label:    "never",
+		Name:     "sh",
+		Args:     []string{"-c", `touch "$1"`, "sh", marker},
+		Context:  ctx,
+		Progress: &bytes.Buffer{},
+	}.Run()
+	if !errors.Is(res.Err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", res.Err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the command ran for a caller that was already cancelled")
+	}
+}
+
 func waitForFile(t *testing.T, path string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
