@@ -92,7 +92,8 @@ func compilationRuns(dir, language string) bool {
 // one of dirs holds it and builds its language there. C and C++ in a Go
 // package count as Go's: cgo compiles them with the package. Go's commands
 // stop at a module boundary, so a Go file inside a nested module, one below
-// dir with its own go.mod, is not checked by dir's Go toolchain.
+// dir with its own go.mod, is not checked by dir's Go toolchain. A go.work or
+// go.work.sum is checked by the builds of the modules that go.work uses.
 func unbuiltCode(root string, dirs, files []string) (unbuilt []string, owned int) {
 	built := make(map[string][]string, len(dirs))
 	for _, dir := range dirs {
@@ -106,6 +107,9 @@ func unbuiltCode(root string, dirs, files []string) (unbuilt []string, owned int
 		owned++
 		abs := filepath.Join(root, filepath.FromSlash(file))
 		checked := slices.ContainsFunc(dirs, func(dir string) bool {
+			if isWorkspaceFile(file) && slices.Contains(built[dir], "go") && readsWorkspace(root, dir, file) {
+				return true
+			}
 			if !holds(dir, abs) {
 				return false
 			}
@@ -141,6 +145,21 @@ func nestedGoModule(root, within, file string) string {
 		}
 	}
 	return ""
+}
+
+// isWorkspaceFile reports whether a changed path is a go.work or its
+// go.work.sum.
+func isWorkspaceFile(file string) bool {
+	name := path.Base(file)
+	return name == "go.work" || name == "go.work.sum"
+}
+
+// readsWorkspace reports whether the Go build in dir reads the workspace file
+// at the slash-separated path file: dir is a module that go.work uses. A
+// workspace root is no module, so the members it lists build its go.work.
+func readsWorkspace(root, dir, file string) bool {
+	members, _ := workspaceMembers(root, ".", path.Dir(file))
+	return slices.Contains(members, worktreePath(root, dir))
 }
 
 // worktreePath is dir, an absolute path in the worktree at root, as a

@@ -209,6 +209,44 @@ func TestCanCompletePhase_GoWorkChangesBuildItsMembers(t *testing.T) {
 	}
 }
 
+// workspaceRepo is a repository whose root holds only a go.work that uses sub
+// and second, both modules with passing tests, plus extra.
+func workspaceRepo(extra map[string]string) map[string]string {
+	files := map[string]string{
+		"go.work":    "go 1.26\n\nuse (\n\t./sub\n\t./second\n)\n",
+		"sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest,
+		"second/go.mod": "module example.com/second\n\ngo 1.26\n", "second/second.go": secondModule, "second/second_test.go": secondTest,
+	}
+	maps.Copy(files, extra)
+	return files
+}
+
+// A change to go.work alone is built by the members it selects: each one's go
+// command reads the workspace file.
+func TestCanCompletePhase_OnlyGoWorkChanged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	base := workspaceRepo(nil)
+	base["go.work"] = "go 1.26\n\nuse ./sub\n"
+	for name, change := range map[string]map[string]string{
+		"go.work":     {"go.work": workspaceRepo(nil)["go.work"]},
+		"go.work.sum": {"go.work.sum": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := repoWithChange(t, base, change)
+			stamp, err := buildChange(t, repo, "")
+			if err != nil {
+				t.Fatalf("a working go.work change was rejected: %v", err)
+			}
+			if strings.Contains(stamp, "not built") {
+				t.Errorf("stamp %q names the workspace file as not built", stamp)
+			}
+			wantGates(t, stamp, filepath.Join(repo.dir, "sub"), "build=passed", "tests=passed", "code-verification=passed")
+		})
+	}
+}
+
 // A cached pass stands for the directories it built: the same commit with a
 // change that selects other modules, as another Base can, is verified again.
 func TestGate9_CacheIsBoundToTheBuildDirectories(t *testing.T) {
