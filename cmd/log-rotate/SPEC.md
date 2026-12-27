@@ -11,7 +11,7 @@ size, age, count, and optional compression.
 
 **LRC-01** When no targets are supplied, the command shall select only single-link regular files at the VROOM trail and dear-agent state log locations under a literal absolute home, skip linked files and directory components below that home, and refuse a missing or relative home before rotation.
 
-**LRC-02** When explicit target patterns are supplied, the command shall expand a leading home reference literally, expand globs in the supplied suffix, and select regular files in deduplicated lexical order.
+**LRC-02** When explicit target patterns are supplied, the command shall expand a leading home reference literally, expand globs in the supplied suffix, and select regular files in deduplicated lexical order while skipping symlink entries even when named explicitly.
 
 **LRC-03** When a live log exceeds the configured size, the command shall rotate it through the shared log-rotation implementation.
 

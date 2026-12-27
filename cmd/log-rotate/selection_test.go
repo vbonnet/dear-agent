@@ -32,7 +32,7 @@ func TestDefaultRotationRequiresAbsoluteHome(t *testing.T) {
 	for _, home := range []string{"", ".", "relative"} {
 		t.Run("home="+home, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			t.Setenv("HOME", home)
+			setLogHome(t, home)
 			name := filepath.Join(home, ".agm", "vroom", "trail.jsonl")
 			putLog(t, name)
 			code, err := run([]string{"--max-size", "1B"}, io.Discard, io.Discard)
@@ -47,7 +47,7 @@ func TestDefaultRotationRequiresAbsoluteHome(t *testing.T) {
 func TestDefaultRotationUsesLiteralHomeAndRegularFiles(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home[1]")
-	t.Setenv("HOME", home)
+	setLogHome(t, home)
 	log := func(base string) string { return filepath.Join(base, ".local", "state", "dear-agent", "run.log") }
 	live, other := log(home), log(filepath.Join(root, "home1"))
 	putLog(t, live)
@@ -68,7 +68,7 @@ func TestDefaultRotationUsesLiteralHomeAndRegularFiles(t *testing.T) {
 
 func TestDefaultRotationLeavesRedirectedTargetsAlone(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setLogHome(t, home)
 	foreign := t.TempDir()
 	unrelated := filepath.Join(foreign, "external.log")
 	putLog(t, unrelated)
@@ -113,7 +113,7 @@ func TestRotationPrunesOnlySelectedHistory(t *testing.T) {
 }
 func TestHomeGlobUsesOnlyTheRequestedDirectory(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", filepath.Join(root, "home[1]"))
+	setLogHome(t, filepath.Join(root, "home[1]"))
 	selected := filepath.Join(root, "home[1]", "selected.log")
 	other := filepath.Join(root, "home1", "selected.log")
 	putLog(t, selected)
@@ -127,7 +127,7 @@ func TestHomeGlobUsesOnlyTheRequestedDirectory(t *testing.T) {
 
 func TestDefaultRotationPreservesSharedInodes(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setLogHome(t, home)
 	state := filepath.Join(home, ".local", "state", "dear-agent")
 	name := filepath.Join(state, "real.log")
 	putLog(t, name)
@@ -141,4 +141,37 @@ func TestDefaultRotationPreservesSharedInodes(t *testing.T) {
 	}
 	wantLog(t, name, "")
 	wantLog(t, ledger, testLogContent)
+}
+
+func setLogHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	// Stop before any default sweep if this platform uses a different home source.
+	actual, err := os.UserHomeDir()
+	if home == "" && err != nil {
+		return
+	}
+	if err != nil || actual != home {
+		t.Fatalf("test home was not selected: %q, %v", actual, err)
+	}
+}
+
+func TestExplicitSymlinkCannotRotateItsReferent(t *testing.T) {
+	home := t.TempDir()
+	setLogHome(t, home)
+	victim := filepath.Join(home, "state.jsonl")
+	alias := filepath.Join(home, "linked.log")
+	putLog(t, victim)
+	if err := os.Symlink(victim, alias); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code, err := run([]string{"--max-size", "1B", alias}, &out, io.Discard); err != nil || code != 0 || !bytes.Contains(out.Bytes(), []byte("no matching log files")) {
+		t.Fatalf("exit %d: %v %s", code, err, out.String())
+	}
+	wantLog(t, victim, testLogContent)
+	if _, err := os.Readlink(alias); err != nil {
+		t.Errorf("link changed: %v", err)
+	}
 }
