@@ -2,6 +2,7 @@ package ops
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,6 +52,10 @@ func TestSweep_StaleWorktreesGoOnceTheirWorkIsSaved(t *testing.T) {
 	}
 	if len(f.delBranch) != 0 {
 		t.Errorf("branches %v were deleted; they hold the commits", f.delBranch)
+	}
+	want := map[string]bool{"/wt/repo/dirty": true, "/wt/repo/unpushed": false, "/wt/repo/detached": false}
+	if !maps.Equal(f.removeArgs, want) {
+		t.Errorf("removed with force: %v, want %v; git has to refuse if a clean one changed", f.removeArgs, want)
 	}
 	for _, w := range res.Worktrees {
 		if w.Class != ClassStale || w.ParkedRef != f.parked[w.Path] {
@@ -139,6 +144,57 @@ func TestSweep_MergedWorktreeWithUnsavableFilesStays(t *testing.T) {
 		if w := res.Worktrees[0]; w.Class != ClassUnknown || w.CannotPark != "holds .env" {
 			t.Errorf("execute=%v: %s, why %q; want the report to say what holds it", execute, w.Class, w.CannotPark)
 		}
+	}
+}
+
+func TestSweep_MergedWorktreeWithARecentlyEditedIgnoredFileStays(t *testing.T) {
+	const wt = "/wt/repo/x"
+	f := mergedWorktrees("x")
+	f.edited = map[string]time.Time{wt: sweepNow.Add(-time.Hour)}
+	res, err := Sweep(executeOpts(), f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if class, reason := classOf(t, res, wt); class != ClassActive || reason != "recently-used" || len(f.removed) != 0 {
+		t.Errorf("got %s/%s, removed %v", class, reason, f.removed)
+	}
+}
+
+// What git ignores in a merged worktree comes back from the reported ref, and
+// the merged branch goes with the folder (OPS-151).
+func TestSweep_MergedRealWorktreeKeepsItsIgnoredFiles(t *testing.T) {
+	root := t.TempDir()
+	repo, base := filepath.Join(root, "src"), filepath.Join(root, "worktrees")
+	git(t, root, "init", "-b", "main", repo)
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-m", "init")
+	wt := filepath.Join(base, "repo", "merged")
+	git(t, repo, "worktree", "add", "-b", "merged", wt)
+	if err := os.WriteFile(filepath.Join(wt, "settings.local"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Sweep(SweepOptions{
+		WorktreesBase: base, Execute: true, ActiveSessionsKnown: true, MinIdle: time.Hour,
+		Now: func() time.Time { return time.Now().Add(24 * time.Hour) },
+	}, NewRealSweepDeps(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) || len(res.Worktrees) != 1 {
+		t.Fatalf("the merged worktree is still there: %+v", res)
+	}
+
+	restored := filepath.Join(root, "restored")
+	git(t, repo, "worktree", "add", "--detach", restored, res.Worktrees[0].ParkedRef)
+	if got, err := os.ReadFile(filepath.Join(restored, "settings.local")); err != nil || string(got) != "mine" {
+		t.Errorf("restored settings read %q, %v", got, err)
+	}
+	if err := gittest.Command(t, repo, "rev-parse", "--verify", "--quiet", "refs/heads/merged").Run(); err == nil {
+		t.Error("the merged branch is still there")
 	}
 }
 

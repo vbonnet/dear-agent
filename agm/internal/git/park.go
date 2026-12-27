@@ -32,19 +32,35 @@ const maxDroppedPaths = 200
 var ErrCannotPark = errors.New("worktree cannot be parked")
 
 // UncommittedActivity returns the newest modification time among the files of a
-// worktree that ParkWorktree would save and the folders they are in, and the zero
-// time when there are none.
+// worktree that ParkWorktree would save, the folders they are in, and the index
+// when something is staged. It returns the zero time when there is nothing.
 // Work that is never committed leaves no other trace of when it happened.
 func UncommittedActivity(worktreePath string) (time.Time, error) {
 	files, err := uncommittedFiles(worktreePath)
 	if err != nil {
 		return time.Time{}, err
 	}
-	ignored, err := sortIgnored(worktreePath)
+	ignored, err := sortIgnored(worktreePath, nil)
 	if err != nil {
 		return time.Time{}, err
 	}
 	var latest time.Time
+	// Staging an old file is work too, and only the index remembers when.
+	staged, err := stagedFiles(worktreePath)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if len(staged) > 0 {
+		index, err := indexPath(worktreePath)
+		if err != nil {
+			return time.Time{}, err
+		}
+		info, err := os.Stat(index)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("stat worktree index: %w", err)
+		}
+		latest = info.ModTime()
+	}
 	for _, f := range slices.Concat(files, ignored.save) {
 		info, err := lstatOrParent(worktreePath, f)
 		if err != nil {
@@ -93,7 +109,9 @@ func lstatOrParent(root, name string) (fs.FileInfo, error) {
 //
 // It refuses, with ErrCannotPark, whatever should not or cannot be saved:
 // another repository inside the folder, ignored files that hold secrets, an
-// unresolved merge, and more than MaxParkedBytes.
+// operation git waits to continue, files whose changes git hides, and more than
+// MaxParkedBytes of files. What is written to the folder after the last look at
+// it is not in the ref, so callers make sure first that nothing uses it.
 func ParkWorktree(worktreePath, name string) (ref string, err error) {
 	if err := CheckParkable(worktreePath); err != nil {
 		return "", err
@@ -106,7 +124,7 @@ func ParkWorktree(worktreePath, name string) (ref string, err error) {
 	if err != nil {
 		return "", err
 	}
-	ignored, err := sortIgnored(worktreePath)
+	ignored, err := sortIgnored(worktreePath, nil)
 	if err != nil {
 		return "", err
 	}
@@ -187,11 +205,15 @@ func commitUncommitted(worktreePath, head, name string, ignored ignoredFiles) (s
 	return commitTree(worktreePath, tree, parkedMessage(name, ignored.drop), parents...)
 }
 
+func indexPath(worktreePath string) (string, error) {
+	return gitLine(worktreePath, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
+}
+
 // copyIndex starts the saved index from the worktree's own, which knows the
 // files a sparse checkout leaves out. An empty index would record them as
 // deleted.
 func copyIndex(worktreePath, to string) error {
-	index, err := gitLine(worktreePath, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	index, err := indexPath(worktreePath)
 	if err != nil {
 		return err
 	}
@@ -206,12 +228,8 @@ func copyIndex(worktreePath, to string) error {
 func verifySaved(worktreePath string, env []string, head string) error {
 	// A repository inside the folder is recorded as a bare pointer to a commit
 	// that only that repository has.
-	added, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "-z", head)
-	if err != nil {
+	if err := checkRepositoryLinks(worktreePath, env, head); err != nil {
 		return err
-	}
-	if bytes.Contains(added, []byte(" 160000 ")) {
-		return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
 	}
 	// Something may have written to the folder in the meantime.
 	if _, err := gitLine(worktreePath, env, "diff-files", "--quiet"); err != nil {
@@ -221,8 +239,23 @@ func verifySaved(worktreePath string, env []string, head string) error {
 	if err != nil {
 		return err
 	}
-	if len(rest) > 0 {
+	ignored, err := sortIgnored(worktreePath, env)
+	if err != nil {
+		return err
+	}
+	if len(rest)+len(ignored.save)+len(ignored.secret) > 0 {
 		return fmt.Errorf("%w: it changed while it was being saved", ErrCannotPark)
+	}
+	return nil
+}
+
+func checkRepositoryLinks(worktreePath string, env []string, head string) error {
+	changed, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "-z", head)
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(changed, []byte(" 160000 ")) {
+		return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
 	}
 	return nil
 }
@@ -285,7 +318,7 @@ func CheckParkable(worktreePath string) error {
 	if err := checkGitState(worktreePath); err != nil {
 		return err
 	}
-	ignored, err := sortIgnored(worktreePath)
+	ignored, err := sortIgnored(worktreePath, nil)
 	if err != nil {
 		return err
 	}
@@ -332,12 +365,18 @@ func checkGitState(worktreePath string) error {
 			return err
 		}
 	}
+	if _, err := gitLine(worktreePath, nil, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		return fmt.Errorf("%w: its HEAD is not a commit", ErrCannotPark)
+	}
 	unmerged, err := gitOutput(worktreePath, nil, "ls-files", "--unmerged", "-z")
 	if err != nil {
 		return err
 	}
 	if len(unmerged) > 0 {
 		return fmt.Errorf("%w: it has unresolved merge conflicts", ErrCannotPark)
+	}
+	if err := checkRepositoryLinks(worktreePath, nil, "HEAD"); err != nil {
+		return err
 	}
 
 	// -v marks assume-unchanged files in lower case and skip-worktree ones with
@@ -367,8 +406,9 @@ type ignoredFiles struct {
 	secret string   // the first file that may hold secrets, which git must not store
 }
 
-func sortIgnored(worktreePath string) (ignoredFiles, error) {
-	out, err := gitOutput(worktreePath, nil, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+// sortIgnored looks at the ignored files that the index in env does not hold.
+func sortIgnored(worktreePath string, env []string) (ignoredFiles, error) {
+	out, err := gitOutput(worktreePath, env, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
 	if err != nil {
 		return ignoredFiles{}, err
 	}
@@ -485,7 +525,7 @@ func uncommittedFiles(worktreePath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	staged, err := gitOutput(worktreePath, nil, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
+	staged, err := stagedFiles(worktreePath)
 	if err != nil {
 		return nil, err
 	}
@@ -493,9 +533,14 @@ func uncommittedFiles(worktreePath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	files := slices.Concat(splitNUL(changed), splitNUL(staged), splitNUL(untracked))
+	files := slices.Concat(splitNUL(changed), staged, splitNUL(untracked))
 	slices.Sort(files)
 	return slices.Compact(files), nil
+}
+
+func stagedFiles(worktreePath string) ([]string, error) {
+	out, err := gitOutput(worktreePath, nil, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
+	return splitNUL(out), err
 }
 
 func splitNUL(out []byte) []string {
