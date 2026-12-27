@@ -126,15 +126,15 @@ roles:
 }
 
 func TestLoadBytesRejectsTierWithoutModel(t *testing.T) {
-	y := `
-roles:
-  bad:
-    primary:
-      effort: high
-`
-	_, err := LoadBytes([]byte(y))
-	if err == nil || !strings.Contains(err.Error(), "model") {
-		t.Errorf("expected model error, got %v", err)
+	for name, primary := range map[string]string{
+		"no model":         "{effort: high}",
+		"blank model":      `{model: "  "}`,
+		"blank bare model": `"  "`,
+	} {
+		_, err := LoadBytes([]byte("roles:\n  bad:\n    primary: " + primary + "\n"))
+		if err == nil || !strings.Contains(err.Error(), "model is required") {
+			t.Errorf("%s: expected model error, got %v", name, err)
+		}
 	}
 }
 

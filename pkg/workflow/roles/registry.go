@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -195,7 +196,7 @@ func (r *Registry) Validate() error {
 			if tier == nil {
 				continue
 			}
-			if tier.Model == "" {
+			if strings.TrimSpace(tier.Model) == "" {
 				return fmt.Errorf("role %q tier %q: model is required", name, tierName)
 			}
 		}
