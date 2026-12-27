@@ -21,15 +21,14 @@ func TestAttemptMergeFailureBeforeMergeRequestIsMarkedNotRequested(t *testing.T)
 	installRequiredCheckFakeGH(t, `
 printf '%s\n' "$*" >> "$FAKE_CALL_LOG"
 case "$*" in
-  "pr view 7 --repo owner/repo --json number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
+  "pr view 7 "*"--json number,"*)
     printf '%s\n' '{"number":7,"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"topic","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}' ;;
-  "pr view 7 --repo owner/repo --json baseRefName") printf '%s\n' '{"baseRefName":"main"}' ;;
-  "api --paginate --slurp repos/owner/repo/rules/branches/main?per_page=100") printf '%s\n' '[[]]' ;;
-  "api repos/owner/repo/branches/main/protection/required_status_checks") printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
-  "pr checks 7 --repo owner/repo --required --json name,state"|\
-  "pr checks 7 --repo owner/repo --json name,state") printf '%s\n' '[]' ;;
-  "pr view 7 --repo owner/repo --json headRefOid,commits")
+  "pr view 7 "*"--json headRefOid,commits"*)
     printf '%s\n' '{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commits":[{"committedDate":"2000-01-01T00:00:00Z"}]}' ;;
+  "pr view 7 "*"--json baseRefName"*) printf '%s\n' '{"baseRefName":"main"}' ;;
+  *"rules/branches/main"*) printf '%s\n' '[[]]' ;;
+  *"branches/main/protection/required_status_checks"*) printf '%s\n' 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
+  "pr checks 7 "*) printf '%s\n' '[]' ;;
   "api repos/owner/repo/pulls/7") printf '%s\n' 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
   *update-branch*|"pr merge "*|*"/merge"*) printf '%s\n' 'unexpected mutation' >&2; exit 9 ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
@@ -86,7 +85,7 @@ func TestAttemptMergeDryRunGateFailureIsMarkedNotRequested(t *testing.T) {
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
 	installRequiredCheckFakeGH(t, `
 case "$*" in
-  "pr view 7 --repo owner/repo --json number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
+  "pr view 7 "*"--json number,"*)
     printf '%s\n' '{"number":7,"state":"MERGED","isDraft":false,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","baseRefName":"main","headRefName":"topic","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
@@ -125,4 +124,19 @@ func captureStderr(t *testing.T, fn func()) string {
 	out := <-done
 	_ = r.Close()
 	return string(out)
+}
+
+// SAFEGIT-43: a confirmation that times out after the merge command ran may
+// follow a request GitHub accepted, so its error carries no not-requested
+// mark even though it reads "pending"; mergeloop keeps the allowance for it.
+func TestPendingConfirmationAfterRequestIsNotMarkedNotRequested(t *testing.T) {
+	err := waitForMergeCompletion(t.Context(), time.Millisecond, time.Millisecond, func() error {
+		return errMergePending
+	})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "pending") {
+		t.Fatalf("pending confirmation error = %v, want one that reads pending", err)
+	}
+	if errors.Is(err, ErrMergeNotRequested) {
+		t.Fatalf("post-request confirmation error marked not requested: %v", err)
+	}
 }

@@ -112,8 +112,16 @@ func TestClassifyMergeError(t *testing.T) {
 	if got := classifyMergeError(softMarked); !errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("marked soft gate: got %v, want ErrNotReady", got)
 	}
-	if got := classifyMergeError(errors.New("soak window not elapsed")); !errors.Is(got, mergeloop.ErrNotReady) {
-		t.Errorf("soft gate: got %v, want ErrNotReady", got)
+	// Without the mark, soft wording proves nothing about whether a merge was
+	// requested: a confirmation that timed out reads "merge is pending" after
+	// GitHub accepted the request, so it must keep the allowance spent.
+	for _, unmarked := range []error{
+		errors.New("soak window not elapsed"),
+		fmt.Errorf("merge completion: watch timeout after 1ms: last error: %w", errors.New("merge is pending")),
+	} {
+		if got := classifyMergeError(unmarked); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
+			t.Errorf("unmarked %q must keep the allowance: got %v", unmarked, got)
+		}
 	}
 	other := errors.New("merge confirmation timed out")
 	if got := classifyMergeError(other); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {

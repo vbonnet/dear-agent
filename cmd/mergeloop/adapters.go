@@ -295,22 +295,24 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
 	return classifyMergeError(err)
 }
 
-// classifyMergeError maps a safe-merge failure onto the driver's sentinels: a
-// soft gate is ErrNotReady, and a requested branch update or any other failure
-// safe-merge marks as ErrMergeNotRequested (it stopped before the provider
-// merge command) is ErrMergeNotStarted, so the driver gives the merge
-// allowance back. Anything else may follow an accepted merge.
+// classifyMergeError maps a safe-merge failure onto the driver's sentinels.
+// Only a failure safe-merge marks ErrMergeNotRequested (it stopped before the
+// provider merge command) can give the merge allowance back: a soft gate
+// among those is ErrNotReady, and any other is ErrMergeNotStarted. An
+// unmarked failure keeps the allowance spent whatever its wording, since a
+// confirmation that times out with "merge is pending" follows a request
+// GitHub may still carry out (MLC-23).
 func classifyMergeError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if !errors.Is(err, safegit.ErrMergeNotRequested) && !errors.Is(err, safegit.ErrBranchUpdateRequested) {
+		return err
+	}
 	if isSoftMergeError(err) {
 		return fmt.Errorf("%w: %w", mergeloop.ErrNotReady, err)
 	}
-	if errors.Is(err, safegit.ErrBranchUpdateRequested) || errors.Is(err, safegit.ErrMergeNotRequested) {
-		return fmt.Errorf("%w: %w", mergeloop.ErrMergeNotStarted, err)
-	}
-	return err
+	return fmt.Errorf("%w: %w", mergeloop.ErrMergeNotStarted, err)
 }
 
 // isSoftMergeError reports whether a safe-merge failure is a transient gate
