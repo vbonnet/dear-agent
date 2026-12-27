@@ -169,7 +169,7 @@ func withSweepLookups(t *testing.T, dir string, execute bool,
 			prevDir, prevExecute, prevLookup, prevExecutableLookup
 	})
 	sweepWorktreesDir, sweepExecute, sweepActiveSessions, sweepExecutableActiveSessions =
-		dir, execute, lookup, executableLookup
+		[]string{dir}, execute, lookup, executableLookup
 }
 
 func failingActiveSessions(context.Context) (map[string]bool, error) {

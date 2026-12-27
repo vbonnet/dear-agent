@@ -7,12 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"sort"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 )
 
@@ -25,9 +25,8 @@ import (
 var worktreeCmd = &cobra.Command{
 	Use:   "worktree",
 	Short: "Cross-repo git worktree maintenance",
-	Long: `Worktree commands operate on the actual worktrees on disk under
-~/worktrees/<repo>/<name>, across every repo — independent of session
-manifests or the on-Stop reaper.
+	Long: `Worktree commands operate on the actual worktrees on disk, across every
+repo and every harness — independent of session manifests or the on-Stop reaper.
 
 Examples:
   agm worktree sweep            # classify everything (read-only)
@@ -39,9 +38,14 @@ Examples:
 var worktreeSweepCmd = &cobra.Command{
 	Use:   "sweep",
 	Short: "Classify all worktrees and reap the provably-merged ones",
-	Long: `Scans every git worktree under the worktrees base dir (default:
-~/worktrees), classifies each, and — only with --execute — removes the ones
-that are provably MERGED and clean, deleting their orphaned local branch.
+	Long: `Scans the git worktrees that sessions of any harness leave behind,
+classifies each, and — only with --execute — removes the ones that are provably
+MERGED and clean, deleting their orphaned local branch.
+
+It cleans ~/worktrees, the worktrees sessions add to $CODEX_HOME/worktrees, and
+.claude/worktrees and .gemini/worktrees in the repositories found there. The
+Codex app removes the ones it makes for its own chats. --worktrees-dir replaces
+all of these. Worktrees registered anywhere else are listed and never touched.
 
 This is the backfill the #120 on-Stop reaper cannot do: it runs over the
 whole pre-existing population regardless of which session (if any) created a
@@ -103,7 +107,7 @@ Examples:
 
 var (
 	sweepExecute      bool
-	sweepWorktreesDir string
+	sweepWorktreesDir []string
 	sweepNoPRCheck    bool
 	sweepOrphanOnly   bool
 	sweepMinIdle      time.Duration
@@ -125,8 +129,8 @@ func init() {
 	worktreeCmd.AddCommand(worktreeSweepCmd)
 	worktreeSweepCmd.Flags().BoolVar(&sweepExecute, "execute", false,
 		"Actually remove provably-merged worktrees (default: dry-run only)")
-	worktreeSweepCmd.Flags().StringVar(&sweepWorktreesDir, "worktrees-dir", "",
-		"Base directory containing worktrees (default: ~/worktrees)")
+	worktreeSweepCmd.Flags().StringArrayVar(&sweepWorktreesDir, "worktrees-dir", nil,
+		"Clean only this directory of worktrees; repeatable (default: where every harness puts them)")
 	worktreeSweepCmd.Flags().BoolVar(&sweepNoPRCheck, "no-pr-check", false,
 		"Disable the gh PR-state oracle; squash-merged husks kept conservatively")
 	worktreeSweepCmd.Flags().BoolVar(&sweepOrphanOnly, "orphan-only", false,
@@ -149,11 +153,13 @@ var (
 func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
-	worktreesBase := sweepWorktreesDir
-	if worktreesBase == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			worktreesBase = filepath.Join(home, "worktrees")
+	where := agent.WorktreeLocations{Folders: sweepWorktreesDir}
+	if len(sweepWorktreesDir) == 0 {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("locate the home directory: %w", err)
 		}
+		where = agent.AllWorktreeLocations(home)
 	}
 
 	// Active-session set: dry-run reporting may fall back to tmux, but --execute
@@ -180,8 +186,8 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 				"--execute would refuse to run\n", err)
 	}
 
-	// Resolve self from the cwd's repo (worktreesBase itself is not a git
-	// repo, so currentWorktreeTopLevel must look up the repo containing the
+	// Resolve self from the cwd's repo (the swept folders are not git repos
+	// themselves, so currentWorktreeTopLevel must look up the repo containing the
 	// cwd) so a sweep run from inside a worktree never reaps itself.
 	selfRepo := ""
 	if wd, wdErr := os.Getwd(); wdErr == nil {
@@ -189,7 +195,7 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 	}
 
 	opts := ops.SweepOptions{
-		WorktreesBase:       worktreesBase,
+		Where:               where,
 		Execute:             sweepExecute,
 		CheckPR:             !sweepNoPRCheck,
 		ActiveSessions:      active,

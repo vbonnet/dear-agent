@@ -283,6 +283,10 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-146** If the work of a `STALE` worktree cannot be saved, then the system shall keep the worktree and report why.
 
+**OPS-148** When `Sweep` finds a worktree registered by a swept repository outside the folders it cleans, the system shall report it as `outside-swept-folders` and shall not remove it.
+
+**OPS-149** When `Discover` reads a harness's folder whose app removes its own nested worktrees, the system shall treat only worktrees directly inside that folder as the sweep's.
+
 **OPS-147** While no stale age is configured, the system shall keep every unmerged worktree.
 
 ### Worker results

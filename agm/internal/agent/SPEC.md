@@ -176,6 +176,8 @@ compatibility.
 
 **AGP-70** When harness health is requested with a selected HOME, the system shall use only an absolute selected home for every filesystem-backed advisory config-directory and Codex OAuth check, and shall perform no such lookup or report such evidence when that value is non-absolute.
 
+**AGP-71** When a harness is added to the active or deprecated set, the harness registry shall declare where its sessions leave git worktrees, or that they leave none.
+
 ### BDD Enforcement
 
 **AGP-12** When a new active harness or model family is added, the system shall require BDD scenarios and registry tests that cross-cut the active parity matrix before the change is complete.
