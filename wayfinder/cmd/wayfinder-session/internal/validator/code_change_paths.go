@@ -41,8 +41,10 @@ func isBuildInput(file string) bool {
 }
 
 // isDocumentation reports whether a path is prose and nothing a build reads.
+// A file under a testdata directory is never prose: tests read it, whatever
+// its extension.
 func isDocumentation(file string) bool {
-	return !isBuildInput(file) && slices.Contains(documentationExtensions, strings.ToLower(path.Ext(file)))
+	return !isBuildInput(file) && !isTestdata(file) && slices.Contains(documentationExtensions, strings.ToLower(path.Ext(file)))
 }
 
 // isChangedCode reports whether a changed path is source or test code the
@@ -90,6 +92,6 @@ func listPaths(files []string) string {
 // what the build and tests do.
 func uncommittedBuildInputs(paths []string, isSessionDocument func(string) bool) []string {
 	return slices.DeleteFunc(paths, func(file string) bool {
-		return isSessionDocument(file) || (isDocumentation(file) && !isTestdata(file))
+		return isSessionDocument(file) || isDocumentation(file)
 	})
 }

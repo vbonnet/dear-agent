@@ -310,3 +310,23 @@ func TestCodeChange_NoCodeChangeKeepsTheFailFirstRepo(t *testing.T) {
 		}
 	})
 }
+
+// A file under testdata is a test input, not prose, committed or not: the
+// uncommitted check already counts it, and the committed change must too.
+func TestCodeChange_TestdataIsNotDocumentation(t *testing.T) {
+	fixture := map[string]string{"greet/testdata/greeting.txt": "howdy\n"}
+	t.Run("infrastructure", func(t *testing.T) {
+		repo := onMain(t)
+		repo.commit(t, "fixture", fixture)
+		infrastructure := &status.StatusV2{ProjectType: status.ProjectTypeInfrastructure}
+		if _, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "main")), infrastructure); err != nil {
+			t.Errorf("a committed fixture was counted as documentation: %v", err)
+		}
+	})
+	t.Run("feature", func(t *testing.T) {
+		repo := onMain(t)
+		repo.commit(t, "fixture", fixture)
+		_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, "main")), feature())
+		wantRejection(t, err, "changes no source, test or build file: greet/testdata/greeting.txt")
+	})
+}
