@@ -221,6 +221,10 @@ func earlierStands(old, p quota.ProviderState, sameDashboard bool) bool {
 	if p.UpdatedAt.Before(old.UpdatedAt) {
 		return true
 	}
-	sameSample := sameDashboard || !old.UpdatedAt.IsZero() && p.UpdatedAt.Equal(old.UpdatedAt)
+	// The dashboard's time only stands in for a sample that carries none.
+	sameSample := sameDashboard
+	if !old.UpdatedAt.IsZero() && !p.UpdatedAt.IsZero() {
+		sameSample = p.UpdatedAt.Equal(old.UpdatedAt)
+	}
 	return sameSample && exhausted && p.BreakerState != old.BreakerState
 }

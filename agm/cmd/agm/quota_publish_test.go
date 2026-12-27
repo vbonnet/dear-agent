@@ -144,7 +144,8 @@ func TestQuotaProviderCannotRegressInsideNewDashboard(t *testing.T) {
 			t.Fatalf("an older or unconfirmed recovery (%v) left the breaker %s", older, got)
 		}
 	}
-	if err := write(now.Add(2*time.Second), now.Add(time.Second), "closed"); err != nil {
+	// Same dashboard second as the entry on disk, but a newer sample of the plan.
+	if err := write(now.Add(time.Second), now.Add(time.Second), "closed"); err != nil {
 		t.Fatal(err)
 	}
 	if got := breaker(); got != "closed" {
