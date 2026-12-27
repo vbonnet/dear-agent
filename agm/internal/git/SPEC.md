@@ -31,6 +31,8 @@ inspection plus guarded manifest commits and cleanup operations.
 
 **GIT-11** When asked for a repository's pull requests by branch, the system shall list them in one call, prefer an open pull request over a closed or merged one and otherwise the most recent, and leave out pull requests from forks.
 
+**GIT-17** When asked for one branch's pull request, the system shall answer only with a pull request of this repository whose head branch has exactly that name, and shall otherwise report it as unknown.
+
 **GIT-12** When reporting a worktree's last use, the system shall read only timestamps that creating, checking out or committing changes, so that inspecting a worktree never counts as using it, and shall return an error when one of them is missing or unreadable.
 
 ## BDD Traceability
