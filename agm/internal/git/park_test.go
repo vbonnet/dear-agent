@@ -226,6 +226,24 @@ func TestParkWorktree_KeepsStagedContentThatTheFileNoLongerHas(t *testing.T) {
 	}
 }
 
+func TestParkWorktree_KeepsContentThatIsOnlyStaged(t *testing.T) {
+	r := newParkRepo(t)
+	r.write("tracked.txt", "staged version\n")
+	r.git(r.wt, "add", "tracked.txt")
+	r.write("tracked.txt", "one\n") // back to what HEAD has
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref == "" {
+		t.Fatal("nothing was saved")
+	}
+	if got := r.git(r.repo, "show", ref+"^2:tracked.txt"); got != "staged version" {
+		t.Errorf("saved index = %q", got)
+	}
+}
+
 func TestParkWorktree_RefusesAnUnresolvedMerge(t *testing.T) {
 	r := newParkRepo(t)
 	commitFile(t, r.wt, "tracked.txt", "ours\n", "ours")
@@ -262,6 +280,19 @@ func TestUncommittedActivity(t *testing.T) {
 	}
 	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(recent) {
 		t.Errorf("UncommittedActivity = %v, %v; want %v", got, err, recent)
+	}
+
+	// An ignored file that would be saved counts, and build output does not.
+	newer := recent.Add(10 * time.Minute)
+	commitFile(t, r.wt, ".gitignore", "*.log\nsettings.json\n", "ignore settings")
+	for name, at := range map[string]time.Time{"settings.json": newer, "run.log": newer.Add(time.Minute)} {
+		r.write(name, "x")
+		if err := os.Chtimes(filepath.Join(r.wt, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := UncommittedActivity(r.wt); err != nil || !got.Equal(newer) {
+		t.Errorf("with an ignored settings file: %v, %v; want %v", got, err, newer)
 	}
 
 	// Deleting is an edit too, and only the folder remembers when.
