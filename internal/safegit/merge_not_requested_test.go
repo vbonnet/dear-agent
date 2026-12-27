@@ -3,7 +3,6 @@ package safegit
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -90,24 +89,21 @@ esac
 // captureStderr runs fn with os.Stderr redirected and returns what it wrote.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
-	r, w, err := os.Pipe()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
 	if err != nil {
-		t.Fatalf("create stderr capture: %v", err)
+		t.Fatal(err)
 	}
-	done := make(chan []byte)
-	go func() {
-		b, _ := io.ReadAll(r)
-		done <- b
-	}()
 	original := os.Stderr
-	os.Stderr = w
-	func() {
-		defer func() { os.Stderr = original }()
-		fn()
+	os.Stderr = f
+	defer func() {
+		os.Stderr = original
+		_ = f.Close()
 	}()
-	_ = w.Close()
-	out := <-done
-	_ = r.Close()
+	fn()
+	out, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
 	return string(out)
 }
 
@@ -116,24 +112,22 @@ func TestSafeMergeBeforeWatching(t *testing.T) {
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
 	installRequiredCheckFakeGH(t, "exit 99")
 	for _, tc := range []struct {
-		name string
-		want error
+		name    string
+		config  string
+		cancel  bool
+		timeout time.Duration
+		want    error
 	}{
-		{"invalid config", os.ErrNotExist},
-		{"already canceled", context.Canceled},
-		{"watch expired before first attempt", context.DeadlineExceeded},
+		{name: "invalid config", config: filepath.Join(t.TempDir(), "missing.yml"), want: os.ErrNotExist},
+		{name: "already canceled", cancel: true, want: context.Canceled},
+		{name: "watch expired before first attempt", timeout: -time.Second, want: context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			cfg := MergeConfig{PRNumber: 7, Repo: "owner/repo", Watch: true}
-			switch {
-			case errors.Is(tc.want, context.Canceled):
+			cfg := MergeConfig{PRNumber: 7, Repo: "owner/repo", Watch: true, ConfigPath: tc.config, WatchTimeout: tc.timeout}
+			if tc.cancel {
 				cancel()
-			case errors.Is(tc.want, context.DeadlineExceeded):
-				cfg.WatchTimeout = -time.Second // Already expired, independent of local clock precision.
-			default:
-				cfg.ConfigPath = filepath.Join(t.TempDir(), "missing.yml")
 			}
 			var err error
 			output := captureStderr(t, func() { err = SafeMergeContext(ctx, cfg) })
