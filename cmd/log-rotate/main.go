@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/vbonnet/dear-agent/internal/logrotate"
@@ -73,20 +74,21 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	var paths []string
 	failed := false
 	if *targets == "" && fs.NArg() == 0 {
-		home, err := absoluteHome()
-		if err != nil {
-			return 2, err
+		home, homeErr := absoluteHome()
+		if homeErr != nil {
+			return 2, homeErr
 		}
 		paths, err = defaultPaths(home)
-		if err != nil {
-			fmt.Fprintf(stderr, "log-rotate: discover: %v\n", err)
-			failed = true
-		}
 	} else {
-		paths, err = resolvePaths(*targets, fs.Args())
-		if err != nil {
-			return 2, err
+		patterns, parseErr := explicitPatterns(*targets, fs.Args())
+		if parseErr != nil {
+			return 2, parseErr
 		}
+		paths, err = explicitPaths(patterns)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "log-rotate: discover: %v\n", err)
+		failed = true
 	}
 	if len(paths) == 0 {
 		if failed {
@@ -130,8 +132,8 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	return 0, nil
 }
 
-// resolvePaths expands explicit globs and excludes directories and links.
-func resolvePaths(targets string, positional []string) ([]string, error) {
+// Validate every pattern before discovering or rotating any of the logs.
+func explicitPatterns(targets string, positional []string) ([]string, error) {
 	patterns := positional
 	if targets != "" {
 		patterns = nil
@@ -141,24 +143,87 @@ func resolvePaths(targets string, positional []string) ([]string, error) {
 			}
 		}
 	}
-	seen := map[string]struct{}{}
+	var expanded []string
 	for _, pattern := range patterns {
 		pat, err := expandHome(pattern)
 		if err != nil {
 			return nil, err
 		}
-		matches, err := filepath.Glob(pat)
-		if err != nil {
+		pat = filepath.FromSlash(pat)
+		if _, err := filepath.Match(pat, ""); err != nil {
 			return nil, fmt.Errorf("bad pattern %q: %w", pattern, err)
 		}
-		for _, m := range matches {
-			info, err := os.Lstat(m)
-			if err == nil && info.Mode().IsRegular() {
-				seen[filepath.Clean(m)] = struct{}{}
-			}
+		expanded = append(expanded, pat)
+	}
+	return expanded, nil
+}
+
+// filepath.Glob silently drops filesystem errors. Expand only components
+// with pattern syntax so a failed lookup remains distinct from no matches.
+func explicitPaths(patterns []string) ([]string, error) {
+	var failures []error
+	record := func(err error) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			failures = append(failures, err)
 		}
 	}
-	return slices.Sorted(maps.Keys(seen)), nil
+	seen := map[string]struct{}{}
+	for _, pattern := range patterns {
+		for _, name := range matchLogNames(pattern, record) {
+			info, err := os.Lstat(name)
+			if err != nil {
+				record(err)
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			// A parent traversal across a directory symlink can name a
+			// different file after lexical cleanup.
+			if strings.Contains(name, ".."+string(filepath.Separator)) {
+				name, err = filepath.EvalSymlinks(name)
+				if err != nil {
+					record(err)
+					continue
+				}
+			}
+			seen[filepath.Clean(name)] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen)), errors.Join(failures...)
+}
+
+func matchLogNames(pattern string, record func(error)) []string {
+	volume := filepath.VolumeName(pattern)
+	if !strings.ContainsAny(pattern[len(volume):], "*?[\\") {
+		return []string{pattern}
+	}
+	names := []string{volume}
+	for i, part := range strings.Split(pattern[len(volume):], string(filepath.Separator)) {
+		var next []string
+		for _, prefix := range names {
+			if i > 0 {
+				prefix += string(filepath.Separator)
+			}
+			if !strings.ContainsAny(part, "*?[\\") {
+				next = append(next, prefix+part)
+				continue
+			}
+			dir := prefix
+			if dir == "" {
+				dir = "."
+			}
+			entries, err := os.ReadDir(dir)
+			record(err)
+			for _, entry := range entries {
+				if ok, _ := filepath.Match(part, entry.Name()); ok {
+					next = append(next, prefix+entry.Name())
+				}
+			}
+		}
+		names = next
+	}
+	return names
 }
 
 func absoluteHome() (string, error) {
@@ -182,7 +247,7 @@ func expandHome(pattern string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// filepath.Glob must interpret metacharacters only in the supplied suffix.
+	// Only the supplied suffix may contain active metacharacters.
 	var literal string
 	if filepath.Separator == '\\' {
 		// Windows glob patterns use backslashes as path separators.

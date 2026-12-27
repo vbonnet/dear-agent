@@ -304,7 +304,7 @@ func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
 }
 
 func TestExplicitDiscoveryReportsInaccessibleMatches(t *testing.T) {
-	for _, shape := range []string{"literal", "glob", "unreadable directory", "glob with healthy neighbor", "invalid pattern last"} {
+	for _, shape := range []string{"literal", "glob", "unreadable directory", "glob with healthy neighbor", "nested glob", "invalid pattern last"} {
 		t.Run(shape, func(t *testing.T) {
 			dir := t.TempDir()
 			blocked := filepath.Join(dir, "blocked")
@@ -327,6 +327,9 @@ func TestExplicitDiscoveryReportsInaccessibleMatches(t *testing.T) {
 			}
 			pattern := filepath.Join(blocked, "*.log")
 			wantPath := bad
+			if shape == "nested glob" {
+				pattern = filepath.Join(dir, "b*", "*.log")
+			}
 			if shape == "literal" {
 				pattern = bad
 			}
@@ -359,6 +362,30 @@ func TestExplicitDiscoveryReportsInaccessibleMatches(t *testing.T) {
 			wantLog(t, good, wantGood)
 		})
 	}
+}
+
+func TestExplicitParentAfterDirectoryLink(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	nested := filepath.Join(other, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	linkLogFixture(t, nested, link)
+	unrelated, selected := filepath.Join(root, "a.log"), filepath.Join(other, "a.log")
+	putLog(t, unrelated)
+	putLog(t, selected)
+	path := link + filepath.FromSlash("/../a.log")
+	if info, err := os.Lstat(path); err != nil {
+		t.Fatal(err)
+	} else if target, err := os.Stat(selected); err != nil || !os.SameFile(info, target) {
+		t.Skip("host resolves parent segments before traversing directory links")
+	}
+	if code, err := run([]string{"--max-size", "1B", path}, io.Discard, io.Discard); code != 0 || err != nil {
+		t.Fatalf("exit %d: %v", code, err)
+	}
+	wantLog(t, selected, "")
+	wantLog(t, unrelated, testLogContent)
 }
 
 func TestExplicitHomePatternRejectsRelativeHome(t *testing.T) {
