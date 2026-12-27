@@ -8,8 +8,8 @@
 // The synchronous REST merge endpoint refuses stacked PRs as well, so the
 // merge-async endpoint is the single transport that accepts them.
 //
-// The PR payload carries an authoritative `stack` object, non-null exactly when
-// the PR belongs to a stack, so the transport is selected from provider truth
+// The PR payload carries an authoritative `stack` object exactly when the PR
+// belongs to a stack, so the transport is selected from provider truth
 // rather than from matching an error string. The REST endpoint takes a `sha`
 // parameter that anchors the merge to an exact head, preserving the TOCTOU
 // protection that --match-head-commit provides on the GraphQL path.
@@ -19,7 +19,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,29 +36,26 @@ const stackProbeWaitDelay = mergeConfirmationCommandWaitDelay
 // stackMembership is the subset of the PR payload that decides the transport.
 // Stack is a non-pointer RawMessage so an explicit null can be told apart from
 // a field the host never sent: absent leaves it nil while "stack": null leaves
-// the literal bytes. A *json.RawMessage cannot make that distinction, because
-// encoding/json nils the pointer for an explicit null too, which would conflate
-// "not stacked" with "this API version has no such concept". The second must
-// not silently pick a transport the provider may refuse.
+// the literal bytes.
 type stackMembership struct {
 	Stack json.RawMessage `json:"stack"`
 }
 
-// errStackFieldAbsent reports a payload that carries no stack field at all, so
-// membership is undetermined rather than negative.
-var errStackFieldAbsent = errors.New("PR payload carries no stack field, so the merge transport is undetermined")
-
 // parseStackMembership reports whether a PR payload places the PR in a stack.
-// An explicit null means not stacked; an absent field is an error, because
-// guessing the ordinary route for a stacked PR recreates the failure this
-// routing exists to prevent.
+// GitHub sends the stack object only for a PR that belongs to one and omits
+// the field for every other PR (a stacked PR's payload carries it; an ordinary
+// PR's payload, read Dec 2026, has no such key), so both an absent field and
+// an explicit null mean not stacked (SAFEGIT-44). If a stacked PR were ever
+// sent without the field, the ordinary merge is refused by GitHub with "part
+// of a stack" and nothing merges through a path the provider rejects, which
+// is the loud failure SAFEGIT-32 protects; an unreadable payload still blocks.
 func parseStackMembership(payload []byte) (bool, error) {
 	var m stackMembership
 	if err := json.Unmarshal(payload, &m); err != nil {
 		return false, fmt.Errorf("parsing PR stack membership: %w", err)
 	}
 	if m.Stack == nil {
-		return false, errStackFieldAbsent
+		return false, nil
 	}
 	trimmed := bytes.TrimSpace(m.Stack)
 	if string(trimmed) == "null" {

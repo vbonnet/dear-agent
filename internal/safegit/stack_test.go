@@ -21,24 +21,32 @@ func TestParseStackMembership_NullStackIsNotStacked(t *testing.T) {
 	}
 }
 
-// A host or API version that never sends the field leaves membership unknown.
-// Treating that as "not stacked" would route a stacked PR to the mutation
-// GitHub refuses, recreating the failure this routing exists to prevent.
-func TestParseStackMembership_AbsentStackIsUndetermined(t *testing.T) {
+// SAFEGIT-44: GitHub omits the stack field for a PR outside a stack (live
+// payloads for ordinary PRs carry no such key), so an absent field means not
+// stacked. Treating it as undetermined blocked every ordinary merge.
+func TestParseStackMembership_AbsentStackIsNotStacked(t *testing.T) {
 	stacked, err := parseStackMembership([]byte(`{"number":1510}`))
-	if !errors.Is(err, errStackFieldAbsent) {
-		t.Fatalf("error = %v, want errStackFieldAbsent", err)
+	if err != nil {
+		t.Fatalf("absent stack field: %v, want not stacked", err)
 	}
 	if stacked {
-		t.Fatal("an undetermined payload must not claim stack membership either")
+		t.Fatal("an absent stack field must not claim stack membership")
 	}
 }
 
-func TestParseStackMembership_AbsentFieldBlocksTheMerge(t *testing.T) {
+func TestResolveStackMembership_AbsentFieldUsesOrdinaryTransport(t *testing.T) {
 	fakeGHStackProbe(t, `{"number":1510}`)
 
-	if _, err := resolveStackMembership(context.Background(), 1510, "o/r"); err == nil {
-		t.Fatal("an undetermined transport must block the merge per SAFEGIT-32")
+	stacked, err := resolveStackMembership(context.Background(), 1510, "o/r")
+	if err != nil || stacked {
+		t.Fatalf("absent stack field: stacked=%v err=%v, want ordinary transport", stacked, err)
+	}
+}
+
+// SAFEGIT-32 still holds for a payload that cannot be read at all.
+func TestParseStackMembership_UnreadablePayloadBlocksTheMerge(t *testing.T) {
+	if _, err := parseStackMembership([]byte(`not json`)); err == nil {
+		t.Fatal("an unreadable payload must block the merge per SAFEGIT-32")
 	}
 }
 

@@ -100,6 +100,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-42** When an expected reviewer has no passing review, the system shall accept that reviewer's own status comment showing a finished review of the pull request's head commit, and shall not accept one that a different account posted, that covers another commit while freshness is required, that is unfinished, that is not exactly one well-formed state marker in its own place, or that is not the only such status, since some review bots post a review only when they have findings and would otherwise never satisfy the gate on a clean pull request.
 
+**SAFEGIT-44** When the provider's pull request payload carries no stack field, the system shall treat the pull request as not part of a stack and use the ordinary merge interface, since the provider sends the field only for pull requests in a stack.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
