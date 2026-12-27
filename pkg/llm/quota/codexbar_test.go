@@ -117,7 +117,7 @@ func TestParseCodexBarDashboardKeepsThePartnerBudgetApart(t *testing.T) {
 			{"id":"antigravity","enabled":true,"updatedAt":%[1]q,"windows":[
 				{"kind":"session","label":"Gemini Models","remainingPercent":%[2]v},{"kind":"weekly","label":"Claude/GPT weekly","remainingPercent":%[3]v}]}]}`,
 			now.Format(time.RFC3339), tc.gemini, tc.partner)
-		usage := `[{"provider":"antigravity","pace":{"primary":{"deltaPercent":40}}}]`
+		usage := `[{"provider":"antigravity","pace":{"primary":{"deltaPercent":40,"willLastToReset":false}}}]`
 		reader := quota.CodexBarReader{Runner: &fakeRunner{out: []byte(dashboard), paceOut: []byte(usage)}}
 		snapshot, err := reader.Read(t.Context())
 		if err != nil {
