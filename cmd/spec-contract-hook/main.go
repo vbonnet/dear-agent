@@ -717,9 +717,11 @@ func clearReminderMarker(directory, conversationDigest string) error {
 		return err
 	}
 	path := filepath.Join(directory, reminderMarkerPrefix+conversationDigest)
+	// An interrupted write leaves a validated private marker with no
+	// usable claim. A reset must release its slot as well.
 	if _, err := readReminderMarker(path); errors.Is(err, os.ErrNotExist) {
 		return nil
-	} else if err != nil {
+	} else if err != nil && !errors.Is(err, errIncompleteReminderMarker) {
 		return err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

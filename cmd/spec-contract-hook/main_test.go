@@ -42,6 +42,7 @@ func TestRunRevalidatesOperatorOwnedHelperForDigestBoundInvocation(t *testing.T)
 }
 
 func TestRunBoundsDigestMismatchByCodexSessionAndTurnWithoutEvaluatingCheckout(t *testing.T) {
+	requirePersistentReminderState(t)
 	t.Setenv(reminderStateEnv, privateStateDirectory(t))
 	previous := verifyOperatorOwnedHelperDigest
 	verifyOperatorOwnedHelperDigest = func(string) error { return errors.New("digest mismatch") }
@@ -296,6 +297,7 @@ func TestAntigravityDerivesRepositoryFromOneNativeWorkspacePath(t *testing.T) {
 }
 
 func TestAntigravityWorkspaceRootFailuresContinueOncePerConversation(t *testing.T) {
+	requirePersistentReminderState(t)
 	root := baseRepository(t)
 	secondRoot := baseRepository(t)
 	nonGitRoot := t.TempDir()

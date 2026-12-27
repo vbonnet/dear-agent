@@ -313,6 +313,7 @@ func TestUnsafeReminderStateDirectoriesUseBoundedFallback(t *testing.T) {
 }
 
 func TestTerminalFeedbackClaimDistinguishesSiblingContinuationSnapshotAndTurn(t *testing.T) {
+	requirePersistentReminderState(t)
 	for _, provider := range []string{"claude", "codex"} {
 		t.Run(provider, func(t *testing.T) {
 			t.Setenv(reminderStateEnv, privateStateDirectory(t))
@@ -365,6 +366,7 @@ func TestTerminalFeedbackClaimDistinguishesSiblingContinuationSnapshotAndTurn(t 
 }
 
 func TestTerminalFeedbackClaimSerializesConcurrentFirstAttempts(t *testing.T) {
+	requirePersistentReminderState(t)
 	for _, provider := range []string{"claude", "codex"} {
 		t.Run(provider, func(t *testing.T) {
 			t.Setenv(reminderStateEnv, privateStateDirectory(t))
@@ -495,7 +497,42 @@ func TestCleanTerminalFeedbackDoesNotConsumeCapacityAndClearsClaims(t *testing.T
 	}
 }
 
+func TestClearInterruptedReminderPreservesUnrelatedClaims(t *testing.T) {
+	requirePersistentReminderState(t)
+	state := privateStateDirectory(t)
+	id, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, session := range []string{id, other} {
+		if seen, err := claimReminderMarker(state, session, other); err != nil || seen {
+			t.Fatalf("claim %s: seen=%t, err=%v", session, seen, err)
+		}
+	}
+	// A crash can interrupt publication after the private file is created.
+	broken := filepath.Join(state, reminderMarkerPrefix+id)
+	if err := os.Truncate(broken, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearReminderMarker(state, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(broken); !os.IsNotExist(err) {
+		t.Fatalf("interrupted claim survived reset: %v", err)
+	}
+	if seen, err := claimReminderMarker(state, other, other); err != nil || !seen {
+		t.Fatalf("unrelated claim changed: seen=%t err=%v", seen, err)
+	}
+	if err := os.Symlink(filepath.Join(state, reminderMarkerPrefix+other), broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearReminderMarker(state, id); err == nil {
+		t.Fatal("accepted an unsafe marker")
+	}
+	if _, err := os.Readlink(broken); err != nil {
+		t.Fatalf("unsafe path was removed: %v", err)
+	}
+}
+
 func TestTerminalFeedbackClaimBoundsDeterministicValidationFailures(t *testing.T) {
+	requirePersistentReminderState(t)
 	for _, provider := range []string{"claude", "codex"} {
 		t.Run(provider, func(t *testing.T) {
 			t.Setenv(reminderStateEnv, privateStateDirectory(t))
