@@ -19,7 +19,9 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 	}{
 		{"cause", "head changed\n  please retry\n", "head changed please retry", false},
 		{"blank", "   \n", "", false},
-		{"bounded UTF-8", "a" + strings.Repeat("→", 2000), "a→", true},
+		{"bounded UTF-8", "a" + strings.Repeat("→", 2000) + "end", "→end", true},
+		{"late failure", strings.Repeat("progress\n", 800) + "head moved", "head moved", true},
+		{"whitespace overflow", strings.Repeat(" ", 5000) + "late failure", "late failure", true},
 		{"invalid UTF-8", "retry\xff", "retry", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -33,10 +35,13 @@ func TestRebaseFailureDiagnostic(t *testing.T) {
 			if !utf8.ValidString(diagnostic) || strings.ContainsAny(diagnostic, "\r\n") {
 				t.Fatalf("audit diagnostic must be a single UTF-8 line: %q", diagnostic)
 			}
+			if tc.want == "" && diagnostic != "sh: exit status 17" {
+				t.Fatalf("unexpected detail for blank stderr: %q", diagnostic)
+			}
 			if !strings.Contains(diagnostic, tc.want) || !strings.Contains(diagnostic, "exit status 17") {
 				t.Fatalf("missing cause or exit status: %q", diagnostic)
 			}
-			if len(diagnostic) > 2048 || strings.HasSuffix(diagnostic, "...") != tc.truncated {
+			if len(diagnostic) > 2048 || strings.Contains(diagnostic, "...") != tc.truncated {
 				t.Fatalf("incorrect diagnostic truncation (%d bytes)", len(diagnostic))
 			}
 		})
@@ -57,11 +62,20 @@ func TestStderrCaptureIsBounded(t *testing.T) {
 			t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len(chunk))
 		}
 	}
-	if got := len(c.String()); got > maxStderrCapture {
+	if got := len(c.buf); got > maxStderrCapture {
 		t.Fatalf("captured %d bytes, want at most %d", got, maxStderrCapture)
 	}
-	// The cap must still leave commandError enough to detect truncation.
-	if len(c.String()) <= maxStderrInError {
-		t.Fatalf("captured %d bytes, want more than %d so truncation is detectable", len(c.String()), maxStderrInError)
+	// The tail should fill up even when a single write exceeds the limit.
+	if len(c.buf) != maxStderrCapture {
+		t.Fatalf("captured %d bytes, want the final %d", len(c.buf), maxStderrCapture)
+	}
+}
+
+func TestSuccessfulRebaseWithInheritedStderr(t *testing.T) {
+	// The direct child succeeds. A descendant retaining the pipe must not
+	// turn that exit status into a failure when the log drain times out.
+	err := runStreaming(t.Context(), 5*time.Second, "sh", "-c", "sleep 2 & exit 0")
+	if err != nil {
+		t.Fatalf("successful command reported a failure: %v", err)
 	}
 }

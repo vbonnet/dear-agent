@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vbonnet/dear-agent/internal/mergeloop"
 	"github.com/vbonnet/dear-agent/internal/safegit"
@@ -468,50 +469,60 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 		if cctx.Err() != nil {
 			return fmt.Errorf("%s timed out after %s", name, timeout)
 		}
-		return commandError(name, err, diagnostic.String())
+		// ErrWaitDelay means the child succeeded but an inherited pipe
+		// remained open. Draining a log must not change that result.
+		if errors.Is(err, exec.ErrWaitDelay) {
+			return nil
+		}
+		if msg := diagnostic.excerpt(); msg != "" {
+			return fmt.Errorf("%s: %w: %s", name, err, msg)
+		}
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }
 
-// maxStderrInError bounds how much subprocess stderr is folded into an error,
-// so one runaway command cannot write an unbounded audit line.
-const maxStderrInError = 500
+const (
+	maxStderrCapture = 4 * 1024
+	maxStderrInError = 500
+)
 
-// maxStderrCapture bounds how much subprocess stderr runStreaming keeps in
-// memory. It is well above maxStderrInError so commandError can still see that
-// the output ran long, and so a full capture always holds more than
-// maxStderrInError runes (a rune is at most 4 bytes).
-const maxStderrCapture = 4 * 1024
-
-// stderrCapture keeps the first maxStderrCapture bytes written to it and
-// discards the rest. Write always reports the whole input as consumed: it sits
-// behind io.MultiWriter, which aborts every writer on a short write, and that
-// would also cut off the stderr stream to the log.
+// Keep the end of stderr so progress messages cannot crowd out the cause.
+// Always report a complete write to avoid interrupting the live log.
 type stderrCapture struct {
-	buf []byte
+	buf       []byte
+	truncated bool
 }
 
 func (c *stderrCapture) Write(p []byte) (int, error) {
-	if room := maxStderrCapture - len(c.buf); room > 0 {
-		c.buf = append(c.buf, p[:min(room, len(p))]...)
+	n := len(p)
+	if drop := len(c.buf) + n - maxStderrCapture; drop > 0 {
+		c.truncated = true
+		if n >= maxStderrCapture {
+			c.buf = c.buf[:0]
+			p = p[n-maxStderrCapture:]
+		} else {
+			c.buf = c.buf[:copy(c.buf, c.buf[drop:])]
+		}
 	}
-	return len(p), nil
+	c.buf = append(c.buf, p...)
+	return n, nil
 }
 
-func (c *stderrCapture) String() string { return string(c.buf) }
-
-// commandError joins a subprocess's exit status with what it actually said.
-func commandError(name string, runErr error, stderr string) error {
-	msg := strings.Join(strings.Fields(strings.ToValidUTF8(stderr, "�")), " ")
-	if msg == "" {
-		return fmt.Errorf("%s: %w", name, runErr)
+func (c *stderrCapture) excerpt() string {
+	b := c.buf
+	// The byte limit may have split a multibyte character.
+	for c.truncated && len(b) > 0 && !utf8.RuneStart(b[0]) {
+		b = b[1:]
 	}
-	// Truncate on rune boundaries: a byte slice can sever a multi-byte rune
-	// and put invalid UTF-8 into the JSONL audit line.
+	msg := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "�")), " ")
 	if runes := []rune(msg); len(runes) > maxStderrInError {
-		msg = string(runes[:maxStderrInError]) + "..."
+		return "..." + string(runes[len(runes)-maxStderrInError:])
 	}
-	return fmt.Errorf("%s: %w: %s", name, runErr, msg)
+	if c.truncated {
+		return "..." + msg
+	}
+	return msg
 }
 
 func detectRepo() (string, error) {
