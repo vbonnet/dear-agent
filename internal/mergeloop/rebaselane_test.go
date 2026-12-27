@@ -3,6 +3,7 @@ package mergeloop
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -42,6 +43,8 @@ func laneTick(t *testing.T, d *Driver) TickResult {
 // starts one CI run per PR and all but one of them is wasted.
 func TestOnlyAsManyUpdatesAsSlots(t *testing.T) {
 	d, _, reb, _ := laneDriver(t, behindPRs(9, 7, 5, 3), 2)
+	logged := map[int]string{}
+	d.Deps.Audit = func(ev AuditEvent) { logged[ev.PR] += ev.Action }
 
 	res := laneTick(t, d)
 	if want := []int{3, 5}; !slices.Equal(reb.calls, want) {
@@ -49,6 +52,11 @@ func TestOnlyAsManyUpdatesAsSlots(t *testing.T) {
 	}
 	if res.Rebased != 2 || res.Skipped != 2 || res.Escalated != 0 || res.Stalled != 0 {
 		t.Errorf("result = %+v, want 2 rebased, 2 skipped, nothing escalated or stalled", res)
+	}
+
+	want := map[int]string{3: "rebased", 5: "rebased", 7: "update_slot_held", 9: "update_slot_held"}
+	if !maps.Equal(logged, want) {
+		t.Errorf("logged %v, want %v", logged, want)
 	}
 
 	// Their CI is still running, so the slots stay taken.
@@ -115,10 +123,14 @@ func TestWaitingForASlotIsNotAStall(t *testing.T) {
 	d.StallThreshold = time.Hour
 	d.RebaseCooldown = 6 * time.Hour
 	laneTick(t, d)
+
+	// PR 1 is up to date and its CI is still running, so only PR 2 could stall.
+	current := PR{Number: 1, MergeStateStatus: "BLOCKED", Mergeable: "MERGEABLE", Checks: []Check{reqCheck("ci", CheckPending)}}
+	d.Deps.Lister = &fakeLister{prs: append(behindPRs(2), current)}
 	*now = now.Add(2 * time.Hour)
-	laneTick(t, d)
-	if reason := tr.Get(2, *now).EscalationReason; reason != "" {
-		t.Errorf("PR 2 was escalated while it waited its turn: %s", reason)
+	res := laneTick(t, d)
+	if reason := tr.Get(2, *now).EscalationReason; reason != "" || res.Stalled != 0 {
+		t.Errorf("stalled=%d, PR 2 escalated for %q while it waited its turn", res.Stalled, reason)
 	}
 }
 
