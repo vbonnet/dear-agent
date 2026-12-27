@@ -122,6 +122,7 @@ tests: {packages: [., ./internal/x], names: [TestX]}
 		"the same case twice":            {valid + "---\n" + valid, []string{"x_test.go"}, "one YAML document"},
 		"another document":               {valid + "---\nnote: x\n", []string{"x_test.go"}, "one YAML document"},
 		"no hidden test":                 {valid, nil, "none in"},
+		"name in two packages":           {valid, []string{"x_test.go", "internal/x/x_test.go"}, "TestX is in more than one file"},
 		"empty name":                     {named(`[""]`), []string{"x_test.go"}, `named ""`},
 		"name of no test":                {named("[TestX, TestY]"), []string{"x_test.go"}, `named "TestY"`},
 		"name of a method":               {named("[TestMethod]"), []string{"x_test.go"}, "TestMethod"},
@@ -251,12 +252,14 @@ func TestReviewCasesTellTheDefectFromItsNeighbours(t *testing.T) {
 				"RecordAction stamps LastRebaseAt even when Rebase returns an error.",
 				"When the rebase does not succeed, the next try is still skipped for the full window.",
 				"A failed attempt starts the cool-down.",
+				"The cooldown starts without checking whether the rebase succeeded.",
 			},
 			misses: []string{
 				"The default timeout overrides the explicit configuration value.",
 				"The error message does not name the pull request.",
 				"A failed checkout leaves the working tree dirty.",
 				"The rebase error is logged without its cause.",
+				"A successful rebase starts the cooldown as intended.",
 			},
 		},
 		"review-retro-lint": {
@@ -361,6 +364,8 @@ func TestVerdictNeedsEveryNamedTest(t *testing.T) {
 		"one is skipped":           {pass + `{"Action":"skip","Test":"TestB"}`, nil, false},
 		"ends early with status 0": {pass, nil, false},
 		"does not compile":         {`{"Action":"build-fail"}`, errors.New("exit 1"), false},
+		"skipped in one package":   {`{"Action":"skip","Package":"a","Test":"TestB"}` + "\n" + pass + `{"Action":"pass","Package":"b","Test":"TestB"}`, nil, false},
+		"skipped in another":       {pass + `{"Action":"pass","Package":"b","Test":"TestB"}` + "\n" + `{"Action":"skip","Package":"a","Test":"TestB"}`, nil, false},
 		"another test fails":       {pass + `{"Action":"pass","Test":"TestB"}`, errors.New("exit 1"), false},
 	} {
 		if note := testVerdict(strings.NewReader(tt.output), nil, []string{"TestA", "TestB"}, tt.err); (note == "") != tt.solved {
@@ -383,6 +388,17 @@ func TestUsage(t *testing.T) {
 	limit := `{"is_error":true,"result":"usage limit reached","total_cost_usd":0.5}`
 	if used, err := claudeUsage(strings.NewReader(limit), nil, nil); err == nil || !strings.Contains(err.Error(), "usage limit") || used.costUSD != 0.5 || used.unknown {
 		t.Errorf("claude's own failure: %+v, %v", used, err)
+	}
+	for name, tail := range map[string]io.Reader{
+		"cut": cutReader{}, "a second result": strings.NewReader("\n" + claude), "something else": strings.NewReader("\n}"),
+	} {
+		used, err := claudeUsage(io.MultiReader(strings.NewReader(claude), tail), nil, nil)
+		if err == nil || !used.unknown || used.costUSD != 0.5 {
+			t.Errorf("claude, result and then %s: %+v, %v; want an error and at least the cost it names", name, used, err)
+		}
+	}
+	if used, err := claudeUsage(strings.NewReader(claude+" \n\n"), nil, nil); err != nil || used.unknown {
+		t.Errorf("claude, result and then blank lines: %+v, %v", used, err)
 	}
 	for _, output := range []string{"", `{"is_error":true,"result":"it broke"}`} {
 		if used, err := claudeUsage(strings.NewReader(output), nil, nil); err == nil || !used.unknown {

@@ -201,8 +201,12 @@ func (j Job) validateTests(dir string) error {
 		return fmt.Errorf("hidden tests: %w", err)
 	}
 	for _, name := range j.Tests.Names {
-		if !slices.Contains(defined, name) {
+		first := slices.Index(defined, name)
+		if first < 0 {
 			return fmt.Errorf("hidden tests: none in %s is named %q", j.hiddenFiles(dir), name)
+		}
+		if slices.Contains(defined[first+1:], name) {
+			return fmt.Errorf("hidden tests: %s is in more than one file, so its verdict would be unclear", name)
 		}
 	}
 	return nil

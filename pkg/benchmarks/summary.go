@@ -42,6 +42,15 @@ func ComputeSummary(tasks []TaskResult) Summary {
 	return s
 }
 
+// summed is the summary of the tasks. The stored one can be missing or out of
+// date, and counts only for results that hold no tasks.
+func (r *Results) summed() Summary {
+	if len(r.Tasks) == 0 {
+		return r.Summary
+	}
+	return ComputeSummary(r.Tasks)
+}
+
 // ComputeDelta diffs two Results and returns the per-task and aggregate
 // changes. baseline and test must be runs of the same Suite.
 func ComputeDelta(baseline, test *Results) (*Delta, error) {
@@ -70,18 +79,19 @@ func ComputeDelta(baseline, test *Results) (*Delta, error) {
 	sort.Strings(regressions)
 	sort.Strings(improvements)
 
+	before, after := baseline.summed(), test.summed()
 	d := &Delta{
 		Suite:              baseline.Suite,
 		BaselineRunID:      baseline.RunID,
 		TestRunID:          test.RunID,
-		SolveRateDelta:     test.Summary.SolveRate - baseline.Summary.SolveRate,
-		CostUSDDelta:       test.Summary.TotalCostUSD - baseline.Summary.TotalCostUSD,
-		CostPerSolvedDelta: subFinite(test.Summary.CostPerSolved, baseline.Summary.CostPerSolved),
+		SolveRateDelta:     after.SolveRate - before.SolveRate,
+		CostUSDDelta:       after.TotalCostUSD - before.TotalCostUSD,
+		CostPerSolvedDelta: subFinite(after.CostPerSolved, before.CostPerSolved),
 		Regressions:        regressions,
 		Improvements:       improvements,
-		IsRegression:       test.Summary.SolveRate < baseline.Summary.SolveRate,
+		IsRegression:       after.SolveRate < before.SolveRate,
 	}
-	if baseline.Summary.CostUnknown+test.Summary.CostUnknown > 0 {
+	if before.CostUnknown+after.CostUnknown > 0 {
 		d.CostUnknown, d.CostUSDDelta, d.CostPerSolvedDelta = true, 0, 0
 	}
 	return d, nil

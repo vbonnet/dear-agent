@@ -25,6 +25,9 @@ go build -o /tmp/agm ./agm/cmd/agm
 
 For a review job, the known answer is a review that names the defect.
 
+The first run of a job downloads the Go modules it needs and compiles them once,
+in these two runs as well. The attempts themselves have no network.
+
 ## Sign in
 
 A run uses a subscription unless you add `--allow-api`, which also accepts
@@ -68,9 +71,10 @@ attempt, and a report takes several files, so run what is left with `--only`.
 /tmp/agm benchmark report .dear-agent/benchmarks/own-jobs-*.json
 ```
 
-This ranks the combinations for each role by how many attempts they solved,
-then by cost per solved attempt. Attempts that broke down, for instance on a
-usage limit, are counted apart. A cost of `unknown` ranks after the known ones.
+This ranks the combinations for each role by the share of graded attempts they
+solved, then by cost per solved attempt. Attempts that broke down, for instance
+on a usage limit, were not graded: they are counted apart and don't lower the
+share, but what they cost counts. A cost of `unknown` ranks after the known ones.
 Every attempt's changes are kept as a patch whose path is in the results, also
 when it broke down or you interrupted it. A patch over 256 MB is cut short, and
 the results say so (`patch_cut`).

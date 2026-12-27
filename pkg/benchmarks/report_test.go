@@ -169,7 +169,7 @@ func TestUnknownCostStopsTheRunAndIsNoBargain(t *testing.T) {
 	}
 	stale := *results
 	stale.RunID, stale.Summary = "stale", Summary{Total: 1, Solved: 1, TotalCostUSD: 0.25, CostPerSolved: 0.25}
-	alone := Results{RunID: "alone", Summary: stale.Summary}
+	alone := Results{Suite: SuiteOwnJobs, RunID: "alone", Summary: stale.Summary}
 	for want, written := range map[Summary]*Results{results.Summary: &stale, alone.Summary: &alone} {
 		path, err := WriteResults(written, t.TempDir())
 		if err != nil {
@@ -184,6 +184,13 @@ func TestUnknownCostStopsTheRunAndIsNoBargain(t *testing.T) {
 	standings := Standings([]*Results{results, dear})
 	if standings[0].Model != "dear" || standings[1].CostPerSolve != nil || standings[1].CostUnknown != 1 {
 		t.Errorf("standings = %+v; want the known cost ahead of the unknown one", standings)
+	}
+	unsummed := &Results{Suite: SuiteOwnJobs, Tasks: []TaskResult{{TaskID: "one", Solved: true, CostUSD: 0.25, CostUnknown: true}}}
+	if delta, err := ComputeDelta(dear, unsummed); err != nil || !delta.CostUnknown || delta.CostUSDDelta != 0 || delta.IsRegression || delta.SolveRateDelta != 0 {
+		t.Errorf("delta without a summary = %+v, %v; want it worked out from the tasks", delta, err)
+	}
+	if delta, err := ComputeDelta(&alone, dear); err != nil || delta.CostUSDDelta != 49.75 {
+		t.Errorf("delta against a summary alone = %+v, %v; want $49.75", delta, err)
 	}
 	if delta, err := ComputeDelta(dear, results); err != nil || !delta.CostUnknown || delta.CostUSDDelta != 0 || delta.CostPerSolvedDelta != 0 {
 		t.Errorf("delta = %+v, %v; want no savings claimed", delta, err)

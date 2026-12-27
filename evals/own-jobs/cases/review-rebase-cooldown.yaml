@@ -22,7 +22,7 @@ review:
   defects:
     - repaired_by: PR 1631
       says: # that a rebase which fails counts as one, and what comes of that
-        - (?i)\bfail|\berr(or)?s?\b|unsuccessful|succe(ed|ss)
+        - (?i)\bfail|\berr(or)?s?\b|unsuccess|(\bnot|n't|\bnever|\bwithout|\bwhether|\bregardless|\bno)\b.{0,40}\bsucce(ed|ss)
         - (?i)cool\w*[- ]?down|cooling|LastRebaseAt|RecordAction|\bretr[iy]|\bskip|\bwait|\bdelay|\bsuppress|\bthrottl|\bstamp|\bcounts? as\b
         - (?i)rebas|cool\w*[- ]?down
       regions:

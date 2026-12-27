@@ -271,7 +271,9 @@ func testVerdict(stdout io.Reader, stderr []byte, names []string, testErr error)
 		case "build-output":
 			fmt.Fprint(&build, event.Output)
 		case "pass", "fail", "skip":
-			if slices.Contains(names, event.Test) {
+			// The name may be in two packages; a pass in one doesn't undo what
+			// happened in the other.
+			if verdict := verdicts[event.Test]; slices.Contains(names, event.Test) && (verdict == "" || verdict == "pass") {
 				verdicts[event.Test] = event.Action
 			}
 		}

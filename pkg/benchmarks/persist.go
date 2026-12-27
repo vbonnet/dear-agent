@@ -33,8 +33,7 @@ func WriteResults(results *Results, dir string) (string, error) {
 }
 
 // ReadResults reads a Results JSON file written by WriteResults. It sums the
-// tasks up again, so that a summary that is out of date misleads no one. A file
-// with a summary alone keeps it.
+// tasks up again, so that a summary that is out of date misleads no one.
 func ReadResults(path string) (*Results, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -44,8 +43,6 @@ func ReadResults(path string) (*Results, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("parse results: %w", err)
 	}
-	if len(r.Tasks) > 0 {
-		r.Summary = ComputeSummary(r.Tasks)
-	}
+	r.Summary = r.summed()
 	return &r, nil
 }

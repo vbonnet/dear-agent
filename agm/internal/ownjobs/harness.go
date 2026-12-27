@@ -142,7 +142,8 @@ func claudeUsage(output io.Reader, _ fs.FS, _ *costtrack.Pricing) (usage, error)
 		} `json:"usage"`
 		Models map[string]any `json:"modelUsage"`
 	}
-	if err := json.NewDecoder(output).Decode(&result); err != nil {
+	record := json.NewDecoder(output)
+	if err := record.Decode(&result); err != nil {
 		return usage{unknown: true}, fmt.Errorf("claude printed no result: %w", err)
 	}
 	used := usage{
@@ -158,6 +159,10 @@ func claudeUsage(output io.Reader, _ fs.FS, _ *costtrack.Pricing) (usage, error)
 		used.models = append(used.models, model)
 	}
 	slices.Sort(used.models)
+	if err := record.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		used.unknown = true
+		return used, errors.Join(errors.New("claude printed more than one result"), err)
+	}
 	if result.IsError {
 		return used, fmt.Errorf("claude failed (%s): %s", result.Subtype, result.Result)
 	}
