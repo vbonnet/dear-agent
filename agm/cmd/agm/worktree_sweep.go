@@ -127,6 +127,7 @@ func init() {
 var (
 	sweepActiveSessions           = getActiveSessions
 	sweepExecutableActiveSessions = getActiveSessionsFromDolt
+	sweepWorktrees                = ops.Sweep
 )
 
 func runWorktreeSweep(cmd *cobra.Command, args []string) error {
@@ -183,7 +184,7 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	res, err := ops.Sweep(opts, ops.NewRealSweepDeps(), logger)
+	res, err := sweepWorktrees(opts, ops.NewRealSweepDeps(), logger)
 	if err != nil {
 		return fmt.Errorf("sweep failed: %w", err)
 	}

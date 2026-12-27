@@ -2,8 +2,10 @@ package ops
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -187,5 +189,53 @@ func TestSweep_KeepsCommitsMadeAfterThePullRequestMerged(t *testing.T) {
 	}
 	if class, reason := classOf(t, res, "/wt/repo/went-on"); class != ClassOrphaned || reason != "commits-after-merged-pr" {
 		t.Errorf("went-on = %s/%s", class, reason)
+	}
+}
+
+// A process is reported where it physically is. A worktree registered through a
+// symlink is still in use then.
+func TestSweep_SeesAProcessThroughASymlink(t *testing.T) {
+	dir := t.TempDir()
+	physical := filepath.Join(dir, "physical")
+	if err := os.Mkdir(physical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(physical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mergedWorktrees("x")
+	f.discovered[0].Path = alias
+	f.activity[alias] = sweepNow.Add(-100 * time.Hour)
+	f.processDirs = []string{filepath.Join(resolved, "pkg")}
+
+	res, err := Sweep(executeOpts(), f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if class, reason := classOf(t, res, alias); class != ClassActive || reason != "process-running" {
+		t.Errorf("got %s/%s", class, reason)
+	}
+}
+
+// Somebody who locks a worktree while the sweep runs wants to keep it.
+func TestSweep_KeepsAWorktreeLockedMeanwhile(t *testing.T) {
+	f := mergedWorktrees("x")
+	const wt = "/wt/repo/x"
+	f.removeErr = map[string]error{wt: errors.New("cannot remove a locked working tree, lock reason: keep")}
+
+	res, err := Sweep(executeOpts(), f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.unlocked) != 0 {
+		t.Errorf("unlocked %v", f.unlocked)
+	}
+	if !strings.Contains(res.Failed[wt], "lock reason: keep") {
+		t.Errorf("failure = %q, want git's own reason", res.Failed[wt])
 	}
 }

@@ -301,12 +301,10 @@ func reap(w WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
 	}
 	// Non-force on purpose: git refuses to remove a dirty or locked
 	// worktree without --force, the last line of defense if a status
-	// probe raced.
+	// probe raced. A lock that is there now was taken after this sweep
+	// looked, so it is somebody's and stays.
 	if err := deps.RemoveWorktree(w.MainRepo, w.Path, false); err != nil {
-		if !isLockedError(err) || deps.UnlockWorktree(w.MainRepo, w.Path) != nil ||
-			deps.RemoveWorktree(w.MainRepo, w.Path, false) != nil {
-			return err
-		}
+		return err
 	}
 	// Worktree (the sprawl artifact) is gone. Delete the orphaned local
 	// branch best-effort with -D: a squash-merged branch is one git
@@ -364,8 +362,11 @@ func (u worktreeUse) longestUnusedFirst(discovered []DiscoveredWorktree) []Disco
 // verdict returns a terminal class when the worktree is in use, or when that
 // cannot be ruled out.
 func (u worktreeUse) verdict(opts SweepOptions, path string) (Classification, string, bool) {
+	// The system reports where a process physically is, while a worktree can be
+	// registered through a symlink.
+	physical := canonicalPath(path)
 	for _, dir := range u.processDirs {
-		if underBase(dir, path) {
+		if underBase(dir, path) || underBase(dir, physical) {
 			return ClassActive, "process-running", true
 		}
 	}
@@ -424,15 +425,6 @@ func processExists(pid int) bool {
 	}
 	err = proc.Signal(syscall.Signal(0))
 	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// isLockedError reports whether an error from git worktree remove indicates a locked worktree.
-func isLockedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "locked") || strings.Contains(msg, "unlock first")
 }
 
 // ownershipClass returns a terminal class (and ok=true) when a worktree must
@@ -595,6 +587,16 @@ func cleanPath(p string) string {
 		return ""
 	}
 	return filepath.Clean(p)
+}
+
+// canonicalPath resolves symlinks in path, and returns it cleaned when it cannot
+// be resolved.
+func canonicalPath(path string) string {
+	path = cleanPath(path)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 // underBase reports whether path is located at or beneath base.
