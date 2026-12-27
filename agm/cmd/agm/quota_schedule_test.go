@@ -184,15 +184,15 @@ func TestQuotaScheduleLifecycle(t *testing.T) {
 			if err := run(false, false); err != nil {
 				t.Fatal(err)
 			}
-			var written string
+			var written strings.Builder
 			for _, path := range files {
 				body, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				written += string(body)
+				written.Write(body)
 			}
-			if preview != written {
+			if preview != written.String() {
 				t.Fatal("preview and installed bytes differ")
 			}
 			before, _ := os.ReadFile(log)
