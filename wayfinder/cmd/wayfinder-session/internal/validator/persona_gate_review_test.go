@@ -276,6 +276,10 @@ func TestPlanGateKeepsEarlierVerdictsWhenCredentialsRunOut(t *testing.T) {
 			if !strings.Contains(err.Error(), "could not run") {
 				t.Errorf("block does not say a later review could not run: %v", err)
 			}
+			// Every persona left unreviewed is named (WFVALID-39).
+			if !strings.Contains(err.Error(), "qa-engineer") {
+				t.Errorf("block does not name the trailing unrun persona: %v", err)
+			}
 		})
 	}
 

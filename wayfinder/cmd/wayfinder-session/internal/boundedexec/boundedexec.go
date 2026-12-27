@@ -70,7 +70,10 @@ type Command struct {
 	Input string
 	// Context, when non-nil, also bounds the command: once it is cancelled or
 	// its deadline passes, the whole process group is killed, as on a
-	// timeout. Result.Err then wraps the context's error.
+	// timeout. Result.Err then wraps the context's error. A context that is
+	// already done starts nothing. One that ends after the command exited
+	// but before Run returns still sets Result.Err, even over a clean exit:
+	// a caller that gave up never receives a run it can take as complete.
 	Context context.Context
 
 	// WaitDelay, Heartbeat and Progress are overridable for tests; zero values

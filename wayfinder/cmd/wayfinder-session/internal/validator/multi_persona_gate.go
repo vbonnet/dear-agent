@@ -298,7 +298,7 @@ func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, 
 
 	broken := false
 
-	for _, persona := range config.RequiredPersonas {
+	for i, persona := range config.RequiredPersonas {
 		vote, err := g.reviewer(ctx, persona, filepath.Base(deliverablePath), string(content), phaseName)
 		if errors.Is(err, reviewpersona.ErrNoCredentials) {
 			// The login ran out, so the remaining personas cannot run
@@ -315,7 +315,10 @@ func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, 
 				}
 				return &GateResult{Status: statusIncomplete, Message: msg, Votes: votes}
 			}
-			blockers = append(blockers, fmt.Sprintf("%s review could not run: %v", persona, err))
+			// Name every persona left unreviewed, not just the one that hit
+			// the missing login (WFVALID-39).
+			unrun := config.RequiredPersonas[i:]
+			blockers = append(blockers, fmt.Sprintf("%s review could not run: %v", strings.Join(unrun, ", "), err))
 			break
 		}
 		if err != nil {

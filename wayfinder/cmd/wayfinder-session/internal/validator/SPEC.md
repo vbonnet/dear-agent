@@ -85,7 +85,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-38** If the review backend configuration is invalid, then the system shall hold a blocking gate and record an advisory gate as not passed.
 
-**WFVALID-39** If review credentials run out after a persona that can block voted NO-GO or after a persona's review failed, then the system shall decide the gate on the votes already collected and name the reviews that could not run.
+**WFVALID-39** If review credentials run out after a persona that can block voted NO-GO or after a persona's review failed, then the system shall decide the gate on the votes already collected and name every required persona whose review could not run.
 
 **WFVALID-40** If every review backend named in `DEAR_AGENT_REVIEW_BACKEND` turns its credentials down, then the system shall treat it as a failed review rather than missing credentials.
 

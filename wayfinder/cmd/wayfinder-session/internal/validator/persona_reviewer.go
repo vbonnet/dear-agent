@@ -95,7 +95,7 @@ func boundedCLI(ctx context.Context, args, env []string, stdin string) (string, 
 		return res.Output, fmt.Errorf("persona review timed out after %s: %w", timeout.Round(time.Second), context.DeadlineExceeded)
 	}
 	if res.Truncated {
-		return res.Output, fmt.Errorf("persona review output exceeded %d bytes", boundedexec.MaxOutputBytes)
+		return res.Output, fmt.Errorf("persona review output exceeded %d bytes: %w", boundedexec.MaxOutputBytes, reviewpersona.ErrCLIOutputTruncated)
 	}
 	return res.Output, res.Err
 }
