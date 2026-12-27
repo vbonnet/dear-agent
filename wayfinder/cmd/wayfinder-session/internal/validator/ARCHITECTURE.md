@@ -36,7 +36,8 @@ another, so for feature, bugfix, refactor, and infrastructure sessions BUILD
 first finds the code repository (`build_code.go`, `code_change_gate.go`): the
 `Repo:` under `## Code change` in the BUILD deliverable, else the Fail-first
 proof's `Repo:`, else the status's `repository` when it is a local directory,
-else the session folder. `resolveBuildCode` makes that choice once for the
+else the session folder, with symbolic links followed so the checks run in the
+directory a link names. `resolveBuildCode` makes that choice once for the
 code-change check and the fail-first proof alike, and rejects BUILD evidence
 whose two sections name different repositories or bases, so the proof cannot
 be about another change than the one BUILD builds. It requires no uncommitted code or build input there,

@@ -26,7 +26,7 @@ const (
 // and whose checked-out branch commits the change.
 func newCodeRepo(t *testing.T) fixRepo {
 	t.Helper()
-	r := fixRepo{dir: t.TempDir(), git: gittest.New(t)}
+	r := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
 	r.run(t, "init", "--quiet")
 	r.git.HardenRepo(t, r.dir)
 	r.commit(t, "start", map[string]string{
@@ -41,6 +41,18 @@ func newCodeRepo(t *testing.T) fixRepo {
 		"greet/bye_test.go": byeTests,
 	})
 	return r
+}
+
+// canonicalTempDir is a new temporary directory named with its links
+// followed, as BUILD's code checks name the repository they run in. On macOS
+// the temporary directory itself is reached through a link.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := canonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // buildEvidence is a substantive BUILD deliverable with extra Markdown after

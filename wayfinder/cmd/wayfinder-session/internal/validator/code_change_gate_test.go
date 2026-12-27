@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -138,7 +139,7 @@ func TestCodeChange_SessionDocumentsAreNotAChange(t *testing.T) {
 
 func TestCodeChange_ProjectTypes(t *testing.T) {
 	// A repository whose change has no code the gates recognise.
-	docs := fixRepo{dir: t.TempDir(), git: gittest.New(t)}
+	docs := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
 	docs.run(t, "init", "--quiet")
 	docs.git.HardenRepo(t, docs.dir)
 	docs.commit(t, "start", map[string]string{"main.tf": "# start\n"})
@@ -246,5 +247,40 @@ func TestIsWayfinderDocument(t *testing.T) {
 		if got := isWayfinderDocument(name); got != want {
 			t.Errorf("isWayfinderDocument(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// A Repo reached through a symbolic link is the worktree it points to. The
+// code search does not follow a link it is given as its root, so the check
+// hands on the directory the link resolves to.
+func TestCodeChange_RepoThroughASymlink(t *testing.T) {
+	repo := newCodeRepo(t)
+	link := filepath.Join(t.TempDir(), "code")
+	if err := os.Symlink(repo.dir, link); err != nil {
+		t.Fatal(err)
+	}
+	want, err := canonicalPath(repo.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := feature()
+	fromStatus := feature()
+	fromStatus.Repository = link
+	for name, run := range map[string]struct {
+		session string
+		st      *status.StatusV2
+	}{
+		"declared Repo":         {newSessionDir(t, declareRepo(link, "main")), declared},
+		"the status repository": {newSessionDir(t, ""), fromStatus},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, _, err := checkCodeChange(t, run.session, run.st)
+			if err != nil {
+				t.Fatalf("a Repo given through a link was rejected: %v", err)
+			}
+			if dir != want {
+				t.Errorf("hands on %s, want the directory the link resolves to, %s", dir, want)
+			}
+		})
 	}
 }

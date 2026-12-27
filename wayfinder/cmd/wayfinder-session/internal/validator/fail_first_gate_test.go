@@ -78,7 +78,7 @@ type fixRepo struct {
 
 func newFixRepo(t *testing.T) fixRepo {
 	t.Helper()
-	r := fixRepo{dir: t.TempDir(), git: gittest.New(t)}
+	r := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
 	r.run(t, "init", "--quiet")
 	r.git.HardenRepo(t, r.dir)
 	r.commit(t, "bug", map[string]string{

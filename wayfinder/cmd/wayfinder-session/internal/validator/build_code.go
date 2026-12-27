@@ -78,7 +78,7 @@ type declaredCode struct {
 // code-change check and the fail-first proof both get it from resolveBuildCode,
 // so they cannot build one change and prove another.
 type buildCode struct {
-	repo  string // absolute path the checks run in
+	repo  string // absolute path the checks run in, with links followed
 	base  string // the declared Base, or "" for origin's default branch
 	where string // repo, as messages name it
 }
@@ -133,6 +133,13 @@ func resolveBuildCode(projectDir, sessionRepository string) (buildCode, error) {
 			return buildCode{}, err
 		}
 		code.where = "the session folder " + code.repo + " (BUILD evidence names no Repo, and the status names no local repository)"
+	}
+	// The checks run in the directory a link names, not in the link: the
+	// code search does not follow a link it is handed as its root, and would
+	// find no code in a worktree reached through one. Messages keep the
+	// path as given.
+	if code.repo, err = canonicalPath(code.repo); err != nil {
+		return buildCode{}, err
 	}
 	return code, nil
 }
