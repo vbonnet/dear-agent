@@ -159,6 +159,38 @@ func TestGetUncommittedFilesInProjectDirPerRecord(t *testing.T) {
 			want: []string{"projects/Plain/notes.txt"},
 		},
 		{
+			name:    "staged rename of tracked history onto a user file",
+			project: spaced,
+			change: func(t *testing.T, repo string) {
+				source := spaced + "/" + history.HistoryFilename
+				writeRepoFile(t, repo, source, "{}\n")
+				gittest.Run(t, repo, "add", source)
+				gittest.Run(t, repo, "commit", "-m", "Track history")
+				gittest.Run(t, repo, "mv", source, spaced+"/draft.txt")
+			},
+			want: []string{spaced + "/draft.txt"},
+		},
+		{
+			name:    "unstaged modification beside project history",
+			project: spaced,
+			change: func(t *testing.T, repo string) {
+				writeRepoFile(t, repo, spaced+"/"+history.HistoryFilename, "{}\n")
+				writeRepoFile(t, repo, spaced+"/notes.txt", "editing\n")
+			},
+			want: []string{spaced + "/notes.txt"},
+		},
+		{
+			name:    "unstaged deletion beside project history",
+			project: spaced,
+			change: func(t *testing.T, repo string) {
+				writeRepoFile(t, repo, spaced+"/"+history.HistoryFilename, "{}\n")
+				if err := os.Remove(filepath.Join(repo, spaced, "notes.txt")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: []string{spaced + "/notes.txt"},
+		},
+		{
 			name:    "staged rename in a project whose name needs quoting",
 			project: spaced,
 			change: func(t *testing.T, repo string) {
