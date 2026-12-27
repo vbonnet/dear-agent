@@ -322,3 +322,16 @@ func sameDir(t *testing.T, a, b string) bool {
 	}
 	return os.SameFile(first, second)
 }
+
+// WAYFINDER- names a session document only when the file is not source code.
+func TestWayfinderPrefixedSourceCountsAsCode(t *testing.T) {
+	r := onMain(t)
+	r.commit(t, "add helper", map[string]string{
+		"greet/WAYFINDER-util.go": "package greet\n\nconst Value = 1\n",
+		"greet/BUILD-evidence.md": buildEvidence(declareRepo(r.dir, "main")),
+	})
+	stamp, err := completeBuild(t, "feature", "", filepath.Join(r.dir, "greet"))
+	if err != nil {
+		t.Fatal(stamp, err)
+	}
+}

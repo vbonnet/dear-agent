@@ -314,7 +314,7 @@ func sessionDocuments(root, projectDir string) func(string) bool {
 // commits in a session folder: its status and history, a phase deliverable,
 // and the architecture and decision records DESIGN commits.
 func isWayfinderDocument(name string) bool {
-	if strings.HasPrefix(name, "WAYFINDER-") || name == "ARCHITECTURE.md" {
+	if (strings.HasPrefix(name, "WAYFINDER-") && !isCodeFile(name)) || name == "ARCHITECTURE.md" {
 		return true
 	}
 	prefix, _, found := strings.Cut(name, "-")
