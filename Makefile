@@ -1652,7 +1652,8 @@ install-vroom-governor: build-vroom-governor
 build-agm: build-spec-contract-hook
 	@echo "Building agm + agm-reaper..."
 	@mkdir -p bin
-	@expected_spec_hook_hash="$$(/usr/bin/openssl dgst -sha256 -r "$(SPEC_CONTRACT_HOOK_ARTIFACT)")"; \
+	@set -e; \
+		expected_spec_hook_hash="$$(/usr/bin/openssl dgst -sha256 -r "$(SPEC_CONTRACT_HOOK_ARTIFACT)")"; \
 		expected_spec_hook_hash="$${expected_spec_hook_hash%% *}"; \
 		test "$${#expected_spec_hook_hash}" -eq 64; \
 		export _BUILD_STAMP_EXTRA_LDFLAGS="$${_BUILD_STAMP_EXTRA_LDFLAGS} -X github.com/vbonnet/dear-agent/agm/internal/codexhooks.expectedSpecContractHookSHA256=$$expected_spec_hook_hash"; \

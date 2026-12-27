@@ -47,6 +47,19 @@ func TestCanonicalAGMInstallBuildsCompanionPairWithProtectedStamps(t *testing.T)
 	requireMake(t)
 	buildRoot := copyBuildSandbox(t)
 	goBuildEnv := currentGoBuildEnvironment(t)
+	// Simulate an artifact removed after its prerequisite finished. The
+	// caller must never receive an AGM binary without the helper identity.
+	missing := filepath.Join(t.TempDir(), "missing-helper")
+	log, buildErr := runMakeAt(t, buildRoot, goBuildEnv,
+		"-o", "build-spec-contract-hook", "build-agm",
+		"SPEC_CONTRACT_HOOK_ARTIFACT="+missing, "GOFLAGS=-p=2 -buildvcs=false")
+	if buildErr == nil {
+		t.Fatalf("build accepted a missing helper:\n%s", log)
+	}
+	if _, err := os.Lstat(filepath.Join(buildRoot, "bin", "agm")); !os.IsNotExist(err) {
+		t.Fatalf("failed build published an AGM binary: %v\n%s", err, log)
+	}
+
 	home := t.TempDir()
 	installDir := filepath.Join(home, "go", "bin")
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
