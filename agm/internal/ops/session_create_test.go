@@ -630,7 +630,7 @@ func TestCreateSession_DefaultsModelPerHarness(t *testing.T) {
 		harness string
 		want    string
 	}{
-		{"codex-cli", "5.5"},
+		{"codex-cli", "6.2-sol"},
 		{"agy", "3.5-flash"},
 		{"opencode-cli", "glm-5.2"},
 	}

@@ -495,11 +495,11 @@ func TestBuildCodexCommand_ModelResolved(t *testing.T) {
 	if !strings.Contains(cmd, "--model 'gpt-5.4'") {
 		t.Errorf("resolved model not present in command: %s", cmd)
 	}
-	// Cross-harness alias should resolve too (opus -> 5.5 -> gpt-5.5).
+	// Cross-harness alias should resolve too (opus -> 6.2-sol -> gpt-6.2-sol).
 	cmd = testLaunchCommand(ops.HarnessLaunchSpec{
 		Harness: "codex-cli", Model: "opus", SessionName: "test-session", WorkDir: "/tmp/work",
 	})
-	if !strings.Contains(cmd, "--model 'gpt-5.5'") {
+	if !strings.Contains(cmd, "--model 'gpt-6.2-sol'") {
 		t.Errorf("cross-harness alias not resolved in command: %s", cmd)
 	}
 }
