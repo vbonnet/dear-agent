@@ -17,12 +17,17 @@ import (
 // repository whose origin/main holds base and whose branch commits change.
 
 const (
-	rootUsesSub       = "package root\n\nimport \"example.com/sub\"\n\nfunc Root() int { return sub.Sub() }\n"
-	rootUsesTest      = "package root\n\nimport \"testing\"\n\nfunc TestRoot(t *testing.T) {\n\tif Root() != 1 {\n\t\tt.Fatal(Root())\n\t}\n}\n"
-	secondModule      = "package second\n\nfunc Second() int { return 2 }\n"
-	secondTest        = "package second\n\nimport \"testing\"\n\nfunc TestSecond(t *testing.T) {\n\tif Second() != 2 {\n\t\tt.Fatal(Second())\n\t}\n}\n"
-	appJS             = "const greeting = 'hello';\n"
-	appPackage        = `{"name": "app", "version": "1.0.0", "scripts": {"build": "node -e \"require('fs').mkdirSync('dist', {recursive: true})\"", "test": "node --check app.js && echo PASS app.js"}}` + "\n"
+	rootUsesSub  = "package root\n\nimport \"example.com/sub\"\n\nfunc Root() int { return sub.Sub() }\n"
+	rootUsesTest = "package root\n\nimport \"testing\"\n\nfunc TestRoot(t *testing.T) {\n\tif Root() != 1 {\n\t\tt.Fatal(Root())\n\t}\n}\n"
+	secondModule = "package second\n\nfunc Second() int { return 2 }\n"
+	secondTest   = "package second\n\nimport \"testing\"\n\nfunc TestSecond(t *testing.T) {\n\tif Second() != 2 {\n\t\tt.Fatal(Second())\n\t}\n}\n"
+	appJS        = "const greeting = 'hello';\n"
+	appPackage   = `{"name": "app", "version": "1.0.0", "scripts": {"build": "node -e \"require('fs').mkdirSync('dist', {recursive: true})\"", "test": "node --test --test-reporter=./marks.cjs app.test.cjs"}}` + "\n"
+	appModule    = "module.exports.greeting = 'hello';\n"
+	// appMarks reports each node:test result as a ✓ or ✗ line, which the
+	// tests gate counts whether it reads runner summaries or per-test marks.
+	appMarks          = "module.exports = async function* marks(source) {\n  for await (const event of source) {\n    if (event.type === 'test:pass') yield `✓ ${event.data.name}\\n`;\n    if (event.type === 'test:fail') yield `✗ ${event.data.name}\\n`;\n  }\n};\n"
+	appModuleTest     = "const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { greeting } = require('./app.js');\n\ntest('the greeting is a word', () => {\n  assert.match(greeting, /^\\w+$/);\n});\n"
 	appGitignore      = "dist/\nnode_modules/\n"
 	subGoMod          = "module example.com/sub\n\ngo 1.26\n"
 	rootGoModSub      = "module example.com/root\n\ngo 1.26\n\nrequire example.com/sub v0.0.0\n\nreplace example.com/sub => ./sub\n"
@@ -148,16 +153,22 @@ func TestCanCompletePhase_RootApplicationBesideAGoWorkspace(t *testing.T) {
 		t.Skip("runs npm in a temporary application")
 	}
 	skipWithoutNPM(t)
-	repo := repoWithChange(t, map[string]string{
-		"package.json": appPackage, ".gitignore": appGitignore, "app.js": appJS,
+	base := map[string]string{
+		"package.json": appPackage, ".gitignore": appGitignore, "app.js": appModule, "app.test.cjs": appModuleTest, "marks.cjs": appMarks,
 		"go.work":    "go 1.26\n\nuse ./sub\n",
 		"sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest,
-	}, map[string]string{"app.js": "const greeting = 'howdy';\n"})
+	}
+	repo := repoWithChange(t, base, map[string]string{"app.js": "module.exports.greeting = 'howdy';\n"})
 	stamp, err := buildChange(t, repo, "")
 	if err != nil {
 		t.Fatalf("a working JavaScript change was rejected: %v", err)
 	}
 	wantGates(t, stamp, "build=passed", "tests=passed", "code-verification=passed")
+
+	broken := repoWithChange(t, base, map[string]string{"app.js": "module.exports.greeting = '';\n"})
+	if stamp, err := buildChange(t, broken, ""); err == nil {
+		t.Fatalf("a JavaScript change that fails its test completed BUILD (verified: %s)", stamp)
+	}
 }
 
 // A change to go.work builds the modules it lists, with or without a module
