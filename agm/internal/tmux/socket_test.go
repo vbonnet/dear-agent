@@ -58,48 +58,17 @@ func TestCleanStaleSocket_StaleSocket(t *testing.T) {
 }
 
 func TestCleanStaleSocket_LiveSocket(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
+	path, cleanup := newSocketFile(t)
+	t.Cleanup(cleanup)
+	t.Setenv("AGM_TMUX_SOCKET", path)
+	before, err := os.Stat(path)
+	require.NoError(t, err)
 
-	// This test requires actually running a tmux server, which is complex in unit tests
-	// We'll skip this test in CI environments
-	if os.Getenv("CI") != "" {
-		t.Skip("Skipping live socket test in CI")
-	}
+	require.NoError(t, CleanStaleSocket())
 
-	// Create a temporary socket for testing
-	tmpDir := t.TempDir()
-	socketPath := filepath.Join(tmpDir, "live.sock")
-
-	// Start a simple Unix socket server
-	listener, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Skipf("Cannot create Unix socket: %v", err)
-	}
-	defer listener.Close()
-
-	// Accept connections in background
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			conn.Close()
-		}
-	}()
-
-	t.Setenv("AGM_TMUX_SOCKET", socketPath)
-	defer os.Unsetenv("AGM_TMUX_SOCKET")
-
-	// Clean should NOT remove live socket
-	err = CleanStaleSocket()
-	assert.NoError(t, err, "should not error for live socket")
-
-	// Verify socket still exists
-	_, err = os.Stat(socketPath)
-	assert.NoError(t, err, "socket should still exist")
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(before, after), "cleanup replaced a listening socket")
 }
 
 func TestEnsureSocketDir(t *testing.T) {
