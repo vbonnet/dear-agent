@@ -91,47 +91,48 @@ func (c codeChange) String() string {
 }
 
 // validateCodeChange finds the repository that holds a code project's BUILD
-// and requires a committed change there, and returns the directory the build,
-// test and code-verification gates should run in. Phase documents usually
+// and requires a committed change there, and returns where the build, test
+// and code-verification gates should run. Phase documents usually
 // live in a research repository while the code lives in another, so checking
 // the session folder alone let a Markdown file pass for an implementation.
-func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) (string, error) {
+func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledger *GateLedger) (codeTarget, error) {
 	if phaseName != status.PhaseV2Build || st == nil {
-		return projectDir, nil
+		return inDir(projectDir), nil
 	}
 	check := codeCheckFor(st.ProjectType)
 	if check == codeNotChecked {
-		return projectDir, nil
+		return inDir(projectDir), nil
 	}
 	declaration, err := readCodeChangeDeclaration(projectDir)
 	if err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	// The repository is resolved before the waiver is read, so a session
 	// that changes no code still builds and tests where its fail-first proof
 	// runs: resolveBuildCode is the one place either is chosen.
 	code, err := resolveBuildCode(projectDir, st.Repository)
 	if err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	if declaration.noChange != "" {
 		fmt.Fprintf(os.Stderr, "⚠️  No code change: %s\n", declaration.noChange)
 		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
-		return code.repo, nil
+		return inDir(code.repo), nil
 	}
 	change, err := inspectCodeChange(context.Background(), code.repo, code.base, projectDir, code.where)
 	if err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
-	if err := requireRecognisedCode(code.repo, code.where, check); err != nil {
-		return "", err
+	builds := buildDirs(change.root, code.repo, change.files)
+	if err := requireRecognisedCode(builds, code.where, check); err != nil {
+		return codeTarget{}, err
 	}
 	if err := requireCodeInChange(change, code.where, check); err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
-	unbuilt, err := requireBuiltCode(change, []string{code.repo}, code.where, check)
+	unbuilt, err := requireBuiltCode(change, builds, code.where, check)
 	if err != nil {
-		return "", err
+		return codeTarget{}, err
 	}
 	note := change.String()
 	if len(unbuilt) > 0 {
@@ -140,7 +141,7 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 	}
 	fmt.Fprintf(os.Stderr, "✓ Code change: %s\n", change)
 	ledger.pass(GateCodeChange, note)
-	return code.repo, nil
+	return codeTarget{dir: code.repo, builds: builds}, nil
 }
 
 // readCodeChangeDeclaration parses the Code change section of the BUILD
@@ -320,14 +321,29 @@ func isWayfinderDocument(name string) bool {
 	return found && strings.HasSuffix(name, ".md") && (prefix == "ADR" || slices.Contains(status.AllPhases(), prefix))
 }
 
-// requireRecognisedCode requires dir to hold code that a build BUILD runs
-// reads, the build and tests gates' or Gate 9's, unless the project type only
-// needs a change to exist.
-func requireRecognisedCode(dir, where string, check codeCheck) error {
-	if check == codeChanged || len(builtLanguages(dir)) > 0 {
+// requireRecognisedCode requires one of the build directories dirs to hold
+// code that a build BUILD runs reads, the build and tests gates' or Gate 9's,
+// unless the project type only needs a change to exist. A directory where the
+// go command builds no module, such as a workspace root, has no Go build.
+func requireRecognisedCode(dirs []string, where string, check codeCheck) error {
+	if check == codeChanged {
 		return nil
+	}
+	var noModule string
+	for _, dir := range dirs {
+		if len(builtLanguages(dir)) > 0 {
+			return nil
+		}
+		if language, err := detectProjectLanguage(dir); err == nil && language == "go" && goWithoutModule(dir) != "" {
+			noModule = goWithoutModule(dir)
+		}
+	}
+	if noModule != "" {
+		return NewValidationError(codeChangeAction,
+			fmt.Sprintf("BUILD has nowhere to build the change in %s: %s, and the change touches none of its modules", where, noModule),
+			"Commit the change in one of the modules, set Repo to the module that holds it, or, if this project changes no code BUILD must build, say why on a No code change line\n\n"+codeChangeFormat)
 	}
 	return NewValidationError(codeChangeAction,
 		fmt.Sprintf("BUILD builds and tests the change, and %s has no code it recognises", where),
-		"Set Repo to the directory that holds the project's go.mod, package.json, Cargo.toml, pyproject.toml, pom.xml, build.gradle, requirements.txt, setup.py or Makefile\n\n"+codeChangeFormat)
+		"Set Repo to the directory that holds the project's go.mod, go.work, package.json, Cargo.toml, pyproject.toml, pom.xml, build.gradle, requirements.txt, setup.py or Makefile\n\n"+codeChangeFormat)
 }

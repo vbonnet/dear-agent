@@ -47,7 +47,39 @@ ancestor `go.mod` or `go.work`, sibling packages, fixtures and assets; and a
 committed change between HEAD and
 its merge base with `Base:` or origin's default branch, without counting the
 session's own Wayfinder documents, and then runs the build, test, and Gate 9
-checks in that repository. Feature, bugfix, and refactor BUILDs also need code
+checks where the change is built (`code_change_modules.go`), by the same rule
+that decides what counts as built (below): in each changed code file's owning
+project, or in the repository when that project is above it, as when `Repo`
+is a package inside a module. A nested Go module or Rust crate a change
+touches is thus built in its own directory, because `go build ./...` and
+`cargo build` from the root do not build it. The repository stays a target
+whenever it is a Go module, a directory inside a module when a selected
+directory is built with Go, or a project of a language a selected directory is
+built in, so a root that uses a changed nested module or crate, through a
+replace directive, the workspace or a path dependency, is compiled against it.
+A changed `Makefile`, which no one language owns, selects its own directory
+when that directory is a project, or under `testdata` the fixture's owning
+project, as a fixture's code does. A changed
+`go.work` selects the modules it uses, since a root that is only a workspace is
+no place `go build ./...` can run, and the members' builds count as building
+the `go.work` itself. No directory where the go command builds no module is
+ever a Go target (`goWithoutModule`): one with no `go.mod` at or above it, or,
+with a `go.work` active there (the file `GOWORK` names, else, with `GOWORK`
+unset or `auto`, the nearest `go.work` above),
+one in no module that `go.work` uses; a `go.work` the go command cannot
+parse excludes nothing, so the build runs and reports it. A deleted `go.work`
+belongs to the module around it, whose build shows it is not needed; a deleted
+`go.work.sum` beside a `go.work` that stays is built by that workspace's
+members. A Go file whose project is such a
+directory selects nothing and stays unbuilt, a deleted one of a removed module
+needs no build, and a directory that is still a target, for a `Makefile`
+change or a `No code change:` line, gets a recorded skip from the build,
+tests, and Gate 9 that says why. A feature whose targets are all such
+directories is rejected with that reason. Without a manifest, Gate 9's
+fallback counts only a directory's own files, not a nested module's, so a
+manifest-less root with modules below it is not inferred to be Go. A Cargo
+workspace member's artifacts are found in the workspace root's `target/`. A `go.work` is the last project
+marker, so a root `package.json` beside one still builds with npm. Feature, bugfix, and refactor BUILDs also need code
 those checks recognise, and a change to source, tests, or a build input such as
 `go.mod` (`code_change_paths.go`); Gate 9's `codeFileExtensions` is the one
 list of source types both use, so `.tsx` and `.jsx` count to both. A commit that touches only a README is not an

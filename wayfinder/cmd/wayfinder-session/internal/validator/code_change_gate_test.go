@@ -31,8 +31,8 @@ func declareRepo(repo, base string) string {
 func checkCodeChange(t *testing.T, sessionDir string, st *status.StatusV2) (string, string, error) {
 	t.Helper()
 	ledger := &GateLedger{}
-	dir, err := validateCodeChange(sessionDir, status.PhaseV2Build, st, ledger)
-	return dir, ledger.Stamp(), err
+	code, err := validateCodeChange(sessionDir, status.PhaseV2Build, st, ledger)
+	return code.dir, ledger.Stamp(), err
 }
 
 func TestCodeChange_ChecksTheDeclaredRepo(t *testing.T) {
@@ -173,8 +173,8 @@ func TestCodeChange_ProjectTypes(t *testing.T) {
 			t.Errorf("%+v: got %s, %q, %v; want the session folder and no entry", st, dir, stamp, err)
 		}
 	}
-	if dir, err := validateCodeChange(empty, status.PhaseV2Retro, feature(), nil); err != nil || dir != empty {
-		t.Errorf("RETRO: got %s, %v; want the session folder unchecked", dir, err)
+	if code, err := validateCodeChange(empty, status.PhaseV2Retro, feature(), nil); err != nil || code.dir != empty {
+		t.Errorf("RETRO: got %s, %v; want the session folder unchecked", code.dir, err)
 	}
 }
 

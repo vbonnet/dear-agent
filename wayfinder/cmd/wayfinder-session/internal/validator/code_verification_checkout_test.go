@@ -36,7 +36,7 @@ func newFixtureRepo(t *testing.T, fixtures map[string]string) fixRepo {
 func gate9Stamp(t *testing.T, session, codeDir string) (string, error) {
 	t.Helper()
 	ledger := &GateLedger{}
-	err := validateCodeDeliverables(status.PhaseV2Build, session, codeDir, ledger)
+	err := validateCodeDeliverables(status.PhaseV2Build, session, inDir(codeDir), ledger)
 	return ledger.Stamp(), err
 }
 

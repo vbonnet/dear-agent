@@ -43,7 +43,16 @@ files, since the checks run on the worktree and must build what was committed
 much as the `Repo:` directory does), and at least one committed
 change between HEAD and its merge base with `Base:`; this
 session's own Wayfinder documents do not count. The build, test and Gate 9
-checks then run there, and the `code-change` entry of the verification stamp
+checks then run in the owning project of each changed code file (defined
+below), or in `Repo:` when that project is above it, in each module a changed
+`go.work` uses, in the directory of a changed `Makefile` that is a project,
+and in `Repo:` when it is a Go module, inside one while a Go project changed,
+or a project of a language one of those is built in, for its consumers, each
+with the
+toolchain its own manifest names, and never as Go where the go command builds
+no module (a root that is only a `go.work`, or a directory outside every
+module the active `go.work` uses); the
+stamp records each directory's result, and the `code-change` entry of the verification stamp
 names the worktree and the commit range. A feature, bugfix or refactor change
 must also be in a project those checks recognise (Go, JavaScript, TypeScript
 including `.jsx` and `.tsx`, Python, Rust or Java) and touch its source, tests or a build file such as
@@ -57,11 +66,11 @@ language, belongs to the project around that directory). Go never builds a
 file under a name beginning with `.` or `_`, or a vendored package that
 `vendor/modules.txt` does not list. A file counts as built only when the
 checks ran a build of its language in that directory, or in `Repo:` when
-`Repo:` is inside it. While any changed code file is not built, such as
-`web/app.js` beside a root `go.mod` or a file in a nested module or crate, a
-feature, bugfix or refactor BUILD is rejected with the file and its project
-named: point `Repo:` at that project, or split the change into one session
-per project. An infrastructure BUILD names those files in the stamp instead.
+`Repo:` is inside it, which the selection above makes the case for every file
+some project holds and some toolchain builds. While any changed code file is
+not built, such as a C file no `Makefile` holds or a Go file outside every
+module the workspace uses, a feature, bugfix or refactor BUILD is rejected
+with the file and its project named. An infrastructure BUILD names those files in the stamp instead.
 Infrastructure needs a change to something other than documentation. When a
 project of these types changes no code, a `No code change: <reason>` line of at
 least eight words replaces the others and is recorded as a skip. Research

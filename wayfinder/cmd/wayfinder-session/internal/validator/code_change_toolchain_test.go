@@ -3,6 +3,7 @@ package validator
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,9 +37,7 @@ func TestCodeChange_CodeNoToolchainChecks(t *testing.T) {
 		files    map[string]string
 		language string
 	}{
-		{name: "javascript beside a Go module", files: map[string]string{"web/app.js": "const invalid = ;\n"}, language: "javascript"},
 		{name: "C outside any Go package", files: map[string]string{"native/lib.c": "int lib(void) { return 1; }\n"}, language: "c++"},
-		{name: "a pyproject Python tool", files: map[string]string{"tools/pyproject.toml": "[project]\nname = \"gen\"\n", "tools/gen.py": "print('gen')\n"}, language: "python"},
 		{name: "a Gradle Kotlin build", files: map[string]string{"android/build.gradle.kts": "plugins {}\n"}, language: "java"},
 	}
 	for _, tt := range tests {
@@ -49,22 +48,41 @@ func TestCodeChange_CodeNoToolchainChecks(t *testing.T) {
 		})
 	}
 	t.Run("infrastructure records them as not built", func(t *testing.T) {
-		_, section := changeBeside(t, map[string]string{"web/app.js": "const invalid = ;\n"})
+		_, section := changeBeside(t, map[string]string{"native/lib.c": "int lib(void) { return 1; }\n"})
 		infrastructure := &status.StatusV2{ProjectType: status.ProjectTypeInfrastructure}
 		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), infrastructure)
 		if err != nil {
 			t.Fatalf("rejected: %v", err)
 		}
-		if !strings.Contains(stamp, "not built or tested: web/app.js (javascript)") {
-			t.Errorf("stamp = %q, want the JavaScript named as not built", stamp)
+		if !strings.Contains(stamp, "not built or tested: native/lib.c (c++)") {
+			t.Errorf("stamp = %q, want the C file named as not built", stamp)
 		}
 	})
 	t.Run("beside Go that is built, it still blocks", func(t *testing.T) {
-		repo, section := changeBeside(t, map[string]string{"greet/greet.go": greetAfter, "web/app.js": "const invalid = ;\n"})
+		repo, section := changeBeside(t, map[string]string{"greet/greet.go": greetAfter, "native/lib.c": "int lib(void) { return 1; }\n"})
 		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
-		wantRejection(t, err, "web/app.js (javascript), whose project is "+filepath.Join(repo.dir, "web"))
+		wantRejection(t, err, "native/lib.c (c++), which no c++ project holds")
 		wantRejection(t, err, "BUILD builds and tests go in "+repo.dir)
 	})
+	for name, tt := range map[string]struct {
+		files   map[string]string
+		project string
+	}{
+		"javascript beside a Go module is built in its package": {files: map[string]string{"web/app.js": webApp + "// changed\n"}, project: "web"},
+		"a pyproject Python tool is built in its project":       {files: map[string]string{"tools/pyproject.toml": "[project]\nname = \"gen\"\n", "tools/gen.py": "print('gen')\n"}, project: "tools"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, section := changeBeside(t, tt.files)
+			ledger := &GateLedger{}
+			code, err := validateCodeChange(newSessionDir(t, section), status.PhaseV2Build, feature(), ledger)
+			if err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if project := filepath.Join(code.dir, tt.project); !slices.Contains(code.builds, project) {
+				t.Errorf("builds %v, want %s among them", code.builds, project)
+			}
+		})
+	}
 	t.Run("C in a Go package is built by cgo", func(t *testing.T) {
 		_, section := changeBeside(t, map[string]string{"greet/greet.c": "int greet(void) { return 1; }\n"})
 		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), feature())
@@ -82,17 +100,19 @@ func TestCodeChange_CodeNoToolchainChecks(t *testing.T) {
 }
 
 // The defect as reported: only the JavaScript changed, and BUILD ran Go's
-// build and tests and recorded every gate as passed.
+// build and tests and recorded every gate as passed. Its package is now
+// built with npm, which rejects it.
 func TestCanCompletePhase_JavaScriptBesideAGoModuleIsNotPassed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("completes BUILD through every gate")
 	}
+	skipWithoutNPM(t)
 	_, section := changeBeside(t, map[string]string{"web/app.js": "const invalid = ;\n"})
 	stamp, err := completeBuild(t, status.ProjectTypeFeature, "", newSessionDir(t, section))
 	if err == nil {
 		t.Fatalf("an unbuilt JavaScript change completed BUILD (verified: %s)", stamp)
 	}
-	wantRejection(t, err, "BUILD can't verify the javascript changes")
+	wantRejection(t, err, "build failed")
 }
 
 // Gate 9 runs the toolchain the build and tests gates run: the one the
@@ -116,7 +136,7 @@ func TestGate9_UsesTheManifestsToolchain(t *testing.T) {
 		mustWrite(t, filepath.Join(dir, name), content)
 	}
 	ledger := &GateLedger{}
-	if err := validateCodeDeliverables(status.PhaseV2Build, dir, dir, ledger); err != nil {
+	if err := validateCodeDeliverables(status.PhaseV2Build, dir, inDir(dir), ledger); err != nil {
 		t.Fatalf("Gate 9 ran another toolchain in a Go module: %v", err)
 	}
 	if stamp := ledger.Stamp(); stamp != "code-verification=passed" {
@@ -131,7 +151,7 @@ func TestGate9_SkipsWhatItHasNoCommandsFor(t *testing.T) {
 	mustWrite(t, filepath.Join(dir, "pom.xml"), "<project/>\n")
 	mustWrite(t, filepath.Join(dir, "Main.java"), "class Main {}\n")
 	ledger := &GateLedger{}
-	if err := validateCodeDeliverables(status.PhaseV2Build, dir, dir, ledger); err != nil {
+	if err := validateCodeDeliverables(status.PhaseV2Build, dir, inDir(dir), ledger); err != nil {
 		t.Fatal(err)
 	}
 	if stamp := ledger.Stamp(); stamp != "none; code-verification=skipped (no Gate 9 commands for java)" {
@@ -161,41 +181,29 @@ func changeInNestedModule(t *testing.T, files map[string]string) string {
 	return declareRepo(repo.dir, base)
 }
 
-func TestCodeChange_NestedGoModuleIsNotBuiltByTheOuterOne(t *testing.T) {
-	broken := map[string]string{"sub/item.go": "package sub\n\nconst Value =\n"}
-	t.Run("a change only in the nested module", func(t *testing.T) {
-		_, _, err := checkCodeChange(t, newSessionDir(t, changeInNestedModule(t, broken)), feature())
-		wantRejection(t, err, "BUILD can't verify the go changes")
-		wantRejection(t, err, "sub/item.go (go), whose project is ")
-	})
-	t.Run("its go.mod is the nested module's too", func(t *testing.T) {
-		section := changeInNestedModule(t, map[string]string{"sub/go.mod": "module example.com/sub\n\ngo 1.25\n"})
-		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
-		wantRejection(t, err, "sub/go.mod (go)")
-	})
-	t.Run("beside a built change, it still blocks", func(t *testing.T) {
-		section := changeInNestedModule(t, map[string]string{"greet/greet.go": greetAfter, "sub/item.go": "package sub\n\nconst Value =\n"})
-		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
-		wantRejection(t, err, "sub/item.go (go), whose project is ")
-	})
-	t.Run("a fixture under the nested module's testdata is the nested module's", func(t *testing.T) {
-		section := changeInNestedModule(t, map[string]string{"sub/testdata/case.go": "package fixture\n"})
-		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
-		wantRejection(t, err, "sub/testdata/case.go (go)")
-	})
-	t.Run("a module under testdata is a fixture the outer tests read", func(t *testing.T) {
-		repo := onMain(t)
-		repo.commit(t, "fixture", map[string]string{
-			"greet/testdata/mod/go.mod": "module example.com/fixture\n\ngo 1.26\n",
-			"greet/testdata/mod/m.go":   "package m\n",
+// go build ./... in the outer module stops at sub/go.mod, so BUILD builds the
+// nested module the change touches in its own directory, and counts its files,
+// a fixture under its testdata included, as built there.
+func TestCodeChange_NestedGoModuleIsBuiltInItsOwnDirectory(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"a change only in the nested module": {"sub/item.go": "package sub\n\nconst Value = 2\n"},
+		"its go.mod":                         {"sub/go.mod": "module example.com/sub\n\ngo 1.25\n"},
+		"a fixture under its testdata":       {"sub/testdata/case.go": "package fixture\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ledger := &GateLedger{}
+			code, err := validateCodeChange(newSessionDir(t, changeInNestedModule(t, files)), status.PhaseV2Build, feature(), ledger)
+			if err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if stamp := ledger.Stamp(); strings.Contains(stamp, "not built") {
+				t.Errorf("stamp = %q, want the nested module's files built", stamp)
+			}
+			if sub := filepath.Join(code.dir, "sub"); !slices.Contains(code.builds, sub) {
+				t.Errorf("builds %v, want %s among them", code.builds, sub)
+			}
 		})
-		base := repo.run(t, "rev-parse", "HEAD")
-		repo.commit(t, "change", map[string]string{"greet/testdata/mod/m.go": "package m\n\nconst M = 1\n"})
-		_, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, base)), feature())
-		if err != nil || strings.Contains(stamp, "not built") {
-			t.Errorf("got %q, %v; want the fixture counted as built with the outer module", stamp, err)
-		}
-	})
+	}
 }
 
 // The defect as reported: only the nested module changed, to code that does
@@ -209,5 +217,5 @@ func TestCanCompletePhase_BrokenNestedModuleIsNotPassed(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a broken nested module completed BUILD (verified: %s)", stamp)
 	}
-	wantRejection(t, err, "BUILD can't verify the go changes")
+	wantRejection(t, err, "build failed")
 }

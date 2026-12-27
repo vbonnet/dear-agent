@@ -44,11 +44,34 @@ func fileLanguage(file string) string {
 // it, else the language most of the code files are in. Picking by manifest
 // first keeps both gates on one toolchain, so a Go module with C files in it
 // is not handed to make.
+//
+// Without a manifest only dir's own files count, not those of a Go module
+// nested below it, whose go.mod makes them that module's: a root that only
+// holds modules is not a Go package go build can run in.
 func gateLanguage(dir string, codeFiles []string) (string, error) {
-	if language, err := detectProjectLanguage(dir); err == nil {
+	language, err := detectProjectLanguage(dir)
+	workspaceOnly := language == "go" && fileExists(filepath.Join(dir, "go.work")) && !fileExists(filepath.Join(dir, "go.mod"))
+	if err == nil && !workspaceOnly {
 		return languageFamily(language), nil
 	}
-	return detectLanguage(codeFiles)
+	own := slices.DeleteFunc(slices.Clone(codeFiles), func(file string) bool {
+		relative, err := filepath.Rel(dir, file)
+		if err != nil {
+			return false
+		}
+		name := filepath.ToSlash(relative)
+		lang := codeLanguage(dir, name)
+		owner, _, found := owningProject(dir, ".", name, lang)
+		if workspaceOnly {
+			// A workspace can share its root with a non-Go application.
+			return !found || owner != "." || lang == "go"
+		}
+		return found && owner != "."
+	})
+	if workspaceOnly && len(own) == 0 {
+		return "go", nil
+	}
+	return detectLanguage(own)
 }
 
 // languageFamily folds TypeScript into JavaScript: npm builds and tests both.
@@ -73,6 +96,9 @@ func builtLanguages(dir string) []string {
 				languages = append(languages, language)
 			}
 		}
+	}
+	if goWithoutModule(dir) != "" {
+		languages = slices.DeleteFunc(languages, func(language string) bool { return language == "go" })
 	}
 	return languages
 }
@@ -146,7 +172,7 @@ func codeLanguage(root, file string) string {
 // go.work.sum belongs to the directory that holds it, the workspace its go
 // command reads.
 func owningProject(root, repo, file, language string) (string, []string, bool) {
-	if isWorkspaceFile(file) && !isFixtureDir(repo, path.Dir(file)) {
+	if isLiveWorkspaceFile(root, repo, file) {
 		return path.Dir(file), []string{language}, true
 	}
 	return nearestProject(repo, file, language, func(dir, l string) bool {
@@ -182,6 +208,20 @@ func isFixtureDir(repo, dir string) bool {
 	}
 	inside, below := strings.CutPrefix(dir, repo+"/")
 	return below && isTestdata(inside)
+}
+
+// isLiveWorkspaceFile reports whether a changed path is a go.work or
+// go.work.sum that a go command reads: one outside any testdata directory
+// below repo whose go.work still exists. A deleted go.work belongs to the module around
+// it, whose build shows whether it builds without the workspace.
+func isLiveWorkspaceFile(root, repo, file string) bool {
+	if !isWorkspaceFile(file) || isFixtureDir(repo, path.Dir(file)) {
+		return false
+	}
+	// A deleted go.work.sum beside a go.work that stays is still read
+	// through that go.work.
+	return pathExists(filepath.Join(root, filepath.FromSlash(file))) ||
+		path.Base(file) == "go.work.sum" && pathExists(filepath.Join(root, filepath.FromSlash(path.Dir(file)), "go.work"))
 }
 
 // isWorkspaceFile reports whether a changed path is a go.work or its
@@ -265,7 +305,7 @@ func unbuiltCode(root, repo, base string, dirs, files []string) []unbuiltFile {
 	var baseFiles baseTree
 	var unbuilt []unbuiltFile
 	for _, file := range files {
-		if !isWorkspaceFile(file) && !pathExists(filepath.Join(root, filepath.FromSlash(file))) {
+		if !isLiveWorkspaceFile(root, repoPath, file) && !pathExists(filepath.Join(root, filepath.FromSlash(file))) {
 			if baseFiles == nil {
 				baseFiles = readBaseTree(root, base)
 			}
@@ -281,7 +321,7 @@ func unbuiltCode(root, repo, base string, dirs, files []string) []unbuiltFile {
 	return unbuilt
 }
 
-// unbuiltPresent judges a changed file the worktree still holds, or a
+// unbuiltPresent judges a changed file the worktree still holds, or a live
 // workspace file, by the rule above against the builds in dirs, whose
 // languages are built, and reports whether it counts as built.
 func unbuiltPresent(root, repo string, built map[string][]string, dirs []string, file string) (unbuiltFile, bool) {
@@ -295,6 +335,11 @@ func unbuiltPresent(root, repo string, built map[string][]string, dirs []string,
 	}
 	checked := owned && slices.ContainsFunc(dirs, func(dir string) bool {
 		at := worktreePath(root, dir)
+		if isLiveWorkspaceFile(root, repo, file) {
+			// A workspace root is no module: the members its go.work
+			// uses build it, each reading the file.
+			return slices.Contains(built[dir], "go") && readsWorkspace(root, dir, file)
+		}
 		return within(owner, at) && within(at, file) && slices.ContainsFunc(checkers, func(checker string) bool {
 			return slices.Contains(built[dir], checker) && (checker != "go" || !goIgnores(root, at, file))
 		})
@@ -306,6 +351,19 @@ func unbuiltPresent(root, repo string, built map[string][]string, dirs []string,
 func pathExists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+// readsWorkspace reports whether the Go build in dir reads the workspace file
+// at the slash-separated path file: dir is a module that go.work uses. A
+// workspace root is no module, so the members it lists build its go.work.
+func readsWorkspace(root, dir, file string) bool {
+	work := filepath.Join(root, filepath.FromSlash(path.Dir(file)), "go.work")
+	active := activeGoWork(dir)
+	if active == "" || !samePath(active, work) {
+		return false
+	}
+	members, _ := workspaceMembers(root, ".", path.Dir(file))
+	return slices.Contains(members, worktreePath(root, dir))
 }
 
 // worktreePath is dir, an absolute path in the worktree at root, as a

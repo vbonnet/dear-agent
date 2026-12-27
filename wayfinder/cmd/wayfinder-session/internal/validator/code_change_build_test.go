@@ -78,6 +78,12 @@ func newSessionDir(t *testing.T, extra string) string {
 func completeBuild(t *testing.T, projectType, repository, projectDir string) (string, error) {
 	t.Helper()
 	t.Setenv("GOWORK", "off")
+	return completeBuildInGoEnv(t, projectType, repository, projectDir)
+}
+
+// completeBuildInGoEnv is completeBuild with GOWORK left as the test set it.
+func completeBuildInGoEnv(t *testing.T, projectType, repository, projectDir string) (string, error) {
+	t.Helper()
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
 	v := NewValidator(&status.StatusV2{
@@ -179,7 +185,7 @@ func TestGate9_CacheIsBoundToTheCheckout(t *testing.T) {
 	session := newSessionDir(t, "")
 	verify := func() (string, error) {
 		ledger := &GateLedger{}
-		err := validateCodeDeliverables(status.PhaseV2Build, session, repo.dir, ledger)
+		err := validateCodeDeliverables(status.PhaseV2Build, session, inDir(repo.dir), ledger)
 		return ledger.Stamp(), err
 	}
 	if stamp, err := verify(); err != nil || stamp != "code-verification=passed" {
@@ -215,7 +221,7 @@ func TestGate9_HashCoversTheCodeRepositorysManifests(t *testing.T) {
 	verify := func() string {
 		t.Helper()
 		ledger := &GateLedger{}
-		if err := validateCodeDeliverables(status.PhaseV2Build, session, repo.dir, ledger); err != nil {
+		if err := validateCodeDeliverables(status.PhaseV2Build, session, inDir(repo.dir), ledger); err != nil {
 			t.Fatalf("Gate 9 refused a passing module: %v", err)
 		}
 		return ledger.Stamp()

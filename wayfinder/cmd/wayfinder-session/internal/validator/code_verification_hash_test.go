@@ -225,7 +225,7 @@ func TestGate9CachesOnlyAnUnchangedTree(t *testing.T) {
 				"go.mod": "module m\n\ngo 1.24\n", "m.go": "package m\n", "m_test.go": tc.test,
 			})
 			ledger := &GateLedger{}
-			if err := validateCodeDeliverables("BUILD", root, root, ledger); err != nil {
+			if err := validateCodeDeliverables("BUILD", root, inDir(root), ledger); err != nil {
 				t.Fatalf("Gate 9 refused a passing module: %v", err)
 			}
 			if err := os.Remove(filepath.Join(root, "generated.go")); err != nil && !os.IsNotExist(err) {

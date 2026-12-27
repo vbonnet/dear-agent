@@ -39,10 +39,12 @@ type CodeVerificationCache struct {
 
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
 // Returns ValidationError if any verification check fails.
-// This is Gate 9: Working Code Verification. It builds and tests codeDir, the
-// repository that holds the change, and keeps its cache in projectDir, so a
-// check never leaves files in the code repository.
-func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *GateLedger) error {
+// This is Gate 9: Working Code Verification. It builds and tests the code
+// target, the repository that holds the change and the build directories in
+// it that cover the change, and keeps its cache in projectDir, so a check
+// never leaves files in the code repository.
+func validateCodeDeliverables(phaseName, projectDir string, code codeTarget, ledger *GateLedger) error {
+	codeDir := code.dir
 	// ADR-001 scopes the build and test commands to BUILD completion: they are
 	// evidence that an implementation works. Every other phase delivers prose,
 	// so running the project's whole toolchain there verifies nothing about the
@@ -71,50 +73,106 @@ func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *Gat
 		return nil
 	}
 
-	// The toolchain the directory's manifest names, as the build and tests
-	// gates pick it, else the most common source extension.
-	language, err := gateLanguage(codeDir, codeFiles)
-	if err != nil {
-		// Unsupported language - graceful degradation
-		fmt.Fprintf(os.Stderr, "⚠️  %v - skipping Gate 9 verification\n", err)
-		ledger.skip(GateCodeVerification, "unsupported language")
-		return nil
+	// Each build directory runs the toolchain its manifest names, as the
+	// build and tests gates pick it, else its most common source extension.
+	targets := gate9Targets(code, codeFiles)
+	var notes dirNotes
+	for _, target := range targets {
+		notes.add(target.dir, target.skip, "")
 	}
-	if _, supported := buildCommandFor(language); !supported {
-		// Recorded as a skip: no Gate 9 command reads this language's code.
-		fmt.Fprintf(os.Stderr, "⚠️  Gate 9 has no build or test commands for %s - skipping Gate 9 verification\n", language)
-		ledger.skip(GateCodeVerification, "no Gate 9 commands for "+language)
+	single := code.note() == ""
+	if !notes.ran {
+		ledger.skip(GateCodeVerification, notes.skipNote(single))
 		return nil
 	}
 
 	// Check cache (skip validation if files and checkout unchanged). The hash
 	// covers codeDir's code and build inputs; the cache lives in projectDir.
-	run := startGate9Run(projectDir, codeDir, language, codeFiles)
+	run := startGate9Run(projectDir, codeDir, targets, codeFiles)
 	if run.cached {
+		// The pass is bound to these directories and toolchains, so their
+		// outcomes are the ones the cached run recorded.
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
-		ledger.pass(GateCodeVerification, "cached")
+		note := "cached"
+		if where := notes.note(single); where != "" {
+			note += "; " + where
+		}
+		ledger.pass(GateCodeVerification, note)
 		return nil
 	}
 
-	// Run build command
-	if err := runBuildCommand(codeDir, language); err != nil {
-		return err
-	}
-
-	// Run test command (test hygiene gate)
-	if err := runTestCommand(codeDir, language); err != nil {
-		return err
-	}
-
-	// Verify artifacts exist
-	if err := validateArtifactsExist(codeDir, language); err != nil {
+	if err := verifyBuilds(targets); err != nil {
 		return err
 	}
 
 	run.storePass()
 
 	fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed\n")
-	ledger.pass(GateCodeVerification, "")
+	ledger.pass(GateCodeVerification, notes.note(single))
+	return nil
+}
+
+// gate9Target is one build directory and the toolchain Gate 9 runs there, or
+// why it runs none.
+type gate9Target struct {
+	dir, language, skip string
+}
+
+// gate9Targets picks the toolchain for each of the target's build directories
+// on its own, so a JavaScript application at the root does not send npm into
+// a nested Go module. codeFiles are the code files of code.dir.
+func gate9Targets(code codeTarget, codeFiles []string) []gate9Target {
+	targets := make([]gate9Target, 0, len(code.builds))
+	for _, dir := range code.builds {
+		target := gate9Target{dir: dir}
+		files := codeFiles
+		if dir != code.dir {
+			var err error
+			if files, err = findCodeFiles(dir); err != nil {
+				target.skip = fmt.Sprintf("failed to find code files: %v", err)
+				targets = append(targets, target)
+				continue
+			}
+		}
+		language, err := gateLanguage(dir, files)
+		switch _, supported := buildCommandFor(language); {
+		case len(files) == 0:
+			target.skip = "no code files"
+		case err != nil:
+			// Unsupported language - graceful degradation
+			fmt.Fprintf(os.Stderr, "⚠️  %v in %s - skipping Gate 9 verification there\n", err, dir)
+			target.skip = "unsupported language"
+		case language == "go" && goWithoutModule(dir) != "":
+			target.skip = goWithoutModule(dir)
+		case !supported:
+			// Recorded as a skip: no Gate 9 command reads this language's code.
+			fmt.Fprintf(os.Stderr, "⚠️  Gate 9 has no build or test commands for %s - skipping Gate 9 verification in %s\n", language, dir)
+			target.skip = "no Gate 9 commands for " + language
+		default:
+			target.language = language
+		}
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+// verifyBuilds runs the build and test commands (test hygiene gate) and
+// verifies the artifacts in each target directory with a toolchain.
+func verifyBuilds(targets []gate9Target) error {
+	for _, target := range targets {
+		if target.skip != "" {
+			continue
+		}
+		if err := runBuildCommand(target.dir, target.language); err != nil {
+			return err
+		}
+		if err := runTestCommand(target.dir, target.language); err != nil {
+			return err
+		}
+		if err := validateArtifactsExist(target.dir, target.language); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -128,11 +186,21 @@ type gate9Run struct {
 	cacheable, cached   bool
 }
 
-// startGate9Run reads the checkout and the cache before the commands run.
-func startGate9Run(projectDir, codeDir, language string, codeFiles []string) gate9Run {
+// startGate9Run reads the checkout and the cache before the commands run. The
+// evidence names every target directory and its toolchain, so a change that
+// selects other modules on the same commit is verified again.
+func startGate9Run(projectDir, codeDir string, targets []gate9Target, codeFiles []string) gate9Run {
 	run := gate9Run{projectDir: projectDir, codeDir: codeDir}
 	run.head, run.cacheable = gateCheckout(codeDir, projectDir)
-	run.evidence = gateEvidence(codeDir, run.head, language)
+	evidence := make([]string, 0, len(targets))
+	for _, target := range targets {
+		language := target.language
+		if target.skip != "" {
+			language = "-"
+		}
+		evidence = append(evidence, gateEvidence(target.dir, run.head, language))
+	}
+	run.evidence = strings.Join(evidence, ", ")
 	cache, inputHash, hit := checkCodeVerificationCache(projectDir, codeDir, codeFiles)
 	run.inputHash = inputHash
 	run.cached = run.cacheable && hit && cache.Checkout == run.evidence && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed
@@ -510,13 +578,23 @@ func validateArtifactsExist(projectDir, language string) error {
 		return nil
 	}
 
-	// Check if any expected artifact exists
+	// Check if any expected artifact exists. A member of a Cargo workspace
+	// builds into the workspace root's target directory, a directory above
+	// it with its own Cargo.toml.
+	dirs := []string{projectDir}
+	if language == "rust" {
+		for parent := filepath.Dir(projectDir); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+			if fileExists(filepath.Join(parent, "Cargo.toml")) {
+				dirs = append(dirs, parent)
+			}
+		}
+	}
 	found := false
-	for _, artifact := range expectedArtifacts {
-		artifactPath := filepath.Join(projectDir, artifact)
-		if _, err := os.Stat(artifactPath); err == nil {
-			found = true
-			break
+	for _, dir := range dirs {
+		for _, artifact := range expectedArtifacts {
+			if _, err := os.Stat(filepath.Join(dir, artifact)); err == nil {
+				found = true
+			}
 		}
 	}
 

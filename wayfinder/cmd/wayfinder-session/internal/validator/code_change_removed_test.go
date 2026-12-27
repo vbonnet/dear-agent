@@ -91,7 +91,9 @@ func TestCodeChange_DeletedFilesBelongToTheirBaseProject(t *testing.T) {
 		}, map[string]string{"vendor/modules.txt": "# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n"}, "vendor/example.com/dep/spare")
 		wantBuilt(t, repo, commit)
 	})
-	t.Run("a deleted file in a project no build covers", func(t *testing.T) {
+	// BUILD selects a nested module below Repo as a build directory of its
+	// own, so the deleted file's base project is built.
+	t.Run("a deleted file in a nested module below Repo", func(t *testing.T) {
 		repo, commit := changeRemoving(t, map[string]string{
 			"client/package.json":   webPackage,
 			"client/app.js":         webApp,
@@ -99,8 +101,10 @@ func TestCodeChange_DeletedFilesBelongToTheirBaseProject(t *testing.T) {
 			"client/tools/tool.go":  "package tools\n\nconst Tool = 1\n",
 			"client/tools/extra.go": "package tools\n\nconst Extra = 1\n",
 		}, nil, "client/tools/extra.go")
-		_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(filepath.Join(repo.dir, "client"), commit)), feature())
-		wantRejection(t, err, "client/tools/extra.go (go)")
+		section := declareRepo(filepath.Join(repo.dir, "client"), commit)
+		if _, stamp, err := checkCodeChange(t, newSessionDir(t, section), feature()); err != nil || strings.Contains(stamp, "not built") {
+			t.Errorf("got %q, %v; want the deleted file counted as built by client/tools", stamp, err)
+		}
 	})
 }
 
