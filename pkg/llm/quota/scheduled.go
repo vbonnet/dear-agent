@@ -1,11 +1,13 @@
 package quota
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -120,10 +122,17 @@ func WriteScheduledState(path string, s *State) error {
 			r.Providers = append(r.Providers, row)
 		}
 	}
-	if _, err := r.state(); err != nil {
+	// What a reader will make of it also says which entry comes first.
+	read, err := r.state()
+	if err != nil {
 		return err
 	}
+	slices.SortStableFunc(r.Providers, func(a, b scheduledProvider) int { return cmp.Compare(read.position(a), read.position(b)) })
 	return writeStateJSON(path, r)
+}
+
+func (s *State) position(row scheduledProvider) int {
+	return slices.IndexFunc(s.Providers, func(p ProviderState) bool { return p.Family == row.Family && p.SourceID == row.Meter })
 }
 
 func scheduledFamilies() map[string]bool {
@@ -191,5 +200,6 @@ func (r scheduledReading) state() (*State, error) {
 		}
 		s.Providers = append(s.Providers, row)
 	}
+	s.sort()
 	return s, nil
 }

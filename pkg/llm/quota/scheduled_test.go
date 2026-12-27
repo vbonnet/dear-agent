@@ -1,6 +1,7 @@
 package quota_test
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -136,5 +137,35 @@ func TestScheduledWarningGoesByTheBindingSource(t *testing.T) {
 				t.Errorf("status %q, want %q", status, tc.want)
 			}
 		})
+	}
+}
+
+// The tool that binds a plan comes first, in the file and once it is read, for
+// whoever takes the first match.
+func TestScheduledReadingListsTheBindingToolFirst(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	path := filepath.Join(t.TempDir(), "latest.json")
+	plan := func(tool string, left float64) quota.ProviderState {
+		return quota.ProviderState{Family: "gemini", SourceID: tool, Readable: true, UpdatedAt: now, Windows: []quota.WindowState{{RemainingPercent: left}}}
+	}
+	for _, plans := range [][]quota.ProviderState{{plan("antigravity", 80), plan("gemini", 0)}, {plan("gemini", 0), plan("antigravity", 80)}} {
+		if err := quota.WriteScheduledState(path, &quota.State{GeneratedAt: now, WrittenAt: now, Providers: plans}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Index(data, []byte(`"meter": "gemini"`)) > bytes.Index(data, []byte(`"meter": "antigravity"`)) {
+			t.Errorf("the empty one is written second:\n%s", data)
+		}
+		s, err := quota.ReadStateFile(path)
+		if err != nil || len(s.Providers) != 2 || s.Providers[0].SourceID != "gemini" {
+			t.Errorf("read as %+v (%v)", s, err)
+		}
+	}
+	const unsorted = `{"version":2,"generatedAt":%q,"providers":[{"family":"gemini","meter":"antigravity","windows":[{"remainingPercent":80}]},{"family":"gemini","meter":"gemini","windows":[{"remainingPercent":0}]}]}`
+	if s, err := quota.ParseState(fmt.Appendf(nil, unsorted, now.Format(time.RFC3339))); err != nil || s.Providers[0].SourceID != "gemini" {
+		t.Errorf("parsed as %+v (%v)", s, err)
 	}
 }
