@@ -16,7 +16,7 @@ Referenced blocks can survive deletion. Check volume space to measure actual rec
 
 **DL-06** If part of a tree is unreadable, then the system shall return the partial total marked partial. A child that disappears during enumeration shall contribute zero without making the remaining inventory partial. Cancellation between entries shall return the context error and preserve the partial total.
 
-## BDD traceability
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
-- Filesystem tests in `pkg/diskledger/measure_test.go` cover changes during enumeration. `pkg/diskledger/devkey_linux_test.go` checks full-width Linux device identifiers.
+- Test consequence: The feature checks the package and its cancellation rule. Filesystem tests in `pkg/diskledger/measure_test.go` cover changes during enumeration. `pkg/diskledger/devkey_linux_test.go` checks full-width Linux device identifiers.
