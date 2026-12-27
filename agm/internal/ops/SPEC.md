@@ -269,11 +269,13 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-49** When `Sweep` runs in dry-run mode without a caller-confirmed active-session set, the system shall still classify every worktree and shall remove nothing.
 
-**OPS-140** When `Sweep` classifies a worktree that a running process works in, that was created, checked out, committed in or had an unsaved file edited within the configured idle time, or whose last use cannot be read, the system shall keep it, whether or not the session store knows the session.
+**OPS-140** When `Sweep` classifies a worktree that a running process works in, that was created, checked out, committed in or had an unsaved file edited within the configured idle time, or whose last use cannot be read whatever that time is, the system shall keep it, whether or not the session store knows the session.
 
-**OPS-141** If `Sweep` is asked to execute and the running processes cannot be listed, then the system shall return `ErrProcessScanFailed` without removing any worktree.
+**OPS-141** If `Sweep` is asked to execute and the running processes cannot be listed, or the working directory of a running process of the user cannot be read, then the system shall return `ErrProcessScanFailed` without removing any worktree.
 
 **OPS-142** When `Sweep` executes, the system shall remove each reapable worktree before it classifies the next one, starting with the longest unused, and once the configured duration has passed shall report the remaining worktrees as not checked.
+
+**OPS-155** If `Sweep` cannot compare a branch with the head of its merged pull request, then the system shall classify the worktree as unknown and not as orphaned.
 
 **OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
 

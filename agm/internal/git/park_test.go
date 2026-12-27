@@ -236,6 +236,22 @@ func TestParkWorktree_SavesIgnoredFilesThatAreNotBuildOutput(t *testing.T) {
 	}
 }
 
+// 160000 is the mode git records for a link to another repository.
+func TestParkWorktree_SavesAFileNamedLikeARepositoryLink(t *testing.T) {
+	const name = "quarterly 160000 report"
+	r := newParkRepo(t)
+	r.write(name, "numbers\n")
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.git(r.repo, "show", ref+":"+name); got != "numbers" {
+		t.Errorf("the saved file reads %q", got)
+	}
+}
+
 func TestParkWorktree_KeepsStagedContentThatTheFileNoLongerHas(t *testing.T) {
 	r := newParkRepo(t)
 	r.write("tracked.txt", "staged version\n")
@@ -395,6 +411,29 @@ func TestParkWorktree_NoticesGitChangesDuringTheSave(t *testing.T) {
 				t.Errorf("a refused save left a ref: %s", refs)
 			}
 		})
+	}
+}
+
+// A detached checkout is saved unless main has its commit, and another
+// repository's HEAD on main says nothing about that.
+func TestParkWorktree_AsksItsOwnRepositoryWhetherMainHasTheCommit(t *testing.T) {
+	r, other := newParkRepo(t), newParkRepo(t)
+	r.git(r.wt, "checkout", "-q", "--detach")
+	r.write("tracked.txt", "committed nowhere else\n")
+	r.git(r.wt, "commit", "-qam", "detached work")
+	head := r.git(r.wt, "rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(other.repo, ".git"))
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ref == "" {
+		t.Fatal("the detached commit has no ref, so removing the worktree loses it")
+	}
+	if got := r.git(r.repo, "rev-parse", ref); got != head {
+		t.Errorf("the ref holds %s, not the detached commit %s", got, head)
 	}
 }
 

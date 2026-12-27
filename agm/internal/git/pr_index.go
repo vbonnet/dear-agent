@@ -150,7 +150,7 @@ func HasCommitsBeyondPR(repoPath, branch string, pr PullRequestHead) (bool, erro
 	if err != nil {
 		return true, fmt.Errorf("not a git repository: %w", err)
 	}
-	out, err := exec.Command("git", "-C", gitRoot, "rev-parse", "--verify", "--end-of-options",
+	out, err := gitCommand(context.Background(), gitRoot, "rev-parse", "--verify", "--end-of-options",
 		"refs/heads/"+branch+"^{commit}").Output()
 	if err != nil {
 		return true, fmt.Errorf("resolve branch %s: %w", branch, err)
@@ -172,7 +172,7 @@ func HasCommitsBeyondPR(repoPath, branch string, pr PullRequestHead) (bool, erro
 }
 
 func hasCommit(gitRoot, oid string) bool {
-	return exec.Command("git", "-C", gitRoot, "cat-file", "-e", oid+"^{commit}").Run() == nil
+	return gitCommand(context.Background(), gitRoot, "cat-file", "-e", oid+"^{commit}").Run() == nil
 }
 
 // fetchPRHead brings a pull request's head commit into the object store
@@ -183,7 +183,7 @@ func fetchPRHead(gitRoot string, number int) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), prHeadFetchTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", gitRoot, "fetch", "--quiet", "--no-tags",
+	cmd := gitCommand(ctx, gitRoot, "fetch", "--quiet", "--no-tags",
 		"--no-write-fetch-head", "origin", fmt.Sprintf("refs/pull/%d/head", number))
 	cmd.Env = nonInteractiveEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -193,7 +193,7 @@ func fetchPRHead(gitRoot string, number int) error {
 }
 
 func nonInteractiveEnv() []string {
-	return append(os.Environ(),
+	return append(withoutRepository(os.Environ()),
 		"GIT_TERMINAL_PROMPT=0",
 		"GH_PROMPT_DISABLED=1",
 		"GH_NO_UPDATE_NOTIFIER=1",

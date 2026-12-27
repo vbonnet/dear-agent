@@ -1,8 +1,8 @@
 package git
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -68,7 +68,7 @@ func PreserveLocalBranch(repoPath, branch string) BranchPreservation {
 // remote, so the unpushed-commit rule still applies and cleanup stays
 // conservative.
 func hasRemotes(repoPath string) bool {
-	out, err := exec.Command("git", "-C", repoPath, "remote").Output()
+	out, err := gitCommand(context.Background(), repoPath, "remote").Output()
 	if err != nil {
 		return true
 	}
