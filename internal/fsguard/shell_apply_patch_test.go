@@ -72,6 +72,7 @@ func TestInspectCommand_ApplyPatchThroughShell(t *testing.T) {
 		"grep -rnE '(apply_patch|applypatch)' internal",
 		"sed -n 1,20p codex-rs/apply_patch/parser.rs",
 		"cat > notes.md <<EOF\nHow a patch starts: *** Begin Patch\nEOF",
+		"cat > notes.md <<EOF\napply_patch carries several files in one patch.\nEOF",
 		"git commit -m 'Read Codex patches\n\napply_patch carries several files in one patch.'",
 	} {
 		if allowed, message := g.InspectCommand(command, worktree); !allowed {
