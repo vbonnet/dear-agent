@@ -169,3 +169,24 @@ func TestScheduledReadingListsTheBindingToolFirst(t *testing.T) {
 		t.Errorf("parsed as %+v (%v)", s, err)
 	}
 }
+
+// A window that has reset by either clock is over, whichever is the later one.
+func TestScheduledReadingLeavesOutAWindowResetByEitherClock(t *testing.T) {
+	generated := time.Now().UTC().Truncate(time.Second)
+	reset := generated.Add(-time.Second)
+	for name, written := range map[string]time.Time{"none": {}, "earlier": generated.Add(-2 * time.Second), "the same": generated, "later": generated.Add(2 * time.Second)} {
+		path := filepath.Join(t.TempDir(), "latest.json")
+		s := &quota.State{GeneratedAt: generated, WrittenAt: written, Providers: []quota.ProviderState{
+			{Family: "openai", Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0, ResetAt: &reset}}},
+			{Family: "gemini", Readable: true, Windows: []quota.WindowState{{RemainingPercent: 74}}},
+		}}
+		if err := quota.WriteScheduledState(path, s); err != nil {
+			t.Errorf("write time %s: %v", name, err)
+			continue
+		}
+		got, err := quota.ReadStateFile(path)
+		if p, _ := got.Provider("gemini"); err != nil || p.RemainingPercent != 74 || len(got.Providers) != 1 {
+			t.Errorf("write time %s: %+v (%v)", name, got, err)
+		}
+	}
+}

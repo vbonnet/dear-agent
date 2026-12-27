@@ -74,8 +74,8 @@ func (s *State) RefreshStatus(now time.Time) string {
 }
 
 // ScheduledStateVersion is a separate, minimal wire format. Keep only fixed family
-// and tool keys, freshness clocks, percentages and reset times. Never marshal a raw State
-// here: even window labels and breaker explanations can contain user data.
+// and tool keys, freshness clocks, percentages, reset times and the end of a refusal. Never
+// marshal a raw State here: even window labels and breaker explanations can contain user data.
 const ScheduledStateVersion = 2
 
 type scheduledReading struct {
@@ -84,10 +84,11 @@ type scheduledReading struct {
 	Providers   []scheduledProvider `json:"providers"`
 }
 type scheduledProvider struct {
-	Family    string            `json:"family"`
-	Meter     string            `json:"meter,omitempty"` // the tool that answered, by CodexBar's name
-	UpdatedAt time.Time         `json:"updatedAt,omitzero"`
-	Windows   []scheduledWindow `json:"windows"`
+	Family       string            `json:"family"`
+	Meter        string            `json:"meter,omitempty"` // the tool that answered, by CodexBar's name
+	UpdatedAt    time.Time         `json:"updatedAt,omitzero"`
+	RefusedUntil *time.Time        `json:"refusedUntil,omitempty"`
+	Windows      []scheduledWindow `json:"windows"`
 }
 type scheduledWindow struct {
 	Remaining *float64   `json:"remainingPercent"`
@@ -100,18 +101,21 @@ func WriteScheduledState(path string, s *State) error {
 		return errors.New("missing scheduled quota reading")
 	}
 	r := scheduledReading{Version: ScheduledStateVersion, GeneratedAt: s.GeneratedAt}
-	known := scheduledFamilies()
+	known, now := scheduledFamilies(), s.WrittenAt
+	if now.Before(s.GeneratedAt) {
+		now = s.GeneratedAt
+	}
 	for _, p := range s.Providers {
 		// CodexBar meters tools this package has no family for. Their names
 		// aren't fixed keys, and no launch is gated on them.
 		if !p.Readable || !known[p.Family] {
 			continue
 		}
-		row := scheduledProvider{Family: p.Family, Meter: scheduledMeter(p.SourceID), UpdatedAt: p.UpdatedAt}
+		row := scheduledProvider{Family: p.Family, Meter: scheduledMeter(p.SourceID), UpdatedAt: p.UpdatedAt, RefusedUntil: s.refusalEnd(p)}
 		for _, w := range p.Windows {
 			// A reset may have passed during collection. Don't reintroduce
 			// an expired zero window when replaying the compact sample.
-			if w.ResetAt != nil && !s.WrittenAt.Before(*w.ResetAt) {
+			if w.ResetAt != nil && !now.Before(*w.ResetAt) {
 				continue
 			}
 			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt})
@@ -129,6 +133,21 @@ func WriteScheduledState(path string, s *State) error {
 	}
 	slices.SortStableFunc(r.Providers, func(a, b scheduledProvider) int { return cmp.Compare(read.position(a), read.position(b)) })
 	return writeStateJSON(path, r)
+}
+
+// refusalEnd is when p, if it refuses work, stops doing so. A refusal carried
+// over from a manual refresh can rest on burn rates, which aren't kept here.
+func (s *State) refusalEnd(p ProviderState) *time.Time {
+	if p.BreakerState != string(BreakerOpen) {
+		return nil
+	}
+	end := firstTime(p.UpdatedAt, s.GeneratedAt).Add(DefaultMaxSnapshotAge)
+	for _, w := range p.Windows {
+		if w.ResetAt != nil && w.ResetAt.Before(end) && p.at(*w.ResetAt, s.GeneratedAt, 0, s.Guardrail).BreakerState != string(BreakerOpen) {
+			end = *w.ResetAt
+		}
+	}
+	return &end
 }
 
 func (s *State) position(row scheduledProvider) int {
@@ -198,6 +217,7 @@ func (r scheduledReading) state() (*State, error) {
 		if !d.ResetsAt.IsZero() {
 			row.ResetsAt = &d.ResetsAt
 		}
+		row.refuseUntil(p.RefusedUntil, r.GeneratedAt)
 		s.Providers = append(s.Providers, row)
 	}
 	s.sort()

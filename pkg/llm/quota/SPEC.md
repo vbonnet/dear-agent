@@ -104,7 +104,7 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-42** When several sources feed one provider family, the system shall judge and publish each source's budget as an entry of its own, and shall go by the entry that holds back the most work, then by the one with the least left.
 
-**LLM-QUOTA-43** When a new reading has no newer sample from a source whose published guardrail is open, the system shall carry that source's entry over with its original sample time unless the source is explicitly disabled or the previous dashboard is dated in the future. Disabling a source clears its own and partner refusals even if the dashboard omits its partner windows. Other sources keep their own limits.
+**LLM-QUOTA-43** When a new reading has no newer sample from a source whose published guardrail is open, the system shall carry that source's entry over with its original sample time unless the source is explicitly disabled or the previous dashboard is dated in the future. Disabling a source clears its own and partner refusals even if the dashboard omits its partner windows. Other sources keep their own limits. In either file format, a carried refusal expires at its original deadline. Current window data can still justify a refusal after that deadline.
 
 **LLM-QUOTA-45** When the window a burn rate was measured on has reset, the system shall judge the provider by its other overspent windows, if any, and otherwise without a burn rate, both when publishing and when a published reading is consulted, even while the constrained window is still running.
 

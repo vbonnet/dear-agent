@@ -113,6 +113,10 @@ type ProviderState struct {
 	// OtherPaces are the burn rates that count once PaceWindow has ended.
 	OtherPaces []PaceState `json:"otherPaces,omitempty"`
 
+	// RefusedUntil is when a refusal read from the compact format ends, whatever
+	// the percentages say. That format has none of the evidence.
+	RefusedUntil *time.Time `json:"refusedUntil,omitempty"`
+
 	// Reason is the one-line explanation behind BreakerState.
 	Reason string `json:"reason"`
 
@@ -225,7 +229,8 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration, guar
 	}
 	reset := p.ResetsAt != nil && !now.Before(*p.ResetsAt)
 	q := p.quota()
-	if !reset && !q.paceEnded(now) {
+	lifted := p.RefusedUntil != nil && !now.Before(*p.RefusedUntil)
+	if !reset && !lifted && !q.paceEnded(now) {
 		return p
 	}
 	if current, ok := p.rejudge(q, now, guardrail); ok {
@@ -277,7 +282,21 @@ func (p ProviderState) rejudge(q ProviderQuota, now time.Time, guardrail Breaker
 	if !decision.ResetsAt.IsZero() {
 		p.ResetsAt = &decision.ResetsAt
 	}
+	p.refuseUntil(p.RefusedUntil, now)
 	return p, true
+}
+
+// refuseUntil keeps refusing work until then, though the percentages allow it.
+func (p *ProviderState) refuseUntil(until *time.Time, now time.Time) {
+	p.RefusedUntil = nil
+	if until == nil || !now.Before(*until) {
+		return
+	}
+	p.RefusedUntil = until
+	if p.BreakerState != string(BreakerOpen) {
+		p.BreakerState = string(BreakerOpen)
+		p.Reason = fmt.Sprintf("%s has %.1f%% left, and an earlier refusal stands until %s", p.Family, p.RemainingPercent, until.Format(time.RFC3339))
+	}
 }
 
 func (p *ProviderState) setPace(pace *Pace) {
@@ -294,7 +313,7 @@ func (p *ProviderState) setPace(pace *Pace) {
 func (p ProviderState) unreadable(reason string) ProviderState {
 	p.Readable, p.Availability = false, string(AvailabilityUnavailable)
 	p.RoutingClass, p.BreakerState, p.Reason = string(ClassUnknown), string(BreakerClosed), reason
-	p.ResetsAt = nil
+	p.ResetsAt, p.RefusedUntil = nil, nil
 	p.setPace(nil)
 	return p
 }
