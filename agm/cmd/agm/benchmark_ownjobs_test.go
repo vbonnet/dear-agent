@@ -176,7 +176,7 @@ func TestRunAndComparePrintWhatIsKnownOfACost(t *testing.T) {
 		t.Fatal(err)
 	}
 	printed = run(benchmarkCompareCmd, map[*string]string{&outputFormat: "text", &benchCompareBaselineFlag: earlier, &benchCompareTestFlag: files[0]})
-	for _, row := range []string{`Delta \(neutral\)`, `not compared: +\[skipped\], which only the baseline tried`, `not compared: +\[partial\], which only the test tried`} {
+	for _, row := range []string{`Delta \(neutral on the tasks that both tried\)`, `not compared: +\[skipped\], which only the baseline tried`, `not compared: +\[partial\], which only the test tried`} {
 		if !regexp.MustCompile(row).MatchString(printed) {
 			t.Errorf("compare printed\n%s\nwant a line like %s", printed, row)
 		}

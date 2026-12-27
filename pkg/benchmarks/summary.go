@@ -45,10 +45,14 @@ func ComputeSummary(tasks []TaskResult) Summary {
 	return s
 }
 
+// summaryOnly reports whether the results name no tasks but say that there were
+// some. An empty list of tasks is something else: a run that tried nothing.
+func (r *Results) summaryOnly() bool { return r.Tasks == nil && r.Summary.Total > 0 }
+
 // summed is the summary of the tasks. The stored one can be missing or out of
-// date, and counts only for results that hold no tasks.
+// date, and counts only for results that hold nothing else.
 func (r *Results) summed() Summary {
-	if len(r.Tasks) == 0 {
+	if r.summaryOnly() {
 		return r.Summary
 	}
 	return ComputeSummary(r.Tasks)
@@ -67,11 +71,11 @@ func ComputeDelta(baseline, test *Results) (*Delta, error) {
 	d := &Delta{Suite: baseline.Suite, BaselineRunID: baseline.RunID, TestRunID: test.RunID}
 	before, after := baseline.summed(), test.summed()
 	d.SolveRateDelta = after.SolveRate - before.SolveRate
-	if len(baseline.Tasks) > 0 && len(test.Tasks) > 0 {
+	d.CostUnknown = before.CostUnknown+after.CostUnknown > 0
+	if !baseline.summaryOnly() && !test.summaryOnly() {
 		before, after = d.compareTasks(attempts(baseline.Tasks), attempts(test.Tasks))
 	}
 	d.IsRegression = d.SolveRateDelta < 0
-	d.CostUnknown = before.CostUnknown+after.CostUnknown > 0
 	if !d.CostUnknown {
 		d.CostUSDDelta = after.TotalCostUSD - before.TotalCostUSD
 		d.CostPerSolvedDelta = subFinite(after.CostPerSolved, before.CostPerSolved)

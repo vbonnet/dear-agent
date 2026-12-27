@@ -241,6 +241,51 @@ func TestTasksNeverStartedAreNoAttempts(t *testing.T) {
 	}
 }
 
+// A run that tried nothing is no summary without its tasks: it is compared, and
+// every task it didn't try is named.
+func TestDeltaWithARunThatTriedNothing(t *testing.T) {
+	failed := &Results{Suite: SuiteOwnJobs, Tasks: []TaskResult{{TaskID: "one", CostUSD: 0.25}, {TaskID: "two", CostUSD: 0.25}}}
+	for name, empty := range map[string]*Results{
+		"no tasks":       {Suite: SuiteOwnJobs, Tasks: []TaskResult{}},
+		"nothing at all": {Suite: SuiteOwnJobs},
+		"stale summary":  {Suite: SuiteOwnJobs, Tasks: []TaskResult{}, Summary: Summary{Total: 2, Solved: 2, SolveRate: 1}},
+		"never started":  {Suite: SuiteOwnJobs, Tasks: []TaskResult{{TaskID: "one", NotStarted: true, Error: "stopped"}}},
+	} {
+		path, err := WriteResults(empty, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept, err := ReadResults(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range []*Results{empty, kept} {
+			after, err := ComputeDelta(failed, run)
+			if err != nil || !slices.Equal(after.OnlyBaseline, []string{"one", "two"}) || after.CostUSDDelta != 0 || after.SolveRateDelta != 0 {
+				t.Errorf("%s: %+v, %v; want both tasks named and no saving", name, after, err)
+			}
+			before, err := ComputeDelta(run, failed)
+			if err != nil || !slices.Equal(before.OnlyTest, []string{"one", "two"}) || before.CostUSDDelta != 0 || before.SolveRateDelta != 0 {
+				t.Errorf("%s, the other way round: %+v, %v; want both tasks named and no price", name, before, err)
+			}
+		}
+	}
+}
+
+// A run with a cost that is unknown has no total to compare, also when the task
+// it was spent on is not compared.
+func TestDeltaNamesNoPriceForARunOfUnknownCost(t *testing.T) {
+	partly := &Results{Suite: SuiteOwnJobs, Tasks: []TaskResult{
+		{TaskID: "shared", Solved: true, CostUSD: 0.5}, {TaskID: "own", CostUSD: 0.25, CostUnknown: true},
+	}}
+	priced := &Results{Suite: SuiteOwnJobs, Tasks: []TaskResult{{TaskID: "shared", Solved: true, CostUSD: 0.25}}}
+	for _, runs := range [][2]*Results{{partly, priced}, {priced, partly}} {
+		if delta, err := ComputeDelta(runs[0], runs[1]); err != nil || !delta.CostUnknown || delta.CostUSDDelta != 0 || delta.CostPerSolvedDelta != 0 {
+			t.Errorf("delta = %+v, %v; want an unknown cost and no difference", delta, err)
+		}
+	}
+}
+
 // A run cut short has tried some tasks once more than others. That alone must
 // not change its solve rate.
 func TestDeltaGivesEveryTaskTheSameWeight(t *testing.T) {

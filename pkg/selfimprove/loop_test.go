@@ -124,10 +124,16 @@ func TestLoop_AcceptsImprovement(t *testing.T) {
 func TestLoop_RegressionGateWantsEveryTaskTried(t *testing.T) {
 	suite := benchmarks.SuiteSWEBenchLite
 	baseline := resultsWith(suite, "baseline", []string{"a", "b"}, []bool{false, true})
+	failed := resultsWith(suite, "baseline", []string{"a", "b"}, []bool{false, false})
 	short := resultsWith(suite, "post", []string{"a", "b"}, []bool{true, false})
 	short.Tasks[1].NotStarted, short.Tasks[1].Error = true, "budget exhausted"
-	for _, gate := range []bool{true, false} {
-		bench := &fakeBench{suite: suite, scripted: []*benchmarks.Results{baseline, short}, analyze: &benchmarks.Insights{Suite: suite}}
+	empty := resultsWith(suite, "post", nil, nil)
+	for _, tt := range []struct {
+		gate          bool
+		baseline, run *benchmarks.Results
+	}{{true, baseline, short}, {false, baseline, short}, {true, failed, empty}, {false, failed, empty}} {
+		gate := tt.gate
+		bench := &fakeBench{suite: suite, scripted: []*benchmarks.Results{tt.baseline, tt.run}, analyze: &benchmarks.Insights{Suite: suite}}
 		applier := &fakeApplier{}
 		loop := New(bench, &fakeProposer{hypotheses: []Hypothesis{{ID: "h", Description: "slower"}}}, applier, nil)
 		results, err := loop.Run(t.Context(), LoopConfig{Suite: suite, Mode: benchmarks.ModeDearAgent, Model: "m", MaxCycles: 1, RegressionGate: gate})

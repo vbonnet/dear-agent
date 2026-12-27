@@ -76,6 +76,9 @@ func printBenchmarkDelta(baseline, test *benchmarks.Results, d *benchmarks.Delta
 	} else if d.SolveRateDelta == 0 {
 		verdict = "neutral"
 	}
+	if len(d.OnlyBaseline)+len(d.OnlyTest) > 0 {
+		verdict += " on the tasks that both tried"
+	}
 	fmt.Printf("\nDelta (%s):\n", verdict)
 	fmt.Printf("  solve_rate:      %+.4f\n", d.SolveRateDelta)
 	if d.CostUnknown {

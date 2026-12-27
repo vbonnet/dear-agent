@@ -157,7 +157,7 @@ type Delta struct {
 	SolveRateDelta     float64  `json:"solve_rate_delta"`
 	CostUSDDelta       float64  `json:"cost_usd_delta"`
 	CostPerSolvedDelta float64  `json:"cost_per_solved_delta"`
-	CostUnknown        bool     `json:"cost_unknown,omitempty"`  // a run has attempts of unknown cost, so both cost deltas are 0
+	CostUnknown        bool     `json:"cost_unknown,omitempty"`  // either run has attempts of unknown cost, compared or not, so both cost deltas are 0
 	Regressions        []string `json:"regressions,omitempty"`   // task IDs solved in baseline but not test
 	Improvements       []string `json:"improvements,omitempty"`  // task IDs solved in test but not baseline
 	OnlyBaseline       []string `json:"only_baseline,omitempty"` // task IDs that test never tried, so not compared
