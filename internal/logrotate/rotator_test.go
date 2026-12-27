@@ -73,6 +73,10 @@ func TestRotate_OverThreshold(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "trail.jsonl")
 			writeFile(t, path, 2000, 0o640)
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			now := time.Date(2026, 6, 20, 13, 14, 15, 0, time.Local)
 			r := New(Config{MaxSizeBytes: 1000, Compress: tc.compress})
@@ -90,8 +94,8 @@ func TestRotate_OverThreshold(t *testing.T) {
 			if info.Size() != 0 {
 				t.Errorf("live file size = %d, want 0", info.Size())
 			}
-			if perm := info.Mode().Perm(); perm != 0o640 {
-				t.Errorf("live file mode = %o, want 640", perm)
+			if perm := info.Mode().Perm(); perm != before.Mode().Perm() {
+				t.Errorf("live file mode = %o, want %o", perm, before.Mode().Perm())
 			}
 
 			// Exactly one rotated sibling with the expected name/extension.
