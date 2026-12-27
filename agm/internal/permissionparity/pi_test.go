@@ -411,7 +411,28 @@ func TestPiHookSupervisorPreservesSuccessAndNonzeroOutput(t *testing.T) {
 import {readFileSync} from "node:fs";
 const source = readFileSync(process.argv[1], "utf8");
 const mod = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+// A process can exit while its last IPC frame is still buffered. Deliver
+// the real supervisor's acknowledgement just after exit, before close.
+const { ChildProcess } = await import("node:child_process");
+const emit = ChildProcess.prototype.emit;
+const pending = new WeakMap();
+let delayed = 0;
+ChildProcess.prototype.emit = function(event, ...args) {
+  if (event === "message" && args[0]?.type === "cleanup-started" && this.exitCode === null && this.signalCode === null) {
+    pending.set(this, args);
+    return true;
+  }
+  const result = emit.call(this, event, ...args);
+  if (event === "exit" && pending.has(this)) {
+    emit.call(this, "message", ...pending.get(this));
+    pending.delete(this);
+    delayed++;
+  }
+  return result;
+};
 const success = await mod.runProjectHooks("SessionStart", {}, process.argv[2]);
+ChildProcess.prototype.emit = emit;
+if (delayed !== 1) throw new Error("late cleanup acknowledgement was not exercised");
 if (success?.context !== "success stdout") throw new Error("supervisor lost successful hook output: " + JSON.stringify(success));
 const nonzero = await mod.runProjectHooks("PreToolUse", {toolName:"bash", input:{command:"git status"}}, process.argv[2]);
 if (!nonzero?.block || !nonzero.reason.startsWith("PreToolUse hook exited with status 42") || !nonzero.reason.includes("nonzero stderr")) {

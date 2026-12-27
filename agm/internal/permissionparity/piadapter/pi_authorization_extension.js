@@ -407,7 +407,6 @@ function runBoundedSupervisedHook(command, args, options) {
 		let supervisorExitSignal;
 		let cleanupRequested = false;
 		let cleanupAcknowledged = false;
-		let cleanupExitValidated = false;
 		let hookResultReceived = false;
 		let hookStatus = null;
 		let hookSignal = null;
@@ -418,9 +417,21 @@ function runBoundedSupervisedHook(command, args, options) {
 		let cleanupWaitTimer;
 		let drainTimer;
 
+		// Exit and disconnect can precede delivery of the final IPC frame.
+		// Judge the authenticated acknowledgement once, at close or the drain bound.
 		const ensureCleanupExitValidated = () => {
-			if (hookResultReceived && cleanupRequested && !cleanupExitValidated && !timedOut && !overflowed && !protocolError && !cleanupError) {
+			if (timedOut || overflowed || protocolError || cleanupError) return;
+			if (!hookResultReceived) {
+				protocolError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", "hook supervisor exited before reporting the hook result");
+			} else if (!cleanupRequested || !supervisorExited) {
 				cleanupError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", "hook supervisor cleanup was not validated by an acknowledged SIGKILL exit");
+			} else if (!cleanupAcknowledged) {
+				cleanupError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", "hook supervisor exited before acknowledging cleanup");
+			} else if (supervisorExitStatus !== null || supervisorExitSignal !== "SIGKILL") {
+				const exitDescription = supervisorExitSignal
+					? `signal ${supervisorExitSignal}`
+					: `status ${supervisorExitStatus}`;
+				cleanupError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", `hook supervisor cleanup exited with ${exitDescription} instead of SIGKILL`);
 			}
 		};
 		const terminationResult = () => ({
@@ -457,7 +468,6 @@ function runBoundedSupervisedHook(command, args, options) {
 			}
 		};
 		const forceSettlement = () => {
-			ensureCleanupExitValidated();
 			destroyStreams();
 			try {
 				child.unref();
@@ -473,20 +483,6 @@ function runBoundedSupervisedHook(command, args, options) {
 			}
 			clearTimeout(cleanupWaitTimer);
 			clearTimeout(drainTimer);
-			if (!hookResultReceived && !timedOut && !overflowed && !protocolError) {
-				protocolError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", "hook supervisor exited before reporting the hook result");
-			}
-			if (cleanupRequested && cleanupAcknowledged && supervisorExitStatus === null && supervisorExitSignal === "SIGKILL") {
-				cleanupExitValidated = true;
-			} else if (cleanupRequested && cleanupAcknowledged && !cleanupError) {
-				const exitDescription = supervisorExitSignal
-					? `signal ${supervisorExitSignal}`
-					: `status ${supervisorExitStatus}`;
-				cleanupError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", `hook supervisor cleanup exited with ${exitDescription} instead of SIGKILL`);
-			}
-			if (hookResultReceived && cleanupRequested && !cleanupAcknowledged && !timedOut && !overflowed && !protocolError && !cleanupError) {
-				cleanupError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", "hook supervisor exited before acknowledging cleanup");
-			}
 			drainTimer = setTimeout(forceSettlement, HOOK_PIPE_DRAIN_GRACE_MS);
 		};
 		const disconnectSupervisor = () => {
@@ -626,9 +622,6 @@ function runBoundedSupervisedHook(command, args, options) {
 			if (!cleanupRequested) {
 				hardSettleAfterChannelLoss("hook supervisor disconnected before cleanup");
 				return;
-			}
-			if (!cleanupAcknowledged && !timedOut && !overflowed && !protocolError && !cleanupError) {
-				cleanupError = terminationError("ERR_PI_HOOK_SUPERVISOR_PROTOCOL", "hook supervisor disconnected before acknowledging cleanup");
 			}
 			hardSettleAfterChannelLoss();
 		});
