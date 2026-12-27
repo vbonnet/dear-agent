@@ -76,6 +76,7 @@ type codeChangeDeclaration struct {
 // codeChange is the committed change BUILD's code checks looked at.
 type codeChange struct {
 	dir   string // where the build and tests run
+	root  string // the top of dir's worktree
 	base  string // the merge base the change starts from
 	head  string
 	files []string // changed paths, from the top of the worktree
@@ -128,8 +129,17 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 	if err := requireCodeInChange(change, code.where, check); err != nil {
 		return "", err
 	}
+	unbuilt, err := requireBuiltCode(change, []string{code.repo}, code.where, check)
+	if err != nil {
+		return "", err
+	}
+	note := change.String()
+	if len(unbuilt) > 0 {
+		note += "; not built or tested: " + listPaths(unbuilt)
+		fmt.Fprintf(os.Stderr, "⚠️  Code change: no toolchain BUILD runs checks %s\n", listPaths(unbuilt))
+	}
 	fmt.Fprintf(os.Stderr, "✓ Code change: %s\n", change)
-	ledger.pass(GateCodeChange, change.String())
+	ledger.pass(GateCodeChange, note)
 	return code.repo, nil
 }
 
@@ -212,6 +222,9 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 	if err != nil {
 		return reject(fmt.Sprintf("BUILD checks the committed code change, and %s is not in a Git worktree: %v", where, err),
 			"Set Repo to the local worktree that holds the change")
+	}
+	if change.root, err = canonicalPath(root); err != nil {
+		return codeChange{}, fmt.Errorf("code change: locate %s: %w", root, err)
 	}
 	isSessionDocument := sessionDocuments(root, projectDir)
 	// The whole worktree, not only dir: the build in dir reads an ancestor

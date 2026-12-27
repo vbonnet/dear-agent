@@ -70,12 +70,19 @@ func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *Gat
 		return nil
 	}
 
-	// Detect language from file extensions
-	language, err := detectLanguage(codeFiles)
+	// The toolchain the directory's manifest names, as the build and tests
+	// gates pick it, else the most common source extension.
+	language, err := gateLanguage(codeDir, codeFiles)
 	if err != nil {
 		// Unsupported language - graceful degradation
 		fmt.Fprintf(os.Stderr, "⚠️  %v - skipping Gate 9 verification\n", err)
 		ledger.skip(GateCodeVerification, "unsupported language")
+		return nil
+	}
+	if _, supported := buildCommandFor(language); !supported {
+		// Recorded as a skip: no Gate 9 command reads this language's code.
+		fmt.Fprintf(os.Stderr, "⚠️  Gate 9 has no build or test commands for %s - skipping Gate 9 verification\n", language)
+		ledger.skip(GateCodeVerification, "no Gate 9 commands for "+language)
 		return nil
 	}
 

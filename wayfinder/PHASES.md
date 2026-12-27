@@ -47,7 +47,13 @@ checks then run there, and the `code-change` entry of the verification stamp
 names the worktree and the commit range. A feature, bugfix or refactor change
 must also be in a project those checks recognise (Go, JavaScript, TypeScript
 including `.jsx` and `.tsx`, Python, Rust or Java) and touch its source, tests or a build file such as
-`go.mod` or a lock file; documentation alone is not a code change.
+`go.mod` or a lock file; documentation alone is not a code change. The checks
+build a file only where they run a toolchain for its language, the one the
+directory's `go.mod`, `package.json`, `Cargo.toml`, `requirements.txt`,
+`setup.py`, `pom.xml` or `build.gradle` names: a change none of whose code is
+built that way, such as only `web/app.js` in a Go module, is rejected (point
+`Repo:` at the directory whose manifest builds it), and files beside a built
+change that are not built are named in the stamp.
 Infrastructure needs a change to something other than documentation. When a
 project of these types changes no code, a `No code change: <reason>` line of at
 least eight words replaces the others and is recorded as a skip. Research

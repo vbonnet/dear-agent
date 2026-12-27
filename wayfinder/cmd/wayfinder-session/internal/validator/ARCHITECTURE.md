@@ -51,7 +51,18 @@ checks in that repository. Feature, bugfix, and refactor BUILDs also need code
 those checks recognise, and a change to source, tests, or a build input such as
 `go.mod` (`code_change_paths.go`); Gate 9's `codeFileExtensions` is the one
 list of source types both use, so `.tsx` and `.jsx` count to both. A commit that touches only a README is not an
-implementation, whatever the repository holds. Infrastructure, often OpenTofu,
+implementation, whatever the repository holds. Which toolchain runs is a
+question per directory (`code_toolchain.go`): the build and tests gates and
+Gate 9 both take the one the directory's manifest names, Gate 9 falling back to
+the most common source extension, and each changed file has the language whose
+toolchain reads it (a `Makefile` has none). A feature, bugfix, or refactor
+change none of whose files is in a language those commands build where they
+run, such as a `web/app.js` beside a root `go.mod`, is rejected; when some of
+it is built, the rest is named in the `code-change` stamp, so a Go change
+beside a script or web asset still completes and the stamp says what was not
+built. C in a Go package counts as built, since cgo compiles it. Gate 9 records
+a skip for a language it has no commands for (Java, which the build and tests
+gates run Maven or Gradle for). Infrastructure, often OpenTofu,
 shell, or CI files, needs a change to something other than documentation, and
 the build and test gates record their skips. A
 `No code change:` line with a reason is the one recorded way out. Research

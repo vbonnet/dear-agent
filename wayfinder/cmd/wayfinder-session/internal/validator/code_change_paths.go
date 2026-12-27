@@ -13,17 +13,18 @@ import (
 
 // buildInputNames are files that change what a build or test run does without
 // being source code: module and package manifests, their lock files, and the
-// build scripts the gates' toolchains read.
-var buildInputNames = map[string]bool{
-	"go.mod": true, "go.sum": true, "go.work": true, "go.work.sum": true,
-	"package.json": true, "package-lock.json": true, "npm-shrinkwrap.json": true,
-	"yarn.lock": true, "pnpm-lock.yaml": true, "tsconfig.json": true,
-	"Cargo.toml": true, "Cargo.lock": true,
-	"pyproject.toml": true, "setup.py": true, "setup.cfg": true,
-	"Pipfile": true, "Pipfile.lock": true, "poetry.lock": true, "uv.lock": true,
-	"pom.xml": true, "build.gradle": true, "build.gradle.kts": true,
-	"settings.gradle": true, "settings.gradle.kts": true, "gradle.properties": true,
-	"Makefile": true, "GNUmakefile": true, "makefile": true, "CMakeLists.txt": true,
+// build scripts the gates' toolchains read. Each maps to the language whose
+// toolchain reads it, or to "" for a build script no one language owns.
+var buildInputNames = map[string]string{
+	"go.mod": "go", "go.sum": "go", "go.work": "go", "go.work.sum": "go",
+	"package.json": "javascript", "package-lock.json": "javascript", "npm-shrinkwrap.json": "javascript",
+	"yarn.lock": "javascript", "pnpm-lock.yaml": "javascript", "tsconfig.json": "javascript",
+	"Cargo.toml": "rust", "Cargo.lock": "rust",
+	"pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python",
+	"Pipfile": "python", "Pipfile.lock": "python", "poetry.lock": "python", "uv.lock": "python",
+	"pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java",
+	"settings.gradle": "java", "settings.gradle.kts": "java", "gradle.properties": "java",
+	"Makefile": "", "GNUmakefile": "", "makefile": "", "CMakeLists.txt": "c++",
 }
 
 // documentationExtensions are prose formats. A change to them alone shows no
@@ -36,8 +37,15 @@ const maxListedPaths = 10
 // isBuildInput reports whether a slash-separated path names a file that a
 // build reads besides its source, such as go.mod or a requirements file.
 func isBuildInput(file string) bool {
+	_, known := buildInputNames[path.Base(file)]
+	return known || isRequirementsFile(file)
+}
+
+// isRequirementsFile reports whether a path names a pip requirements file,
+// such as requirements.txt or requirements-dev.txt.
+func isRequirementsFile(file string) bool {
 	name := path.Base(file)
-	return buildInputNames[name] || (strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt"))
+	return strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
 }
 
 // isDocumentation reports whether a path is prose and nothing a build reads.
