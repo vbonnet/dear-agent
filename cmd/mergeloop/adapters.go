@@ -51,6 +51,9 @@ type ghPR struct {
 	IsCrossRepository bool `json:"isCrossRepository"`
 }
 
+// dependabotLogin is how `gh pr list` names Dependabot.
+const dependabotLogin = "app/dependabot"
+
 // trustedPRAuthor reports whether mergeloop may act on a PR. The repo is
 // public, so a PR from anyone else could carry text that steers a fix agent or
 // code that merges once CI is green. Only the repo owner's own branches and
@@ -61,7 +64,7 @@ func trustedPRAuthor(r ghPR, repo string) bool {
 	}
 	owner, _, _ := strings.Cut(repo, "/")
 	login := r.Author.Login
-	return login != "" && (strings.EqualFold(login, owner) || login == "app/dependabot")
+	return login != "" && (strings.EqualFold(login, owner) || login == dependabotLogin)
 }
 
 // restChangedFileCap is the most files GitHub's REST pull-request files
@@ -153,6 +156,7 @@ func toPR(r ghPR, required []mergeloop.Check) mergeloop.PR {
 		HeadRefName:      r.HeadRefName,
 		HeadSHA:          r.HeadRefOid,
 		IsDraft:          r.IsDraft,
+		FromDependabot:   r.Author.Login == dependabotLogin,
 		Mergeable:        r.Mergeable,
 		MergeStateStatus: r.MergeStateStatus,
 		ReviewDecision:   r.ReviewDecision,

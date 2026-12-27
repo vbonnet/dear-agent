@@ -131,6 +131,7 @@ type Deps struct {
 	Merger  Merger
 	Spawner AgentSpawner
 	Threads ThreadResolver // nil = no thread resolution before merge
+	Reviews ReviewGate     // nil = the merge does not wait for reviews
 	Clock   func() time.Time
 	Audit   func(AuditEvent)
 	Metrics *Metrics
@@ -462,6 +463,10 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 			res.Skipped++
 			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
 			return cls.State, true
+		}
+		if d.reviewsHeld(ctx, pr) {
+			res.Skipped++
+			return cls.State, false
 		}
 		d.resolveBotThreads(ctx, pr)
 		return cls.State, d.doMerge(ctx, pr, now, res)

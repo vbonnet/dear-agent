@@ -42,6 +42,8 @@ type PR struct {
 	HeadRefName string
 	HeadSHA     string
 	IsDraft     bool
+	// FromDependabot marks a dependency update opened by Dependabot itself.
+	FromDependabot bool
 
 	// Mergeable is GitHub's mergeability: "MERGEABLE", "CONFLICTING", "UNKNOWN".
 	Mergeable string
