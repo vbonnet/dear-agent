@@ -44,9 +44,10 @@ Subscription logins keep review costs down, and the API path stays supported.
 
 **REVIEWPERSONA-16** If a CLI review is cancelled, runs out of time or has its output cut short, including when the caller gives up as the run finishes, then the system shall report the review as failed whatever the output says, and shall not read it as refused credentials or as an answer.
 
-## Traceability
+## BDD Traceability
 
-- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`, which completes Wayfinder phases through the gate that uses this package
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- That feature completes Wayfinder phases through the gate that uses this package.
 - Package tests: `pkg/reviewpersona/reviewpersona_test.go`
 - Registry: `pkg/reviewpersona/personas.yaml`
 - Consumer: the Wayfinder multi-persona gate, `wayfinder/cmd/wayfinder-session/internal/validator/multi_persona_gate.go`
