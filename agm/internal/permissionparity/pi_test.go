@@ -422,6 +422,11 @@ ChildProcess.prototype.emit = function(event, ...args) {
     pending.set(this, args);
     return true;
   }
+  // Deliver an actual successful result close to its one-second budget.
+  // Cleanup has its own bound and must not turn success into a timeout.
+  if (event === "message" && args[0]?.type === "result") {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, started + 975 - performance.now()));
+  }
   const result = emit.call(this, event, ...args);
   if (event === "exit" && pending.has(this)) {
     emit.call(this, "message", ...pending.get(this));
@@ -430,6 +435,7 @@ ChildProcess.prototype.emit = function(event, ...args) {
   }
   return result;
 };
+const started = performance.now();
 const success = await mod.runProjectHooks("SessionStart", {}, process.argv[2]);
 ChildProcess.prototype.emit = emit;
 if (delayed !== 1) throw new Error("late cleanup acknowledgement was not exercised");

@@ -604,6 +604,9 @@ function runBoundedSupervisedHook(command, args, options) {
 				return;
 			}
 			hookResultReceived = true;
+			// The command has finished. Cleanup and stream drain are bounded
+			// separately and must not convert its result into a timeout.
+			clearTimeout(timeoutTimer);
 			hookStatus = message.status;
 			hookSignal = message.signal;
 			if (message.error) {
