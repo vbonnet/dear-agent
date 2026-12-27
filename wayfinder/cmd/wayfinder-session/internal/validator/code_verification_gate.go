@@ -31,6 +31,9 @@ type CodeVerificationCache struct {
 	TestPassed      bool      `json:"test_passed"`
 	ArtifactsPassed bool      `json:"artifacts_passed"`
 	LastVerified    time.Time `json:"last_verified"`
+	// BuildEnv is gateBuildEnv for the run that passed; a run with another
+	// value, such as different build tags, does not reuse the pass.
+	BuildEnv string `json:"build_env"`
 }
 
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
@@ -74,9 +77,10 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 		return nil
 	}
 
-	// Check cache (skip validation if files unchanged)
+	// Check cache (skip validation if files and build environment unchanged)
+	buildEnv := gateBuildEnv(projectDir, language)
 	cache, inputHash, cacheHit := checkCodeVerificationCache(projectDir, projectDir, codeFiles)
-	if cacheHit && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
+	if cacheHit && cache.BuildEnv == buildEnv && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
 		ledger.pass(GateCodeVerification, "cached")
 		return nil
@@ -98,7 +102,7 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 	}
 
 	// Cache the pass (non-critical, don't fail on error)
-	if err := cacheVerifiedPass(projectDir, projectDir, inputHash); err != nil {
+	if err := cacheVerifiedPass(projectDir, projectDir, inputHash, buildEnv); err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Failed to update verification cache: %v\n", err)
 	}
 
@@ -352,6 +356,7 @@ func runBuildCommand(projectDir, language string) error {
 		Name:    spec.name,
 		Args:    spec.args,
 		Timeout: buildTimeoutMinutes * time.Minute,
+		Env:     goGateEnv(projectDir, language),
 	}.Run()
 
 	if res.TimedOut {
@@ -389,6 +394,7 @@ func runTestCommand(projectDir, language string) error {
 		Name:    spec.name,
 		Args:    spec.args,
 		Timeout: testTimeoutMinutes * time.Minute,
+		Env:     goGateEnv(projectDir, language),
 	}.Run()
 
 	if res.TimedOut {
@@ -531,8 +537,9 @@ func checkCodeVerificationCache(projectDir, codeRoot string, codeFiles []string)
 // the build ran, if codeRoot still holds exactly those inputs. When the run or
 // anyone else changed them meanwhile, no single state of the tree was built and
 // tested, so nothing is stored and the next run verifies again. The same holds
-// for an empty inputHash, which means the inputs could not be hashed.
-func cacheVerifiedPass(projectDir, codeRoot, inputHash string) error {
+// for an empty inputHash, which means the inputs could not be hashed. buildEnv
+// is stored with the pass, so only a run with the same gateBuildEnv reuses it.
+func cacheVerifiedPass(projectDir, codeRoot, inputHash, buildEnv string) error {
 	if inputHash == "" {
 		return nil
 	}
@@ -551,6 +558,7 @@ func cacheVerifiedPass(projectDir, codeRoot, inputHash string) error {
 		TestPassed:      true,
 		ArtifactsPassed: true,
 		LastVerified:    time.Now(),
+		BuildEnv:        buildEnv,
 	})
 }
 
