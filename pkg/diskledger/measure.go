@@ -44,6 +44,7 @@ func MeasureContext(ctx context.Context, path string) (Usage, error) {
 	}
 	// A final slash or /. asks Unix to follow even a root symlink.
 	// Preserve the root, an empty input and the caller's parent traversal.
+	requested := path
 	for len(path) > 1 && (strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.")) {
 		path = path[:len(path)-1]
 	}
@@ -53,6 +54,9 @@ func MeasureContext(ctx context.Context, path string) (Usage, error) {
 	}
 	if err != nil {
 		return Usage{}, err
+	}
+	if requested != path && !root.IsDir() && root.Mode()&fs.ModeSymlink == 0 {
+		return Usage{}, &fs.PathError{Op: "lstat", Path: requested, Err: syscall.ENOTDIR}
 	}
 	var u Usage
 	err = filepath.WalkDir(path, u.visitor(ctx, path, root))

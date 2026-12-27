@@ -20,4 +20,4 @@ to determine whether a cleanup actually returned space.
 
 ## BDD traceability
 
-- No BDD change, with reason: deterministic filesystem tests in `pkg/diskledger/measure_test.go` verify byte counts, aliases and incomplete walks. `pkg/diskledger/devkey_linux_test.go` verifies device boundaries. This slice has no command or workflow.
+- No BDD change, with reason: deterministic filesystem tests in `pkg/diskledger/measure_test.go` verify byte counts, aliases and incomplete walks. `pkg/diskledger/devkey_linux_test.go` verifies full-width Linux device identifiers. This slice has no command or workflow.

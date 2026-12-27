@@ -5,6 +5,7 @@ package diskledger
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,6 +108,57 @@ func TestMeasureCancellation(t *testing.T) {
 	cancel()
 	if _, err := MeasureContext(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled walk: %v", err)
+	}
+}
+
+func TestFileCannotBeUsedAsDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	writeFile(t, file, 8192)
+	for _, suffix := range []string{"/", "/.//"} {
+		if u, err := Measure(file + suffix); !errors.Is(err, syscall.ENOTDIR) || u != (Usage{}) {
+			t.Errorf("regular file with %q: got %+v, %v", suffix, u, err)
+		}
+	}
+}
+
+func TestCancelBetweenFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a"), 4096)
+	writeFile(t, filepath.Join(dir, "b"), 8192)
+	root, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var u Usage
+	visit := u.visitor(ctx, dir, root)
+	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		err := visit(path, entry, walkErr)
+		if u.Files == 1 {
+			cancel()
+		}
+		return err
+	})
+	if !errors.Is(err, context.Canceled) || !u.Partial || u.Files != 1 || u.ApparentBytes != 4096 {
+		t.Fatalf("cancel after one file: %+v, %v", u, err)
+	}
+}
+
+func TestForeignMountIsNotCharged(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mount, err := os.Stat("/dev")
+	if err != nil || statForTest(t, "/dev").Dev == statForTest(t, dir).Dev {
+		t.Skip("requires a separate device filesystem")
+	}
+	var u Usage
+	err = u.visitor(t.Context(), dir, root)("/dev", fs.FileInfoToDirEntry(mount), nil)
+	if !errors.Is(err, filepath.SkipDir) || u != (Usage{}) {
+		t.Fatalf("foreign mount: got %+v, %v", u, err)
 	}
 }
 
