@@ -25,7 +25,7 @@ The score is shown to operators (`agm trust`, `agm session list --trust`, sessio
 | Event Type | Delta | Description |
 |------------|-------|-------------|
 | `success` | +5 | Commits found, quality gates passed, or success recorded manually |
-| `false_completion` | -15 | Missing branch or no commits during verification, no commits found during archive, or a manual report |
+| `false_completion` | -15 | Missing branch or no commits during ordinary verification, no commits found during archive, or a manual report |
 | `stall` | -5 | Session stalled |
 | `error_loop` | -3 | Stuck in error loop |
 | `permission_churn` | -1 | Excessive permission prompts |
@@ -130,10 +130,10 @@ A configuration or Git error can stop verification before it records an event. D
 3. **Events are append-only** — the JSONL file is only appended to, never rewritten or truncated.
 4. **`gc_archived` has zero score impact** — it is an audit marker, not a quality judgement.
 5. **`false_completion` is the heaviest penalty (-15)** — claiming completion without commits is the most penalized behavior.
-6. **Trust recording never blocks operations** — all callers (archive, GC) treat trust failures as best-effort.
+6. **Automatic recording is best-effort.** A failure to write a trust event does not change the result of archive, GC, `agm verify` or `ops.RunQualityGates`.
 7. **Leaderboard includes all sessions with trust data** — no filtering by lifecycle state; archived sessions remain in rankings.
 
 ## Known Limitations
 
-- **Per-session subject.** Scores are keyed by session name. A new session starts at the base score even when another session ran the same model.
+- **Per-session subject.** Scores are keyed by session name. A previously unused session name starts at the base score even when another session ran the same model.
 - **Commits stand in for outcomes.** Archive and ordinary `agm verify` use branch commits as evidence. A `success` entry from either path cannot establish that the change held up after merge.
