@@ -323,28 +323,42 @@ func TestRetriggerCICallerCancellationStopsProviderSequence(t *testing.T) {
 	installSourceFakeGH(t, `
 printf '%s\n' "$*" >> "$GH_CALL_LOG"
 case "$*" in
-  "api repos/owner/repo/git/commits/abc123"*) exec sleep 5 ;;
+  "api repos/owner/repo/git/commits/abc123"*) exec sleep 60 ;;
   *) printf '%s\n' 'retrigger continued after cancellation' >&2; exit 9 ;;
 esac
 `)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	result := make(chan error, 1)
 	go func() {
 		_, err := RetriggerCI(ctx, "owner/repo", testRetriggerCandidate(), false)
 		result <- err
 	}()
 
-	started := time.Now()
+	// The cancellation budget starts after the first complete request.
+	// Opening the log alone does not mean the child has written its receipt.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	var startupErr error
+awaitRequest:
 	for {
-		if _, err := os.Stat(callLog); err == nil {
-			break
+		select {
+		case <-ctx.Done():
+			startupErr = ctx.Err()
+			break awaitRequest
+		case err := <-result:
+			t.Fatalf("provider returned before cancellation: %v", err)
+		case <-tick.C:
+			data, err := os.ReadFile(callLog)
+			if err != nil && !os.IsNotExist(err) {
+				startupErr = err
+				break awaitRequest
+			}
+			if strings.HasSuffix(string(data), "\n") {
+				break awaitRequest
+			}
 		}
-		if time.Since(started) > 2*time.Second {
-			cancel()
-			t.Fatal("fake gh did not enter blocking provider call")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
 
@@ -353,6 +367,9 @@ esac
 	case err = <-result:
 	case <-time.After(2 * time.Second):
 		t.Fatal("RetriggerCI() did not return after caller cancellation")
+	}
+	if startupErr != nil {
+		t.Fatalf("waiting for the provider request: %v", startupErr)
 	}
 	if err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("RetriggerCI() error = %v, want caller cancellation", err)

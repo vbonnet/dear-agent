@@ -4,7 +4,9 @@
 
 ## Purpose
 
-Tracks agent session reliability through a numerical trust score (0-100). Trust events are recorded for each session to build a history of successes and failures. The trust score informs orchestrator decisions about session priority, delegation, and automated recovery. Trust data is stored in per-session JSONL files under `~/.agm/trust/`.
+Tracks agent session reliability through a numerical trust score (0-100). Trust events are recorded for each session to build a history of successes and failures. Trust data is stored in per-session JSONL files under `~/.agm/trust/`.
+
+The score is shown to operators (`agm trust`, `agm session list --trust`, session summaries) and raises a session-health warning when it falls below `session_health.trust_score_warning`. No scheduler, delegation or recovery path reads it.
 
 ## Interface Contract
 
@@ -22,8 +24,8 @@ Tracks agent session reliability through a numerical trust score (0-100). Trust 
 
 | Event Type | Delta | Description |
 |------------|-------|-------------|
-| `success` | +5 | Task completed correctly |
-| `false_completion` | -15 | Claimed done but wasn't |
+| `success` | +5 | Commits found, quality gates passed, or success recorded manually |
+| `false_completion` | -15 | Missing branch or no commits during ordinary verification, no commits found during archive, or a manual report |
 | `stall` | -5 | Session stalled |
 | `error_loop` | -3 | Stuck in error loop |
 | `permission_churn` | -1 | Excessive permission prompts |
@@ -72,6 +74,21 @@ Low-level helper used by archive and GC to record events without requiring an `O
 - On archive: `success` (if commits exist) or `false_completion` (if no commits)
 - On GC collection: `gc_archived` (informational, score impact = 0)
 
+### Verification and quality gates
+
+`agm verify` records trust by default. Set `--record-trust=false` to disable recording for the verification itself. The two modes use `ops.TrustRecord` for different signals.
+
+| Mode | Condition | Event |
+|------|-----------|-------|
+| Ordinary `agm verify` | Branch has commits relative to main | `success` |
+| Ordinary `agm verify` | Branch is missing or has no commits relative to main | `false_completion` |
+| `agm verify --quality-gate` | All configured gates pass | `success` |
+| `agm verify --quality-gate` | Branch is missing or a gate fails | `quality_gate_failure` |
+
+A configuration or Git error can stop verification before it records an event. Direct callers of `ops.RunQualityGates` opt into recording gate results with `RecordTrust`.
+
+`stall`, `error_loop` and `permission_churn` are recorded only through `agm trust record`; no detector writes them today.
+
 ## SLOs
 
 | Metric | Target | Source |
@@ -90,9 +107,10 @@ Low-level helper used by archive and GC to record events without requiring an `O
 ### Depended on by
 - Session archive (`ops.ArchiveSession`) — records `success`/`false_completion` on archive
 - Session GC (`ops.GC`) — records `gc_archived` on collection
-- Stall recovery — records `stall` and `error_loop` events
+- Ordinary `agm verify` records `success` or `false_completion`
+- Quality gates (`ops.RunQualityGates`, including `agm verify --quality-gate`) report `success` or `quality_gate_failure`
 - `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard)
-- Orchestrator decisions — trust scores inform delegation and priority
+- `agm session list --trust`, session summaries and session health — read the score for display and warnings
 
 ## Failure Modes
 
@@ -112,5 +130,10 @@ Low-level helper used by archive and GC to record events without requiring an `O
 3. **Events are append-only** — the JSONL file is only appended to, never rewritten or truncated.
 4. **`gc_archived` has zero score impact** — it is an audit marker, not a quality judgement.
 5. **`false_completion` is the heaviest penalty (-15)** — claiming completion without commits is the most penalized behavior.
-6. **Trust recording never blocks operations** — all callers (archive, GC) treat trust failures as best-effort.
+6. **Automatic recording is best-effort.** A failure to write a trust event does not change the result of archive, GC, `agm verify` or `ops.RunQualityGates`.
 7. **Leaderboard includes all sessions with trust data** — no filtering by lifecycle state; archived sessions remain in rankings.
+
+## Known Limitations
+
+- **Per-session subject.** Scores are keyed by session name. A previously unused session name starts at the base score even when another session ran the same model.
+- **Commits stand in for outcomes.** Archive and ordinary `agm verify` use branch commits as evidence. A `success` entry from either path cannot establish that the change held up after merge.
