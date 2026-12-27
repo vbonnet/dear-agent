@@ -41,6 +41,20 @@ func linkLogFixture(t *testing.T, target, path string) {
 	}
 }
 
+func setLogHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	// Stop before any default sweep if this platform uses a different home source.
+	actual, err := os.UserHomeDir()
+	if home == "" && err != nil {
+		return
+	}
+	if err != nil || actual != home {
+		t.Fatalf("test home was not selected: %q, %v", actual, err)
+	}
+}
+
 func TestDefaultRotationRequiresAbsoluteHome(t *testing.T) {
 	for _, home := range []string{"", ".", "relative"} {
 		t.Run("home="+home, func(t *testing.T) {
@@ -116,7 +130,7 @@ func TestRotationPrunesOnlySelectedHistory(t *testing.T) {
 }
 
 func TestHomeGlobPreservesPatternSyntax(t *testing.T) {
-	for _, pattern := range []string{"~/[broken/../chosen.log", "~/[broken"} {
+	for _, pattern := range []string{"~/[broken/../chosen.log", "~/[broken", "~/foo*[bad", "~/*/[bad", "~/[a/b]"} {
 		t.Run(pattern, func(t *testing.T) {
 			home := filepath.Join(t.TempDir(), "home[1]")
 			setLogHome(t, home)
@@ -172,20 +186,6 @@ func TestDefaultRotationPreservesSharedInodes(t *testing.T) {
 	}
 	wantLog(t, name, "")
 	wantLog(t, ledger, testLogContent)
-}
-
-func setLogHome(t *testing.T, home string) {
-	t.Helper()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	// Stop before any default sweep if this platform uses a different home source.
-	actual, err := os.UserHomeDir()
-	if home == "" && err != nil {
-		return
-	}
-	if err != nil || actual != home {
-		t.Fatalf("test home was not selected: %q, %v", actual, err)
-	}
 }
 
 func TestExplicitSymlinkCannotRotateItsReferent(t *testing.T) {
@@ -349,7 +349,7 @@ func TestNestedGlobIgnoresRegularSiblings(t *testing.T) {
 	other, selected := filepath.Join(dir, "a.log"), filepath.Join(dir, "b", "b.log")
 	putLog(t, other)
 	putLog(t, selected)
-	args := []string{"--max-size", "1B", filepath.Join(dir, "*", "*.log")}
+	args := []string{"--max-size", "1B", filepath.Join(dir, "*", "*.log"), filepath.Join(other, "*.log")}
 	if code, err := run(args, io.Discard, io.Discard); code != 0 || err != nil {
 		t.Fatalf("exit %d: %v", code, err)
 	}

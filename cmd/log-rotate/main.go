@@ -26,6 +26,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,7 +88,8 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		paths, err = explicitPaths(patterns)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "log-rotate: discover: %v\n", err)
+		const prefix = "log-rotate: discover: "
+		fmt.Fprintln(stderr, prefix+strings.ReplaceAll(err.Error(), "\n", "\n"+prefix))
 		failed = true
 	}
 	if len(paths) == 0 {
@@ -150,8 +152,13 @@ func explicitPatterns(targets string, positional []string) ([]string, error) {
 			return nil, err
 		}
 		pat = filepath.FromSlash(pat)
-		if _, err := filepath.Match(pat, ""); err != nil {
-			return nil, fmt.Errorf("bad pattern %q: %w", pattern, err)
+		// Match can stop at the first unmatched star-delimited chunk.
+		// For syntax checking only, '?' keeps escapes and classes valid
+		// while forcing validation of the whole component in one chunk.
+		for part := range strings.SplitSeq(pat[len(filepath.VolumeName(pat)):], string(filepath.Separator)) {
+			if _, err := filepath.Match(strings.ReplaceAll(part, "*", "?"), ""); err != nil {
+				return nil, fmt.Errorf("bad pattern %q: %w", pattern, err)
+			}
 		}
 		// A directory-only pattern can never select a regular log.
 		if !strings.HasSuffix(pat, string(filepath.Separator)) {
@@ -166,6 +173,10 @@ func explicitPatterns(targets string, positional []string) ([]string, error) {
 func explicitPaths(patterns []string) ([]string, error) {
 	var failures []error
 	record := func(err error) {
+		const notDirectory = syscall.Errno(267) // Windows ERROR_DIRECTORY
+		if runtime.GOOS == "windows" && errors.Is(err, notDirectory) {
+			return
+		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			failures = append(failures, err)
 		}
@@ -227,6 +238,7 @@ func matchLogNames(pattern string, record func(error)) []string {
 				if i+1 < len(parts) && !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 					continue
 				}
+				// explicitPatterns has validated this component.
 				if ok, _ := filepath.Match(part, entry.Name()); ok {
 					next = append(next, prefix+entry.Name())
 				}
