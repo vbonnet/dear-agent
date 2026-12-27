@@ -60,6 +60,10 @@ something, in a `## Fail-first proof` section:
   section's `Base:`, then origin's default branch);
 - `Test:` a `./package` and a `TestName`, once per test.
 
+The proof and the `## Code change` checks use one repository and one base. If
+both sections name a `Repo:` or a `Base:`, they must name the same one, or
+BUILD is rejected; naming them once, under `## Code change`, is simplest.
+
 Completing BUILD runs each test itself, on a new copy of the committed code: it
 must fail without the fix and pass with it, and the failure is printed. A
 `go.work` file or a replaced module outside the commit is not there. A test that

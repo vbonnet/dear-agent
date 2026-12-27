@@ -74,35 +74,102 @@ type declaredCode struct {
 	base    string
 }
 
-// resolveCodeRepo picks the directory BUILD's code checks run in: the first
-// declared Repo, else the session's repository when that is a local
-// directory, else the project directory. Wayfinder run artifacts usually live
-// outside the repository being changed, so the project directory is only the
-// last resort.
-func resolveCodeRepo(projectDir, sessionRepository string, declared ...declaredCode) (string, error) {
-	for _, d := range declared {
-		if d.repo == "" {
-			continue
+// buildCode is the one repository and base BUILD's code checks use. The
+// code-change check and the fail-first proof both get it from resolveBuildCode,
+// so they cannot build one change and prove another.
+type buildCode struct {
+	repo  string // absolute path the checks run in
+	base  string // the declared Base, or "" for origin's default branch
+	where string // repo, as messages name it
+}
+
+// resolveBuildCode reads the Repo and Base of the Code change and Fail-first
+// proof sections and picks where BUILD's code checks run: the declared Repo,
+// else the session's repository when that is a local directory, else the
+// project directory. Wayfinder run artifacts usually live outside the
+// repository being changed, so the project directory is only the last resort.
+// When both sections name a Repo, or both name a Base, they must agree.
+func resolveBuildCode(projectDir, sessionRepository string) (buildCode, error) {
+	codeChange, err := readCodeChangeDeclaration(projectDir)
+	if err != nil {
+		return buildCode{}, err
+	}
+	failFirst, err := readFailFirstCode(projectDir)
+	if err != nil {
+		return buildCode{}, err
+	}
+	var code buildCode
+	var repoFrom, baseFrom declaredCode
+	for _, d := range []declaredCode{codeChange.code, failFirst} {
+		if d.repo != "" {
+			repo, err := resolveDeclaredRepo(projectDir, d)
+			if err != nil {
+				return buildCode{}, err
+			}
+			if code.repo == "" {
+				code.repo, repoFrom = repo, d
+			} else if !samePath(code.repo, repo) {
+				return buildCode{}, disagreement(fmt.Sprintf("%s names Repo %s and %s names Repo %s", repoFrom.section, code.repo, d.section, repo))
+			}
 		}
-		// The value becomes a working directory; one that reads as an option
-		// is never a path an agent meant.
-		if strings.HasPrefix(d.repo, "-") {
-			return "", NewValidationError("complete "+status.PhaseV2Build,
-				fmt.Sprintf("%s Repo %q starts with a dash", d.section, d.repo),
-				"Point Repo at the local worktree, for example ./code or ~/worktrees/repo")
+		if d.base != "" {
+			if code.base == "" {
+				code.base, baseFrom = d.base, d
+			} else if code.base != d.base {
+				return buildCode{}, disagreement(fmt.Sprintf("%s names Base %q and %s names Base %q", baseFrom.section, code.base, d.section, d.base))
+			}
 		}
-		path, err := resolvePhaseEngramPath(projectDir, d.repo)
-		if err == nil && isDirectory(path) {
-			return path, nil
+	}
+	switch {
+	case code.repo != "":
+		code.where = code.repo
+	case isLocalRepository(projectDir, sessionRepository):
+		if code.repo, err = resolvePhaseEngramPath(projectDir, sessionRepository); err != nil {
+			return buildCode{}, err
 		}
+		code.where = code.repo
+	default:
+		if code.repo, err = filepath.Abs(projectDir); err != nil {
+			return buildCode{}, err
+		}
+		code.where = "the session folder " + code.repo + " (BUILD evidence names no Repo, and the status names no local repository)"
+	}
+	return code, nil
+}
+
+// resolveDeclaredRepo is the directory one section's Repo names.
+func resolveDeclaredRepo(projectDir string, d declaredCode) (string, error) {
+	// The value becomes a working directory; one that reads as an option
+	// is never a path an agent meant.
+	if strings.HasPrefix(d.repo, "-") {
 		return "", NewValidationError("complete "+status.PhaseV2Build,
-			fmt.Sprintf("%s Repo %q is not a directory", d.section, d.repo),
-			"Point Repo at the local worktree that holds the "+codeNoun(d.section))
+			fmt.Sprintf("%s Repo %q starts with a dash", d.section, d.repo),
+			"Point Repo at the local worktree, for example ./code or ~/worktrees/repo")
 	}
-	if isLocalRepository(projectDir, sessionRepository) {
-		return resolvePhaseEngramPath(projectDir, sessionRepository)
+	path, err := resolvePhaseEngramPath(projectDir, d.repo)
+	if err == nil && isDirectory(path) {
+		return path, nil
 	}
-	return filepath.Abs(projectDir)
+	return "", NewValidationError("complete "+status.PhaseV2Build,
+		fmt.Sprintf("%s Repo %q is not a directory", d.section, d.repo),
+		"Point Repo at the local worktree that holds the "+codeNoun(d.section))
+}
+
+// disagreement rejects BUILD evidence whose sections name two places for the
+// code. Which one a check used would decide what it checked.
+func disagreement(reason string) error {
+	return NewValidationError("complete "+status.PhaseV2Build, reason+"; BUILD checks one change",
+		"Name Repo and Base once, under ## Code change, or give both sections the same values")
+}
+
+// samePath reports whether two paths name one directory, however written.
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ca, errA := canonicalPath(a)
+	cb, errB := canonicalPath(b)
+	return errA == nil && errB == nil && ca == cb
 }
 
 // canonicalPath is path made absolute with its symbolic links followed, so two

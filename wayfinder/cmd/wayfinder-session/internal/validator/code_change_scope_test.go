@@ -116,3 +116,44 @@ func TestCodeChange_SessionFolderByAnyPath(t *testing.T) {
 		wantRejection(t, err, "has no committed change between")
 	})
 }
+
+// The code-change check and the fail-first proof look at one repository and
+// one base, so a session cannot build one change and prove another.
+func TestBuildCode_SectionsNameOneRepository(t *testing.T) {
+	change, fix := newCodeRepo(t), newFixRepo(t)
+	sections := func(changeRepo, changeBase, fixRepo, fixBase string) string {
+		return "## Code change\n\n- Repo: " + changeRepo + "\n- Base: " + changeBase +
+			"\n\n## Fail-first proof\n\n- Repo: " + fixRepo + "\n- Base: " + fixBase + "\n- Test: ./calc TestAbsNegative\n"
+	}
+	both := func(t *testing.T, session string) (error, error) {
+		t.Helper()
+		_, _, changeErr := checkCodeChange(t, session, bugfix())
+		return changeErr, validateFailFirstProof(session, status.PhaseV2Build, bugfix(), &GateLedger{})
+	}
+	t.Run("different repositories", func(t *testing.T) {
+		changeErr, fixErr := both(t, newSessionDir(t, sections(change.dir, "main", fix.dir, "main")))
+		for _, err := range []error{changeErr, fixErr} {
+			wantRejection(t, err, "Code change names Repo "+change.dir+" and Fail-first proof names Repo "+fix.dir)
+		}
+	})
+	t.Run("different bases", func(t *testing.T) {
+		changeErr, fixErr := both(t, newSessionDir(t, sections(fix.dir, "main", fix.dir, "fix~1")))
+		for _, err := range []error{changeErr, fixErr} {
+			wantRejection(t, err, `Code change names Base "main" and Fail-first proof names Base "fix~1"`)
+		}
+	})
+	t.Run("one repository written two ways", func(t *testing.T) {
+		session := t.TempDir()
+		relative, err := filepath.Rel(session, fix.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(session, "BUILD-evidence.md"), []byte(buildEvidence(sections(fix.dir, "main", relative+"/.", "main"))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		changeErr, fixErr := both(t, session)
+		if changeErr != nil || fixErr != nil {
+			t.Errorf("rejected one repository named two ways: %v; %v", changeErr, fixErr)
+		}
+	})
+}

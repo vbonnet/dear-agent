@@ -111,41 +111,23 @@ func validateCodeChange(projectDir, phaseName string, st *status.StatusV2, ledge
 		ledger.skip(GateCodeChange, "no code change: "+declaration.noChange)
 		return projectDir, nil
 	}
-	failFirst, err := readFailFirstCode(projectDir)
+	code, err := resolveBuildCode(projectDir, st.Repository)
 	if err != nil {
 		return "", err
 	}
-	repo, err := resolveCodeRepo(projectDir, st.Repository, declaration.code, failFirst)
+	change, err := inspectCodeChange(context.Background(), code.repo, code.base, projectDir, code.where)
 	if err != nil {
 		return "", err
 	}
-	where := repo
-	if declaration.code.repo == "" && failFirst.repo == "" && !isLocalRepository(projectDir, st.Repository) {
-		where = "the session folder " + repo + " (BUILD evidence names no Repo, and the status names no local repository)"
-	}
-	change, err := inspectCodeChange(context.Background(), repo, declaredBase(declaration.code, failFirst), projectDir, where)
-	if err != nil {
+	if err := requireRecognisedCode(code.repo, code.where, check); err != nil {
 		return "", err
 	}
-	if err := requireRecognisedCode(repo, where, check); err != nil {
-		return "", err
-	}
-	if err := requireCodeInChange(change, where, check); err != nil {
+	if err := requireCodeInChange(change, code.where, check); err != nil {
 		return "", err
 	}
 	fmt.Fprintf(os.Stderr, "✓ Code change: %s\n", change)
 	ledger.pass(GateCodeChange, change.String())
-	return repo, nil
-}
-
-// declaredBase is the first Base the sections name, or "".
-func declaredBase(declared ...declaredCode) string {
-	for _, d := range declared {
-		if d.base != "" {
-			return d.base
-		}
-	}
-	return ""
+	return code.repo, nil
 }
 
 // readCodeChangeDeclaration parses the Code change section of the BUILD

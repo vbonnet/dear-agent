@@ -45,10 +45,9 @@ var (
 )
 
 // failFirstDeclaration is what a BUILD deliverable says about the proof. It is
-// a request for the gate to run, never evidence that anything was run.
+// a request for the gate to run, never evidence that anything was run. Its
+// Repo and Base are read with the Code change section's, by resolveBuildCode.
 type failFirstDeclaration struct {
-	repo   string
-	base   string
 	waived string
 	tests  []failFirstTest
 }
@@ -63,11 +62,6 @@ func (t failFirstTest) String() string { return t.pkg + " " + t.name }
 
 // failFirstSectionName is the heading the proof is declared under.
 const failFirstSectionName = "Fail-first proof"
-
-// code is the Repo and Base the declaration names.
-func (d failFirstDeclaration) code() declaredCode {
-	return declaredCode{section: failFirstSectionName, repo: d.repo, base: d.base}
-}
 
 // validateFailFirstProof requires a bug-fix BUILD to prove its fix: every
 // declared test must fail on the code without the fix and pass with it. A test
@@ -85,20 +79,15 @@ func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2, l
 		ledger.skip(GateFailFirst, "waived: "+declaration.waived)
 		return nil
 	}
-	// A Code change section names the same repository for every BUILD check,
-	// so the proof falls back to it before the session's repository.
-	codeChange, err := readCodeChangeDeclaration(projectDir)
+	// The code-change check resolves the same repository and base, so the
+	// proof is about the change BUILD builds and tests.
+	code, err := resolveBuildCode(projectDir, st.Repository)
 	if err != nil {
 		return err
 	}
-	repo, err := resolveCodeRepo(projectDir, st.Repository, declaration.code(), codeChange.code)
-	if err != nil {
-		return err
-	}
-	base := declaredBase(declaration.code(), codeChange.code)
 	prover := failFirstProver{testTimeout: failFirstTestTimeout, runTimeout: failFirstRunTimeout}
 	if err := untilInterrupted(func(ctx context.Context) error {
-		return prover.prove(ctx, repo, base, declaration.tests)
+		return prover.prove(ctx, code.repo, code.base, declaration.tests)
 	}); err != nil {
 		return err
 	}
@@ -152,13 +141,6 @@ func parseFailFirstSection(lines []string) (failFirstDeclaration, error) {
 		}
 		value := field[2]
 		switch strings.ToLower(field[1]) {
-		case "repo":
-			declaration.repo = value
-		case "base":
-			if !failFirstBaseRe.MatchString(value) {
-				return reject(fmt.Sprintf("Fail-first proof Base %q is not a branch or commit", value))
-			}
-			declaration.base = value
 		case "waived":
 			declaration.waived = value
 		case "test":
