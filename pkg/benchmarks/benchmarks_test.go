@@ -298,8 +298,9 @@ func TestVibeBench_AnalyzeNamesEachFailure(t *testing.T) {
 		"build-failure": {"broken"}, "runtime-error": {"crashed"}, "missing-feature": {"incomplete", "unexplained"}, "vibes-only": {"rough"},
 	}
 	for _, p := range insights.Patterns {
-		if !equalStrings(p.Examples, want[p.Name]) || p.Count != len(want[p.Name]) || p.Hypothesis == "" {
-			t.Errorf("pattern = %+v, want tasks %v", p, want[p.Name])
+		tasks, known := want[p.Name]
+		if !known || !equalStrings(p.Examples, tasks) || p.Count != len(tasks) || p.Hypothesis == "" {
+			t.Errorf("pattern = %+v, want tasks %v", p, tasks)
 		}
 		delete(want, p.Name) // so that a second one of that name is wrong
 	}
