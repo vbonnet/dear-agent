@@ -167,9 +167,14 @@ func KillSessionWithError(sessionName string) error {
 // idempotent success; socket, timeout, permission, and other command failures
 // remain observable.
 func KillSessionChecked(sessionName string) error {
+	return KillSessionCheckedContext(context.Background(), sessionName)
+}
+
+// KillSessionCheckedContext bounds the stop request by the caller's lifetime.
+func KillSessionCheckedContext(ctx context.Context, sessionName string) error {
 	socketPath := GetSocketPath()
 	normalizedName := NormalizeTmuxSessionName(sessionName)
-	output, err := RunWithTimeout(context.Background(), globalTimeout, "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
+	output, err := RunWithTimeout(ctx, globalTimeout, "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
 	if err == nil || isMissingSessionOutput(output) || isEmptyServerOutput(string(output)) {
 		return nil
 	}

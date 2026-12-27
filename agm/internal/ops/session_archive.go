@@ -431,6 +431,7 @@ func checkActiveTmuxBlock(ctx context.Context, m *manifest.Manifest, force bool)
 		return &OpError{
 			Status:      400,
 			Type:        "archive/tmux_state_unknown",
+			cause:       err,
 			Code:        ErrCodeVerificationFailed,
 			Title:       "Cannot tell whether the session still runs",
 			Detail:      fmt.Sprintf("tmux did not say whether the session is still running: %v", err),
@@ -541,12 +542,22 @@ func killTmuxAndProcessGroup(ctx context.Context, m *manifest.Manifest) error {
 	// display-message takes a pane, so the exact session needs a trailing colon.
 	pane := inttmux.FormatSessionTarget(name) + ":"
 	if pidOut, err := inttmux.RunWithTimeout(ctx, inttmux.GetTimeout(), "tmux", "-S", inttmux.GetSocketPath(), "display-message", "-t", pane, "-p", "#{pane_pid}"); err == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(pidOut))); err == nil && terminateGroup(pid) == nil {
-			time.Sleep(contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration):
+			}
 			slog.Info("Killed process group during archive", "session", m.SessionID, "pane_pid", pid)
 		}
 	}
-	if err := inttmux.KillSessionChecked(name); err != nil && sessionMayStillRun(ctx, name) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := inttmux.KillSessionCheckedContext(ctx, name); err != nil && sessionMayStillRun(ctx, name) {
 		slog.Warn("Could not stop the tmux session during archive", "session", m.SessionID, "tmux", name, "error", err)
 		return err
 	}

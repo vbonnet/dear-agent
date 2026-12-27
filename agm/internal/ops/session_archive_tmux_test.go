@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
+	"github.com/vbonnet/dear-agent/agm/internal/sandboxgc"
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 )
 
@@ -188,14 +190,32 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 			worktree := filepath.Join(t.TempDir(), "work")
 			runGit(t, repo, "worktree", "add", "-q", "-b", "work", worktree)
 
-			storage := dolt.NewMockAdapter()
+			// Exercise the same sandbox ownership reload as the archive contract.
+			storage, err := dolt.NewSQLiteAdapter(filepath.Join(t.TempDir(), "archive.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = storage.Close() })
 			m := workSession()
 			m.SchemaVersion, m.Harness = manifest.SchemaVersion, "agy"
 			m.WorkingDirectory, m.Context.Project = worktree, repo
+			addArchiveSandbox(t, m)
+			sandbox := m.Sandbox.WorkingDir
 			if err := storage.CreateSession(m); err != nil {
 				t.Fatal(err)
 			}
-			result, err := ArchiveSession(&OpContext{Storage: storage}, &ArchiveSessionRequest{Identifier: m.SessionID, Force: true})
+			saved, err := storage.GetSession(m.SessionID)
+			if err != nil || saved == nil || ownedSandboxPathForArchive(saved) == "" {
+				t.Fatalf("sandbox ownership lost during reload: %v", err)
+			}
+			base := filepath.Join(os.Getenv("HOME"), ".agm", "sandboxes")
+			ctx := &OpContext{
+				Storage: archiveReloadStorage{Storage: storage},
+				archiveSandboxCleaner: func(id, merged string) (bool, bool, string) {
+					return cleanupSandboxDirWithChecker(id, merged, base, idleSandboxChecker(base))
+				},
+			}
+			result, err := ArchiveSession(ctx, &ArchiveSessionRequest{Identifier: m.SessionID, Force: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -207,11 +227,46 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 			if got := strings.Contains(string(data), `"tmux_stop_error":"`); got == tc.stoppable {
 				t.Errorf("tmux_stop_error in the result = %v: %s", got, data)
 			}
-			_, statErr := os.Stat(worktree)
-			if removed := os.IsNotExist(statErr); removed != tc.stoppable {
-				t.Errorf("worktree removed = %v, want %v", removed, tc.stoppable)
+			branches, err := exec.Command("git", "-C", repo, "branch", "--list", "work").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removed := len(branches) == 0; removed != tc.stoppable {
+				t.Errorf("branch removed = %v, want %v", removed, tc.stoppable)
+			}
+			for _, dir := range []string{sandbox, worktree} {
+				if _, err := os.Stat(dir); (tc.stoppable && !os.IsNotExist(err)) || (!tc.stoppable && err != nil) {
+					t.Errorf("after archive of stoppable=%v, stat %s: %v, cleanup: %+v", tc.stoppable, dir, err, result.PostCleanup)
+				}
 			}
 		})
+	}
+}
+
+// This temporary sandbox has no mounts or processes. Keep the normal
+// ownership checks and filesystem removal without inspecting the host.
+func idleSandboxChecker(base string) *sandboxgc.Checker {
+	return &sandboxgc.Checker{
+		Base:          base,
+		ListMounts:    func(context.Context) ([]string, error) { return nil, nil },
+		ListProcPaths: func(context.Context) ([]sandboxgc.ProcPath, error) { return nil, nil },
+		Unmount:       func(string) error { return nil },
+		Remove:        os.RemoveAll,
+	}
+}
+
+func addArchiveSandbox(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	merged := filepath.Join(os.Getenv("HOME"), ".agm", "sandboxes", m.SessionID, "merged")
+	m.Sandbox = &manifest.SandboxConfig{
+		Enabled: true, ID: m.SessionID, Provider: "test", CreatedAt: time.Now(),
+		MergedPath: merged, WorkingDir: filepath.Join(merged, "repo0"),
+	}
+	if err := os.MkdirAll(m.Sandbox.WorkingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if ownedSandboxPathForArchive(m) == "" {
+		t.Fatal("test sandbox must be eligible for cleanup")
 	}
 }
 
