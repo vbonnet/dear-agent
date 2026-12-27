@@ -59,13 +59,10 @@ type ScanLoop struct {
 
 // TrustProtocol holds SLOs for the trust scoring system.
 type TrustProtocol struct {
-	BaseScore        int            `yaml:"base_score"`
-	MinScore         int            `yaml:"min_score"`
-	MaxScore         int            `yaml:"max_score"`
-	EventDeltas      map[string]int `yaml:"event_deltas"`
-	MinDispatchScore int            `yaml:"min_dispatch_score"`
-	PreferredScore   int            `yaml:"preferred_score"`
-	ProbationScore   int            `yaml:"probation_score"`
+	BaseScore   int            `yaml:"base_score"`
+	MinScore    int            `yaml:"min_score"`
+	MaxScore    int            `yaml:"max_score"`
+	EventDeltas map[string]int `yaml:"event_deltas"`
 }
 
 // StallDetection holds SLOs for stall detection and recovery.
@@ -230,9 +227,6 @@ func Defaults() *SLOContracts {
 				"quality_gate_failure": -10,
 				"gc_archived":          0,
 			},
-			MinDispatchScore: 30,
-			PreferredScore:   60,
-			ProbationScore:   20,
 		},
 		StallDetection: StallDetection{
 			PermissionTimeout:     Duration{5 * time.Minute},

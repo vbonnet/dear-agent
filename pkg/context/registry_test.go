@@ -211,6 +211,10 @@ func TestParityModelFamiliesAreRegistered(t *testing.T) {
 	for _, modelID := range []string{
 		"claude-sonnet-4.5",
 		"gpt-5.5",
+		"gpt-6.2-sol",
+		"openai/gpt-6.2-sol",
+		"gpt-6-luna",
+		"openai/gpt-6-luna",
 		"gemini-3.5-flash",
 		"z-ai/glm-5.2",
 		"deepseek/deepseek-v4-pro",

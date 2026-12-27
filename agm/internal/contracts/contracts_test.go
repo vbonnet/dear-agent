@@ -215,6 +215,26 @@ func TestLoadFromFile_NewSections(t *testing.T) {
 	}
 }
 
+func TestLoadFromFile_LegacyTrustThresholds(t *testing.T) {
+	// Existing operator overrides can still contain the retired scheduling keys.
+	path := writeTestYAML(t, `
+trust_protocol:
+  min_dispatch_score: 30
+  preferred_score: 60
+  probation_score: 20
+  base_score: 43
+  event_deltas:
+    success: 7
+`)
+	c, err := LoadFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TrustProtocol.BaseScore != 43 || c.TrustProtocol.EventDeltas["success"] != 7 {
+		t.Fatalf("loading legacy overrides lost active scoring rules: %+v", c.TrustProtocol)
+	}
+}
+
 func TestLoadFromFile_NotFound(t *testing.T) {
 	_, err := LoadFromFile("/nonexistent/path.yaml")
 	if err == nil {
