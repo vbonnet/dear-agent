@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"debug/macho"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,17 +32,30 @@ func signBinaryForInstall(staged, name string) error {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
+	binary, err := macho.Open(staged)
+	if err != nil {
+		return fmt.Errorf("read staged Mach-O %s: %w", name, err)
+	}
+	if err := binary.Close(); err != nil {
+		return fmt.Errorf("close staged Mach-O %s: %w", name, err)
+	}
+	identifier := "com.dear-agent." + name
+	if err := runCodesign("--force", "--sign", "-", "--identifier", identifier, staged); err != nil {
+		return err
+	}
+	return runCodesign("--verify", "--strict", staged)
+}
+
+func runCodesign(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), signTimeout)
 	defer cancel()
-	// Give the binary a stable identifier independent of its randomized
-	// staging name, and replace the linker's signature before launchd sees it.
-	cmd := exec.CommandContext(ctx, "/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "com.dear-agent."+name, staged)
+	cmd := exec.CommandContext(ctx, "/usr/bin/codesign", args...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		return fmt.Errorf("codesign %s timed out after %s: %w", name, signTimeout, ctx.Err())
+		return fmt.Errorf("codesign timed out after %s: %w", signTimeout, ctx.Err())
 	}
 	if err != nil {
-		return fmt.Errorf("codesign %s: %w\n%s", name, err, out)
+		return fmt.Errorf("codesign: %w\n%s", err, out)
 	}
 	return nil
 }

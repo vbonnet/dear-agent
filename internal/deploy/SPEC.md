@@ -46,4 +46,4 @@ broken.
 
 **DEP-12** When an operator installs a root-owned hook helper, the system shall require exact artifact and fixed-bootstrap digest confirmation, reject a passwordless probe, and stage, verify, and atomically activate the helper beneath verified root-owned non-writable non-symlink ancestry in one non-caching privileged command.
 
-**DEP-13** Where `AtomicInstall` runs on macOS, the system shall activate the staged executable only after applying a valid ad hoc signature with an identifier derived from the final target name.
+**DEP-13** Where `AtomicInstall` runs on macOS, the system shall activate the staged executable only after confirming it is Mach-O, applying an ad hoc signature with identifier `com.dear-agent.<target basename>`, and verifying the signature.
