@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Only opt in tests that use private sockets. A skipped test can leave go test green.
 set -euo pipefail
-tests=(
-  TestNewSessionCleansProvisionalSessionWhenFinalNameExists
-  TestNewSession_WorkDirHonored
-)
-: "${tests[0]:?at least one live test required}"
-pattern=$(IFS='|'; echo "${tests[*]}")
+(( $# )) || { echo 'List the private-socket tests to run' >&2; exit 2; }
+for test_name in "$@"; do
+  [[ $test_name =~ ^Test[a-zA-Z0-9_]+$ ]] || { echo "Invalid test name: $test_name" >&2; exit 2; }
+done
+pattern=$(IFS='|'; echo "$*")
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 GOFLAGS='' CI_SKIP_TMUX=false AGM_TEST_TMUX=1 go test -count=1 -timeout=2m -json -run "^($pattern)$" ./agm/internal/tmux |

@@ -163,7 +163,10 @@ jobs:
       - name: Verify session cleanup and working directories on private tmux sockets
         if: env.RUN_BUILD == 'true'
         shell: bash
-        run: bash scripts/check-live-tmux.sh
+        run: >-
+          bash scripts/check-live-tmux.sh
+          TestNewSessionCleansProvisionalSessionWhenFinalNameExists
+          TestNewSession_WorkDirHonored
 
       - name: Test
         if: env.RUN_BUILD == 'true'
