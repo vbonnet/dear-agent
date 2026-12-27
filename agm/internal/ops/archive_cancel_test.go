@@ -87,11 +87,11 @@ func TestArchiveStopWhenServerChanges(t *testing.T) {
 		t.Run(tc.scenario, func(t *testing.T) {
 			agm, _ := tmuxServers(t)
 			startSession(t, agm, "work")
-			real, err := exec.LookPath("tmux")
+			executable, err := exec.LookPath("tmux")
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("REAL_TMUX", real)
+			t.Setenv("REAL_TMUX", executable)
 			t.Setenv("SCENARIO", tc.scenario)
 			dir := t.TempDir()
 			witness := filepath.Join(dir, "reached")

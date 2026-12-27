@@ -52,7 +52,7 @@ func SessionMayRun(ctx context.Context, name string) (bool, error) {
 		return false, nil
 	}
 	name = NormalizeTmuxSessionName(name)
-	output, err := RunWithTimeout(ctx, globalTimeout, "tmux", "-S", socketPath, "has-session", "-t", FormatSessionTarget(name))
+	output, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", socketPath, "has-session", "-t", FormatSessionTarget(name))
 	switch {
 	case err == nil:
 		return true, nil

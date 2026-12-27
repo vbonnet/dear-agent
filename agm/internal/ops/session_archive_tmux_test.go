@@ -180,10 +180,19 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		stoppable bool
-	}{{"stopped", true}, {"tmux cannot tell", false}} {
+	}{{"stopped", true}, {"live", true}, {"tmux cannot tell", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			tmuxServers(t)
 			t.Setenv("HOME", t.TempDir())
+			agm, _ := tmuxServers(t)
+			if tc.name == "live" {
+				// A responsive server can have a timeout shorter than the
+				// grace period given to the process group.
+				startSession(t, agm, "work")
+				startSession(t, agm, "work-next")
+				old := tmux.GetTimeout()
+				tmux.SetTimeout(750 * time.Millisecond)
+				t.Cleanup(func() { tmux.SetTimeout(old) })
+			}
 			if !tc.stoppable {
 				unreadableSocket(t)
 			}
@@ -198,6 +207,9 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = storage.Close() })
 			m := workSession()
+			if tc.name == "live" {
+				m.Tmux.SessionName = "" // legacy manifests fall back to Name
+			}
 			m.SchemaVersion, m.Harness = manifest.SchemaVersion, "agy"
 			m.WorkingDirectory, m.Context.Project = worktree, repo
 			addArchiveSandbox(t, m)
@@ -228,6 +240,11 @@ func TestArchiveSession_KeepsFoldersOfASessionItCouldNotStop(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if tc.name == "live" {
+				if got := sessionsOf(agm); !slices.Equal(got, []string{"work-next"}) {
+					t.Errorf("after archive, want only work-next, got %v", got)
+				}
+			}
 			data, err := json.Marshal(result)
 			if err != nil {
 				t.Fatal(err)

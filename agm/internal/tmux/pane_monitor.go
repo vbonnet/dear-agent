@@ -128,7 +128,11 @@ func ActivePanePID(ctx context.Context, sessionName string) (int, error) {
 	if err != nil {
 		return 0, tmuxCommandError("read active pane PID", sessionName, out, err)
 	}
-	return strconv.Atoi(strings.TrimSpace(string(out)))
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, fmt.Errorf("parse active pane PID for %q: %w", sessionName, err)
+	}
+	return pid, nil
 }
 
 // GetPanePID returns the PID of the process running in the first pane of the session.
@@ -187,7 +191,7 @@ func KillSessionChecked(sessionName string) error {
 func KillSessionCheckedContext(ctx context.Context, sessionName string) error {
 	socketPath := GetSocketPath()
 	normalizedName := NormalizeTmuxSessionName(sessionName)
-	output, err := RunWithTimeout(ctx, globalTimeout, "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
+	output, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
 	if err == nil || isMissingSessionOutput(output) || isEmptyServerOutput(string(output)) {
 		return nil
 	}

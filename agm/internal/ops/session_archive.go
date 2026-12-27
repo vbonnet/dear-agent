@@ -525,13 +525,14 @@ func blockOnPendingDelegations(m *manifest.Manifest, force bool) error {
 // own uses the person's default server and treats a name as a prefix, so the
 // archived session would keep running while a tmux session of theirs that
 // happens to have a similar name is stopped.
-func killTmuxAndProcessGroup(ctx context.Context, m *manifest.Manifest) error {
+func killTmuxAndProcessGroup(caller context.Context, m *manifest.Manifest) error {
 	name := inttmux.NormalizeTmuxSessionName(session.TmuxSessionName(m))
 	if name == "" {
 		return nil
 	}
 	// A late server failure must not get a fresh timeout for every probe.
-	ctx, cancel := context.WithTimeout(ctx, inttmux.GetTimeout())
+	deadline := time.Now().Add(inttmux.GetTimeout())
+	ctx, cancel := context.WithDeadline(caller, deadline)
 	defer cancel()
 	mayRun, err := inttmux.SessionMayRun(ctx, name)
 	if err != nil {
@@ -546,10 +547,16 @@ func killTmuxAndProcessGroup(ctx context.Context, m *manifest.Manifest) error {
 			return err
 		}
 		if terminateGroup(pid) == nil {
+			// Only an actual grace wait extends the shared tmux budget.
+			// The caller's own deadline and cancellation still take precedence.
+			grace := contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration
+			var stopCancel context.CancelFunc
+			ctx, stopCancel = context.WithDeadline(caller, deadline.Add(grace))
+			defer stopCancel()
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration):
+			case <-time.After(grace):
 			}
 			slog.Info("Killed process group during archive", "session", m.SessionID, "pane_pid", pid)
 		}
