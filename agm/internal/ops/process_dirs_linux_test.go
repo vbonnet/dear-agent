@@ -56,17 +56,20 @@ func TestStartedByThisUser(t *testing.T) {
 		status string
 		want   bool
 	}{
-		"no privileges":                {"CapPrm:\t0000000000000000\n", true},
-		"a capability nobody can have": {"Name:\tsystemd\nCapPrm:\t8000000000000000\n", false},
-		"privileges unknown":           {"Name:\tsleep\n", true},
+		"no privileges":                 {"CapPrm:\t0000000000000000\n", true},
+		"a capability nobody can have":  {"Name:\tsystemd\nCapPrm:\t8000000000000000\n", false},
+		"privileges unknown":            {"Name:\tsleep\n", true},
+		"it ended before the last look": {"", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			process := addProcess(t, t.TempDir(), "103")
 			if err := os.Symlink("/work", filepath.Join(process, "cwd")); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(process, "status"), []byte(tc.status), 0o600); err != nil {
-				t.Fatal(err)
+			if tc.status != "" {
+				if err := os.WriteFile(filepath.Join(process, "status"), []byte(tc.status), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			if got := startedByThisUser(process); got != tc.want {
