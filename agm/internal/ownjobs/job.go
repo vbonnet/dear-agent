@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -205,9 +208,15 @@ func (j Job) validateTests(dir string) error {
 	return nil
 }
 
-// testsIn lists the tests that a file defines. Go reports a package's own
-// verdict under an empty name, so a name that no test has must not be graded.
+// testsIn lists the tests in a file that Go would run on this system, by the
+// rules of `go help testfunc` and `go help buildconstraint`. A name that is
+// none of them can't pass, or, when it is empty, is how Go reports a package.
 func testsIn(files fs.FS, name string) ([]string, error) {
+	system := build.Default
+	system.OpenFile = func(path string) (io.ReadCloser, error) { return files.Open(filepath.ToSlash(path)) }
+	if included, err := system.MatchFile(filepath.Dir(name), filepath.Base(name)); err != nil || !included {
+		return nil, err
+	}
 	data, err := fs.ReadFile(files, name)
 	if err != nil {
 		return nil, err
@@ -219,11 +228,17 @@ func testsIn(files fs.FS, name string) ([]string, error) {
 	var tests []string
 	for _, declaration := range parsed.Decls {
 		function, ok := declaration.(*ast.FuncDecl)
-		if ok && function.Recv == nil && strings.HasPrefix(function.Name.Name, "Test") && function.Name.Name != "TestMain" {
+		if ok && function.Recv == nil && isTestName(function.Name.Name) {
 			tests = append(tests, function.Name.Name)
 		}
 	}
 	return tests, nil
+}
+
+func isTestName(name string) bool {
+	suffix, ok := strings.CutPrefix(name, "Test")
+	first, _ := utf8.DecodeRuneInString(suffix)
+	return ok && !unicode.IsLower(first) && name != "TestMain"
 }
 
 // covers reports whether folder, relative to the repository, is one of the

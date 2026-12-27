@@ -99,7 +99,7 @@ func TestCasesHoldNothingPrivate(t *testing.T) {
 }
 
 func TestLoaderReadsOneCompleteCasePerFile(t *testing.T) {
-	const testFile = "package x\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n\nfunc TestMain(m *testing.M) {}\n\nfunc (x) TestMethod(t *testing.T) {}\n"
+	const testFile = "package x\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n\nfunc Test(t *testing.T) {}\n\nfunc TestMain(m *testing.M) {}\n\nfunc Testhelper(t *testing.T) {}\n\nfunc (x) TestMethod(t *testing.T) {}\n"
 	valid := fmt.Sprintf(`id: a-job
 role: implementer
 outcome: finished
@@ -124,6 +124,10 @@ tests: {packages: [., ./internal/x], names: [TestX]}
 		"name of no test":                {named("[TestX, TestY]"), []string{"x_test.go"}, `named "TestY"`},
 		"name of a method":               {named("[TestMethod]"), []string{"x_test.go"}, "TestMethod"},
 		"name of the setup":              {named("[TestMain]"), []string{"x_test.go"}, "TestMain"},
+		"name of a helper":               {named("[Testhelper]"), []string{"x_test.go"}, "Testhelper"},
+		"shortest name":                  {named("[Test]"), []string{"x_test.go"}, ""},
+		"file for another system":        {valid, []string{"x_plan9_test.go"}, `named "TestX"`},
+		"file that Go leaves out":        {valid, []string{"_x_test.go"}, `named "TestX"`},
 		"file that is no test":           {valid, []string{"x_test.go", "x.go"}, "x.go is not a test file"},
 		"test outside the packages":      {valid, []string{"internal/y/y_test.go"}, "not a test file of a graded package"},
 		"package outside the repository": {strings.Replace(valid, "./internal/x", "./../x", 1), []string{"x_test.go"}, "./../x"},
