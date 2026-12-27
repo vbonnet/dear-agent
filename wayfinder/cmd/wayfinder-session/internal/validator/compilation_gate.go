@@ -411,16 +411,18 @@ var (
 // separately, from its per-test status marks.
 type jsTally struct {
 	summary                  bool
-	passed, failed           int
+	tests, failures          int
 	marksPassed, marksFailed int
-	suitesFailed             int
+	// suitesFailed is the failed suites of the run whose summary is being read:
+	// Jest and Vitest print it just before that run's "Tests" line.
+	suitesFailed int
 }
 
 // add counts one line of the package's output, without its workspace prefix.
 func (t *jsTally) add(line string) {
 	switch {
 	case jsFailedSuites.MatchString(line):
-		t.suitesFailed += firstCount(jsFailedSuites, line)
+		t.suitesFailed = firstCount(jsFailedSuites, line)
 	case jsTestsSummary.MatchString(line):
 		t.addSummary(firstCount(jsPassedCount, line), firstCount(jsFailedCount, line))
 	case mochaSummary.MatchString(line):
@@ -444,19 +446,21 @@ func (t *jsTally) add(line string) {
 	}
 }
 
+// addSummary adds the totals of one run. A failed suite is at least one failure
+// even when none of its tests ran, but it adds no test.
 func (t *jsTally) addSummary(passed, failed int) {
 	t.summary = true
-	t.passed += passed
-	t.failed += failed
+	t.tests += passed + failed
+	t.failures += max(failed, t.suitesFailed)
+	t.suitesFailed = 0
 }
 
-// counts returns the tests the package ran and its failures. A failed suite is
-// at least one failure even when none of its tests ran, but adds no test.
+// counts returns the tests the package ran and its failures.
 func (t *jsTally) counts() (tests, failures int) {
 	if !t.summary {
 		return t.marksPassed + t.marksFailed, max(t.marksFailed, t.suitesFailed)
 	}
-	return t.passed + t.failed, max(t.failed, t.suitesFailed)
+	return t.tests, t.failures + t.suitesFailed
 }
 
 // parseJSTestOutput parses Jest, Vitest, Mocha and node:test output. It reads

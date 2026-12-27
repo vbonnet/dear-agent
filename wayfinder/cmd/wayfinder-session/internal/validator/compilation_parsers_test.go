@@ -482,5 +482,15 @@ Tests 5 endpoints in total
 			wantTests:    2,
 			wantFailures: 1,
 		},
+		{
+			name: "one script that runs jest twice keeps each run's failures",
+			output: `Test Suites: 1 failed, 1 total
+Tests:       0 total
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 2 total
+`,
+			wantTests:    2,
+			wantFailures: 3,
+		},
 	})
 }
