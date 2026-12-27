@@ -179,3 +179,21 @@ func TestCodeChange_RecognisedWhereGate9Builds(t *testing.T) {
 		})
 	}
 }
+
+// go build ./... does not match packages under vendor/. A vendored package
+// that vendor/modules.txt lists is built through the imports that need it;
+// one it does not list is never built.
+func TestCodeChange_UnimportedVendoredPackageIsNotBuilt(t *testing.T) {
+	base := map[string]string{"vendor/modules.txt": "# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n", "vendor/example.com/dep/dep.go": "package dep\n"}
+	t.Run("an unlisted package", func(t *testing.T) {
+		repo, commit := changeIn(t, base, map[string]string{"vendor/example.com/stray/stray.go": "package stray\n\nconst Stray =\n"})
+		_, _, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, commit)), feature())
+		wantRejection(t, err, "vendor/example.com/stray/stray.go (go)")
+	})
+	t.Run("a listed package", func(t *testing.T) {
+		repo, commit := changeIn(t, base, map[string]string{"vendor/example.com/dep/dep.go": "package dep\n\nconst Dep = 1\n"})
+		if _, stamp, err := checkCodeChange(t, newSessionDir(t, declareRepo(repo.dir, commit)), feature()); err != nil || strings.Contains(stamp, "not built") {
+			t.Errorf("got %q, %v; want the vendored package counted as built", stamp, err)
+		}
+	})
+}
