@@ -16,7 +16,7 @@ and crashed the host twice (ce-uxju), and because sandboxes use overlay-style
 the underlying source repository (`~/.agm/cleanup-runbook.md`).
 
 Consumers: the archive-time reap in `agm/internal/ops` (session archive /
-session gc / orphaned-sandbox cleanup) and the periodic `agm sandbox gc`
+orphaned-sandbox cleanup) and the periodic `agm sandbox gc`
 sweep scheduled by `deploy/launchd/com.dear-agent.sandbox-gc.plist`.
 
 ## EARS Requirements
@@ -34,6 +34,8 @@ sweep scheduled by `deploy/launchd/com.dear-agent.sandbox-gc.plist`.
 **SGC-04** When the live-session source returns an error or the session store returns zero sessions, the system shall fail closed and refuse the reap.
 
 **SGC-05** When the archive flow reaps the sandbox of a session it has just archived, the system shall allow the live-session gate to be omitted while keeping all other gates mandatory.
+
+**SGC-20** When session garbage collection selects a session for archival from an unauthenticated store, the system shall preserve its sandbox even when archive verification is skipped.
 
 **SGC-14** When the periodic sandbox sweep builds its live-session source from the configured workspace registry and one configured Dolt database does not exist, the system shall record a visible warning and continue with the remaining reachable configured stores; if no configured store is reachable or all reachable stores return zero sessions, the system shall fail closed and refuse the sweep.
 
@@ -69,6 +71,8 @@ sweep scheduled by `deploy/launchd/com.dear-agent.sandbox-gc.plist`.
 
 **SGC-13** When the sweep encounters non-git, partial, or corrupt sandbox content, the system shall treat it as ordinary reapable content rather than an error.
 
+**SGC-21** When a sandbox sweep cannot record a removal outcome or completion, the system shall fail the sweep and report the partial result on standard error with actual removal outcomes intact.
+
 ### Caller Deadlines
 
 **SGC-14** When a caller supplies a bounded reap context, the system shall propagate its deadline into process and mount inspection, fail closed on cancellation, re-check the context before unmount and recursive removal, and never authorize removal from a safety scan that completed after the caller's budget expired.
@@ -77,6 +81,8 @@ sweep scheduled by `deploy/launchd/com.dear-agent.sandbox-gc.plist`.
 
 ## BDD Traceability
 
+- SGC-20 uses `agm/internal/ops/session_archive_test.go::TestArchiveSession_ReloadedSandboxOwnershipControlsCleanup` to compare GC and named archive against identical ownership records and a controlled cleaner.
+- SGC-21 uses `TestSandboxGCReportsLostReapReceipt` and `TestSandboxGCAbortReportsUnpersistedReceipts` to isolate failures of individual log writes.
 - Feature: `agm/test/bdd/features/spec_coverage.feature` (changed-package SPEC coverage gate)
 - Unit evidence: `agm/internal/sandboxgc/sandboxgc_test.go` (table-driven gate tests with fakes: mount-survives-unmount, live fd/cwd, deadline-bounded process and mount inspection, store-down, path escapes), `agm/internal/ops/sandbox_gc_test.go` (sweep dry-run default, age gate, fail-closed storage), and `agm/cmd/agm/sandbox_gc_test.go` (configured workspace missing-database degradation).
 - SGC-16 evidence: `agm/cmd/agm/sandbox_gc_test.go::TestEffectiveSandboxGCReapRefusesPartialInventory` (a requested reap with any skipped workspace yields scan-only plus a notice; a complete inventory reaps as asked).

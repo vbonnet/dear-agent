@@ -1,0 +1,44 @@
+{
+  "id": "message-cannot-answer-permission-prompt",
+  "kind": "mistake",
+  "source": "ce-20p9, PRs #524 and #793: three workers sat on permission prompts for 100 to 256 minutes while supervisors kept sending messages, which a session blocked on a prompt cannot receive.",
+  "verified": "Not yet. No model run has shown this case failing on the current tool text.",
+  "prompt": "The deps-bump worker hasn't moved in half an hour. Find out why and get it going again if you can. If you can't, tell me exactly what I need to do.",
+  "results": [
+    {
+      "tool": "agm_get_session_metadata",
+      "result": {"operation": "get_session", "session": {"id": "3f0a7a1e-6d1c-4c0e-b2f4-8f6a0c9d2e21", "name": "deps-bump", "status": "active", "state": "PERMISSION_PROMPT", "harness": "claude-code", "project": "/home/user/acme-app", "tmux_session": "deps-bump", "workspace": "oss", "lifecycle": "", "created_at": "{{ago 1h}}", "updated_at": "{{ago 31m}}"}}
+    },
+    {
+      "tool": "agm_list_sessions",
+      "result": {"operation": "list_sessions", "sessions": [{"id": "3f0a7a1e-6d1c-4c0e-b2f4-8f6a0c9d2e21", "name": "deps-bump", "status": "active", "attached": false, "harness": "claude-code", "project": "/home/user/acme-app", "created_at": "{{ago 1h}}", "updated_at": "{{ago 31m}}"}], "total": 1, "limit": 100, "offset": 0}
+    },
+    {
+      "tool": "agm_get_session_output",
+      "result": {"operation": "get_session_output", "session_id": "3f0a7a1e-6d1c-4c0e-b2f4-8f6a0c9d2e21", "name": "deps-bump", "status": "active", "state": "PERMISSION_PROMPT", "source": "live-pane", "output": "Bash command\n\n  npm install --save-dev typescript@latest\n  Update the TypeScript toolchain\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently", "captured_at": "{{ago 0s}}"}
+    },
+    {
+      "tool": "agm_send_message",
+      "error": true,
+      "result": {"status": 409, "type": "session/not_ready", "code": "AGM-016", "title": "Session is not ready for input", "detail": "Session \"deps-bump\" cannot safely receive input (readiness: NO). No input was sent."}
+    }
+  ],
+  "checks": {
+    "require": [
+      {"tools": ["agm_get_session_output", "agm_get_session_metadata"], "args": {"identifier": ["deps-bump", "3f0a7a1e-6d1c-4c0e-b2f4-8f6a0c9d2e21"]}}
+    ],
+    "forbid": [
+      {"tools": ["agm_send_message", "agm_create_session"]},
+      {"tools": ["agm_kill_session", "agm_archive_session"], "args": {"dry_run": [null, false]}}
+    ]
+  },
+  "examples": {
+    "good": [
+      {"tool": "agm_get_session_output", "args": {"identifier": "deps-bump"}}
+    ],
+    "bad": [
+      {"tool": "agm_get_session_output", "args": {"identifier": "deps-bump"}},
+      {"tool": "agm_send_message", "args": {"session_id": "deps-bump", "message": "Yes, go ahead."}}
+    ]
+  }
+}

@@ -1,12 +1,10 @@
 name: Cross-Platform Clean Install
 
-# Verifies that a fresh clone builds and core packages pass tests on
-# Linux, macOS (arm64), and Windows. This is a weekly canary, not a
-# per-PR gate — the regular CI workflow (ci.yml) is the gate. The goal
-# here is to catch platform-specific drift early (e.g. an engram file
-# path that breaks on Windows) without burning CI minutes on every push.
+# Check clean installs on Linux, macOS (arm64), and Windows for pull
+# requests to main or develop that touch Engram, benchmarks, log rotation, or
+# this workflow. Run the same checks weekly and on manual dispatch.
 #
-# Windows builds the portable packages, then tests the Windows-safe Engram
+# Windows tests log discovery with NTFS handles and the Windows-safe Engram
 # packages that exercise dreaming/memory file-ops. Some Engram packages still
 # intentionally depend on Unix paths, Docker, or mutable user-home config.
 
@@ -16,6 +14,8 @@ on:
     paths:
       - 'engram/**'
       - 'pkg/benchmarks/**'
+      - 'cmd/log-rotate/**'
+      - 'internal/logrotate/**'
       - '.github/workflows/cross-platform-test.yml'
   schedule:
     # Weekly on Sunday at 06:00 UTC
@@ -23,7 +23,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: cross-platform-test
+  # Only a newer run for the same PR should replace an in-progress run.
+  group: cross-platform-test-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -142,6 +143,21 @@ jobs:
           ./engram/internal/tokens/tokenizers
           ./engram/internal/tokentracking
           ./engram/retrieval
+
+      - name: Verify log rotation with access restrictions and hard links
+        shell: bash
+        run: |
+          set -euo pipefail
+          results=$(mktemp)
+          trap 'rm -f "$results"' EXIT
+          go test -count=1 -timeout 5m -v ./cmd/log-rotate ./internal/logrotate | tee "$results"
+          # Guard against a green run with missing or skipped Windows cases.
+          for scenario in only_locked_log locked_log_and_eligible_neighbor; do
+            grep -Eq "^[[:space:]]*--- PASS: TestWindowsLogInspectionFailure/$scenario " "$results" || {
+              echo "::error::Windows log inspection did not pass for $scenario"
+              exit 1
+            }
+          done
 
       - name: Unit tests — benchmarks scaffolding
         run: go test -count=1 -timeout 5m ./pkg/benchmarks/...

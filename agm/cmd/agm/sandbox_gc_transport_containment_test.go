@@ -355,9 +355,27 @@ func TestSandboxGCAbortReportsUnpersistedReceipts(t *testing.T) {
 		}
 	}
 	tests := []struct {
-		name  string
-		sweep func(cancel context.CancelFunc) (*ops.SandboxGCResult, error)
+		name     string
+		sweep    func(cancel context.CancelFunc) (*ops.SandboxGCResult, error)
+		failOnly string
 	}{
+		{
+			name: "reap receipt fails but terminal log succeeds",
+			sweep: func(context.CancelFunc) (*ops.SandboxGCResult, error) {
+				return partial(), errors.Join(ops.ErrSandboxGCReceipt, errLogUnwritable)
+			},
+			failOnly: "sandbox_gc_reap",
+		},
+		{
+			name:     "removal receipt fails after sweep",
+			sweep:    func(context.CancelFunc) (*ops.SandboxGCResult, error) { return partial(), nil },
+			failOnly: "sandbox_gc_error",
+		},
+		{
+			name:     "completion receipt fails",
+			sweep:    func(context.CancelFunc) (*ops.SandboxGCResult, error) { return partial(), nil },
+			failOnly: "sandbox_gc_completed",
+		},
 		{
 			name: "sweep returns cancellation",
 			sweep: func(cancel context.CancelFunc) (*ops.SandboxGCResult, error) {
@@ -393,6 +411,9 @@ func TestSandboxGCAbortReportsUnpersistedReceipts(t *testing.T) {
 			var attempted []gclog.Entry
 			logSandboxGCEntry = func(entry gclog.Entry) error {
 				attempted = append(attempted, entry)
+				if tt.failOnly != "" && entry.Operation != tt.failOnly {
+					return nil
+				}
 				return errLogUnwritable
 			}
 
@@ -402,7 +423,7 @@ func TestSandboxGCAbortReportsUnpersistedReceipts(t *testing.T) {
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
 			err := runSandboxGC(cmd, nil)
-			if !errors.Is(err, context.Canceled) {
+			if tt.failOnly == "" && !errors.Is(err, context.Canceled) {
 				t.Fatalf("runSandboxGC error = %v, want context cancellation", err)
 			}
 			if !errors.Is(err, errLogUnwritable) {
@@ -417,7 +438,7 @@ func TestSandboxGCAbortReportsUnpersistedReceipts(t *testing.T) {
 				}
 			}
 			for _, entry := range attempted {
-				if entry.Operation == "sandbox_gc_completed" {
+				if entry.Operation == "sandbox_gc_completed" && tt.failOnly != entry.Operation {
 					t.Fatalf("aborted sweep attempted a completion record: %+v", entry)
 				}
 			}

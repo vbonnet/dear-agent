@@ -223,6 +223,8 @@ health_check:
 
 // TestConfigParsing_WorkspaceConfig tests workspace configuration
 func TestConfigParsing_WorkspaceConfig(t *testing.T) {
+	// Exercise the YAML value even when the caller uses a custom sessions directory.
+	t.Setenv("AGM_SESSIONS_DIR", "")
 	g := goldie.New(t,
 		goldie.WithFixtureDir("../../test/golden"),
 		goldie.WithNameSuffix(".json"),

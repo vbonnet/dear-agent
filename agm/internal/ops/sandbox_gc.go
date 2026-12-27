@@ -21,11 +21,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/claudetrust"
 	"github.com/vbonnet/dear-agent/agm/internal/gclog"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/sandboxgc"
@@ -35,6 +37,9 @@ import (
 // touch it. It protects the window between a session row being created and
 // our storage snapshot: a sandbox created mid-sweep is never a reap candidate.
 const DefaultSandboxMinAge = time.Hour
+
+// ErrSandboxGCReceipt means a removal succeeded but its receipt could not be logged.
+var ErrSandboxGCReceipt = errors.New("sandbox GC reap receipt was not durably recorded")
 
 // SandboxGCRequest defines input for the sandbox sweep.
 type SandboxGCRequest struct {
@@ -255,15 +260,20 @@ func reapSandboxGCCandidate(
 		return nil
 	}
 
+	forgetClaudeSandboxTrust(dir)
 	result.Reaped++
 	result.Entries = append(result.Entries, SandboxGCEntry{Name: name, Action: "reaped"})
-	logGCEntry(gclog.Entry{
+	logErr := gclog.LogDefault(gclog.Entry{
 		Operation:      "sandbox_gc_reap",
 		Source:         source,
 		SessionID:      name,
 		SandboxRemoved: dir,
 	})
-	return sandboxGCContextError(ctx, "after reaping sandbox "+name)
+	ctxErr := sandboxGCContextError(ctx, "after reaping sandbox "+name)
+	if logErr != nil {
+		return errors.Join(ctxErr, fmt.Errorf("%w for %s: %w", ErrSandboxGCReceipt, name, logErr))
+	}
+	return ctxErr
 }
 
 func isSandboxGCRefusal(err error) bool {
@@ -369,4 +379,33 @@ func refusalReason(err error) string {
 func isProbeFailure(err error) bool {
 	ref, ok := errors.AsType[*sandboxgc.RefusalError](err)
 	return ok && ref.ProbeFailure
+}
+
+// forgetClaudeSandboxTrust drops Claude Code's project entries for a sandbox
+// that has just been reaped, so ~/.claude.json does not keep growing with
+// trust records for paths that no longer exist. It is best effort: the
+// sandbox is already gone and a stale entry grants nothing.
+func forgetClaudeSandboxTrust(sandboxDir string) {
+	configPath, err := claudetrust.ConfigPath()
+	if err != nil {
+		return
+	}
+	if err := claudetrust.ForgetSandbox(configPath, sandboxDir); err != nil {
+		slog.Debug("Could not remove Claude Code trust for reaped sandbox", "path", sandboxDir, "error", err)
+	}
+}
+
+// ensureClaudeSandboxTrust records Claude Code trust for exactly one AGM
+// sandbox working directory before a resume. The sandbox comes from the
+// session's own ownership record, so it never grants trust to a user's own
+// directory.
+func ensureClaudeSandboxTrust(sessionID string, sandbox *manifest.SandboxConfig, workDir string) error {
+	if err := manifest.ValidateSandboxOwnership(sessionID, sandbox); err != nil {
+		return err
+	}
+	configPath, err := claudetrust.ConfigPath()
+	if err != nil {
+		return err
+	}
+	return claudetrust.TrustSandbox(configPath, filepath.Dir(sandbox.MergedPath), workDir)
 }

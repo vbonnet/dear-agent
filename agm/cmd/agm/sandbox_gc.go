@@ -40,7 +40,7 @@ var (
 		return dolt.New(config)
 	}
 	runSandboxGCSweep = ops.SandboxGC
-	logSandboxGCEntry = logSandboxGCEntryDefault
+	logSandboxGCEntry = gclog.LogDefault
 )
 
 var errSandboxGCReapTransportUnavailable = errors.New(
@@ -218,14 +218,14 @@ func runSandboxGC(cmd *cobra.Command, args []string) error {
 	// cancels the run. Preserve each mutation receipt durably even though an
 	// aborted command intentionally emits no JSON/text success result.
 	receiptErr := logSandboxGCRemovalErrors(result)
-	if err != nil {
+	if err != nil || receiptErr != nil {
 		if ctxErr := sandboxGCCommandContextError(cmd, "during sandbox sweep"); ctxErr != nil {
 			err = errors.Join(ctxErr, err)
 		}
 		entry := gclog.Entry{
 			Operation: "sandbox_gc_error",
 			Reason:    "sweep_failed",
-			Error:     err.Error(),
+			Error:     errors.Join(err, receiptErr).Error(),
 			DryRun:    !sandboxGCReap,
 		}
 		return handleError(abortSandboxGCSweep(cmd, err, entry, result, receiptErr))
@@ -258,7 +258,7 @@ func runSandboxGC(cmd *cobra.Command, args []string) error {
 	// dead since T" — which is exactly how the hourly sandbox GC stayed broken
 	// from 2026-07-05 to 2026-08-07 while ~/.agm/sandboxes grew to 239 GB.
 	// disk-watchdog consumes this entry to alarm on a stale reaper.
-	logSandboxGCEntryTagged(gclog.Entry{
+	if err := persistSandboxGCEntryTagged(gclog.Entry{
 		Operation: "sandbox_gc_completed",
 		Reason: fmt.Sprintf("scanned=%d reaped=%d kept=%d errors=%d probe_failures=%d",
 			result.Scanned, result.Reaped, result.Kept, result.Errors, result.ProbeFailures),
@@ -272,7 +272,11 @@ func runSandboxGC(cmd *cobra.Command, args []string) error {
 		DryRun:        result.DryRun,
 		Errors:        result.Errors,
 		ProbeFailures: result.ProbeFailures,
-	})
+	}); err != nil {
+		return abortSandboxGCSweep(cmd, nil, gclog.Entry{
+			Operation: "sandbox_gc_error", Reason: "completion_failed", Error: err.Error(), DryRun: result.DryRun,
+		}, result, err)
+	}
 
 	if sandboxGCJSON {
 		enc := json.NewEncoder(cmd.OutOrStdout())
@@ -332,19 +336,19 @@ func abortSandboxGCSweep(
 ) error {
 	addSandboxGCPartialCounts(&entry, result)
 	persistErr := errors.Join(receiptErr, persistSandboxGCEntryTagged(entry))
-	if persistErr == nil {
-		return sweepErr
+	if persistErr != nil {
+		sweepErr = errors.Join(sweepErr, fmt.Errorf("sandbox GC receipts were not durably recorded: %w", persistErr))
 	}
-	if result != nil {
+	if result != nil && (persistErr != nil || errors.Is(sweepErr, ops.ErrSandboxGCReceipt)) {
 		stderr := cmd.ErrOrStderr()
 		fmt.Fprintln(stderr, "agm sandbox gc: GC log receipts were not durably recorded; partial sweep result follows:")
 		enc := json.NewEncoder(stderr)
 		enc.SetIndent("", "  ")
 		if encErr := enc.Encode(result); encErr != nil {
-			persistErr = errors.Join(persistErr, fmt.Errorf("emit partial sandbox GC result: %w", encErr))
+			sweepErr = errors.Join(sweepErr, fmt.Errorf("emit partial sandbox GC result: %w", encErr))
 		}
 	}
-	return errors.Join(sweepErr, fmt.Errorf("sandbox GC receipts were not durably recorded: %w", persistErr))
+	return sweepErr
 }
 
 func addSandboxGCPartialCounts(entry *gclog.Entry, result *ops.SandboxGCResult) {
@@ -539,38 +543,16 @@ const sandboxGCSourceEnv = "AGM_GC_SOURCE"
 // It is best-effort: a write failure is reported on stderr, not returned. Paths
 // whose durability is load-bearing use persistSandboxGCEntryTagged instead.
 func logSandboxGCEntryTagged(entry gclog.Entry) {
-	_ = persistSandboxGCEntryTagged(entry)
+	if err := persistSandboxGCEntryTagged(entry); err != nil {
+		fmt.Fprintf(os.Stderr, "agm sandbox gc: WARNING: %v\n", err)
+	}
 }
 
-// persistSandboxGCEntryTagged stamps the runner like logSandboxGCEntryTagged,
-// reports a write failure on stderr, and also returns it to the caller.
 func persistSandboxGCEntryTagged(entry gclog.Entry) error {
 	if entry.Source == "" {
 		entry.Source = strings.TrimSpace(os.Getenv(sandboxGCSourceEnv))
 	}
-	if err := logSandboxGCEntry(entry); err != nil {
-		fmt.Fprintf(os.Stderr, "agm sandbox gc: WARNING: %v\n", err)
-		return err
-	}
-	return nil
-}
-
-// logSandboxGCEntryDefault appends one record to the shared GC log.
-//
-// A write failure is returned rather than swallowed; the tagged wrappers report
-// it on stderr. The completion record is the watchdog's only proof of life: if
-// it never lands, the command still exits zero while disk-watchdog raises a
-// dead-reaper alarm six hours later, and nothing anywhere says the observation
-// channel itself broke.
-func logSandboxGCEntryDefault(entry gclog.Entry) error {
-	logger, err := gclog.NewDefault()
-	if err != nil {
-		return fmt.Errorf("cannot open the GC log to record %q: %w", entry.Operation, err)
-	}
-	if err := logger.Log(entry); err != nil {
-		return fmt.Errorf("cannot record %q in the GC log: %w", entry.Operation, err)
-	}
-	return nil
+	return logSandboxGCEntry(entry)
 }
 
 func init() {

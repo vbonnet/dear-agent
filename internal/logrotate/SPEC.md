@@ -26,7 +26,7 @@ interpret model-specific log content.
 
 **LOGROTATE-06** When dry-run mode is enabled, the system shall report planned rotation and pruning without changing files.
 
-**LOGROTATE-07** When a directory contains unrelated files, the system shall exclude them from rotated-log pruning.
+**LOGROTATE-07** When pruning selected log names, the system shall exclude unrelated files and the rotated history of every unselected base name. An empty selection shall succeed without reading the directory.
 
 ## BDD Traceability
 

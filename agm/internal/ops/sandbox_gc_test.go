@@ -277,6 +277,30 @@ func TestSandboxGCRecordsSuccessfulReapBeforeReturningCancellation(t *testing.T)
 	}
 }
 
+func TestSandboxGCReportsLostReapReceipt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".agm", "logs", "gc.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := sandboxTestBase(t)
+	mkSandbox(t, base, "deadbeef", 24*time.Hour)
+	checker := newTestChecker(base, nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checker.Remove = func(path string) error {
+		cancel()
+		return os.RemoveAll(path)
+	}
+	res, err := sandboxGCWithChecker(ctx, &SandboxGCRequest{Reap: true}, base, checker)
+	if _, ok := errors.AsType[*os.PathError](err); !ok || !errors.Is(err, ErrSandboxGCReceipt) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("want log failure and cancellation, got %v", err)
+	}
+	if res == nil || res.Reaped != 1 || res.Errors != 0 || len(res.Entries) != 1 || res.Entries[0].Action != "reaped" {
+		t.Fatalf("lost the successful removal: %+v", res)
+	}
+}
+
 func TestSandboxGCRecordsRemovalErrorBeforeReturningCancellation(t *testing.T) {
 	base := sandboxTestBase(t)
 	candidate := mkSandbox(t, base, "deadbeef", 24*time.Hour)
@@ -311,6 +335,7 @@ func TestSandboxGCRecordsRemovalErrorBeforeReturningCancellation(t *testing.T) {
 }
 
 func TestSandboxGCReap(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	base := sandboxTestBase(t)
 	dead := mkSandbox(t, base, "deadbeef", 24*time.Hour)
 	liveDir := mkSandbox(t, base, "cafe0001", 24*time.Hour)
@@ -458,6 +483,7 @@ func TestSandboxGCDryRunCountsProbeFailures(t *testing.T) {
 }
 
 func TestSandboxGCReapsNonGitAndPartialDirs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	// ce-nd1z regression: non-git and partial/corrupt sandbox layouts are
 	// reapable content, never errors.
 	base := sandboxTestBase(t)
@@ -629,5 +655,83 @@ func TestSandboxGCResultOmitsTheRefusalWhenItReaped(t *testing.T) {
 	}
 	if strings.Contains(string(out), "reap_refused") {
 		t.Errorf("a completed sweep published a refusal: %s", out)
+	}
+}
+
+func TestSandboxGCReapForgetsClaudeTrust(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := sandboxTestBase(t)
+	dead := mkSandbox(t, base, "deadbeef", 24*time.Hour)
+	liveDir := mkSandbox(t, base, "cafe0001", 24*time.Hour)
+	config := filepath.Join(t.TempDir(), ".claude.json")
+	t.Setenv("AGM_CLAUDE_CONFIG_FILE", config)
+	seed := `{"projects":{"` + filepath.Join(dead, "merged") + `":{"hasTrustDialogAccepted":true},"` +
+		filepath.Join(liveDir, "merged") + `":{"hasTrustDialogAccepted":true}}}`
+	if err := os.WriteFile(config, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checker := newTestChecker(base, map[string]bool{"cafe0001": true}, nil)
+	if _, err := sandboxGCWithChecker(t.Context(), &SandboxGCRequest{Reap: true}, base, checker); err != nil {
+		t.Fatalf("sandboxGCWithChecker: %v", err)
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), dead) {
+		t.Errorf("reaped sandbox still trusted in Claude config: %s", data)
+	}
+	if !strings.Contains(string(data), liveDir) {
+		t.Errorf("live sandbox trust was removed: %s", data)
+	}
+}
+
+func TestResumeTrustsTheDirectoryClaudeResumesIn(t *testing.T) {
+	t.Setenv("AGM_STATE_DIR", t.TempDir())
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	config := filepath.Join(home, ".claude.json")
+	t.Setenv("AGM_CLAUDE_CONFIG_FILE", config)
+	const sessionID = "resume-trust"
+	merged := filepath.Join(home, ".agm", "sandboxes", sessionID, "merged")
+	worktree := filepath.Join(merged, "repo0")
+	conversation := filepath.Join(merged, "repo1")
+	const transcript = "0b7c0d3e-1111-4222-8333-444455556666"
+	transcripts := filepath.Join(home, ".claude", "projects", "p")
+	for _, dir := range []string{worktree, conversation, transcripts} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(transcripts, transcript+".jsonl"), []byte(`{"cwd":"`+conversation+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		SessionID: sessionID,
+		Harness:   "claude-code",
+		Claude:    manifest.Claude{UUID: transcript},
+		Sandbox: &manifest.SandboxConfig{
+			Enabled: true, ID: sessionID, Provider: "apfs", CreatedAt: time.Now(),
+			MergedPath: merged, WorkingDir: worktree,
+		},
+	}
+	launch, _, warnings, err := prepareResumeLaunch(nil, m, "claude-code", ResumeSessionHealth{
+		TmuxSessionName: "resume-trust", WorktreePath: worktree,
+	})
+	if err != nil {
+		t.Fatalf("prepareResumeLaunch: %v", err)
+	}
+	if launch.Cancel != nil {
+		t.Cleanup(func() { _ = launch.Cancel() })
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatalf("no trust recorded (warnings %v): %v", warnings, err)
+	}
+	if !strings.Contains(string(data), `"`+conversation+`"`) || strings.Contains(string(data), `"`+worktree+`"`) {
+		t.Fatalf("trust = %s, want only the conversation directory %s", data, conversation)
 	}
 }

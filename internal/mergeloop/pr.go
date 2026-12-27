@@ -57,14 +57,20 @@ type PR struct {
 	// resolved for this PR. The classifier defers only this PR and retries on a
 	// later tick; other independent PRs continue through the same listing pass.
 	CheckProjectionError string
-	ChangedFiles         []string // best-effort; empty if not fetched
+	// ChangedFiles lists every path the PR touches, counting both sides of a
+	// rename or copy. A rename reported only by its destination would let a PR
+	// that moves a file out of a sensitive directory classify green.
+	ChangedFiles []string
 	// ChangedFilesTruncated marks a changed-file list the provider capped.
-	// `gh pr list --json files` emits a `files(first: 100)` connection with no
-	// pagination, so a sensitive path beyond the cap is simply absent — and a
-	// carve-out that is absent from the list cannot be matched. Classification
-	// fails closed on a truncated list rather than clearing a PR it could not
-	// fully inspect.
+	// GitHub's REST files endpoint stops at 3000 files, so a sensitive path
+	// beyond the cap is simply absent, and a carve-out that is absent from the
+	// list cannot be matched. Classification fails closed on a truncated list
+	// rather than clearing a PR it could not fully inspect.
 	ChangedFilesTruncated bool
+	// ChangedFilesError records why the changed-file list could not be read.
+	// Sensitive paths cannot be ruled out without it, so the classifier keeps
+	// the PR pending and retries on a later tick.
+	ChangedFilesError string
 
 	UpdatedAt time.Time
 }

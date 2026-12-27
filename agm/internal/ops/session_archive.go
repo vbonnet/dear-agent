@@ -635,6 +635,7 @@ func reapSandboxWithRetry(
 		err := checker.ReapContext(attemptCtx, sandboxDir)
 		cancelAttempt()
 		if err == nil {
+			forgetClaudeSandboxTrust(sandboxDir)
 			slog.Info("Removed sandbox directory", "session", sessionID, "path", sandboxDir)
 			return true, true, ""
 		}
@@ -764,12 +765,7 @@ func preserveSettingsFromUpper(sandboxDir string) {
 
 // logGCEntry writes a best-effort entry to the gc.jsonl log.
 func logGCEntry(entry gclog.Entry) {
-	logger, err := gclog.NewDefault()
-	if err != nil {
-		slog.Warn("Failed to create gc logger", "error", err)
-		return
-	}
-	if err := logger.Log(entry); err != nil {
+	if err := gclog.LogDefault(entry); err != nil {
 		slog.Warn("Failed to write gc log entry", "error", err)
 	}
 }

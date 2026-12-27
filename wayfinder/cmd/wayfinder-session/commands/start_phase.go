@@ -63,7 +63,7 @@ func runStartPhase(cmd *cobra.Command, args []string) (retErr error) {
 		gitIntegrator := git.New(projectDir)
 		uncommittedFiles, err := gitIntegrator.GetUncommittedFilesInProjectDir()
 		if err != nil {
-			return fmt.Errorf("failed to check git status: %w", err)
+			return fmt.Errorf("failed to check git status: %w\n\nFix the Git problem, or use --allow-dirty to skip this check", err)
 		}
 		if len(uncommittedFiles) > 0 {
 			return fmt.Errorf("uncommitted files detected in project directory:\n  %s\n\nCommit your changes before transitioning phases, or use --allow-dirty to override",
@@ -83,7 +83,8 @@ func runStartPhase(cmd *cobra.Command, args []string) (retErr error) {
 	if err := v.CanStartPhase(phaseName, projectDir); err != nil {
 		// Log validation failure
 		failureData := map[string]interface{}{
-			"error": err.Error(),
+			"error":     err.Error(),
+			"operation": history.OperationStart,
 		}
 		if logErr := hist.AppendEvent(history.EventTypeValidationFailed, phaseName, failureData); logErr != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to log validation failure: %v\n", logErr)

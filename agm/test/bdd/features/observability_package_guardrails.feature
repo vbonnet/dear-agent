@@ -8,6 +8,7 @@
 # RELATED-SPEC: cmd/jaeger-health/SPEC.md
 # RELATED-SPEC: pkg/absencealarm/SPEC.md
 # RELATED-SPEC: cmd/merge-health/SPEC.md
+# RELATED-SPEC: cmd/merge-outcomes/SPEC.md
 # RELATED-SPEC: pkg/gatehealth/SPEC.md
 # RELATED-SPEC: cmd/gate-health/SPEC.md
 # RELATED-SPEC: cmd/bead-health/SPEC.md
@@ -31,6 +32,7 @@ Feature: Observability package guardrails
       | cmd/jaeger-health             |
       | pkg/absencealarm              |
       | cmd/merge-health              |
+      | cmd/merge-outcomes            |
       | cmd/otel-local                |
       | internal/metrics              |
       | internal/telemetry/agent      |
@@ -50,6 +52,7 @@ Feature: Observability package guardrails
       | package                     | requirement    | contract                |
       | pkg/absencealarm            | AA-05          | cannot be evaluated     |
       | cmd/merge-health            | MH-05          | in the future           |
+      | cmd/merge-outcomes          | MO-06          | shallow                 |
       | internal/telemetry/analysis | TEL-ANALYSIS-01 | context is canceled     |
       | pkg/otelsetup               | OTELSETUP-07   | revision is shorter     |
       | cmd/jaeger-health           | JAEGER-HEALTH-02 | times out              |
