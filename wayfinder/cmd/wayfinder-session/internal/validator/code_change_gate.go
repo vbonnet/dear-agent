@@ -241,7 +241,9 @@ func inspectCodeChange(ctx context.Context, dir, baseRef, projectDir, where stri
 		return reject(fmt.Sprintf("%s has no committed change: %s already contains HEAD (%.12s)", where, found.ref, change.head),
 			"Commit the change on a branch, or set Base to the commit it starts from")
 	}
-	listed, err := failFirstGit(ctx, dir, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", change.base, change.head, "--", ".")
+	// The pathspec keeps the change to dir; --no-relative keeps the names
+	// from the top of the worktree even where diff.relative is set.
+	listed, err := failFirstGit(ctx, dir, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-relative", change.base, change.head, "--", ".")
 	if err != nil {
 		return codeChange{}, fmt.Errorf("code change: git diff in %s: %w", dir, err)
 	}

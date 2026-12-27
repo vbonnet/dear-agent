@@ -73,7 +73,7 @@ func (s failFirstScratch) prepare(ctx context.Context, source failFirstSource, c
 // test files would otherwise be declared twice. It commits the result, so that
 // a test which looks at git status sees a clean tree on both sides.
 func (s failFirstScratch) overlayTestFiles(ctx context.Context, source failFirstSource, wanted func(string) bool) error {
-	changed, err := s.git(ctx, "diff", "--name-status", "--no-renames", "-z", source.base, source.head)
+	changed, err := s.git(ctx, "diff", "--name-status", "--no-renames", "--no-relative", "-z", source.base, source.head)
 	if err != nil {
 		return fmt.Errorf("fail-first proof: list changed files: %w", err)
 	}
