@@ -2,7 +2,7 @@
 Feature: Trust Protocol
   As an AGM operator
   I want trust scores to accurately reflect agent reliability
-  So that operators can see which sessions completed their work
+  So that I can tell which sessions need a closer look
 
   Scenario: Trust score is always clamped to [0, 100]
     Given a session "test-clamp" with no trust history

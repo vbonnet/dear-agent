@@ -24,8 +24,8 @@ The score is shown to operators (`agm trust`, `agm session list --trust`, sessio
 
 | Event Type | Delta | Description |
 |------------|-------|-------------|
-| `success` | +5 | Task completed correctly |
-| `false_completion` | -15 | Claimed done but wasn't |
+| `success` | +5 | Commits found, quality gates passed, or success recorded manually |
+| `false_completion` | -15 | Missing branch or no commits during verification, no commits found during archive, or a manual report |
 | `stall` | -5 | Session stalled |
 | `error_loop` | -3 | Stuck in error loop |
 | `permission_churn` | -1 | Excessive permission prompts |
@@ -74,9 +74,18 @@ Low-level helper used by archive and GC to record events without requiring an `O
 - On archive: `success` (if commits exist) or `false_completion` (if no commits)
 - On GC collection: `gc_archived` (informational, score impact = 0)
 
-Other automatic recorders go through `ops.TrustRecord`:
-- Quality gates with `RecordTrust` set: `success` when all gates pass, `quality_gate_failure` otherwise
-- `agm verify` (`--record-trust`, on by default): `success` when the branch has commits
+### Verification and quality gates
+
+`agm verify` records trust by default. Set `--record-trust=false` to disable recording for the verification itself. The two modes use `ops.TrustRecord` for different signals.
+
+| Mode | Condition | Event |
+|------|-----------|-------|
+| Ordinary `agm verify` | Branch has commits relative to main | `success` |
+| Ordinary `agm verify` | Branch is missing or has no commits relative to main | `false_completion` |
+| `agm verify --quality-gate` | All configured gates pass | `success` |
+| `agm verify --quality-gate` | Branch is missing or a gate fails | `quality_gate_failure` |
+
+A configuration or Git error can stop verification before it records an event. Direct callers of `ops.RunQualityGates` opt into recording gate results with `RecordTrust`.
 
 `stall`, `error_loop` and `permission_churn` are recorded only through `agm trust record`; no detector writes them today.
 
@@ -98,7 +107,8 @@ Other automatic recorders go through `ops.TrustRecord`:
 ### Depended on by
 - Session archive (`ops.ArchiveSession`) — records `success`/`false_completion` on archive
 - Session GC (`ops.GC`) — records `gc_archived` on collection
-- Quality gates (`ops.RunQualityGates`) and `agm verify` — record `success`/`quality_gate_failure`
+- Ordinary `agm verify` records `success` or `false_completion`
+- Quality gates (`ops.RunQualityGates`, including `agm verify --quality-gate`) report `success` or `quality_gate_failure`
 - `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard)
 - `agm session list --trust`, session summaries and session health — read the score for display and warnings
 
@@ -125,5 +135,5 @@ Other automatic recorders go through `ops.TrustRecord`:
 
 ## Known Limitations
 
-- **Per-session subject.** Scores are keyed by session name, and most sessions live for one task, so a score rarely builds up evidence. The leaderboard ranks one-off sessions.
-- **Commits stand in for outcomes.** `success` and `false_completion` from archive and `agm verify` record whether the branch has commits, not whether the work held up after merge.
+- **Per-session subject.** Scores are keyed by session name. A new session starts at the base score even when another session ran the same model.
+- **Commits stand in for outcomes.** Archive and ordinary `agm verify` use branch commits as evidence. A `success` entry from either path cannot establish that the change held up after merge.
