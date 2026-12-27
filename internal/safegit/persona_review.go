@@ -264,9 +264,25 @@ func recordPersonaReview(record personaReviewRecord) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("recording the persona review: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, personaReviewLog), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, personaReviewLog), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("recording the persona review: %w", err)
+	}
+	// Keep a crash-truncated tail separate from the new JSON record.
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return fmt.Errorf("checking persona log: %w", err)
+	}
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("reading persona log tail: %w", err)
+		}
+		if last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
 	}
 	_, writeErr := f.Write(append(line, '\n'))
 	if err := errors.Join(writeErr, f.Close()); err != nil {

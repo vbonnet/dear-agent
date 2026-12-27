@@ -430,3 +430,21 @@ esac
 		})
 	}
 }
+
+// A crash can leave half a record without its newline. The next review must not
+// be written onto that line, where it would be lost and asked for again.
+func TestPersonaReviewAfterTruncatedLog(t *testing.T) {
+	f := &fakeReviews{diff: "diff --git a/x b/x\n+one\n"}
+	useFakeReviews(t, f)
+	if err := os.WriteFile(filepath.Join(auditLogDir(), personaReviewLog), []byte(`{"timestamp":"cut`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.check("qa-engineer"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.asked) != 1 {
+		t.Fatalf("paid for %d reviews of the same diff", len(f.asked))
+	}
+}
