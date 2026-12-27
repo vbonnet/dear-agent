@@ -13,24 +13,28 @@ import (
 	"github.com/vbonnet/dear-agent/internal/safepr"
 )
 
-// runCreate runs safe-pr create against a fake GitHub and returns the
-// arguments it would have sent, or nil when nothing was sent.
-func runCreate(t *testing.T, args ...string) ([]string, error) {
+// runCreate runs safe-pr create against a fake GitHub and a preflight that only
+// counts. It returns the arguments it would have sent, or nil when nothing was
+// sent, and how often the preflight ran.
+func runCreate(t *testing.T, args ...string) (sent []string, preflights int, err error) {
 	t.Helper()
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
 	dir := t.TempDir()
 	writeWayfinderStatus(t, dir, "risk-session", "in-progress")
-	original := executeGitHub
-	t.Cleanup(func() { executeGitHub = original })
-	var sent []string
+	original, originalPreflight := executeGitHub, runPreflightFull
+	t.Cleanup(func() { executeGitHub, runPreflightFull = original, originalPreflight })
+	runPreflightFull = func(string, *safepr.WorktreeTransaction) error {
+		preflights++
+		return nil
+	}
 	executeGitHub = func(_ context.Context, req *safepr.Request, _ time.Duration, _ bool, _ *safepr.WorktreeTransaction) (githubExecution, error) {
 		sent = req.StampedArgs()
 		return githubExecution{}, nil
 	}
-	err := run(append([]string{"create", "--wayfinder", dir, "--skip-preflight", "--title", "t"}, args...))
-	return sent, err
+	err = run(append([]string{"create", "--wayfinder", dir, "--title", "t"}, args...))
+	return sent, preflights, err
 }
 
 func TestRun_CreateRiskTier(t *testing.T) {
@@ -49,18 +53,21 @@ func TestRun_CreateRiskTier(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(riskBranch(t, tc.paths...))
-			sent, err := runCreate(t, tc.args...)
+			sent, preflights, err := runCreate(t, tc.args...)
 			if tc.refused != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refused) || !strings.Contains(err.Error(), "Add --draft") {
 					t.Fatalf("err = %v, want a refusal naming %q and --draft", err, tc.refused)
 				}
-				if sent != nil {
-					t.Fatalf("GitHub was called after a refusal: %v", sent)
+				if sent != nil || preflights != 0 {
+					t.Fatalf("after a refusal, GitHub got %v and the preflight ran %d times", sent, preflights)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if preflights != 1 {
+				t.Errorf("the preflight ran %d times, want once", preflights)
 			}
 			if body := strings.Join(sent, "\n"); !strings.Contains(body, tc.stamped) {
 				t.Errorf("sent %q, want it to contain %q", body, tc.stamped)
