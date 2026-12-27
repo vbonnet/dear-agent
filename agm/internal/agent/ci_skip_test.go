@@ -15,16 +15,5 @@ func TestMain(m *testing.M) {
 		fmt.Println("Skipping: requires infrastructure not available in CI")
 		os.Exit(0)
 	}
-	gateDir, err := os.MkdirTemp("", "agm-agy-gate-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "create temp AGY gate dir: %v\n", err)
-		os.Exit(1)
-	}
-	if err := agygate.IsolateForTests(gateDir); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	code := m.Run()
-	_ = os.RemoveAll(gateDir)
-	os.Exit(code)
+	os.Exit(agygate.RunIsolated(m.Run))
 }

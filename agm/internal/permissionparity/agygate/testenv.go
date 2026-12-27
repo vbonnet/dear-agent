@@ -6,15 +6,25 @@ import (
 	"path/filepath"
 )
 
-// IsolateForTests points the gate's policy root and AGY hooks file at dir, so
-// package tests that reach an AGY launch never touch the user's real home. A
-// TestMain calls it before m.Run.
-func IsolateForTests(dir string) error {
-	if err := os.Setenv(rootEnv, filepath.Join(dir, "agy")); err != nil {
-		return fmt.Errorf("isolate AGY gate root: %w", err)
+// RunIsolated runs a package's tests with the gate's policy root and AGY's
+// hooks file in a throwaway directory, so that no test reaching an AGY launch
+// touches the user's real home, and returns the exit code for os.Exit. A
+// TestMain passes it m.Run.
+func RunIsolated(run func() int) int {
+	dir, err := os.MkdirTemp("", "agm-agy-gate-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create temp AGY gate dir: %v\n", err)
+		return 1
 	}
-	if err := os.Setenv(hooksFileEnv, filepath.Join(dir, "gemini", "config", "hooks.json")); err != nil {
-		return fmt.Errorf("isolate AGY hooks file: %w", err)
+	defer func() { _ = os.RemoveAll(dir) }()
+	for name, path := range map[string]string{
+		rootEnv:      filepath.Join(dir, "agy"),
+		hooksFileEnv: filepath.Join(dir, "gemini", "config", "hooks.json"),
+	} {
+		if err := os.Setenv(name, path); err != nil {
+			fmt.Fprintf(os.Stderr, "isolate %s: %v\n", name, err)
+			return 1
+		}
 	}
-	return nil
+	return run()
 }

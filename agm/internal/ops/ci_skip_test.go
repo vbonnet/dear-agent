@@ -34,17 +34,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "set AGM_ALERT_QUEUE: %v\n", err)
 		os.Exit(1)
 	}
-	gateDir, gateErr := os.MkdirTemp("", "agm-agy-gate-*")
-	if gateErr != nil {
-		fmt.Fprintf(os.Stderr, "create temp AGY gate dir: %v\n", gateErr)
-		os.Exit(1)
-	}
-	if err := agygate.IsolateForTests(gateDir); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	code := m.Run()
-	_ = os.RemoveAll(gateDir)
+	code := agygate.RunIsolated(m.Run)
 	_ = os.RemoveAll(queueDir)
 	os.Exit(code)
 }
