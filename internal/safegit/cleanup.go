@@ -143,9 +143,9 @@ func runProviderMergeTransaction(
 	// deadline and turn an already-proven merge into a reported failure.
 	confirmed := false
 	if err := mergeCmd.Run(); err != nil {
-		// Cancellation can also win between the context check and Start.
-		// Only a missing process proves that no command was launched.
-		if mergeCmd.Process == nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		// A failed start cannot have sent a request. Only a launched
+		// command can need the indeterminate-result probe below.
+		if mergeCmd.Process == nil {
 			return &providerMergeFailure{stage: providerMergePreparationStage, err: err}
 		}
 		// An explicit authorization rejection is an answer, not a lost one: a

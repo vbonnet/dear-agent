@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -162,6 +163,22 @@ func TestWatchCannotRefundAfterLostMergeReply(t *testing.T) {
 	if !strings.Contains(output, "temporary gate outage") || !strings.Contains(err.Error(), "gh pr merge failed") {
 		t.Errorf("expected the initial gate to retry and preserve the provider failure, got %v and %s", err, output)
 	}
+}
+
+func TestWatchTimeoutAfterGateFailureKeepsReasonAndAllowance(t *testing.T) {
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		gate := errors.New("waiting for checks")
+		cfg := MergeConfig{PRNumber: 7, Repo: "owner/repo", WatchTimeout: time.Minute, WatchInterval: time.Hour}
+		attempts := 0
+		err := watchMergeWithAttempt(t.Context(), cfg, func(context.Context, MergeConfig) error {
+			attempts++
+			return markMergeNotRequested(gate)
+		})
+		if attempts != 1 || !errors.Is(err, gate) || !errors.Is(err, ErrMergeNotRequested) {
+			t.Fatalf("want the one pre-request gate failure after timing out, got %d attempts and %v", attempts, err)
+		}
+	})
 }
 
 func TestWatchKeepsGateFailureWhenCanceledBetweenAttempts(t *testing.T) {
