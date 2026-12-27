@@ -49,17 +49,29 @@ func fileLanguage(file string) string {
 // nested below it, whose go.mod makes them that module's: a root that only
 // holds modules is not a Go package go build can run in.
 func gateLanguage(dir string, codeFiles []string) (string, error) {
-	if language, err := detectProjectLanguage(dir); err == nil {
+	language, err := detectProjectLanguage(dir)
+	workspaceOnly := language == "go" && fileExists(filepath.Join(dir, "go.work")) && !fileExists(filepath.Join(dir, "go.mod"))
+	if err == nil && !workspaceOnly {
 		return languageFamily(language), nil
 	}
-	return detectLanguage(slices.DeleteFunc(slices.Clone(codeFiles), func(file string) bool {
+	own := slices.DeleteFunc(slices.Clone(codeFiles), func(file string) bool {
 		relative, err := filepath.Rel(dir, file)
 		if err != nil {
 			return false
 		}
-		module, _, inModule := owningProject(dir, ".", filepath.ToSlash(relative), "go")
-		return inModule && module != "."
-	}))
+		name := filepath.ToSlash(relative)
+		lang := codeLanguage(dir, name)
+		owner, _, found := owningProject(dir, ".", name, lang)
+		if workspaceOnly {
+			// A workspace can share its root with a non-Go application.
+			return !found || owner != "." || lang == "go"
+		}
+		return found && owner != "."
+	})
+	if workspaceOnly && len(own) == 0 {
+		return "go", nil
+	}
+	return detectLanguage(own)
 }
 
 // languageFamily folds TypeScript into JavaScript: npm builds and tests both.
@@ -345,6 +357,11 @@ func pathExists(path string) bool {
 // at the slash-separated path file: dir is a module that go.work uses. A
 // workspace root is no module, so the members it lists build its go.work.
 func readsWorkspace(root, dir, file string) bool {
+	work := filepath.Join(root, filepath.FromSlash(path.Dir(file)), "go.work")
+	active := activeGoWork(dir)
+	if active == "" || !samePath(active, work) {
+		return false
+	}
 	members, _ := workspaceMembers(root, ".", path.Dir(file))
 	return slices.Contains(members, worktreePath(root, dir))
 }
