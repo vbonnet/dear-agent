@@ -525,7 +525,6 @@ func TestGovernedBuildRecipesUseSharedStampSeam(t *testing.T) {
 		`export _BUILD_STAMP_DATE="$$source_date"`,
 		`mkdir -p "$(dir $(SPEC_CONTRACT_HOOK_ARTIFACT))"`,
 		`CGO_ENABLED=0 GOWORK=off go build -trimpath -buildvcs=false $(BUILD_STAMP_FLAGS) -o "$(SPEC_CONTRACT_HOOK_ARTIFACT)"`,
-		`status-spec-contract-hook: build-spec-contract-hook build-spec-contract-hook-status`,
 		`build-agm: build-spec-contract-hook`,
 		`-X github.com/vbonnet/dear-agent/agm/internal/codexhooks.expectedSpecContractHookSHA256=$$expected_spec_hook_hash`,
 	} {
@@ -577,8 +576,8 @@ func TestSpecContractHookStatusArtifactPreservesDirectExitContract(t *testing.T)
 	statusArtifact := filepath.Join(directory, "spec-contract-hook-status")
 	missing := filepath.Join(directory, "missing-deployment")
 	output, err := runMakeAt(t, root, nil,
-		"build-spec-contract-hook",
-		"build-spec-contract-hook-status",
+		"status-spec-contract-hook",
+		"SPEC_CONTRACT_HOOK_DEPLOYED="+missing,
 		"SPEC_CONTRACT_HOOK_ARTIFACT="+expected,
 		"SPEC_CONTRACT_HOOK_STATUS_ARTIFACT="+statusArtifact,
 		"VERSION="+testBuildVersion,
@@ -586,8 +585,14 @@ func TestSpecContractHookStatusArtifactPreservesDirectExitContract(t *testing.T)
 		"BUILD_DATE="+testBuildDate,
 		"GOFLAGS=-p=2",
 	)
-	if err != nil {
-		t.Fatalf("build SPEC helper status artifacts: %v\n%s", err, output)
+	// Make maps any failed recipe to exit 2. The status target builds local
+	// reference artifacts but must leave the absent installation untouched.
+	var makeExit *exec.ExitError
+	if !errors.As(err, &makeExit) || makeExit.ExitCode() != 2 {
+		t.Fatalf("status of missing installation = %v, want make exit 2\n%s", err, output)
+	}
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Fatalf("status changed the missing installation: %v", err)
 	}
 
 	command := exec.Command(statusArtifact, "--artifact", expected, "--deployed", missing)

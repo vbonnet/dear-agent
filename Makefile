@@ -158,7 +158,7 @@ override _GOVERNED_BUILD_TARGETS := \
 #   build-spec-contract-hook Build the portable terminal SPEC contract helper
 #   build-spec-contract-hook-status Build the read-only dual-identity helper auditor
 #   install-spec-contract-hook Operator-install the digest-bound SPEC contract helper
-#   status-spec-contract-hook Read-only audit of both installed SPEC helper identities
+#   status-spec-contract-hook Build local references, then inspect both installed SPEC helper identities
 #   build-codex-hook-json    Build the fixed JSON helper for attested Codex hooks
 #   install-codex-hook-json  Operator-install the digest-bound JSON helper
 #   build-bead-close-guard  Build the DoD enforcement gate for bead closure (cmd/bead-close-guard)
@@ -643,6 +643,7 @@ build-spec-contract-hook-status:
 		CGO_ENABLED=0 GOWORK=off go build -trimpath -buildvcs=false $(BUILD_STAMP_FLAGS) -o "$(SPEC_CONTRACT_HOOK_STATUS_ARTIFACT)" ./cmd/spec-contract-hook-status/
 	@echo "Built: $(SPEC_CONTRACT_HOOK_STATUS_ARTIFACT)"
 
+# This target rebuilds local artifacts. The audit never writes to the deployment.
 # GNU Make intentionally maps any failed recipe to its own exit status 2. Run
 # the built status artifact directly when automation needs the CLI's exact
 # 0=both-current, 1=either-missing/stale/untrusted, 2=inspection-error contract.

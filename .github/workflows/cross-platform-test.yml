@@ -61,6 +61,11 @@ jobs:
           node-version: '24.19.0'
           package-manager-cache: false
 
+      - name: Set up Bun for OpenCode runtime parity
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.3.14'
+
       - name: Install tmux (macOS)
         if: matrix.os == 'macos-latest'
         run: brew install tmux
@@ -87,6 +92,12 @@ jobs:
           ./build/agm --version
           ./build/agm --help > /dev/null
           ./build/agm benchmark --help > /dev/null
+
+      - name: Exercise the OpenCode status pipe with the installed Bun runtime
+        run: |
+          export OPENCODE_BUN="$(command -v bun)"
+          test -x "$OPENCODE_BUN"
+          go test -count=1 -timeout 5m ./internal/hookparity
 
       - name: Unit tests — dreaming / engram memory
         run: go test -count=1 -timeout 10m ./engram/...
