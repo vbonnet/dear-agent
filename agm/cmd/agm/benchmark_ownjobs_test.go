@@ -18,6 +18,8 @@ func TestOwnJobsRefusesAnOpenEndedRun(t *testing.T) {
 		want string
 	}{
 		"no model":        {[]string{"--budget=5"}, "--model"},
+		"empty model":     {[]string{"--model=", "--budget=5"}, "--model"},
+		"blank model":     {[]string{"--model=  ", "--budget=5"}, "--model"},
 		"no budget":       {[]string{"--model=m"}, "--budget"},
 		"zero budget":     {[]string{"--model=m", "--budget=0"}, "--budget"},
 		"dear-agent":      {[]string{"--model=m", "--budget=5", "--mode=dear-agent"}, "no dear-agent mode"},
@@ -32,6 +34,7 @@ func TestOwnJobsRefusesAnOpenEndedRun(t *testing.T) {
 		"fewer than none": {[]string{"--model=m", "--budget=5", "--samples=-3"}, "--samples"},
 		"no time":         {[]string{"--model=m", "--budget=5", "--timeout=0s"}, "--timeout"},
 		"time gone":       {[]string{"--model=m", "--budget=5", "--timeout=-1m"}, "--timeout"},
+		"no job named":    {[]string{"--model=m", "--budget=5", "--only="}, "--only"},
 		"unknown job":     {[]string{"--harness=nothing", "--only=nope", "--repo=../../.."}, "nope"},
 		"no jobs folder":  {[]string{"--harness=nothing", "--repo=" + t.TempDir()}, "own-jobs"},
 	} {

@@ -53,11 +53,14 @@ func ownJobsBenchmark(cmd *cobra.Command, cfg *benchmarks.RunConfig) (benchmarks
 	if flags.Changed("mode") && cfg.Mode != benchmarks.ModeRaw {
 		return nil, fmt.Errorf("own-jobs scores a model with its coding tool alone; it has no %s mode yet", cfg.Mode)
 	}
+	if flags.Changed("only") && len(ownJobsOnlyFlag) == 0 {
+		return nil, errors.New("--only names no job; leave it out to run them all")
+	}
 	cfg.Mode = benchmarks.ModeRaw
 	cfg.Harness, cfg.Effort, cfg.Samples = ownJobsHarnessFlag, ownJobsEffortFlag, ownJobsSamplesFlag
 	if ownJobsHarnessFlag == ownjobs.HarnessReference || ownJobsHarnessFlag == ownjobs.HarnessNothing {
 		cfg.Model = "none"
-	} else if !flags.Changed("model") || cfg.BudgetUSD <= 0 {
+	} else if !flags.Changed("model") || strings.TrimSpace(cfg.Model) == "" || cfg.BudgetUSD <= 0 {
 		return nil, errors.New("own-jobs asks a real model: name it with --model and cap the spend with --budget")
 	}
 	rate, err := ownJobsRate(ownJobsRateFlag)
