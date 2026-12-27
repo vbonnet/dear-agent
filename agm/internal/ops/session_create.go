@@ -451,6 +451,12 @@ func CreateSessionWithContext(callCtx context.Context, opCtx *OpContext, req *Cr
 		}
 	}
 
+	// Check the prepared route before creating either a tmux session or
+	// a remote Codex thread. Each routed fallback enters here afresh.
+	if err := CheckPlanQuota(params.harness, params.model); err != nil {
+		return nil, err
+	}
+
 	exists, err := prepareCreateTmux(opCtx, req, params.name)
 	if err != nil {
 		return nil, err

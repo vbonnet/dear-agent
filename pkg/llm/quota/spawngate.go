@@ -214,6 +214,9 @@ func (g *SpawnGate) AllowSpawn(model string) SpawnDecision {
 	}
 
 	if maxAge := g.maxAge(); maxAge > 0 {
+		if state.GeneratedAt.IsZero() {
+			return failOpen("undated", "quota reading has no generation time", family)
+		}
 		if age := state.Age(g.now()); age > maxAge {
 			return failOpen("stale-reading", fmt.Sprintf("quota reading is %s old, past the %s gating limit",
 				age.Round(time.Second), maxAge), family)

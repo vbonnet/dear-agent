@@ -773,6 +773,10 @@ func isAmbiguousLegacyAgyModel(model string) bool {
 }
 
 func prepareResumeLaunch(store dolt.Storage, m *manifest.Manifest, harnessName string, health ResumeSessionHealth) (HarnessLaunchCommand, string, []string, error) {
+	// Attaching to a running pane never reaches this launch path.
+	if err := CheckPlanQuota(harnessName, m.Model); err != nil {
+		return HarnessLaunchCommand{}, "", nil, err
+	}
 	spec := HarnessLaunchSpec{
 		Harness:        harnessName,
 		Model:          m.Model,
