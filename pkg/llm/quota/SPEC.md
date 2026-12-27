@@ -94,10 +94,15 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-39** When a spawn is allowed because the guardrail could not evaluate it, the system shall announce the cause on an operator-visible channel.
 
+**LLM-QUOTA-40** When a pace window omits its reset forecast or reports it as null, the system shall ignore that window while retaining complete forecasts, including explicit negative forecasts.
+
+**LLM-QUOTA-41** When the routing policy cannot establish a usable provider reading, the system shall publish that provider as unreadable without a current burn warning, pace summary or binding reset, while retaining the source windows for diagnosis.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/llm_runtime_guardrails.feature`
 - Package tests: `pkg/llm/quota/codexbar_test.go`
+- Package tests: `pkg/llm/quota/evidence_test.go`
 - Package tests: `pkg/llm/quota/policy_test.go`
 - Package tests: `pkg/llm/quota/meter_test.go`
 - Package tests: `pkg/llm/quota/breaker_test.go`

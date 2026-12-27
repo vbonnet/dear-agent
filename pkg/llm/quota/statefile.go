@@ -163,23 +163,30 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 	for _, p := range snapshot.Providers {
 		decision := meter.DecisionFor(p.Family)
 		verdict := breaker.Evaluate(p.Family)
+		// The dashboard can retain windows for a provider whose own refresh
+		// failed. Keep those windows for inspection without presenting a
+		// stale forecast or reset as current evidence.
+		availability := p.Availability
+		if availability.Known() && !decision.Known() {
+			availability = AvailabilityUnavailable
+		}
 		entry := ProviderState{
 			Family:            p.Family,
 			SourceID:          p.SourceID,
 			Plan:              p.Plan,
-			Readable:          p.Availability.Known(),
-			Availability:      string(p.Availability),
+			Readable:          availability.Known(),
+			Availability:      string(availability),
 			RoutingClass:      string(decision.Class),
 			BreakerState:      string(verdict.State),
 			RemainingPercent:  decision.RemainingPercent,
 			ConstrainedWindow: decision.ConstrainedWindow,
-			Overspending:      p.Pace.Overspending(),
 			Reason:            verdict.Reason,
 		}
-		if p.Pace != nil {
+		if entry.Readable && p.Pace != nil {
+			entry.Overspending = p.Pace.Overspending()
 			entry.PaceSummary = p.Pace.Summary
 		}
-		if !verdict.ResetsAt.IsZero() {
+		if entry.Readable && !verdict.ResetsAt.IsZero() {
 			resets := verdict.ResetsAt
 			entry.ResetsAt = &resets
 		}

@@ -53,7 +53,7 @@ type codexBarUsageEntry struct {
 		Stage               string  `json:"stage"`
 		DeltaPercent        float64 `json:"deltaPercent"`
 		ExpectedUsedPercent float64 `json:"expectedUsedPercent"`
-		WillLastToReset     bool    `json:"willLastToReset"`
+		WillLastToReset     *bool   `json:"willLastToReset"`
 		ETASeconds          float64 `json:"etaSeconds"`
 		Summary             string  `json:"summary"`
 	} `json:"pace"`
@@ -79,11 +79,16 @@ func parseCodexBarPace(data []byte) (map[string]*Pace, error) {
 		}
 		var worst *Pace
 		for _, rung := range entry.Pace {
+			// Omitted and null forecasts are unknown. Only an explicit false
+			// means that the budget will run out before the reset.
+			if rung.WillLastToReset == nil {
+				continue
+			}
 			candidate := &Pace{
 				Stage:               rung.Stage,
 				DeltaPercent:        rung.DeltaPercent,
 				ExpectedUsedPercent: rung.ExpectedUsedPercent,
-				WillLastToReset:     rung.WillLastToReset,
+				WillLastToReset:     *rung.WillLastToReset,
 				ExhaustsIn:          time.Duration(rung.ETASeconds * float64(time.Second)),
 				Summary:             rung.Summary,
 			}
