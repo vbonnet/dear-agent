@@ -565,30 +565,39 @@ fetch_trunk_commit() {
 
 # build_parent_prefix names the temporary directory that holds a build checkout.
 build_parent_prefix="dear-agent-post-merge."
+build_parent=""
+
+# remove_build_checkout removes <parent>/build and then <parent>. It never
+# deletes files itself: git refuses a locked checkout, and rmdir a directory that
+# holds anything else, and whatever is refused stays where it is. It fails when
+# the checkout is still there.
+remove_build_checkout() {
+  local _parent="$1"
+
+  if ! git -C "${repo_root}" worktree remove --force "${_parent}/build" 2>/dev/null; then
+    if [ -e "${_parent}/build" ]; then
+      echo "[post-merge:rebuild] Kept ${_parent}/build: git would not remove it" >&2 || true
+      return 1
+    fi
+  fi
+  rmdir "${_parent}" 2>/dev/null || true
+}
 
 # reclaim_abandoned_build_dirs removes build checkouts whose hook died before it
 # could clean up. The exit trap covers every catchable exit, but nothing runs
 # after SIGKILL or a power loss, and each checkout left behind is a full copy of
-# the repository. Only directories this hook named are considered, and only when
-# the PID in the name is gone; a reused PID keeps the checkout until a later run.
+# the repository. A checkout qualifies only when its path is exactly one this
+# hook makes, it is on no branch, and the PID in the name is gone; a reused PID
+# keeps the checkout until a later run.
 reclaim_abandoned_build_dirs() {
-  local _line _path _parent _pid
+  local _line _parent _ours="^worktree (.*/${build_parent_prefix//./\\.}([0-9]+)\\.[A-Za-z0-9]+)/build\$"
 
   git -C "${repo_root}" worktree list --porcelain 2>/dev/null | while IFS= read -r _line; do
-    case "${_line}" in
-      "worktree "*"/${build_parent_prefix}"*/build) ;;
-      *) continue ;;
-    esac
-    _path="${_line#worktree }"
-    _parent="${_path%/build}"
-    _pid="${_parent##*/"${build_parent_prefix}"}"
-    _pid="${_pid%%.*}"
-    case "${_pid}" in
-      '' | *[!0-9]*) continue ;;
-    esac
-    kill -0 "${_pid}" 2>/dev/null && continue
-    git -C "${repo_root}" worktree remove --force "${_path}" 2>/dev/null || true
-    rm -rf "${_parent}" 2>/dev/null || true
+    [[ "${_line}" =~ ${_ours} ]] || continue
+    _parent="${BASH_REMATCH[1]}"
+    kill -0 "${BASH_REMATCH[2]}" 2>/dev/null && continue
+    git -C "${_parent}/build" symbolic-ref --quiet HEAD >/dev/null 2>&1 && continue
+    remove_build_checkout "${_parent}" || continue
     echo "[post-merge:rebuild] Removed a build checkout left by an interrupted run" >&2 || true
   done
   return 0
@@ -597,22 +606,27 @@ reclaim_abandoned_build_dirs() {
 # create_detached_build_dir checks out build_commit into a disposable worktree.
 # Callers choose whether failure may fall back to mutable source.
 create_detached_build_dir() {
-  local _source_label="$1" _tmp_parent _wt
+  local _source_label="$1"
 
   [ -n "${build_commit}" ] || return 1
   reclaim_abandoned_build_dirs
   # The owner's PID is part of the name so a later run can tell a build that is
   # still going from one whose hook was killed (see reclaim_abandoned_build_dirs).
-  _tmp_parent="$(mktemp -d "${TMPDIR:-/tmp}/${build_parent_prefix}$$.XXXXXX" 2>/dev/null || true)"
-  [ -n "${_tmp_parent}" ] || return 1
-  _wt="${_tmp_parent}/build"
-  if ! git -C "${repo_root}" worktree add --quiet --detach "${_wt}" "${build_commit}" 2>/dev/null; then
-    rm -rf "${_tmp_parent}" 2>/dev/null || true
+  # build_parent is set before the directory exists, so that a signal at any
+  # point from here on finds it; mkdir fails on a name that is already taken.
+  build_parent="${TMPDIR:-/tmp}"
+  build_parent="${build_parent%/}/${build_parent_prefix}$$.${RANDOM}${RANDOM}"
+  if ! mkdir -m 700 "${build_parent}" 2>/dev/null; then
+    build_parent=""
+    return 1
+  fi
+  if ! git -C "${repo_root}" worktree add --quiet --detach "${build_parent}/build" "${build_commit}" 2>/dev/null; then
+    cleanup_build_dir
     return 1
   fi
 
-  build_dir="${_wt}"
-  build_worktree="${_wt}"
+  build_dir="${build_parent}/build"
+  build_worktree="${build_dir}"
   echo "[post-merge:rebuild] Building from ${_source_label} @ $(git -C "${repo_root}" rev-parse --short "${build_commit}" 2>/dev/null)" >&2 || true
   return 0
 }
@@ -654,11 +668,11 @@ ensure_agm_pair_build_dir() {
 # cleanup_build_dir: remove the throwaway build worktree (if one was created).
 # Best-effort; never fatal.
 cleanup_build_dir() {
-  [ -n "${build_worktree:-}" ] || return 0
-  git -C "${repo_root}" worktree remove --force "${build_worktree}" 2>/dev/null || true
-  rm -rf "$(dirname "${build_worktree}")" 2>/dev/null || true
+  [ -n "${build_parent:-}" ] || return 0
+  remove_build_checkout "${build_parent}" || true
   build_dir=""
   build_worktree=""
+  build_parent=""
 }
 
 # A merge that times out or is cancelled ends the hook between creating the build

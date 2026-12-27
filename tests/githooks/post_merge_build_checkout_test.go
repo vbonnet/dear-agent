@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -13,24 +14,23 @@ import (
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
-// interruptedRebuild starts the hook on a clone whose merge needs a rebuild,
-// waits until the build is running inside its temporary checkout, then sends sig
-// to the hook's whole process group, as a timeout or a closed terminal does.
-// It returns once the hook has exited.
-func interruptedRebuild(t *testing.T, repo, tmpDir string, sig syscall.Signal) {
+// startRebuild starts the hook, in a process group of its own, on a clone whose
+// merge needs a rebuild. The stub build of vroom-dispatch blocks once it has
+// created the returned file, and never ends by itself.
+func startRebuild(t *testing.T, repo, tmpDir string, pathDirs ...string) (*exec.Cmd, *lockedBuffer, string) {
 	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
 	}
 	ready := filepath.Join(t.TempDir(), "ready")
-	goDir := stubGo(t, filepath.Join(t.TempDir(), "installed"))
+	pathDirs = append(pathDirs, stubGo(t, filepath.Join(t.TempDir(), "installed")), os.Getenv("PATH"))
 	cmd := exec.Command("bash", hookPath(t))
 	cmd.Dir = repo
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(gittest.Env(t),
 		"HOME="+t.TempDir(),
 		"TMPDIR="+tmpDir,
-		"PATH="+goDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"PATH="+strings.Join(pathDirs, string(os.PathListSeparator)),
 		"DEAR_AGENT_MANAGED_REPO_ROOTS="+repo,
 		"AGM_POST_MERGE_SWEEP=0",
 		"STUB_GO_BLOCK_PKG=./cmd/vroom-dispatch",
@@ -43,15 +43,39 @@ func interruptedRebuild(t *testing.T, repo, tmpDir string, sig syscall.Signal) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	return cmd, output, ready
+}
 
-	waitForFile(t, ready, 30*time.Second, "the build never started", output)
-	if got := linkedWorktrees(t, repo); len(got) != 1 {
-		t.Fatalf("setup: want one build checkout while the build runs, got %v", got)
-	}
+// interrupt sends sig to the hook's whole process group, as a timeout or a
+// closed terminal does, and returns once the hook has exited.
+func interrupt(t *testing.T, cmd *exec.Cmd, sig syscall.Signal) {
+	t.Helper()
 	if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait() // a signalled hook exits non-zero by design
+}
+
+// interruptedRebuild runs the hook until the build is running inside its
+// temporary checkout, then ends it with sig. It returns that checkout.
+func interruptedRebuild(t *testing.T, repo, tmpDir string, sig syscall.Signal) string {
+	t.Helper()
+	cmd, output, ready := startRebuild(t, repo, tmpDir)
+	waitForFile(t, ready, 30*time.Second, "the build never started", output)
+	checkouts := linkedWorktrees(t, repo)
+	if len(checkouts) != 1 {
+		t.Fatalf("setup: want one build checkout while the build runs, got %v", checkouts)
+	}
+	interrupt(t, cmd, sig)
+	return checkouts[0]
+}
+
+// rebuildClone returns a clone whose last merge needs vroom-dispatch rebuilt.
+func rebuildClone(t *testing.T) string {
+	t.Helper()
+	local := cloneRepo(t, newRebuildRepo(t))
+	mergeBranchChanging(t, local, map[string]string{"cmd/vroom-dispatch/main.go": "package main\n"})
+	return local
 }
 
 // linkedWorktrees returns the paths of every worktree registered in repo other
@@ -99,8 +123,7 @@ func realTempDir(t *testing.T) string {
 func TestRebuild_InterruptedBuildLeavesNoCheckout(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT} {
 		t.Run(sig.String(), func(t *testing.T) {
-			local := cloneRepo(t, newRebuildRepo(t))
-			mergeBranchChanging(t, local, map[string]string{"cmd/vroom-dispatch/main.go": "package main\n"})
+			local := rebuildClone(t)
 			tmpDir := realTempDir(t)
 
 			interruptedRebuild(t, local, tmpDir, sig)
@@ -119,8 +142,7 @@ func TestRebuild_InterruptedBuildLeavesNoCheckout(t *testing.T) {
 // must not touch a checkout whose hook is still running, or any other worktree
 // (GITHOOK-22).
 func TestRebuild_ReclaimsCheckoutOfKilledHook(t *testing.T) {
-	local := cloneRepo(t, newRebuildRepo(t))
-	mergeBranchChanging(t, local, map[string]string{"cmd/vroom-dispatch/main.go": "package main\n"})
+	local := rebuildClone(t)
 	tmpDir := realTempDir(t)
 
 	interruptedRebuild(t, local, tmpDir, syscall.SIGKILL)
@@ -153,5 +175,111 @@ func TestRebuild_ReclaimsCheckoutOfKilledHook(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("want exactly the two kept worktrees registered, got %v", got)
+	}
+}
+
+// The temporary directory exists before the checkout in it does, and an
+// interruption in between must not leave it (GITHOOK-21).
+func TestRebuild_InterruptedSetupLeavesNoDirectory(t *testing.T) {
+	local := rebuildClone(t)
+	tmpDir := realTempDir(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(t.TempDir(), "adding")
+	stub := t.TempDir()
+	script := "#!/bin/sh\ncase \" $* \" in *\" worktree add \"*) : > '" + ready + "'; sleep 60 ;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(stub, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd, output, _ := startRebuild(t, local, tmpDir, stub)
+	waitForFile(t, ready, 30*time.Second, "the hook never made a checkout", output)
+	if got := dirEntries(t, tmpDir); len(got) != 1 {
+		t.Fatalf("setup: want the build's directory in TMPDIR, got %v", got)
+	}
+	interrupt(t, cmd, syscall.SIGTERM)
+
+	if got := dirEntries(t, tmpDir); len(got) != 0 {
+		t.Errorf("files left in TMPDIR: %v", got)
+	}
+}
+
+// Git refuses to remove a locked checkout, and the hook must not delete behind
+// its back, neither its own checkout nor one it reclaims (GITHOOK-23).
+func TestRebuild_KeepsWhatGitRefusesToRemove(t *testing.T) {
+	local := rebuildClone(t)
+	tmpDir := realTempDir(t)
+	cmd, output, ready := startRebuild(t, local, tmpDir)
+	waitForFile(t, ready, 30*time.Second, "the build never started", output)
+	checkout := linkedWorktrees(t, local)[0]
+	git(t, local, "worktree", "lock", checkout)
+
+	interrupt(t, cmd, syscall.SIGTERM)
+
+	if _, err := os.Stat(filepath.Join(checkout, "cmd")); err != nil {
+		t.Fatalf("the hook deleted its locked checkout: %v", err)
+	}
+	if !strings.Contains(output.String(), "Kept "+checkout) {
+		t.Errorf("the hook does not say what it kept:\n%s", output.String())
+	}
+
+	runRebuildRecord(t, local, "TMPDIR="+tmpDir)
+
+	if _, err := os.Stat(filepath.Join(checkout, "cmd")); err != nil {
+		t.Errorf("a later hook deleted the locked checkout: %v", err)
+	}
+	if got := linkedWorktrees(t, local); len(got) != 1 || got[0] != checkout {
+		t.Errorf("want only the locked checkout registered, got %v", got)
+	}
+}
+
+// Only the exact shape this hook makes is its own (GITHOOK-22, GITHOOK-23).
+func TestRebuild_ReclaimLeavesEverythingElse(t *testing.T) {
+	local := rebuildClone(t)
+	tmpDir := realTempDir(t)
+	leaked := interruptedRebuild(t, local, tmpDir, syscall.SIGKILL)
+	parent := filepath.Dir(leaked)
+	dead, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(parent), "dear-agent-post-merge."), ".")
+	named := func(suffix string) string {
+		return filepath.Join(tmpDir, "dear-agent-post-merge."+dead+suffix)
+	}
+	sibling := filepath.Join(parent, "notes.txt")
+	if err := os.WriteFile(sibling, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keep := []string{
+		filepath.Join(named(""), "build"),               // no random part
+		filepath.Join(named(".abc123"), "sub", "build"), // deeper than the hook's
+		filepath.Join(named(".abc124"), "build-notes"),
+	}
+	for _, wt := range keep {
+		git(t, local, "worktree", "add", "--quiet", "--detach", wt)
+	}
+	onBranch := filepath.Join(named(".abc125"), "build")
+	git(t, local, "worktree", "add", "--quiet", "-b", "someone-works-here", onBranch)
+	gone := filepath.Join(named(".abc126"), "build")
+	git(t, local, "worktree", "add", "--quiet", "--detach", gone)
+	if err := os.RemoveAll(filepath.Dir(gone)); err != nil {
+		t.Fatal(err)
+	}
+
+	runRebuildRecord(t, local, "TMPDIR="+tmpDir)
+
+	got := linkedWorktrees(t, local)
+	want := slices.Concat(keep, []string{onBranch})
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("registered worktrees:\n got %v\nwant %v", got, want)
+	}
+	for _, p := range append(want, sibling) {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s must be kept: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(leaked); !os.IsNotExist(err) {
+		t.Errorf("the killed hook's checkout was not reclaimed (err=%v)", err)
 	}
 }
