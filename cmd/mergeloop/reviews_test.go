@@ -34,7 +34,9 @@ func codexSays(sha string) ghPost {
 }
 
 func geminiSays(login, sha, verdict string) ghPost {
-	return post(login, "Reviewed head: "+sha+"\n\nGemini review\n"+verdict)
+	p := post(login, "Reviewed head: "+sha+"\n\nGemini review\n"+verdict)
+	p.State = "COMMENTED"
+	return p
 }
 
 func post(login, body string) ghPost {
@@ -45,6 +47,11 @@ func post(login, body string) ghPost {
 
 func TestMissingReviews(t *testing.T) {
 	const clean = "Gemini verdict: clean\n"
+	inState := func(state string) []ghPost {
+		p := geminiSays("owner", reviewedSHA, clean)
+		p.State = state
+		return []ghPost{p}
+	}
 	both := func(sha string) ([]ghPost, []ghPost) {
 		return []ghPost{codexSays(sha)}, []ghPost{geminiSays("owner", sha, clean)}
 	}
@@ -65,6 +72,8 @@ func TestMissingReviews(t *testing.T) {
 		"Gemini review has no verdict":          {codex, []ghPost{geminiSays("owner", reviewedSHA, "Changes needed.")}, reviewedSHA, false, []string{"Gemini"}},
 		"Gemini review has two verdicts":        {codex, []ghPost{geminiSays("owner", reviewedSHA, clean+"Gemini verdict: findings\n")}, reviewedSHA, false, []string{"Gemini"}},
 		"a later Gemini review found problems":  {codex, append(gemini[:1:1], geminiSays("owner", reviewedSHA, "Gemini verdict: findings\n")), reviewedSHA, false, []string{"Gemini"}},
+		"the Gemini review was dismissed":       {codex, inState("DISMISSED"), reviewedSHA, false, []string{"Gemini"}},
+		"the Gemini review is a draft":          {codex, inState("PENDING"), reviewedSHA, false, []string{"Gemini"}},
 		"a stranger posted the Gemini review":   {codex, []ghPost{geminiSays("stranger", reviewedSHA, clean)}, reviewedSHA, false, []string{"Gemini"}},
 		"a stranger posted as Codex":            {[]ghPost{post("codex-connector", codex[0].Body)}, gemini, reviewedSHA, false, []string{"Codex"}},
 	} {

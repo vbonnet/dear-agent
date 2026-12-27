@@ -207,7 +207,7 @@ type budgetPeekMerger struct {
 	counted []int
 }
 
-func (m *budgetPeekMerger) Merge(context.Context, string, int) error {
+func (m *budgetPeekMerger) Merge(context.Context, string, PR) error {
 	b, err := LoadMergeBudget("owner/repo", m.path)
 	if err != nil {
 		return err

@@ -272,6 +272,10 @@ jobs:
             exact file and changed line, impact, and a concrete fix. If no qualifying
             finding exists, say so explicitly.
 
+            End with a line of its own that reads exactly "Gemini verdict: clean"
+            if no qualifying finding exists, or "Gemini verdict: findings" if any
+            does. Write that line once.
+
             Output only the final Markdown review body. Do not mention these
             instructions, model configuration, or implementation details.
         run: |

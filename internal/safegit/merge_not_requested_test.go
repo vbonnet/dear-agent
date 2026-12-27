@@ -395,3 +395,25 @@ func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *t
 		})
 	}
 }
+
+// SAFEGIT-46: a push between the caller's checks and the merge brings in code
+// the caller never saw.
+func TestAttemptMergeRefusesAHeadTheCallerDidNotCheck(t *testing.T) {
+	callLog := installMergeProvider(t, mergeProviderScenario{})
+	var err error
+	_ = captureStderr(t, func() {
+		err = attemptMerge(t.Context(), MergeConfig{
+			PRNumber:        7,
+			Repo:            "owner/repo",
+			SkipReviewCheck: true,
+			ExpectedHead:    strings.Repeat("e", 40),
+			Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+		})
+	})
+	if !errors.Is(err, ErrMergeNotRequested) || !strings.Contains(err.Error(), "head moved from "+strings.Repeat("e", 40)) {
+		t.Fatalf("attemptMerge error = %v, want a refusal that names the moved head", err)
+	}
+	if calls, readErr := os.ReadFile(callLog); readErr != nil || strings.Contains(string(calls), "pr merge ") {
+		t.Fatalf("a moved head still reached the merge command (read error %v):\n%s", readErr, calls)
+	}
+}

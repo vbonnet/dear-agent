@@ -61,6 +61,8 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-29** When a review gate is configured, the driver shall hold a green pull request whose current code a required review does not cover, or whose reviews cannot be read, before it resolves a thread, spends merge allowance or merges; it shall audit the hold and shall leave the stall clock running, so a ready pull request that nobody reviews is reported.
 
+**MLP-30** When the driver hands a pull request to the merger, it shall name the head commit it classified, and the merger shall not merge any other commit.
+
 ## Verification
 
 MLP-20 is proved for a Lean model of the classifier in

@@ -28,7 +28,9 @@ type Rebaser interface {
 // A non-nil error that is "not ready yet" (soak/bot/threads) is reported via
 // ErrNotReady so the loop treats it as wait-and-retry, not a hard failure.
 type Merger interface {
-	Merge(ctx context.Context, repo string, pr int) error
+	// It merges only pr.HeadSHA, the commit this pass classified and whose
+	// reviews it checked: a push in between has passed none of that.
+	Merge(ctx context.Context, repo string, pr PR) error
 }
 
 // AgentSpawner launches and tracks scoped agent sessions that edit code.
@@ -716,7 +718,7 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 		return true
 	}
 	res.MergeAttempts++
-	err := d.Deps.Merger.Merge(ctx, d.Repo, pr.Number)
+	err := d.Deps.Merger.Merge(ctx, d.Repo, pr)
 	if err != nil {
 		// "Not ready" (soak/bot/threads) is a wait, not a failure.
 		if isNotReady(err) {

@@ -58,6 +58,7 @@ type MergeConfig struct {
 	Repo          string        // "owner/repo"
 	Now           time.Time     // injectable for tests; zero → time.Now()
 	DryRun        bool          // check gates but do not execute merge
+	ExpectedHead  string        // merge only this head commit; empty → whatever head passes the gates
 	Watch         bool          // poll until gates pass or WatchTimeout elapses
 	WatchTimeout  time.Duration // zero → DefaultWatchTimeout
 	WatchInterval time.Duration // poll interval in watch mode; zero → 30s
@@ -326,6 +327,10 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		}
 		if s := strings.ToUpper(st.State); s != "OPEN" {
 			return fmt.Errorf("PR #%d is %s; nothing to merge", cfg.PRNumber, s)
+		}
+		if cfg.ExpectedHead != "" && st.HeadRefOid != cfg.ExpectedHead {
+			return fmt.Errorf("PR #%d not ready: its head moved from %s to %s since the caller checked it",
+				cfg.PRNumber, cfg.ExpectedHead, st.HeadRefOid)
 		}
 		var lines []string
 		for _, b := range StateBlockers(st, cfg.Repo) {

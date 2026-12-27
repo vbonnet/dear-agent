@@ -290,11 +290,15 @@ func safeRebaseArgs(repo string, pr int) []string {
 
 type safeMerger struct{ dryRun bool }
 
-func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
+func (s *safeMerger) Merge(_ context.Context, repo string, pr mergeloop.PR) error {
+	if pr.HeadSHA == "" {
+		return fmt.Errorf("%w: PR #%d was listed without its head commit", mergeloop.ErrMergeNotStarted, pr.Number)
+	}
 	err := safegit.SafeMerge(safegit.MergeConfig{
-		PRNumber: pr,
-		Repo:     repo,
-		DryRun:   s.dryRun,
+		PRNumber:     pr.Number,
+		Repo:         repo,
+		DryRun:       s.dryRun,
+		ExpectedHead: pr.HeadSHA,
 	})
 	return classifyMergeError(err)
 }

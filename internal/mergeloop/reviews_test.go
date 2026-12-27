@@ -27,9 +27,11 @@ func TestMergeWaitsForReviews(t *testing.T) {
 		"reviews can't be read":       {fakeReviewGate{err: errors.New("offline")}, 0, "review_gate_error"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			pr := greenPR(7)
+			pr.HeadSHA = "reviewed"
 			merger, threads := &fakeMerger{}, &fakeThreadResolver{}
 			var audit []AuditEvent
-			d, tr := newTestDriver(t, []PR{greenPR(7)}, &Deps{
+			d, tr := newTestDriver(t, []PR{pr}, &Deps{
 				Merger: merger, Threads: threads, Reviews: tc.gate,
 				Audit: func(e AuditEvent) { audit = append(audit, e) },
 			})
@@ -39,6 +41,9 @@ func TestMergeWaitsForReviews(t *testing.T) {
 			}
 			if res.Merged != tc.merges || len(merger.calls) != tc.merges {
 				t.Errorf("merged %d, merge calls %v, want %d", res.Merged, merger.calls, tc.merges)
+			}
+			if tc.merges == 1 && merger.heads[0] != pr.HeadSHA {
+				t.Errorf("merged head %q, want the reviewed %q", merger.heads[0], pr.HeadSHA)
 			}
 			if !hasAction(audit, tc.action) {
 				t.Errorf("audit %v lacks %q", auditActions(audit), tc.action)

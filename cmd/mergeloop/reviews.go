@@ -36,8 +36,9 @@ var (
 )
 
 type ghPost struct {
-	Body string `json:"body"`
-	User struct {
+	Body  string `json:"body"`
+	State string `json:"state"` // reviews only
+	User  struct {
 		Login string `json:"login"`
 	} `json:"user"`
 }
@@ -89,12 +90,15 @@ func lastCodexClean(comments []ghPost) string {
 }
 
 // lastGeminiClean returns the commit of the newest Gemini review if its verdict
-// was clean, or "". Only the repository owner's account or the repository's own
+// was clean, or "". A dismissed or unsubmitted review counts for nothing. Only the repository owner's account or the repository's own
 // workflow can post one: anyone may review a public pull request.
 func lastGeminiClean(reviews []ghPost, owner string) string {
 	commit := ""
 	for _, r := range reviews {
 		if !strings.EqualFold(r.User.Login, owner) && r.User.Login != "github-actions[bot]" {
+			continue
+		}
+		if r.State != "COMMENTED" && r.State != "APPROVED" {
 			continue
 		}
 		head := geminiReviewed.FindStringSubmatch(r.Body)
