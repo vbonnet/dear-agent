@@ -83,6 +83,9 @@ func TestStartedByThisUser(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			process := addProcess(t, t.TempDir(), "103")
+			if err := os.Symlink("/work", filepath.Join(process, "cwd")); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(process, "status"), []byte(tc.status), 0o600); err != nil {
 				t.Fatal(err)
 			}
