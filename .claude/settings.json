@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "go run \"${CLAUDE_PROJECT_DIR}/cmd/spec-contract-hook\" --root \"${CLAUDE_PROJECT_DIR}\" --provider claude --event UserPromptSubmit",
+            "command": "go -C \"${CLAUDE_PROJECT_DIR}\" run ./cmd/spec-contract-hook --root \"${CLAUDE_PROJECT_DIR}\" --provider claude --event UserPromptSubmit",
             "timeout": 30
           }
         ]
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "go run \"${CLAUDE_PROJECT_DIR}/cmd/spec-contract-hook\" --root \"${CLAUDE_PROJECT_DIR}\" --provider claude --event Stop",
+            "command": "go -C \"${CLAUDE_PROJECT_DIR}\" run ./cmd/spec-contract-hook --root \"${CLAUDE_PROJECT_DIR}\" --provider claude --event Stop",
             "timeout": 60
           },
           {
@@ -79,7 +79,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "go run \"${CLAUDE_PROJECT_DIR}/cmd/spec-contract-hook\" --root \"${CLAUDE_PROJECT_DIR}\" --provider claude --event SubagentStop",
+            "command": "go -C \"${CLAUDE_PROJECT_DIR}\" run ./cmd/spec-contract-hook --root \"${CLAUDE_PROJECT_DIR}\" --provider claude --event SubagentStop",
             "timeout": 60
           },
           {

@@ -117,6 +117,37 @@ func TestNativeSPECContractTransportsUseTheirProviderSchemas(t *testing.T) {
 	}
 }
 
+func TestSourceHooksRunOutsideTheModule(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	root := repoRoot(t)
+	for _, provider := range []struct{ manifest, rootVar string }{
+		{".codex/hooks.json", "AGM_CODEX_HOOK_ROOT"},
+		{".pi/hooks.json", "PI_PROJECT_DIR"},
+		{".claude/settings.json", "CLAUDE_PROJECT_DIR"},
+	} {
+		t.Run(provider.manifest, func(t *testing.T) {
+			settings := readHookSettings(t, filepath.Join(root, provider.manifest))
+			cmds := matchingCommands(eventCommands(settings, "Stop"), "cmd/spec-contract-hook")
+			if len(cmds) != 1 {
+				t.Fatalf("expected one Stop adapter, got %v", cmds)
+			}
+			command := exec.Command("/bin/sh", "-c", cmds[0])
+			command.Dir = t.TempDir()
+			command.Env = append(environmentWithout(os.Environ(), "AGM_CODEX_HOOK_ROOT", "CLAUDE_PROJECT_DIR", "PI_PROJECT_DIR", "DEAR_AGENT_HOOK_STATE_DIR"),
+				provider.rootVar+"="+root, "DEAR_AGENT_HOOK_STATE_DIR="+t.TempDir())
+			command.Stdin = strings.NewReader(`{"hook_event_name":"Stop","session_id":"outside-module","turn_id":"one","stop_hook_active":false}`)
+			var stderr bytes.Buffer
+			command.Stderr = &stderr
+			output, err := command.Output()
+			if err != nil || !json.Valid(output) {
+				t.Fatalf("Stop adapter outside root: %v, output %q, stderr %s", err, output, stderr.String())
+			}
+		})
+	}
+}
+
 func TestCodexSourceSPECContractTransportResolvesRootFromNestedCWD(t *testing.T) {
 	root := repoRoot(t)
 	settings := readHookSettings(t, filepath.Join(root, ".codex", "hooks.json"))
