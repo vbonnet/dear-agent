@@ -17,8 +17,8 @@
 
 **WFLESSONS-05** If no non-blank term is given or the archive root is not a readable directory, then the system shall return an error.
 
-## Traceability
+## BDD Traceability
 
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/lessons/*_test.go`
 - Command: `wayfinder/cmd/wayfinder-session/commands/lessons.go`
-- BDD: `agm/test/bdd/features/wayfinder_internal_package_guardrails.feature`
+- Feature: `agm/test/bdd/features/wayfinder_internal_package_guardrails.feature`

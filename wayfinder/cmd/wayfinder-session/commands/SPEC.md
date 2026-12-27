@@ -52,8 +52,8 @@
 
 **WFCMD-23** When `session lessons` runs, the system shall search the retrospectives under the given root for the given terms without writing to it, and shall print how many it searched, the matches that mention the most terms first, and how many matches it left out.
 
-## Traceability
+## BDD Traceability
 
 - Command tests: `wayfinder/cmd/wayfinder-session/commands/*_test.go`
 - Registration tests: `wayfinder/cmd/wayfinder/cmd/session_test.go`
-- BDD: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
