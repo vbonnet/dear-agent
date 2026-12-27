@@ -83,3 +83,27 @@ func TestWindowsLogInspectionFailure(t *testing.T) {
 		})
 	}
 }
+
+// A deny-share directory handle exercises the Windows equivalent of the
+// Unix permission test without changing ACLs or requiring elevated access.
+func TestWindowsDirectoryDiscoveryFailure(t *testing.T) {
+	home := t.TempDir()
+	setLogHome(t, home)
+	state := filepath.Join(home, ".local", "state", "dear-agent")
+	log := filepath.Join(state, "run.log")
+	putLog(t, log)
+	path, err := windows.UTF16PtrFromString(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	if _, err := os.ReadDir(state); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("expected directory sharing denial, got %v", err)
+	}
+	checkBlockedDirectory(t, state)
+	wantLog(t, log, testLogContent)
+}

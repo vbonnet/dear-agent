@@ -286,13 +286,23 @@ func TestDiscoveryFailureWithoutMatches(t *testing.T) {
 		t.Skipf("need an unreadable state directory, got %v", err)
 	}
 
-	var out, stderr bytes.Buffer
-	code, err := run(nil, &out, &stderr)
-	if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte(state)) {
-		t.Errorf("want discovery failure for %s, got %d, %v, %s", state, code, err, stderr.String())
-	}
-	if bytes.Contains(out.Bytes(), []byte("no matching log files")) {
-		t.Errorf("failed discovery reported a clean scan: %s", out.String())
+	checkBlockedDirectory(t, state)
+}
+
+// An unreadable directory is a discovery failure even in a preview or
+// when the explicit pattern would otherwise appear to have no matches.
+func checkBlockedDirectory(t *testing.T, state string) {
+	t.Helper()
+	pattern := filepath.Join(state, "*.log")
+	for _, args := range [][]string{nil, {"--dry-run"}, {pattern}, {"--dry-run", pattern}} {
+		var out, stderr bytes.Buffer
+		code, err := run(args, &out, &stderr)
+		if code != 1 || err != nil || !bytes.Contains(stderr.Bytes(), []byte(state)) {
+			t.Errorf("%q: want discovery failure for %s, got %d, %v, %s", args, state, code, err, stderr.String())
+		}
+		if bytes.Contains(out.Bytes(), []byte("no matching log files")) {
+			t.Errorf("%q: failed discovery reported a clean scan: %s", args, out.String())
+		}
 	}
 }
 
