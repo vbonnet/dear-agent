@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/agm/internal/testcontext"
+	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 	"github.com/vbonnet/dear-agent/agm/internal/ui"
 	"github.com/vbonnet/dear-agent/internal/override"
 	"github.com/vbonnet/dear-agent/internal/telemetry"
@@ -434,6 +436,11 @@ func reportPostCleanup(pc *ops.CleanupResult) {
 	}
 	if pc.SandboxRemoved {
 		fmt.Printf("Removed sandbox directory\n")
+	}
+	if pc.TmuxStopError != "" {
+		ui.PrintError(errors.New(pc.TmuxStopError),
+			"The session's tmux session may still be running",
+			fmt.Sprintf("  • See what runs: tmux -S %q list-sessions", tmux.GetSocketPath()))
 	}
 	// A sandbox that existed but could not be removed must never be a silent
 	// count omission — surface it as a visible, impossible-to-miss warning

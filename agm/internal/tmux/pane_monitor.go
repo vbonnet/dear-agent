@@ -163,13 +163,14 @@ func KillSessionWithError(sessionName string) error {
 }
 
 // KillSessionChecked kills a tmux session and reports backend failures. A
-// confirmed missing target is treated as idempotent success; socket, timeout,
-// permission, and other command failures remain observable.
+// confirmed missing target, or tmux's own word that no server runs, is treated as
+// idempotent success; socket, timeout, permission, and other command failures
+// remain observable.
 func KillSessionChecked(sessionName string) error {
 	socketPath := GetSocketPath()
 	normalizedName := NormalizeTmuxSessionName(sessionName)
 	output, err := RunWithTimeout(context.Background(), globalTimeout, "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
-	if err == nil || isMissingSessionOutput(output) {
+	if err == nil || isMissingSessionOutput(output) || isEmptyServerOutput(string(output)) {
 		return nil
 	}
 	return tmuxCommandError("kill session", normalizedName, output, err)

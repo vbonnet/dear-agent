@@ -54,3 +54,12 @@ func TestReportPostCleanup_BranchKeptOpenPRIsReported(t *testing.T) {
 		t.Errorf("expected the report to mention the branch was kept for an open PR, got: %q", out)
 	}
 }
+
+func TestReportPostCleanup_TmuxStopErrorIsVisible(t *testing.T) {
+	out := captureStdout(t, func() {
+		reportPostCleanup(&ops.CleanupResult{TmuxStopError: "permission denied"})
+	})
+	if !strings.Contains(out, "may still be running") || !strings.Contains(out, "permission denied") {
+		t.Errorf("a session that may still run must be reported, got: %q", out)
+	}
+}

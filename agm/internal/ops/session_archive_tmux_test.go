@@ -40,6 +40,10 @@ func startSession(t *testing.T, server func(...string) string, name string) {
 	}
 }
 
+func workSession() *manifest.Manifest {
+	return &manifest.Manifest{SessionID: "id", Name: "work", Tmux: manifest.Tmux{SessionName: "work"}}
+}
+
 func sessionsOf(server func(...string) string) []string {
 	return strings.Fields(server("list-sessions", "-F", "#{session_name}"))
 }
@@ -50,7 +54,9 @@ func TestKillTmuxAndProcessGroup_StopsOnlyTheArchivedSession(t *testing.T) {
 	startSession(t, agm, "work-next")
 	startSession(t, personal, "work")
 
-	killTmuxAndProcessGroup(&manifest.Manifest{SessionID: "id", Name: "work", Tmux: manifest.Tmux{SessionName: "work"}})
+	if err := killTmuxAndProcessGroup(workSession()); err != nil {
+		t.Fatal(err)
+	}
 
 	if got := sessionsOf(agm); !slices.Equal(got, []string{"work-next"}) {
 		t.Errorf("agm sessions = %v, want only work-next", got)
@@ -65,7 +71,9 @@ func TestKillTmuxAndProcessGroup_EndedSessionDoesNotStopOneWithALongerName(t *te
 	agm, _ := tmuxServers(t)
 	startSession(t, agm, "work-next")
 
-	killTmuxAndProcessGroup(&manifest.Manifest{SessionID: "id", Name: "work", Tmux: manifest.Tmux{SessionName: "work"}})
+	if err := killTmuxAndProcessGroup(workSession()); err != nil {
+		t.Fatal(err)
+	}
 
 	if got := sessionsOf(agm); !slices.Equal(got, []string{"work-next"}) {
 		t.Errorf("agm sessions = %v, want work-next still running", got)
@@ -75,12 +83,26 @@ func TestKillTmuxAndProcessGroup_EndedSessionDoesNotStopOneWithALongerName(t *te
 func TestCheckActiveTmuxBlock_IgnoresASessionWithALongerName(t *testing.T) {
 	agm, _ := tmuxServers(t)
 	startSession(t, agm, "work-next")
-	ended := &manifest.Manifest{Name: "work", Tmux: manifest.Tmux{SessionName: "work"}}
+	ended := workSession()
 	if err := checkActiveTmuxBlock(ended, false); err != nil {
 		t.Errorf("an ended session cannot be archived because of work-next: %v", err)
 	}
 	startSession(t, agm, "work")
 	if err := checkActiveTmuxBlock(ended, false); err == nil {
 		t.Error("a running session was not protected")
+	}
+}
+
+// "It ended already" and "tmux could not tell" are different answers.
+func TestKillTmuxAndProcessGroup_ReportsOnlyWhatItCouldNotEstablish(t *testing.T) {
+	tmuxServers(t)
+	if err := killTmuxAndProcessGroup(workSession()); err != nil {
+		t.Errorf("no server runs, so nothing is left to stop: %v", err)
+	}
+
+	// Longer than a socket address can be, so tmux cannot even ask.
+	t.Setenv("AGM_TMUX_SOCKET", filepath.Join(t.TempDir(), strings.Repeat("x", 200)))
+	if err := killTmuxAndProcessGroup(workSession()); err == nil {
+		t.Error("tmux could not reach its socket, and nobody hears about it")
 	}
 }
