@@ -2,6 +2,7 @@ package validator
 
 import (
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -85,4 +86,31 @@ func TestCanCompletePhase_RootApplicationBesideAGoWorkspace(t *testing.T) {
 		t.Fatalf("a working JavaScript change was rejected: %v", err)
 	}
 	wantGates(t, stamp, "build=passed", "tests=passed", "code-verification=passed")
+}
+
+// Each build directory's result is recorded on its own, so a directory whose
+// tests did not run, or that has none, is not hidden behind a sibling's pass.
+func TestValidateCompilation_RecordsEachDirectory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in temporary modules")
+	}
+	t.Setenv("GOWORK", "off")
+	root := canonicalTempDir(t)
+	for name, content := range map[string]string{
+		"go.mod": "module example.com/root\n\ngo 1.26\n", "root.go": "package root\n",
+		"sub/go.mod": subGoMod, "sub/sub.go": subWorking, "sub/sub_test.go": subTest,
+		"docs/README.md": "# docs\n",
+	} {
+		mustMkdir(t, filepath.Dir(filepath.Join(root, name)))
+		mustWrite(t, filepath.Join(root, name), content)
+	}
+	ledger := &GateLedger{}
+	code := codeTarget{dir: root, builds: []string{root, filepath.Join(root, "docs"), filepath.Join(root, "sub")}}
+	if err := validateCompilation(code, status.PhaseV2Build, ledger); err != nil {
+		t.Fatal(err)
+	}
+	docs, sub := filepath.Join(root, "docs"), filepath.Join(root, "sub")
+	wantGates(t, ledger.Stamp(),
+		"build=passed ("+root+"; "+docs+" skipped: no recognized project language; "+sub+")",
+		"tests=passed ("+root+": 0 tests; "+docs+" skipped: no recognized project language; "+sub+": 1 test)")
 }

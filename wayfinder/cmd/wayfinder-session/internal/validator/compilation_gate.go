@@ -31,37 +31,34 @@ type CompilationResult struct {
 // validateCompilation runs language-specific build and test commands in each
 // of the target's build directories. Returns ValidationError if code doesn't
 // compile or tests fail in any of them. A gate passes when it ran in at least
-// one directory, and is skipped, with the first directory's reason, when it
-// ran in none.
+// one directory, and is skipped when it ran in none; with more than one
+// directory, or one other than the repository, its stamp names each
+// directory, why the gate did not run there, and how many tests ran there, so
+// a directory with no tests is not hidden behind a sibling's pass.
 func validateCompilation(code codeTarget, phaseName string, ledger *GateLedger) error {
 	// Only validate compilation for BUILD (Implementation) phase
 	if phaseName != "BUILD" {
 		return nil
 	}
-	var buildSkip, testSkip string
-	built, tested, testCount := false, false, 0
+	var builds, tests dirNotes
+	testCount := 0
 	for _, dir := range code.builds {
 		result, err := compileIn(dir)
 		if err != nil {
 			return err
 		}
-		built = built || result.buildSkip == ""
-		tested = tested || result.testSkip == ""
+		builds.add(dir, result.buildSkip, "")
+		tests.add(dir, result.testSkip, countTests(result.testCount))
 		testCount += result.testCount
-		if buildSkip == "" {
-			buildSkip = result.buildSkip
-		}
-		if testSkip == "" {
-			testSkip = result.testSkip
-		}
 	}
-	if built {
-		ledger.pass(GateBuild, code.note())
+	single := code.note() == ""
+	if builds.ran {
+		ledger.pass(GateBuild, builds.note(single))
 	} else {
-		ledger.skip(GateBuild, buildSkip)
+		ledger.skip(GateBuild, builds.skipNote(single))
 	}
-	if !tested {
-		ledger.skip(GateTests, testSkip)
+	if !tests.ran {
+		ledger.skip(GateTests, tests.skipNote(single))
 		return nil
 	}
 
@@ -79,8 +76,58 @@ func validateCompilation(code codeTarget, phaseName string, ledger *GateLedger) 
 		fmt.Fprintf(os.Stderr, "⚠️  Warning: Only %d test(s) found. For new features, aim for ≥3 tests.\n", testCount)
 	}
 
-	ledger.pass(GateTests, code.note())
+	ledger.pass(GateTests, tests.note(single))
 	return nil
+}
+
+// dirNotes collects one gate's outcome in each build directory for its stamp.
+type dirNotes struct {
+	entries     []string
+	firstReason string // the first directory's skip reason
+	ran         bool   // the gate ran in at least one directory
+}
+
+// add records that the gate ran in dir, with detail such as a test count, or
+// was skipped there for reason.
+func (n *dirNotes) add(dir, reason, detail string) {
+	switch {
+	case reason != "":
+		if n.firstReason == "" {
+			n.firstReason = reason
+		}
+		n.entries = append(n.entries, dir+" skipped: "+reason)
+	case detail != "":
+		n.ran = true
+		n.entries = append(n.entries, dir+": "+detail)
+	default:
+		n.ran = true
+		n.entries = append(n.entries, dir)
+	}
+}
+
+// note is the stamp note for a gate that ran: none when it ran in the
+// repository alone, else every directory's outcome.
+func (n dirNotes) note(single bool) string {
+	if single {
+		return ""
+	}
+	return strings.Join(n.entries, "; ")
+}
+
+// skipNote is the stamp reason for a gate that ran nowhere.
+func (n dirNotes) skipNote(single bool) string {
+	if single {
+		return n.firstReason
+	}
+	return strings.Join(n.entries, "; ")
+}
+
+// countTests says how many tests ran, for a stamp.
+func countTests(n int) string {
+	if n == 1 {
+		return "1 test"
+	}
+	return fmt.Sprintf("%d tests", n)
 }
 
 // compiled is what building and testing one directory found: why the build

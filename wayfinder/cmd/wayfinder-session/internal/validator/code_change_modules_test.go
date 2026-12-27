@@ -80,7 +80,8 @@ func TestCanCompletePhase_BuildsTheNestedModuleThatChanged(t *testing.T) {
 			if err != nil {
 				t.Fatalf("a working change to the nested module was rejected: %v", err)
 			}
-			for _, gate := range []string{"build=passed (" + filepath.Join(working.dir, "sub") + ")", "tests=passed (" + filepath.Join(working.dir, "sub") + ")", "code-verification=passed"} {
+			sub := filepath.Join(working.dir, "sub")
+			for _, gate := range []string{"build=passed (" + sub + ")", "tests=passed (" + sub + ": 1 test)", "code-verification=passed"} {
 				if !strings.Contains(stamp, gate) {
 					t.Errorf("stamp %q lacks %s", stamp, gate)
 				}
