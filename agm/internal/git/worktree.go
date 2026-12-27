@@ -17,6 +17,14 @@ type Worktree struct {
 	LockReason string
 }
 
+// CheckWorktreeLink asks Git to resolve this checkout's own .git entry.
+// A pathname alone cannot establish that Git can read the linked HEAD and
+// common repository. Resolving the entry directly avoids searching parents.
+func CheckWorktreeLink(path string) error {
+	_, err := gitOutput(path, nil, "rev-parse", "--resolve-git-dir", ".git")
+	return err
+}
+
 // ListWorktrees lists all git worktrees for the repository at repoPath.
 // Returns nil (not an error) if repoPath is not in a git repository.
 func ListWorktrees(repoPath string) ([]Worktree, error) {
