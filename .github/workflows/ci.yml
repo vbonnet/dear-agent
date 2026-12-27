@@ -119,9 +119,9 @@ jobs:
         if: env.RUN_BUILD == 'true' && matrix.os == 'macos-latest'
         run: brew install tmux
 
-      - name: Install bubblewrap (Linux)
+      - name: Install bubblewrap and tmux (Linux)
         if: env.RUN_BUILD == 'true' && matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap tmux
 
       - name: Download dependencies
         if: env.RUN_BUILD == 'true'
@@ -159,6 +159,11 @@ jobs:
       - name: Verify AGM plugin hashes
         if: env.RUN_BUILD == 'true'
         run: make plugin-verify-hashes
+
+      - name: Verify session cleanup and working directories on private tmux sockets
+        if: env.RUN_BUILD == 'true'
+        shell: bash
+        run: bash scripts/check-live-tmux.sh
 
       - name: Test
         if: env.RUN_BUILD == 'true'
