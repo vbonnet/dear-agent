@@ -18,7 +18,7 @@ Subscription logins keep review costs down, and the API path stays supported.
 
 **REVIEWPERSONA-03** When the registry is loaded, the system shall reject unknown keys, duplicate or malformed IDs, an unsupported version, and personas without a name or focus.
 
-**REVIEWPERSONA-04** When review backends are resolved automatically, the system shall select exactly one backend, the first that can run of the Claude Code subscription login, the Anthropic API key and Claude Code on Vertex AI, so a review never moves to a backend that bills differently unless the user named it.
+**REVIEWPERSONA-04** When review backends are resolved automatically, the system shall select exactly one backend: Claude Code on Vertex AI when `CLAUDE_CODE_USE_VERTEX` is `1`, otherwise the Claude Code subscription login when the CLI is on PATH, otherwise the Anthropic API key, so a review never moves to a backend that bills differently unless the user named it.
 
 **REVIEWPERSONA-05** When `DEAR_AGENT_REVIEW_BACKEND` names a backend that is unknown or cannot run on this machine, the system shall return a configuration error instead of a backend list.
 
@@ -39,6 +39,8 @@ Subscription logins keep review costs down, and the API path stays supported.
 **REVIEWPERSONA-13** When the system calls the Anthropic API for a review, the system shall use the API key and the public API endpoint explicitly, so a bearer token or base URL set for another tool cannot redirect the call.
 
 **REVIEWPERSONA-14** If the caller's context is cancelled or past its deadline, then the system shall not start the review and shall report the cancellation.
+
+**REVIEWPERSONA-15** If `CLAUDE_CODE_USE_VERTEX` is `1` during automatic resolution and the Claude Code CLI, the Vertex project or the region is missing, then the system shall return a configuration error instead of selecting another backend.
 
 ## Traceability
 

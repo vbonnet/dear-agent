@@ -65,7 +65,8 @@ func toPersonaReview(r reviewpersona.Review) personaReview {
 // temporary directory, so the repository's own agent instructions do not load
 // into the review. The prompt goes on standard input. The command gets what
 // is left of the context's deadline, never more than one persona's timeout,
-// and does not start once the context is done.
+// does not start once the context is done, and is killed with its process
+// group if the context is cancelled while it runs.
 func boundedCLI(ctx context.Context, args, env []string, stdin string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -86,6 +87,7 @@ func boundedCLI(ctx context.Context, args, env []string, stdin string) (string, 
 		Args:    args,
 		Env:     env,
 		Input:   stdin,
+		Context: ctx,
 		Timeout: timeout,
 		Quiet:   true,
 	}.Run()

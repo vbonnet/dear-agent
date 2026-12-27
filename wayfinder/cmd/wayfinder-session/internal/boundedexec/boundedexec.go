@@ -68,6 +68,10 @@ type Command struct {
 	// from memory. Standard input is otherwise detached, so a command never
 	// waits on a terminal either way.
 	Input string
+	// Context, when non-nil, also bounds the command: once it is cancelled or
+	// its deadline passes, the whole process group is killed, as on a
+	// timeout. Result.Err then wraps the context's error.
+	Context context.Context
 
 	// WaitDelay, Heartbeat and Progress are overridable for tests; zero values
 	// select the package defaults, and a nil Progress writes to stderr.
@@ -129,6 +133,15 @@ func (c Command) Run() Result {
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
 	}
 	defer cancel()
+	if c.Context != nil {
+		// The caller's context joins the signal and timeout bound rather
+		// than replacing it, so an interrupt still ends the whole group.
+		var cancelCaller context.CancelFunc
+		ctx, cancelCaller = context.WithCancel(ctx)
+		defer cancelCaller()
+		stop := context.AfterFunc(c.Context, cancelCaller)
+		defer stop()
+	}
 
 	// Callers pass fixed per-language command tables, never user input.
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
@@ -235,6 +248,9 @@ func (c Command) Run() Result {
 	signal.Stop(arrived)
 	endIfInterrupted(cmd, arrived, interrupted)
 
+	if c.Context != nil && c.Context.Err() != nil && !timedOut {
+		err = fmt.Errorf("%s stopped: %w", c.Label, c.Context.Err())
+	}
 	return Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Truncated: out.dropped > 0, Err: err}
 }
 

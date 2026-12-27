@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -372,5 +373,54 @@ func TestBoundedCLIUsesWhatIsLeftOfTheDeadline(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	if _, err := boundedCLI(ctx, []string{"-p"}, nil, "prompt"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("boundedCLI after the deadline gave %v", err)
+	}
+}
+
+// TestCancellingTheGateStopsARunningCLIReview runs a real child in place of
+// the Claude Code CLI. Once it has started, the caller cancels: the gate
+// returns promptly, blocks, and starts no review for the next persona
+// (WFVALID-43).
+func TestCancellingTheGateStopsARunningCLIReview(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh")
+	}
+	bin := t.TempDir()
+	starts := filepath.Join(bin, "starts")
+	script := "#!/bin/sh\necho started >> \"" + starts + "\"\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	runner := reviewpersona.Runner{Backends: []reviewpersona.Backend{reviewpersona.BackendOAuth}, RunCLI: boundedCLI}
+	withReview(t, []reviewpersona.Backend{reviewpersona.BackendOAuth}, nil, reviewWith(runner))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(starts); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	begin := time.Now()
+	err := ValidateGateContext(ctx, writePlan(t), "PLAN", nil, &GateLedger{})
+	if took := time.Since(begin); took > 15*time.Second {
+		t.Fatalf("gate took %s after the caller cancelled", took)
+	}
+	if err == nil {
+		t.Fatal("a cancelled PLAN review passed")
+	}
+	data, readErr := os.ReadFile(starts)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if n := strings.Count(string(data), "started"); n != 1 {
+		t.Errorf("the CLI started %d times; no review should follow a cancellation", n)
 	}
 }

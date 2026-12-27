@@ -93,7 +93,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-42** When a blocking multi-persona gate counts its quorum, the system shall count each required persona once, however many votes it cast.
 
-**WFVALID-43** When a multi-persona review gate runs, the system shall hold the caller's cancellation and one total deadline across every persona review and the commands they start, and a review cut short by either shall count as failed.
+**WFVALID-43** When a multi-persona review gate runs, the system shall hold the caller's cancellation and one total deadline across every persona review and the commands they start, killing a running review command when either ends, starting no further review, and counting a review cut short by either as failed.
 
 ## Traceability
 
