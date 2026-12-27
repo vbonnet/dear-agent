@@ -75,11 +75,15 @@ func TestLoadBytesVersion(t *testing.T) {
 		header  string
 		wantErr bool
 	}{
-		"missing":     {"", false},
-		"null":        {"version:\n", false},
-		"current":     {"version: 1\n", false},
-		"zero":        {"version: 0\n", true},
-		"unsupported": {"version: 2\n", true},
+		"missing":         {"", false},
+		"empty":           {"version:\n", false},
+		"null":            {"version: null\n", false},
+		"fractional":      {"version: 1.5\n", true},
+		"merged fraction": {"<<: {version: 1.5}\n", true},
+		"aliased one":     {"schema: &v 1\nversion: *v\n", false},
+		"current":         {"version: 1\n", false},
+		"zero":            {"version: 0\n", true},
+		"unsupported":     {"version: 2\n", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg, err := LoadBytes([]byte(tc.header + reader))

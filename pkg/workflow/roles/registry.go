@@ -5,7 +5,7 @@
 // based on capability, capacity, and cost. Migrating Opus 4.7 → Opus 5.0
 // is a one-line edit to roles.yaml.
 //
-// The registry is loaded with one of three sources, in precedence order
+// The registry is loaded from one of four sources, in precedence order
 // (matching the role precedence contract in ../SPEC.md):
 //
 //  1. Path passed to LoadFile (typically $DEAR_AGENT_ROLES).
@@ -107,8 +107,23 @@ func LoadFile(path string) (*Registry, error) {
 // LoadBytes parses YAML from an in-memory buffer. Used by tests and
 // callers embedding a registry via go:embed.
 func LoadBytes(data []byte) (*Registry, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf("roles: parse yaml: %w", err)
+	}
+	// Decoding straight into int silently truncates fractional versions.
+	// Inspect the resolved YAML type first, including aliases and merges.
+	var header struct {
+		Version yaml.Node `yaml:"version"`
+	}
+	if err := document.Decode(&header); err != nil {
+		return nil, fmt.Errorf("roles: parse header: %w", err)
+	}
+	if v := header.Version; v.Kind != 0 && v.ShortTag() != "!!int" && v.ShortTag() != "!!null" {
+		return nil, fmt.Errorf("roles: version must be an integer when set")
+	}
 	r := Registry{Version: SchemaVersion}
-	if err := yaml.Unmarshal(data, &r); err != nil {
+	if err := document.Decode(&r); err != nil {
 		return nil, fmt.Errorf("roles: parse yaml: %w", err)
 	}
 	if r.Version == 0 { // Validate reads zero as unset, but this file says 0
@@ -252,7 +267,7 @@ type namedTier struct {
 // into the binary. AutoLoad falls back to it when no roles file is found.
 // Each call returns a fresh copy the caller may change.
 func BuiltinRegistry() *Registry {
-	reg, err := LoadBytes(config.RolesYAML)
+	reg, err := LoadBytes(config.RolesYAML())
 	if err != nil {
 		// Unreachable in a tested build: the file is fixed at compile time.
 		panic(fmt.Sprintf("roles: embedded config/roles.yaml: %v", err))

@@ -4,7 +4,8 @@ package config
 
 import _ "embed"
 
-// RolesYAML is roles.yaml: which models each workflow role uses.
-//
 //go:embed roles.yaml
-var RolesYAML []byte
+var rolesYAML string
+
+// RolesYAML returns a private copy of the shipped role definitions.
+func RolesYAML() []byte { return []byte(rolesYAML) }

@@ -12,9 +12,9 @@ attempt history.
 
 ## EARS Requirements
 
-**LLM-ROUTER-01** When role config is parsed without a version, the system shall treat it as version 1.
+**LLM-ROUTER-01** When role config has a missing, empty or null version, the system shall treat it as version 1.
 
-**LLM-ROUTER-02** When role config declares any version other than 1, the system shall reject it.
+**LLM-ROUTER-02** When role config declares a non-null version, the system shall accept only the YAML integer 1 and reject zero, floats and strings.
 
 **LLM-ROUTER-03** When a default role is configured, the system shall require that role to exist in the roles map.
 

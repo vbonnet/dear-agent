@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"bytes"
 	"slices"
 	"testing"
 
@@ -11,16 +12,28 @@ import (
 	"github.com/vbonnet/dear-agent/pkg/workflow/roles"
 )
 
+func TestRolesYAMLReturnsIndependentData(t *testing.T) {
+	first := config.RolesYAML()
+	if len(first) == 0 {
+		t.Fatal("shipped role data is empty")
+	}
+	original := bytes.Clone(first)
+	first[0] ^= 1
+	if !bytes.Equal(config.RolesYAML(), original) {
+		t.Fatal("editing a local copy changed the shipped role data")
+	}
+}
+
 // TestRolesYAMLLoadsEverywhere puts the shipped table through both loaders
 // that read it. The router once accepted only bare model ids while this file
 // wrote each tier as an object, so workflow-run failed on a table that
 // `workflow-roles validate` called fine.
 func TestRolesYAMLLoadsEverywhere(t *testing.T) {
-	reg, err := roles.LoadBytes(config.RolesYAML)
+	reg, err := roles.LoadBytes(config.RolesYAML())
 	if err != nil {
 		t.Fatalf("roles.LoadBytes: %v", err)
 	}
-	cfg, err := router.ParseConfig(config.RolesYAML)
+	cfg, err := router.ParseConfig(config.RolesYAML())
 	if err != nil {
 		t.Fatalf("router.ParseConfig: %v", err)
 	}
@@ -52,7 +65,7 @@ func TestRolesYAMLLoadsEverywhere(t *testing.T) {
 // budget filter reads cost_per_mtok. A model with no costtrack row is recorded
 // as costing nothing, which also blinds the budget breaker.
 func TestRolesYAMLPricesMatchCostTracking(t *testing.T) {
-	reg, err := roles.LoadBytes(config.RolesYAML)
+	reg, err := roles.LoadBytes(config.RolesYAML())
 	if err != nil {
 		t.Fatalf("roles.LoadBytes: %v", err)
 	}

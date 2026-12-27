@@ -48,6 +48,11 @@ func TestCmdValidateAgreesWithRouter(t *testing.T) {
 		want int
 	}{
 		"no version":           {reader, 0},
+		"empty version":        {"version:\n" + reader, 0},
+		"null version":         {"version: null\n" + reader, 0},
+		"fractional version":   {"version: 1.5\n" + reader, 1},
+		"float version":        {"version: 1.0\n" + reader, 1},
+		"string version":       {"version: '1'\n" + reader, 1},
 		"version 1":            {"version: 1\n" + reader, 0},
 		"version 0":            {"version: 0\n" + reader, 1},
 		"unsupported version":  {"version: 2\n" + reader, 1},

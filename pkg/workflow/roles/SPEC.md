@@ -24,7 +24,7 @@ satisfies override, capability, capacity, and budget constraints.
 
 **WORKFLOW-ROLES-PKG-15** When a tier is written as a bare model id, the system shall load it as a tier with that model and no other settings.
 
-**WORKFLOW-ROLES-PKG-16** When a roles file declares a version other than 1, zero included, the system shall reject the file, and shall load a missing version as 1.
+**WORKFLOW-ROLES-PKG-16** When a roles file is read, the system shall default a missing, empty or null version to 1 and reject every other value except the YAML integer 1, including zero, floats and strings.
 
 **WORKFLOW-ROLES-PKG-17** When a registry names a default role, the system shall reject the registry unless that role is defined in it.
 
