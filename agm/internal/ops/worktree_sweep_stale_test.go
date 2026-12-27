@@ -178,7 +178,7 @@ func TestSweep_MergedRealWorktreeKeepsItsIgnoredFiles(t *testing.T) {
 	}
 
 	res, err := Sweep(SweepOptions{
-		WorktreesBase: base, Execute: true, ActiveSessionsKnown: true, MinIdle: time.Hour,
+		Where: agent.WorktreeLocations{Folders: []string{base}}, Execute: true, ActiveSessionsKnown: true, MinIdle: time.Hour,
 		Now: func() time.Time { return time.Now().Add(24 * time.Hour) },
 	}, NewRealSweepDeps(), nil)
 	if err != nil {
