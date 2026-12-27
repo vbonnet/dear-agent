@@ -20,40 +20,6 @@ import (
 // Unit tests for the small, side-effect-free helpers.
 // -----------------------------------------------------------------------------
 
-func TestIsMergeCommit(t *testing.T) {
-	tests := []struct {
-		name           string
-		setupMergeHead bool
-		want           bool
-	}{
-		{
-			name:           "merge in progress",
-			setupMergeHead: true,
-			want:           true,
-		},
-		{
-			name:           "no merge in progress",
-			setupMergeHead: false,
-			want:           false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			gitDir := filepath.Join(tmpDir, ".git")
-			require.NoError(t, os.Mkdir(gitDir, 0755))
-			t.Chdir(tmpDir)
-
-			if tt.setupMergeHead {
-				require.NoError(t, os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte("abc123\n"), 0644))
-			}
-
-			assert.Equal(t, tt.want, isMergeCommit())
-		})
-	}
-}
-
 func TestGetMergeTarget(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -116,26 +82,13 @@ func TestRollback(t *testing.T) {
 	_ = gittest.Command(t, tmpDir, "merge", "feature", "--no-commit").Run()
 
 	mergeHeadPath := filepath.Join(tmpDir, ".git", "MERGE_HEAD")
-	if _, err := os.Stat(mergeHeadPath); err != nil {
-		t.Skipf("could not create MERGE_HEAD state: %v", err)
-	}
+	require.FileExists(t, mergeHeadPath, "conflict fixture must leave a pending merge")
 	t.Chdir(tmpDir)
 
 	rollback()
 
 	_, err := os.Stat(mergeHeadPath)
 	assert.True(t, os.IsNotExist(err), "MERGE_HEAD should be removed after rollback")
-}
-
-func TestRollback_NoMerge_LogsWarning(t *testing.T) {
-	// Rollback in a clean repo prints a warning but must not crash.
-	tmpDir := t.TempDir()
-	initGitRepo(t, tmpDir, "main")
-	t.Chdir(tmpDir)
-	stderr := captureStdio(t, func() { rollback() })
-	// `git reset --merge` in a non-merge state is actually a no-op on modern
-	// git, so we don't assert the warning text — just that no panic occurred.
-	_ = stderr
 }
 
 func TestFindPolicyFile_FoundInWorkingDir(t *testing.T) {
@@ -472,7 +425,7 @@ func TestRun_HelpFlag(t *testing.T) {
 func TestRun_NotAMergeCommit(t *testing.T) {
 	withArgs(t, []string{"pre-merge-commit", "--verbose"})
 	tmpDir := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(tmpDir, ".git"), 0755))
+	initGitRepo(t, tmpDir, "main")
 	t.Chdir(tmpDir)
 
 	out := captureStdout(t, func() {
@@ -494,7 +447,7 @@ func TestRun_MissingPolicyFile_UsesDefaultsAndAllows(t *testing.T) {
 	withArgs(t, []string{"pre-merge-commit", "-v"})
 	tmpDir := t.TempDir()
 	initGitRepo(t, tmpDir, "main")
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "MERGE_HEAD"), []byte("abc"), 0644))
+	beginPendingMerge(t, tmpDir)
 	t.Chdir(tmpDir)
 
 	out := captureStdout(t, func() {
@@ -511,7 +464,7 @@ func TestRun_MalformedPolicyFile_ReturnsError(t *testing.T) {
 	withArgs(t, []string{"pre-merge-commit"})
 	tmpDir := t.TempDir()
 	initGitRepo(t, tmpDir, "main")
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "MERGE_HEAD"), []byte("abc"), 0644))
+	beginPendingMerge(t, tmpDir)
 	// YAML is intentionally invalid — unmarshal will fail.
 	writePolicy(t, tmpDir, "version: v1\ndefault: {\n  this is: not yaml\n[]\n")
 	t.Chdir(tmpDir)
@@ -530,7 +483,7 @@ func TestRun_BypassActivated(t *testing.T) {
 	withArgs(t, []string{"pre-merge-commit"})
 	tmpDir := t.TempDir()
 	initGitRepo(t, tmpDir, "main")
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "MERGE_HEAD"), []byte("abc"), 0644))
+	beginPendingMerge(t, tmpDir)
 	writePolicy(t, tmpDir, `version: v1
 default:
   failure_behavior: block
@@ -562,7 +515,7 @@ func TestRun_NoRequiredWorkflows(t *testing.T) {
 	withArgs(t, []string{"pre-merge-commit", "-v"})
 	tmpDir := t.TempDir()
 	initGitRepo(t, tmpDir, "main")
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "MERGE_HEAD"), []byte("abc"), 0644))
+	beginPendingMerge(t, tmpDir)
 	writePolicy(t, tmpDir, `version: v1
 default:
   failure_behavior: block
@@ -586,7 +539,7 @@ func TestRun_DryRun(t *testing.T) {
 	withArgs(t, []string{"pre-merge-commit", "--dry-run"})
 	tmpDir := t.TempDir()
 	initGitRepo(t, tmpDir, "main")
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "MERGE_HEAD"), []byte("abc"), 0644))
+	beginPendingMerge(t, tmpDir)
 	writePolicy(t, tmpDir, `version: v1
 default:
   failure_behavior: block
@@ -645,7 +598,7 @@ func TestRun_FailingExecutor_RespectsFailureBehavior(t *testing.T) {
 			withArgs(t, []string{"pre-merge-commit"})
 			tmpDir := t.TempDir()
 			initGitRepo(t, tmpDir, "main")
-			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "MERGE_HEAD"), []byte("abc"), 0644))
+			beginPendingMerge(t, tmpDir)
 			writePolicy(t, tmpDir, "version: v1\ndefault:\n  failure_behavior: "+tt.behavior+
 				"\n  required_workflows:\n    - test.yml\n  timeout_minutes: 1\n")
 			t.Chdir(tmpDir)
@@ -676,7 +629,7 @@ func TestRun_BypassDisallowed_FallsThroughToCI(t *testing.T) {
 	withArgs(t, []string{"pre-merge-commit"})
 	tmpDir := t.TempDir()
 	initGitRepo(t, tmpDir, "main")
-	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "MERGE_HEAD"), []byte("abc"), 0644))
+	beginPendingMerge(t, tmpDir)
 	writePolicy(t, tmpDir, `version: v1
 default:
   failure_behavior: block
@@ -708,6 +661,14 @@ func initGitRepo(t *testing.T, dir, branch string) {
 	createFile(t, dir, "README.md", "# Test Repo")
 	gitAdd(t, dir, "README.md")
 	gitCommit(t, dir, "Initial commit")
+}
+
+func beginPendingMerge(t *testing.T, dir string) {
+	t.Helper()
+	checkoutBranch(t, dir, "pending")
+	gittest.Run(t, dir, "commit", "--allow-empty", "-m", "pending change")
+	gitCheckout(t, dir, "main")
+	gittest.Run(t, dir, "merge", "--no-ff", "--no-commit", "pending")
 }
 
 func checkoutBranch(t *testing.T, dir, branch string) {

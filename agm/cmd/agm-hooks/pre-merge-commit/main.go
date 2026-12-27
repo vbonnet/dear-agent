@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,8 +49,9 @@ func run() int {
 		fmt.Println("🔍 Pre-merge-commit hook started")
 	}
 
-	// Check if this is a merge commit
-	if !isMergeCommit() {
+	// Git runs pre-merge-commit before it writes MERGE_HEAD.
+	inHook := automaticMerge()
+	if !inHook && !pendingMerge() {
 		if verbose {
 			fmt.Println("ℹ️  Not a merge commit - skipping CI gates")
 		}
@@ -135,7 +137,11 @@ func run() int {
 		// Block mode - rollback and fail
 		fmt.Fprintln(os.Stderr, "\n❌ CI gates failed - merge blocked")
 		printRemediation()
-		rollback()
+		// During the callback Git still owns the merge and its index.
+		// Returning nonzero stops the commit. Only unwind an existing merge.
+		if !inHook {
+			rollback()
+		}
 		return 1
 	}
 
@@ -400,9 +406,33 @@ func printRemediation() {
 	fmt.Fprintln(os.Stderr, "  (requires allow_bypass: true in .ci-policy.yaml)")
 }
 
-// isMergeCommit checks if a merge is in progress.
-func isMergeCommit() bool {
-	_, err := os.Stat(".git/MERGE_HEAD")
+// automaticMerge recognizes Git's index and GITHEAD_<object-id> variables
+// during an automatic merge. The reflog action can instead name a pull.
+func automaticMerge() bool {
+	if os.Getenv("GIT_INDEX_FILE") == "" {
+		return false
+	}
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		id, ok := strings.CutPrefix(name, "GITHEAD_")
+		if !ok || (len(id) != 40 && len(id) != 64) {
+			continue
+		}
+		if _, err := hex.DecodeString(id); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingMerge covers manual checks after --no-commit or a conflict. Git
+// resolves per-worktree metadata even when .git is a file.
+func pendingMerge() bool {
+	path, err := exec.Command("git", "rev-parse", "--git-path", "MERGE_HEAD").Output()
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(strings.TrimSuffix(string(path), "\n"))
 	return err == nil
 }
 
