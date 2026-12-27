@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -120,7 +119,7 @@ type WorktreeStatus struct {
 type SweepDeps interface {
 	// Discover returns the linked, git-registered worktrees of every repository
 	// with one in the given locations (main checkouts excluded).
-	Discover(where agent.WorktreeLocations) ([]DiscoveredWorktree, error)
+	Discover(where agent.WorktreeLocations, repository string) ([]DiscoveredWorktree, error)
 	IsDirty(worktreePath string) (bool, error)
 	LastCommit(worktreePath string) (when time.Time, subject string, err error)
 	MainRepo(worktreePath string) (string, error)
@@ -272,15 +271,9 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 	res := &SweepResult{Failed: map[string]string{}}
 	started := opts.now()
 
-	discovered, err := deps.Discover(opts.Where)
+	discovered, err := deps.Discover(opts.Where, opts.Repository)
 	if err != nil {
 		return nil, err
-	}
-	if opts.Repository != "" {
-		only := canonicalPath(opts.Repository)
-		discovered = slices.DeleteFunc(discovered, func(dw DiscoveredWorktree) bool {
-			return canonicalPath(dw.MainRepo) != only
-		})
 	}
 	use, err := gatherUse(deps, discovered)
 	if err != nil {

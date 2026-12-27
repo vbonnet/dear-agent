@@ -3,6 +3,7 @@ package ops
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -106,5 +107,38 @@ func TestSweep_CanBeLimitedToOneRepository(t *testing.T) {
 	}
 	if _, err := os.Stat(worktree["other"]); err != nil {
 		t.Errorf("the other repository's worktree is gone: %v", err)
+	}
+}
+
+// Some harnesses keep all worktrees inside the repository, where looking through
+// the shared folders does not find it.
+func TestSweep_FindsWorktreesInsideTheRepositoryItIsGiven(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(root, "src", "project")
+	git(t, root, "init", "-b", "main", repo)
+	git(t, repo, "commit", "--allow-empty", "-m", "init")
+	inside := filepath.Join(repo, ".claude", "worktrees", "done")
+	git(t, repo, "worktree", "add", "-b", "done", inside)
+	opts := SweepOptions{
+		Where: agent.WorktreeLocations{
+			Folders: []string{filepath.Join(root, "worktrees")}, InRepo: []string{filepath.Join(".claude", "worktrees")},
+		},
+		Repository: repo, Execute: true, ActiveSessionsKnown: true,
+	}
+
+	res, err := Sweep(opts, NewRealSweepDeps(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Removed, []string{inside}) {
+		t.Errorf("removed %v of %+v, want %s", res.Removed, res.Worktrees, inside)
+	}
+
+	opts.Repository = filepath.Join(root, "no-such-repository")
+	if _, err := Sweep(opts, NewRealSweepDeps(), nil); err == nil {
+		t.Error("a repository that cannot be read looks like one with nothing to clean up")
 	}
 }

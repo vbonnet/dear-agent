@@ -41,7 +41,7 @@ func TestRealSweepDeps_Discover(t *testing.T) {
 	linked := filepath.Join(repoDir, "feat")
 	git(t, mainCheckout, "worktree", "add", "-b", "claude/feat", linked)
 
-	got, err := (RealSweepDeps{}).Discover(agent.WorktreeLocations{Folders: []string{base}})
+	got, err := (RealSweepDeps{}).Discover(agent.WorktreeLocations{Folders: []string{base}}, "")
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestRealSweepDeps_Discover(t *testing.T) {
 	}
 
 	// Missing base ⇒ empty, not an error (sweep is idempotent/no-op).
-	none, err := (RealSweepDeps{}).Discover(agent.WorktreeLocations{Folders: []string{filepath.Join(base, "does-not-exist")}})
+	none, err := (RealSweepDeps{}).Discover(agent.WorktreeLocations{Folders: []string{filepath.Join(base, "does-not-exist")}}, "")
 	if err != nil || len(none) != 0 {
 		t.Fatalf("missing base must be ([],nil), got %v / %v", none, err)
 	}
@@ -98,7 +98,7 @@ func TestRealSweepDeps_DiscoverMultipleAndDottedHusks(t *testing.T) {
 	git(t, mainCheckout, "worktree", "add", "-b", "branch1", wt1)
 	git(t, mainCheckout, "worktree", "add", "-b", "branch2", wt2)
 
-	got, err := (RealSweepDeps{}).Discover(agent.WorktreeLocations{Folders: []string{base}})
+	got, err := (RealSweepDeps{}).Discover(agent.WorktreeLocations{Folders: []string{base}}, "")
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}

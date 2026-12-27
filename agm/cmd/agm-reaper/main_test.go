@@ -178,7 +178,7 @@ func TestAcknowledgeStartupAllowsDisabledChannel(t *testing.T) {
 func TestSweepRepository_RunsTheAGMInstalledBesideTheReaper(t *testing.T) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "args")
-	stub := "#!/bin/sh\necho \"$*\" > '" + record + "'\n"
+	stub := "#!/bin/sh\n{ echo \"$*\"; /bin/pwd -P; } > '" + record + "'\n"
 	if err := os.WriteFile(filepath.Join(dir, "agm"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -186,14 +186,28 @@ func TestSweepRepository_RunsTheAGMInstalledBesideTheReaper(t *testing.T) {
 	executablePath = func() (string, error) { return filepath.Join(dir, "agm-reaper"), nil }
 	t.Cleanup(func() { executablePath = old })
 
-	if err := sweepRepository("/src/project"); err != nil {
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Self-archival can remove the folder the reaper was started in.
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sweepRepository(repo); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "worktree sweep --execute --repo /src/project\n"; string(got) != want {
+	if want := "worktree sweep --execute --repo " + repo + "\n" + repo + "\n"; string(got) != want {
 		t.Errorf("agm ran with %q, want %q", got, want)
 	}
 }
