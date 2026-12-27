@@ -64,8 +64,8 @@ func (s *State) RefreshStatus(now time.Time) string {
 	return "quota refresh overdue"
 }
 
-// ScheduledStateVersion is a separate, minimal wire format. Keep only fixed family keys,
-// freshness clocks, percentages and reset times. Never marshal a raw State
+// ScheduledStateVersion is a separate, minimal wire format. Keep only fixed family
+// and tool keys, freshness clocks, percentages and reset times. Never marshal a raw State
 // here: even window labels and breaker explanations can contain user data.
 const ScheduledStateVersion = 2
 
@@ -76,6 +76,7 @@ type scheduledReading struct {
 }
 type scheduledProvider struct {
 	Family    string            `json:"family"`
+	Meter     string            `json:"meter,omitempty"` // the tool that answered, by CodexBar's name
 	UpdatedAt time.Time         `json:"updatedAt,omitzero"`
 	Windows   []scheduledWindow `json:"windows"`
 }
@@ -83,6 +84,7 @@ type scheduledWindow struct {
 	Remaining *float64   `json:"remainingPercent"`
 	Reset     *time.Time `json:"resetAt,omitempty"`
 	UpdatedAt time.Time  `json:"updatedAt,omitzero"`
+	Meter     string     `json:"meter,omitempty"` // when it isn't the provider's
 }
 
 // WriteScheduledState uses the same atomic replacement as manual publication.
@@ -98,14 +100,14 @@ func WriteScheduledState(path string, s *State) error {
 		if !p.Readable || !known[p.Family] {
 			continue
 		}
-		row := scheduledProvider{Family: p.Family, UpdatedAt: p.UpdatedAt}
+		row := scheduledProvider{Family: p.Family, Meter: scheduledMeter(p.SourceID), UpdatedAt: p.UpdatedAt}
 		for _, w := range p.Windows {
 			// A reset may have passed during collection. Don't reintroduce
 			// an expired zero window when replaying the compact sample.
 			if w.ResetAt != nil && !s.WrittenAt.Before(*w.ResetAt) {
 				continue
 			}
-			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt, w.UpdatedAt})
+			row.Windows = append(row.Windows, scheduledWindow{&w.RemainingPercent, w.ResetAt, w.UpdatedAt, scheduledMeter(w.Source)})
 		}
 		// A plan whose windows have all reset has nothing to say. Its empty row
 		// would make the reader reject the plans that do.
@@ -125,6 +127,14 @@ func scheduledFamilies() map[string]bool {
 		known[family] = true
 	}
 	return known
+}
+
+// scheduledMeter returns a tool's name only if it is one of the fixed ones.
+func scheduledMeter(id string) string {
+	if _, ok := DefaultFamilyAliases()[id]; ok {
+		return id
+	}
+	return ""
 }
 
 func readScheduledState(data []byte) (*State, error) {
@@ -149,7 +159,7 @@ func (r scheduledReading) state() (*State, error) {
 		}
 		delete(known, p.Family)
 		q := ProviderQuota{Family: p.Family, UpdatedAt: p.UpdatedAt, Availability: AvailabilityOK}
-		row := ProviderState{Family: p.Family, UpdatedAt: p.UpdatedAt, Readable: true, Availability: string(AvailabilityOK)}
+		row := ProviderState{Family: p.Family, SourceID: scheduledMeter(p.Meter), UpdatedAt: p.UpdatedAt, Readable: true, Availability: string(AvailabilityOK)}
 		for i, w := range p.Windows {
 			if w.Remaining == nil || *w.Remaining < 0 || *w.Remaining > 100 {
 				return nil, errors.New("invalid scheduled percentage")
@@ -159,7 +169,7 @@ func (r scheduledReading) state() (*State, error) {
 				window.ResetAt = *w.Reset
 			}
 			q.Windows = append(q.Windows, window)
-			row.Windows = append(row.Windows, WindowState{RemainingPercent: *w.Remaining, UsedPercent: 100 - *w.Remaining, ResetAt: w.Reset, UpdatedAt: w.UpdatedAt})
+			row.Windows = append(row.Windows, WindowState{RemainingPercent: *w.Remaining, UsedPercent: 100 - *w.Remaining, ResetAt: w.Reset, UpdatedAt: w.UpdatedAt, Source: scheduledMeter(w.Meter)})
 		}
 		snap := &Snapshot{GeneratedAt: r.GeneratedAt, Providers: []ProviderQuota{q}}
 		d := Evaluate(snap, p.Family, r.GeneratedAt, Policy{})

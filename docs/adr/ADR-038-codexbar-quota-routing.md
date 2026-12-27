@@ -160,8 +160,8 @@ The file is versioned. A manual `agm quota-meter --refresh` writes version 1,
 which carries the verdicts as well as the percentages and records `readable`
 separately from `remainingPercent`, so a consumer cannot mistake an unreadable
 provider for an exhausted one. The job writes version 2, which holds only
-provider families, percentages, reset times and sample times. No account, plan
-name or free text reaches it, and a reader works the verdict out again from the
+provider families, the names of the CodexBar tools they map, percentages, reset
+times and sample times. No account, plan name or free text reaches it, and a reader works the verdict out again from the
 percentages. It leaves out burn rate, so a scheduled reading trips the
 guardrail on headroom alone.
 

@@ -36,7 +36,7 @@ func newQuotaScheduleCommand(platform string, remove bool) *cobra.Command {
 	cmd := skipRootInit(&cobra.Command{
 		Use: action + "-quota-schedule", Short: verb + " the per-user five-minute CodexBar refresh job",
 		Args: cobra.NoArgs,
-		Long: "Manage the current user's launchd agent or systemd timer. Installation requires codexbar on PATH. Readings use percentages and reset times only. The last one stays after an uninstall and expires within 15 minutes.",
+		Long: "Manage the current user's launchd agent or systemd timer. Installation requires codexbar on PATH. Readings hold tool names, percentages and times only. The last one stays after an uninstall and expires within 15 minutes.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
 			return manageQuotaSchedule(cmd, platform, remove, dry)

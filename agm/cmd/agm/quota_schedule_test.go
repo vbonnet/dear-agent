@@ -669,3 +669,41 @@ func TestQuotaScheduleFailedStopKeepsTheJob(t *testing.T) {
 		}
 	}
 }
+
+// The compact format has to say which source a window is from, or the next run
+// couldn't tell whether the source that ran out has answered.
+func TestScheduledExhaustionIsLiftedOnlyByItsOwnSource(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	path := filepath.Join(t.TempDir(), "latest.json")
+	publish := func(age time.Duration, remaining float64, source string) quota.ProviderState {
+		t.Helper()
+		at := now.Add(-age)
+		state := "closed"
+		if remaining == 0 {
+			state = string(quota.BreakerOpen)
+		}
+		next := &quota.State{Version: quota.StateFileVersion, GeneratedAt: at, WrittenAt: now, Providers: []quota.ProviderState{{
+			Family: "gemini", SourceID: source, UpdatedAt: at, Readable: true, RoutingClass: "healthy", BreakerState: state, RemainingPercent: remaining,
+			Windows: []quota.WindowState{{RemainingPercent: remaining}, {RemainingPercent: 95, Source: "vertexai", UpdatedAt: at.Add(-time.Second)}},
+		}}}
+		if err := publishQuotaWith(path, next, quota.WriteScheduledState); err != nil {
+			t.Fatal(err)
+		}
+		s, err := quota.ReadStateFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := s.Provider("gemini")
+		return p
+	}
+	publish(3*time.Minute, 0, "gemini")
+	if p := publish(2*time.Minute, 90, "antigravity"); p.BreakerState != string(quota.BreakerOpen) || p.SourceID != "gemini" || p.Windows[1].Source != "vertexai" {
+		t.Errorf("another source lifted the exhaustion: %+v", p)
+	}
+	if p := publish(time.Minute, 80, "gemini"); p.BreakerState != "closed" {
+		t.Errorf("the source's own recovery was refused: %+v", p)
+	}
+	if p := publish(0, 80, "someone@example.net"); p.SourceID != "" {
+		t.Errorf("stored a name that isn't CodexBar's own: %q", p.SourceID)
+	}
+}
