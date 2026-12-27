@@ -105,7 +105,8 @@ type WorktreeStatus struct {
 	// ParkedRef names the ref that holds what a removed STALE worktree had
 	// uncommitted or detached. Empty when its branch already keeps everything.
 	ParkedRef string `json:"parked_ref,omitempty"`
-	// CannotPark says why a long-unused worktree was kept after all.
+	// CannotPark says what in a merged or long-unused worktree cannot be saved,
+	// which is why it was kept.
 	CannotPark string `json:"cannot_park,omitempty"`
 }
 
@@ -288,7 +289,7 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 			})
 			continue
 		}
-		st := staleOr(opts, deps, use, classify(opts, deps, dw, selfPath, use))
+		st := keepIfUnsavable(deps, staleOr(opts, deps, use, classify(opts, deps, dw, selfPath, use)))
 		switch {
 		case !st.Class.Reapable():
 		case !opts.Execute:
@@ -322,23 +323,22 @@ func reap(w *WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
 	// a merged one git's own refusal to drop changes stays in place, the last
 	// line of defense if a status probe raced.
 	stale := w.Class == ClassStale
-	if stale {
-		ref, err := deps.ParkWorktree(w.Path, filepath.Base(w.Path))
-		if err != nil {
-			return fmt.Errorf("save its work first: %w", err)
-		}
-		w.ParkedRef = ref
+	// Git removes ignored files without a word, so a merged worktree goes
+	// through this too: its settings and notes are on no branch.
+	ref, err := deps.ParkWorktree(w.Path, filepath.Base(w.Path))
+	if err != nil {
+		return fmt.Errorf("save its work first: %w", err)
 	}
+	w.ParkedRef = ref
 	if w.Locked {
 		if err := deps.UnlockWorktree(w.MainRepo, w.Path); err != nil {
 			return fmt.Errorf("unlock: %w", err)
 		}
 	}
+	// A lock that is there now was taken after this sweep looked, so it is
+	// somebody's and stays.
 	if err := deps.RemoveWorktree(w.MainRepo, w.Path, stale); err != nil {
-		if !isLockedError(err) || deps.UnlockWorktree(w.MainRepo, w.Path) != nil ||
-			deps.RemoveWorktree(w.MainRepo, w.Path, stale) != nil {
-			return err
-		}
+		return err
 	}
 	if stale {
 		logger.Info("sweep: removed after saving its work", "path", w.Path, "branch", w.Branch,
@@ -353,7 +353,7 @@ func reap(w *WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
 		logger.Warn("sweep: worktree removed but local branch delete failed (left dangling)",
 			"path", w.Path, "branch", w.Branch, "error", err)
 	}
-	logger.Info("sweep: removed", "path", w.Path, "branch", w.Branch, "via", w.Reason)
+	logger.Info("sweep: removed", "path", w.Path, "branch", w.Branch, "parked", w.ParkedRef, "via", w.Reason)
 	return nil
 }
 
@@ -401,8 +401,11 @@ func (u worktreeUse) longestUnusedFirst(discovered []DiscoveredWorktree) []Disco
 // verdict returns a terminal class when the worktree is in use, or when that
 // cannot be ruled out.
 func (u worktreeUse) verdict(opts SweepOptions, path string) (Classification, string, bool) {
+	// The system reports where a process physically is, while a worktree can be
+	// registered through a symlink.
+	physical := canonicalPath(path)
 	for _, dir := range u.processDirs {
-		if underBase(dir, path) {
+		if underBase(dir, path) || underBase(dir, physical) {
 			return ClassActive, "process-running", true
 		}
 	}
@@ -447,16 +450,26 @@ func staleOr(opts SweepOptions, deps SweepDeps, use worktreeUse, st WorktreeStat
 	if awaiting, detail := deps.AwaitingInput(st.Path); awaiting {
 		return setClass(st, ClassAwaitingInput, "awaiting-input:"+detail)
 	}
-	if err := deps.CheckParkable(st.Path); err != nil {
-		st.CannotPark = err.Error()
-		return st
-	}
 	if st.MainRepo == "" {
 		if st.MainRepo, err = deps.MainRepo(st.Path); err != nil {
 			return setClass(st, ClassUnknown, "main-repo-unresolved")
 		}
 	}
 	return setClass(st, ClassStale, st.Reason)
+}
+
+// keepIfUnsavable keeps a reapable worktree that holds something the sweep can
+// neither save nor bring back, like an ignored .env file. It runs in a dry run
+// too, so that the preview names what an execution would keep.
+func keepIfUnsavable(deps SweepDeps, st WorktreeStatus) WorktreeStatus {
+	if !st.Class.Reapable() {
+		return st
+	}
+	if err := deps.CheckParkable(st.Path); err != nil {
+		st.CannotPark = err.Error()
+		return setClass(st, ClassUnknown, "cannot-be-saved")
+	}
+	return st
 }
 
 func setClass(st WorktreeStatus, c Classification, reason string) WorktreeStatus {
@@ -500,15 +513,6 @@ func processExists(pid int) bool {
 	}
 	err = proc.Signal(syscall.Signal(0))
 	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// isLockedError reports whether an error from git worktree remove indicates a locked worktree.
-func isLockedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "locked") || strings.Contains(msg, "unlock first")
 }
 
 // detachedHead is the reason given for a worktree that has no branch to reason
@@ -687,6 +691,16 @@ func cleanPath(p string) string {
 		return ""
 	}
 	return filepath.Clean(p)
+}
+
+// canonicalPath resolves symlinks in path, and returns it cleaned when it cannot
+// be resolved.
+func canonicalPath(path string) string {
+	path = cleanPath(path)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 // underBase reports whether path is located at or beneath base.

@@ -31,7 +31,8 @@ const maxDroppedPaths = 200
 var ErrCannotPark = errors.New("worktree cannot be parked")
 
 // UncommittedActivity returns the newest modification time among the files of a
-// worktree that ParkWorktree would save, and the zero time when there are none.
+// worktree that ParkWorktree would save and the folders they are in, and the zero
+// time when there are none.
 // Work that is never committed leaves no other trace of when it happened.
 func UncommittedActivity(worktreePath string) (time.Time, error) {
 	files, err := uncommittedFiles(worktreePath)
@@ -48,8 +49,16 @@ func UncommittedActivity(worktreePath string) (time.Time, error) {
 		if err != nil {
 			return time.Time{}, fmt.Errorf("stat %s: %w", f, err)
 		}
-		if info.ModTime().After(latest) {
-			latest = info.ModTime()
+		// A file that was moved or copied here can keep an old time, but not
+		// without a trace on the folder it was put in.
+		folder, err := lstatOrParent(worktreePath, filepath.Dir(f))
+		if err != nil {
+			return time.Time{}, fmt.Errorf("stat the folder of %s: %w", f, err)
+		}
+		for _, t := range []time.Time{info.ModTime(), folder.ModTime()} {
+			if t.After(latest) {
+				latest = t
+			}
 		}
 	}
 	return latest, nil
@@ -271,6 +280,13 @@ func CheckParkable(worktreePath string) error {
 	}
 	if nested != "" {
 		return fmt.Errorf("%w: it holds another repository, %s", ErrCannotPark, nested)
+	}
+	unmerged, err := gitOutput(worktreePath, nil, "ls-files", "--unmerged", "-z")
+	if err != nil {
+		return err
+	}
+	if len(unmerged) > 0 {
+		return fmt.Errorf("%w: it is in the middle of an unresolved merge", ErrCannotPark)
 	}
 	ignored, err := sortIgnored(worktreePath)
 	if err != nil {
