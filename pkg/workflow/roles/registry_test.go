@@ -47,6 +47,28 @@ roles:
 	}
 }
 
+// The same roles file is read by commands on either loader, so a tier written
+// as a bare model id, which the router accepts, has to load here too.
+func TestLoadBytesAcceptsBareModelID(t *testing.T) {
+	reg, err := LoadBytes([]byte(`
+defaults: {effort: high}
+roles:
+  reviewer:
+    primary: gpt-6.3-astra
+    secondary: {model: claude-opus-5-6, effort: max}
+`))
+	if err != nil {
+		t.Fatalf("LoadBytes: %v", err)
+	}
+	role, _ := reg.Lookup("reviewer")
+	if role.Primary.Model != "gpt-6.3-astra" {
+		t.Errorf("primary.model = %q", role.Primary.Model)
+	}
+	if role.Secondary.Model != "claude-opus-5-6" || role.Secondary.Effort != "max" {
+		t.Errorf("secondary = %+v", *role.Secondary)
+	}
+}
+
 func TestLoadBytesRejectsRoleWithNoTiers(t *testing.T) {
 	y := `
 roles:
@@ -81,7 +103,7 @@ func TestBuiltinRegistry(t *testing.T) {
 	if err := reg.Validate(); err != nil {
 		t.Fatalf("BuiltinRegistry failed Validate: %v", err)
 	}
-	for _, want := range []string{"research", "implementer", "reviewer"} {
+	for _, want := range []string{"research", "implementer", "reviewer", "orchestrator"} {
 		if _, ok := reg.Lookup(want); !ok {
 			t.Errorf("BuiltinRegistry missing %q", want)
 		}

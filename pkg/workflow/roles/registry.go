@@ -11,7 +11,7 @@
 //  1. Path passed to LoadFile (typically $DEAR_AGENT_ROLES).
 //  2. ./.dear-agent/roles.yaml in the current directory.
 //  3. ~/.config/dear-agent/roles.yaml in the user's home.
-//  4. Built-in defaults (BuiltinRegistry).
+//  4. The shipped config/roles.yaml, compiled in (BuiltinRegistry).
 //
 // Resolution is via Resolver — see resolver.go for the algorithm.
 package roles
@@ -23,6 +23,8 @@ import (
 	"sort"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/vbonnet/dear-agent/config"
 )
 
 // Registry is the parsed roles.yaml content. A nil or zero-value
@@ -71,6 +73,16 @@ type Tier struct {
 	MaxContext   int         `yaml:"max_context,omitempty"`
 	Capabilities []string    `yaml:"capabilities,omitempty"`
 	CostPerMTok  CostPerMTok `yaml:"cost_per_mtok,omitempty"`
+}
+
+// UnmarshalYAML reads a tier written either as the full object or as a bare
+// model id ("primary: claude-opus-5-6").
+func (t *Tier) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		return node.Decode(&t.Model)
+	}
+	type object Tier // has no UnmarshalYAML, so Decode does not recurse
+	return node.Decode((*object)(t))
 }
 
 // LoadFile parses a roles.yaml file at path and validates the result.
@@ -212,56 +224,14 @@ type namedTier struct {
 	tier *Tier
 }
 
-// BuiltinRegistry returns the compiled-in default registry. Used as a
-// last-resort fallback by AutoLoad and as the seed for tests that don't
-// want to wire a roles.yaml. Kept small on purpose — operators are
-// expected to override per-environment.
+// BuiltinRegistry returns the shipped config/roles.yaml, which is compiled
+// into the binary. AutoLoad falls back to it when no roles file is found.
+// Each call returns a fresh copy the caller may change.
 func BuiltinRegistry() *Registry {
-	return &Registry{
-		Version: 1,
-		Defaults: Defaults{
-			Effort:     "high",
-			MaxContext: 200000,
-		},
-		Roles: map[string]Role{
-			"research": {
-				Description:  "Long-context document analysis with citations",
-				Capabilities: []string{"long_context", "citations"},
-				Primary: &Tier{
-					Model:      "claude-opus-4-7",
-					Effort:     "max",
-					MaxContext: 1000000,
-				},
-				Secondary: &Tier{
-					Model:      "gemini-3.1-pro",
-					Effort:     "high",
-					MaxContext: 1000000,
-				},
-				Tertiary: &Tier{
-					Model:  "gpt-5.5-pro",
-					Effort: "high",
-				},
-			},
-			"implementer": {
-				Description:  "Code synthesis with tool use and patch application",
-				Capabilities: []string{"tool_use", "code_synthesis"},
-				Primary: &Tier{
-					Model:  "claude-sonnet-4-6",
-					Effort: "high",
-				},
-				Secondary: &Tier{
-					Model:  "claude-opus-4-7",
-					Effort: "high",
-				},
-			},
-			"reviewer": {
-				Description:  "Adversarial critique of artifacts produced by implementer",
-				Capabilities: []string{"reasoning"},
-				Primary: &Tier{
-					Model:  "claude-opus-4-7",
-					Effort: "max",
-				},
-			},
-		},
+	reg, err := LoadBytes(config.RolesYAML)
+	if err != nil {
+		// Unreachable in a tested build: the file is fixed at compile time.
+		panic(fmt.Sprintf("roles: embedded config/roles.yaml: %v", err))
 	}
+	return reg
 }

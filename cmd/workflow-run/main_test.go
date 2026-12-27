@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,6 +167,15 @@ nodes:
 	}
 	if _, err := os.Stat(dbPath); err == nil {
 		t.Error("invalid dry-run created a runs.db")
+	}
+}
+
+// The shipped table is what workflow-run picks up when it runs from the
+// repository root, so an AI workflow has to get past loading it.
+func TestBuildExecutor_LoadsShippedRoles(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	if _, err := buildExecutor(filepath.Join("..", "..", "config", "roles.yaml"), logger); err != nil {
+		t.Fatalf("buildExecutor: %v", err)
 	}
 }
 
