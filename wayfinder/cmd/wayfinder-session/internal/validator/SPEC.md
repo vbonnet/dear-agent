@@ -77,7 +77,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-34** When a fail-first test run ends, reaches its time limit, or is interrupted, the system shall stop the processes left in its process group on Unix systems, and remove the temporary copy when the proof ends.
 
-**WFVALID-35** When a multi-persona review gate finds no review credentials, or every review backend turns its credentials down, the system shall skip the review and record the skip without blocking the phase.
+**WFVALID-35** When a multi-persona review gate finds no review credentials, or every review backend turns its credentials down before any collected review holds a NO-GO from a persona that can block or a failed review, the system shall skip the review and record the skip without blocking the phase.
 
 **WFVALID-36** If a multi-persona review was configured to run and a required persona that can block cast no vote because its review failed, then the system shall hold a blocking gate and name the failed review.
 
@@ -85,10 +85,12 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-38** If the review backend configuration is invalid, then the system shall hold a blocking gate and record an advisory gate as not passed.
 
+**WFVALID-39** If review credentials run out after a persona that can block voted NO-GO or after a persona's review failed, then the system shall decide the gate on the votes already collected and name the reviews that could not run.
+
 ## Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
-- Persona registry and review backends (WFVALID-35 to WFVALID-38): `pkg/reviewpersona/SPEC.md`
+- Persona registry and review backends (WFVALID-35 to WFVALID-39): `pkg/reviewpersona/SPEC.md`
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
 - Fail-first proof (WFVALID-26 to WFVALID-34): `fail_first_gate_test.go` and `fail_first_isolation_test.go` run the real gate against temporary Git repositories, and `fail_first_interrupt_test.go` covers WFVALID-21 and WFVALID-24 for it. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.

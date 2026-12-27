@@ -259,16 +259,27 @@ func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *
 	var votes []Vote
 	var blockers []string
 
+	broken := false
+
 	for _, persona := range config.RequiredPersonas {
 		vote, err := g.reviewer(persona, filepath.Base(deliverablePath), string(content), phaseName)
 		if errors.Is(err, reviewpersona.ErrNoCredentials) {
-			return &GateResult{Status: statusUnavailable, Message: err.Error()}
+			// Credentials ran out, so the remaining personas cannot run
+			// either. That is a skip only when nothing already collected
+			// argues against the deliverable: a NO-GO from a persona that
+			// can block, or a review that broke, still decides the gate.
+			if !broken && !hasBlockingNoGo(votes) {
+				return &GateResult{Status: statusUnavailable, Message: err.Error()}
+			}
+			blockers = append(blockers, fmt.Sprintf("%s review could not run: %v", persona, err))
+			break
 		}
 		if err != nil {
 			// A broken review casts no vote. On a blocking gate the
 			// missing GO keeps the gate closed (see aggregateVotes).
 			fmt.Fprintf(os.Stderr, "⚠️  Persona %s review failed: %v\n", persona, err)
 			blockers = append(blockers, fmt.Sprintf("%s review failed: %v", persona, err))
+			broken = true
 			continue
 		}
 
@@ -282,6 +293,17 @@ func (g *MultiPersonaGate) executeReview(phaseName string, config *GateConfig) *
 
 	// Aggregate votes based on gate tier
 	return g.aggregateVotes(votes, blockers, config)
+}
+
+// hasBlockingNoGo reports whether any collected vote is a NO-GO from a
+// persona that can block.
+func hasBlockingNoGo(votes []Vote) bool {
+	for _, v := range votes {
+		if v.Verdict == "NO-GO" && v.CanBlock {
+			return true
+		}
+	}
+	return false
 }
 
 // enforceGate applies decision rules based on gate tier and votes
@@ -328,7 +350,7 @@ func (g *MultiPersonaGate) aggregateVotes(votes []Vote, blockers []string, confi
 			Status:   "CONDITIONAL",
 			Message:  "No persona votes collected (review failures)",
 			Votes:    votes,
-			Blockers: []string{"Unable to collect persona reviews"},
+			Blockers: append([]string{"Unable to collect persona reviews"}, blockers...),
 		}
 	}
 

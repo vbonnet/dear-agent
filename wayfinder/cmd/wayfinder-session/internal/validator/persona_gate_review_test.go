@@ -222,3 +222,68 @@ func TestReviewWithMapsTheRegistryAndBackendIntoTheVote(t *testing.T) {
 		t.Error("a persona missing from the registry was reviewed")
 	}
 }
+
+// scripted returns a reviewer that answers each persona from the map and
+// reports refused credentials for every persona not in it.
+func scripted(answers map[string]func() (*Vote, error)) personaReviewer {
+	return func(persona, _, _, _ string) (*Vote, error) {
+		if answer, ok := answers[persona]; ok {
+			return answer()
+		}
+		return nil, fmt.Errorf("%w (oauth: not logged in)", reviewpersona.ErrNoCredentials)
+	}
+}
+
+func goVote(persona string) func() (*Vote, error) {
+	return func() (*Vote, error) { return voteAs(allGO())(persona, "", "", "PLAN") }
+}
+
+// TestPlanGateKeepsEarlierVerdictsWhenCredentialsRunOut is the regression for
+// a NO-GO, or a broken review, being dropped because a later persona could
+// not sign in. A missing login may skip a review that found nothing; it must
+// not erase what an earlier one found.
+func TestPlanGateKeepsEarlierVerdictsWhenCredentialsRunOut(t *testing.T) {
+	cases := map[string]struct {
+		answers   map[string]func() (*Vote, error)
+		wantBlock string
+	}{
+		"blocking NO-GO before the login ran out": {
+			answers: map[string]func() (*Vote, error){
+				"tech-lead": goVote("tech-lead"),
+				"security-engineer": func() (*Vote, error) {
+					return voteAs(map[string]string{"security-engineer": "NO-GO"})("security-engineer", "", "", "PLAN")
+				},
+			},
+			wantBlock: "BLOCKED",
+		},
+		"broken review before the login ran out": {
+			answers: map[string]func() (*Vote, error){
+				"tech-lead": func() (*Vote, error) { return nil, errors.New("review answer is empty") },
+			},
+			wantBlock: "CONDITIONAL",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			withReview(t, api(), nil, scripted(tc.answers))
+			l := &GateLedger{}
+			err := ValidateGate(writePlan(t), "PLAN", nil, l)
+			if err == nil || !strings.Contains(err.Error(), tc.wantBlock) {
+				t.Fatalf("want a %s block, got %v (ledger %v)", tc.wantBlock, err, l.Entries())
+			}
+			if !strings.Contains(err.Error(), "could not run") {
+				t.Errorf("block does not say a later review could not run: %v", err)
+			}
+		})
+	}
+
+	// Only approvals before the login ran out: still a recorded skip.
+	withReview(t, api(), nil, scripted(map[string]func() (*Vote, error){"tech-lead": goVote("tech-lead")}))
+	l := &GateLedger{}
+	if err := ValidateGate(writePlan(t), "PLAN", nil, l); err != nil {
+		t.Fatalf("PLAN blocked when only an approval came before the login ran out: %v", err)
+	}
+	if e := l.Entries(); len(e) != 1 || e[0].Result != ResultSkipped {
+		t.Fatalf("want one skipped review, got %v", e)
+	}
+}
