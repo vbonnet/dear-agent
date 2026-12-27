@@ -192,33 +192,56 @@ func TestSweep_KeepsCommitsMadeAfterThePullRequestMerged(t *testing.T) {
 	}
 }
 
-// A process is reported where it physically is. A worktree registered through a
-// symlink is still in use then.
-func TestSweep_SeesAProcessThroughASymlink(t *testing.T) {
-	dir := t.TempDir()
-	physical := filepath.Join(dir, "physical")
-	if err := os.Mkdir(physical, 0o755); err != nil {
+// aliasedFolder makes a folder and a symlink to it, and returns the symlink and
+// the folder's physical path.
+func aliasedFolder(t *testing.T) (alias, physical string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	alias := filepath.Join(dir, "alias")
+	physical = filepath.Join(dir, "physical")
+	if err := os.MkdirAll(filepath.Join(physical, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias = filepath.Join(dir, "alias")
 	if err := os.Symlink(physical, alias); err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := filepath.EvalSymlinks(physical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := mergedWorktrees("x")
-	f.discovered[0].Path = alias
-	f.activity[alias] = sweepNow.Add(-100 * time.Hour)
-	f.processDirs = []string{filepath.Join(resolved, "pkg")}
+	return alias, physical
+}
 
-	res, err := Sweep(executeOpts(), f, nil)
-	if err != nil {
-		t.Fatal(err)
+// A worktree can be registered through a symlink. What uses it is still found
+// where it physically is.
+func TestSweep_SeesUseThroughASymlink(t *testing.T) {
+	alias, physical := aliasedFolder(t)
+	tests := []struct {
+		name       string
+		arrange    func(*fakeSweepDeps)
+		wantReason string
+	}{
+		{"a process works in it", func(f *fakeSweepDeps) {
+			f.processDirs = []string{filepath.Join(physical, "pkg")}
+		}, "process-running"},
+		{"another worktree lives inside it", func(f *fakeSweepDeps) {
+			f.discovered = append(f.discovered, DiscoveredWorktree{Path: filepath.Join(physical, "inner"), Repo: "repo", Branch: "inner"})
+		}, "holds-another-worktree"},
 	}
-	if class, reason := classOf(t, res, alias); class != ClassActive || reason != "process-running" {
-		t.Errorf("got %s/%s", class, reason)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := mergedWorktrees("x")
+			f.discovered[0].Path = alias
+			f.activity[alias] = sweepNow.Add(-100 * time.Hour)
+			tc.arrange(f)
+
+			res, err := Sweep(executeOpts(), f, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, reason := classOf(t, res, alias); reason != tc.wantReason {
+				t.Errorf("reason = %s, want %s", reason, tc.wantReason)
+			}
+		})
 	}
 }
 

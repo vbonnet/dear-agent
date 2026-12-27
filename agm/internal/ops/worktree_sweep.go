@@ -334,14 +334,19 @@ func gatherUse(deps SweepDeps, discovered []DiscoveredWorktree) (worktreeUse, er
 		activityErr:   map[string]error{},
 		holdsWorktree: map[string]bool{},
 	}
-	for _, dw := range discovered {
+	// Two worktrees can be registered through different symlinks.
+	physical := make([]string, len(discovered))
+	for i, dw := range discovered {
+		physical[i] = canonicalPath(dw.Path)
+	}
+	for i, dw := range discovered {
 		when, err := deps.LastActivity(dw.Path)
 		if err != nil {
 			use.activityErr[dw.Path] = err
 		}
 		use.lastActivity[dw.Path] = when
-		for _, other := range discovered {
-			if other.Path != dw.Path && underBase(other.Path, dw.Path) {
+		for _, other := range physical {
+			if other != physical[i] && underBase(other, physical[i]) {
 				use.holdsWorktree[dw.Path] = true
 			}
 		}
