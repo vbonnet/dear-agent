@@ -45,6 +45,10 @@ if "$HOME/pre-merge-commit" --dry-run --verbose >"$HOME/invalid.log" 2>&1; then
     echo "Malformed policy was accepted" >&2
     exit 1
 fi
-grep -Fq 'Failed to load CI policy' "$HOME/invalid.log"
+if ! grep -Fq 'Failed to load CI policy' "$HOME/invalid.log"; then
+    echo "Malformed policy failed for an unexpected reason" >&2
+    cat "$HOME/invalid.log" >&2
+    exit 1
+fi
 echo "The target policy selected workflows and rejected invalid YAML."
 CHECK
