@@ -466,7 +466,9 @@ func runStreaming(ctx context.Context, timeout time.Duration, name string, args 
 	var diagnostic stderrCapture
 	cmd.Stderr = io.MultiWriter(os.Stderr, &diagnostic)
 	if err := cmd.Run(); err != nil {
-		if cctx.Err() != nil {
+		// The deadline can expire while a descendant still holds stderr.
+		// A normal exit already supplied the direct child's actual status.
+		if cctx.Err() != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
 			return fmt.Errorf("%s timed out after %s", name, timeout)
 		}
 		// ErrWaitDelay means the child succeeded but an inherited pipe

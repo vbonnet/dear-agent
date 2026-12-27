@@ -74,20 +74,27 @@ func TestStderrCaptureIsBounded(t *testing.T) {
 
 func TestSuccessfulRebaseWithInheritedStderr(t *testing.T) {
 	// The direct child succeeds. A descendant retaining the pipe must not
-	// turn that exit status into a failure when the log drain times out.
-	err := runStreaming(t.Context(), 5*time.Second, "sh", "-c", "sleep 2 & exit 0")
+	// turn the result into a timeout when the deadline passes during drain.
+	err := runStreaming(t.Context(), 800*time.Millisecond, "sh", "-c", "sleep 2 & exit 0")
 	if err != nil {
 		t.Fatalf("successful command reported a failure: %v", err)
 	}
 }
 
 func TestFailedRebaseWithInheritedStderr(t *testing.T) {
-	// A descendant holds the pipe open beyond WaitDelay. The direct
+	// A descendant holds the pipe open beyond the deadline and WaitDelay. The direct
 	// child's status and diagnostic still belong to the audit entry.
-	err := runStreaming(t.Context(), 5*time.Second, "sh", "-c",
+	err := runStreaming(t.Context(), 800*time.Millisecond, "sh", "-c",
 		`printf 'branch moved\n' >&2; (sleep 2; printf 'late\n' >&2) & exit 17`)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "branch moved") {
 		t.Fatalf("lost cause or exit status: %v", err)
+	}
+}
+
+func TestRebaseTimeoutWhileChildIsRunning(t *testing.T) {
+	err := runStreaming(t.Context(), 100*time.Millisecond, "sh", "-c", "exec sleep 5")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("running child exceeded its deadline: %v", err)
 	}
 }
