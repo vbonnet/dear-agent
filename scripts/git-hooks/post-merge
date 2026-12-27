@@ -632,7 +632,7 @@ create_detached_build_dir() {
 
   [ -n "${build_commit}" ] || return 1
   # Git reports physical worktree paths even if TMPDIR is an alias.
-  _tmp="$(CDPATH= cd -P -- "${_tmp}" && pwd -P)" || return 1
+  _tmp="$(CDPATH='' cd -P -- "${_tmp}" && pwd -P)" || return 1
   reclaim_abandoned_build_dirs
   # The owner's PID is part of the name so a later run can tell a build that is
   # still going from one whose hook was killed (see reclaim_abandoned_build_dirs).

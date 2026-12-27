@@ -74,7 +74,7 @@ func TestRebuild_CleansUpFailedWorktreeAdd(t *testing.T) {
 	hooks := t.TempDir()
 	witness := filepath.Join(hooks, "checkout")
 	git(t, local, "config", "core.hooksPath", hooks)
-	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\npwd > \"$CHECKOUT_MARKER\"\nexit 1\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\npwd > \"$CHECKOUT_MARKER\"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	_, output := runRebuildOutput(t, local, "TMPDIR="+root, "CHECKOUT_MARKER="+witness)
@@ -121,6 +121,7 @@ func TestRebuild_UnverifiableOwnerStays(t *testing.T) {
 	runRebuildRecord(t, local, "TMPDIR="+root)
 	got := linkedWorktrees(t, local)
 	slices.Sort(got)
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("want both unverifiable checkouts %v, got %v", want, got)
 	}
