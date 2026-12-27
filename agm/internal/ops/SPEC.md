@@ -279,7 +279,7 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
 
-**OPS-144** When a stale age is configured and neither git nor an uncommitted file shows use of a dirty, unpushed, detached or unmerged worktree within that age, the system shall classify it `STALE`, unless its session awaits input, its lock asks to preserve it, or its work cannot be saved.
+**OPS-144** When a stale age is configured and neither git nor an uncommitted file or a folder above one shows use of a dirty, unpushed, detached or unmerged worktree within that age, the system shall classify it `STALE`, unless its session awaits input, its lock asks to preserve it, or its work cannot be saved.
 
 **OPS-145** When `Sweep` executes on a `STALE` worktree, the system shall save its uncommitted files and any commit that no branch holds in the owning repository before it removes the folder, shall keep the branch, and shall report the ref that holds the saved work. If the worktree was clean when the system classified it, then the system shall let Git refuse the removal of one that has changed since.
 
