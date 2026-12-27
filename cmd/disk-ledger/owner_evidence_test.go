@@ -124,3 +124,39 @@ func TestHeartbeatCannotReplaceTheLedger(t *testing.T) {
 		t.Errorf("ledger = %q, %v, want it untouched", got, err)
 	}
 }
+
+// No history file exists at first startup. A heartbeat must not create one,
+// including through another name for a parent directory.
+func TestHeartbeatCannotCreateTheLedger(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	alias := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		useDefault bool
+	}{
+		{"absent", "runs", false},
+		{"missing parents", "logs/new/runs", false},
+		{"default location", ".agm/logs/diskledger.jsonl", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(home, tc.path)
+			args := []string{"--heartbeat", filepath.Join(alias, tc.path)}
+			if !tc.useDefault {
+				args = append(args, "--ledger", path)
+			}
+			var out, stderr bytes.Buffer
+			code, err := run(args, &out, &stderr)
+			if code != exitUsage || err == nil || out.Len() != 0 {
+				t.Errorf("exit=%d error=%v report length=%d", code, err, out.Len())
+			}
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Errorf("expected no ledger, stat error=%v", err)
+			}
+		})
+	}
+}
