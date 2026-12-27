@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/vroom/supervisor"
@@ -135,29 +134,20 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 	for _, group := range expandCacheRoots(cfg.Dirs) {
 		var measured []cacheMeasurement
 		var total int64
-		for _, dir := range group.roots {
+		for _, candidate := range group.roots {
 			res.Scanned++
-			if !isGoBuildCacheRoot(dir) {
-				// Nothing is deleted either way. A missing path, a non-directory,
-				// one we do not own, or a real directory holding real work is an
-				// ordinary skip; a root we could not read is a failed remediation.
-				if rerr := cacheRootReadError(dir); rerr != nil {
-					res.Errors[dir] = fmt.Sprintf("cannot read cache root to prove it: %v", rerr)
-					continue
-				}
-				res.Skipped[dir] = "not a proven Go build cache root"
+			dir := candidate.dir
+			if candidate.err != nil {
+				res.Errors[dir] = fmt.Sprintf("cannot read cache root to prove it: %v", candidate.err)
 				continue
 			}
-			m, ok := measureRemovable(dir, g)
+			m, ok, err := measureRemovable(dir, g)
+			if err != nil {
+				res.Errors[dir] = fmt.Sprintf("cannot measure cache root: %v", err)
+				continue
+			}
 			if !ok {
-				// Recheck the root just as we do when the initial proof fails.
-				// A missing or changed root is a skip. Persistent I/O failure
-				// must reach the admission brake even after a successful proof.
-				if rerr := cacheRootReadError(dir); rerr != nil {
-					res.Errors[dir] = fmt.Sprintf("cannot measure cache root: %v", rerr)
-					continue
-				}
-				res.Skipped[dir] = "cache root changed while measuring it"
+				res.Skipped[dir] = "not a proven Go build cache root"
 				continue
 			}
 			for shard, merr := range m.errs {
@@ -201,90 +191,8 @@ func trimCanonicalCaches(cfg canonicalCacheConfig) canonicalCacheTrimResult {
 // actual GOCACHE.
 var canonicalCacheTrimGuard func(dirs []string)
 
-// cacheRootReadError reports the I/O failure that kept dir from being read for
-// the structural proof, or nil when dir was readable or is simply not a cache
-// this watchdog owns: absent (the default lint-cache paths often are), not a
-// directory, or owned by another user. Those are configuration facts, not
-// remediation failures, and must not latch the admission brake on every tick.
-func cacheRootReadError(dir string) error {
-	info, err := os.Stat(dir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return nil
-		}
-		return err
-	}
-	if !info.IsDir() || !isOwner(info, int64(os.Geteuid())) {
-		return nil
-	}
-	entries, err := readCacheDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if err := entryReadError(e); err != nil {
-			return fmt.Errorf("%s: %w", e.Name(), err)
-		}
-	}
-	// The root read cleanly, but the proof also reads a sample of shards. A
-	// shard the proof could not read is the same remediation failure as an
-	// unreadable root (DW-61): foreign content stays an ordinary skip, an I/O
-	// fault does not.
-	shards, _, ok := cacheShards(dir)
-	if !ok || len(shards) < minHexShards {
-		return nil
-	}
-	for _, shard := range sampledShards(shards) {
-		if err := shardReadError(shard); err != nil {
-			return fmt.Errorf("shard %s: %w", filepath.Base(shard), err)
-		}
-	}
-	return nil
-}
-
-// shardReadError repeats every read the structural proof makes inside one
-// shard, its listing, each entry's metadata, and each executable-cache
-// directory with its entries, and returns the first I/O failure. An entry
-// that vanished mid-read is a concurrent build's ordinary churn, not a fault.
-func shardReadError(shard string) error {
-	entries, err := readCacheDir(shard)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if err := entryReadError(e); err != nil {
-			return err
-		}
-		if !e.IsDir() || !strings.HasSuffix(e.Name(), "-d") {
-			continue
-		}
-		execEntries, err := readCacheDir(filepath.Join(shard, e.Name()))
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			return fmt.Errorf("%s: %w", e.Name(), err)
-		}
-		for _, ee := range execEntries {
-			if err := entryReadError(ee); err != nil {
-				return fmt.Errorf("%s: %w", e.Name(), err)
-			}
-		}
-	}
-	return nil
-}
-
-func entryReadError(e os.DirEntry) error {
-	if _, err := e.Info(); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-// readCacheDir lists a cache root for the structural proof and for
-// cacheRootReadError. It is a variable only so a test can inject the I/O
-// fault a permission bit cannot produce for root (DW-61); production never
-// reassigns it.
+// readCacheDir is the filesystem boundary for deterministic I/O faults
+// in tests, including when permission bits have no effect under root.
 var readCacheDir = os.ReadDir
 
 // cacheMeasurement is one root measured once.
@@ -309,11 +217,11 @@ type cacheMeasurement struct {
 	errs map[string]error
 }
 
-// measureRemovable walks each shard of dir exactly once.
-func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, bool) {
-	shards, _, ok := cacheShards(dir)
-	if !ok {
-		return cacheMeasurement{}, false
+// measureRemovable revalidates the root before walking each proven shard once.
+func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, bool, error) {
+	shards, err := provenCacheShards(dir)
+	if err != nil || len(shards) == 0 {
+		return cacheMeasurement{}, false, err
 	}
 	m := cacheMeasurement{root: dir, shards: shards, sizes: make(map[string]int64, len(shards))}
 	for _, shard := range shards {
@@ -327,7 +235,7 @@ func measureRemovable(dir string, g canonicalCacheConfig) (cacheMeasurement, boo
 		m.sizes[shard] = size
 		m.total += size
 	}
-	return m, true
+	return m, true, nil
 }
 
 // dirBytesStrict is dirBytes for the budget decision: it returns the first
@@ -563,62 +471,60 @@ func xdgCacheHome(fallback string) string {
 	return fallback
 }
 
-// expandCacheRoots resolves each configured path to the cache roots under it.
-//
-// A configured path is usually a cache root itself. It can also be a parent of
-// several, which is how preflight keys its lint cache per checkout, and a
-// parent of cache roots is not itself a proven root: its entries are named
-// directories rather than hex shards, so the structural proof rejects it and
-// every cache beneath it stays unreachable. One level of expansion covers that
-// layout without loosening the proof each root still has to pass.
-//
-// A child that fails the proof because it could not be read is kept in the
-// group rather than dropped (DW-61). trimCanonicalCaches then records it as an
-// error, exactly as it would an unreadable configured root: an unmeasured
-// per-checkout cache is still an unremediated consumer, and dropping it let a
-// successful worktree sweep leave the admission brake off. A missing,
-// non-directory or foreign-owned child is still ignored, as before.
-// cacheGroup is the roots discovered under one configured path. The budget
-// applies to the group, because the configured path is what the operator sized
-// it for.
+// The budget applies to all cache roots under the configured path together.
 type cacheGroup struct {
 	configured string
-	roots      []string
+	roots      []cacheCandidate
 }
 
+// Preserve the first proof failure through discovery. A transient error can
+// otherwise disappear on a retry, allowing a cache to be trimmed after a
+// failed read or to vanish from its parent's report (DW-61).
+type cacheCandidate struct {
+	dir string
+	err error
+}
+
+// expandCacheRoots checks at most one level of children for the per-checkout
+// lint caches (DW-59). Each candidate must still pass proof at measurement.
 func expandCacheRoots(dirs []string) []cacheGroup {
 	var out []cacheGroup
 	for _, dir := range dirs {
-		// A configured path that is a cache root, or one the proof could not
-		// read (DW-61), is its own group: an unreadable shard must be reported
-		// against the cache, not mistaken for a child cache under a parent.
-		if isGoBuildCacheRoot(dir) || cacheRootReadError(dir) != nil {
-			out = append(out, cacheGroup{configured: dir, roots: []string{dir}})
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			out = append(out, cacheGroup{configured: dir, roots: []string{dir}})
-			continue
-		}
-		var children []string
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			child := filepath.Join(dir, e.Name())
-			if isGoBuildCacheRoot(child) || cacheRootReadError(child) != nil {
-				children = append(children, child)
-			}
-		}
-		if len(children) == 0 {
-			out = append(out, cacheGroup{configured: dir, roots: []string{dir}})
-			continue
-		}
-		sort.Strings(children)
-		out = append(out, cacheGroup{configured: dir, roots: children})
+		out = append(out, cacheGroup{configured: dir, roots: discoverCacheRoots(dir)})
 	}
 	return out
+}
+
+func discoverCacheRoots(dir string) []cacheCandidate {
+	shards, err := provenCacheShards(dir)
+	if err != nil || len(shards) != 0 {
+		return []cacheCandidate{{dir, err}}
+	}
+	// A foreign-owned or absent path is not an error even if we cannot
+	// list it. Only inspect children of our own directories.
+	info, err := ownedCacheDirectory(dir)
+	if err != nil || info == nil {
+		return []cacheCandidate{{dir, cacheReadError(err)}}
+	}
+	entries, err := readCacheDir(dir)
+	if err != nil {
+		return []cacheCandidate{{dir, cacheReadError(err)}}
+	}
+	var children []cacheCandidate
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		child := filepath.Join(dir, e.Name())
+		shards, err := provenCacheShards(child)
+		if err != nil || len(shards) != 0 {
+			children = append(children, cacheCandidate{child, err})
+		}
+	}
+	if len(children) == 0 {
+		return []cacheCandidate{{dir, nil}}
+	}
+	return children
 }
 
 // goEnvTimeout bounds the toolchain query. The watchdog runs on a breached

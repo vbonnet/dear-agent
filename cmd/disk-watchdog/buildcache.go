@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -98,16 +100,39 @@ const shardSampleSize = 32
 //
 // Every failure path returns false, so an unreadable directory is kept.
 func isGoBuildCacheRoot(dir string) bool {
-	shards, rootInfo, ok := cacheShards(dir)
-	if !ok || len(shards) < minHexShards {
-		return false
-	}
-	return shardsHoldOnlyCacheEntries(sampledShards(shards), rootInfo)
+	shards, err := provenCacheShards(dir)
+	return err == nil && len(shards) != 0
 }
 
-// sampledShards is the fixed, sorted subset of shards the structural proof
-// reads. cacheRootReadError reads the same subset, so an I/O fault the proof
-// met is the fault it reports.
+// provenCacheShards returns the shards at a proven cache root. A structural
+// mismatch or a path that disappeared is a skip. An I/O fault is returned
+// from the read that saw it, even if a retry would succeed (DW-61).
+func provenCacheShards(dir string) ([]string, error) {
+	shards, rootInfo, err := cacheShards(dir)
+	if err != nil || len(shards) < minHexShards {
+		return nil, cacheReadError(err)
+	}
+	euid := int64(os.Geteuid())
+	for _, shard := range sampledShards(shards) {
+		valid, err := shardHoldsOnlyCacheEntries(shard, rootInfo, euid)
+		if err != nil {
+			return nil, cacheReadError(fmt.Errorf("shard %s: %w", filepath.Base(shard), err))
+		}
+		if !valid {
+			return nil, nil
+		}
+	}
+	return shards, nil
+}
+
+func cacheReadError(err error) error {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil
+	}
+	return err
+}
+
+// sampledShards is the fixed, sorted subset checked by the structural proof.
 func sampledShards(shards []string) []string {
 	shards = append([]string(nil), shards...)
 	sort.Strings(shards)
@@ -134,31 +159,39 @@ func isOwner(fi os.FileInfo, euid int64) bool {
 	return int64(stat.Uid) == euid
 }
 
-// cacheShards returns dir's hex shard directories, reporting ok=false as soon
+func ownedCacheDirectory(dir string) (os.FileInfo, error) {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() || !isOwner(info, int64(os.Geteuid())) {
+		return nil, err
+	}
+	return info, nil
+}
+
+// cacheShards returns no shards as soon
 // as it sees anything that is neither a shard nor known furniture. A symlink
 // at this level also disqualifies: following one is how a reaper gets steered
 // outside the tree it was pointed at.
-func cacheShards(dir string) (shards []string, rootInfo os.FileInfo, ok bool) {
-	rootInfo, err := os.Stat(dir)
-	if err != nil {
-		return nil, nil, false
+func cacheShards(dir string) (shards []string, rootInfo os.FileInfo, err error) {
+	rootInfo, err = ownedCacheDirectory(dir)
+	if err != nil || rootInfo == nil {
+		return nil, nil, err
 	}
 	euid := int64(os.Geteuid())
-	if !isOwner(rootInfo, euid) {
-		return nil, nil, false
-	}
 	entries, err := readCacheDir(dir)
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, err
 	}
 	for _, e := range entries {
 		name := e.Name()
 		info, ierr := e.Info()
-		if ierr != nil || info.Mode()&os.ModeSymlink != 0 {
-			return nil, nil, false
+		if ierr != nil {
+			return nil, nil, fmt.Errorf("%s: %w", name, ierr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, nil
 		}
 		if !sameDevice(info, rootInfo) || !isOwner(info, euid) {
-			return nil, nil, false
+			return nil, nil, nil
 		}
 		switch {
 		case e.IsDir() && hexShard.MatchString(name):
@@ -168,72 +201,66 @@ func cacheShards(dir string) (shards []string, rootInfo os.FileInfo, ok bool) {
 		case e.IsDir() && buildCacheFurnitureDirs[name]:
 			// a directory Go creates itself; not a shard, and never trimmed
 		default:
-			return nil, nil, false
+			return nil, nil, nil
 		}
 	}
-	return shards, rootInfo, true
+	return shards, rootInfo, nil
 }
 
-// shardsHoldOnlyCacheEntries reports whether every given shard contains only
-// content-addressed cache files or Go executable cache directories — or nothing,
-// which is what a trimmed or externally-emptied cache leaves behind. An unreadable shard is a false.
-func shardsHoldOnlyCacheEntries(shards []string, rootInfo os.FileInfo) bool {
-	euid := int64(os.Geteuid())
-	for _, shard := range shards {
-		if !shardHoldsOnlyCacheEntries(shard, rootInfo, euid) {
-			return false
-		}
-	}
-	return true
-}
-
-func shardHoldsOnlyCacheEntries(shard string, rootInfo os.FileInfo, euid int64) bool {
+func shardHoldsOnlyCacheEntries(shard string, rootInfo os.FileInfo, euid int64) (bool, error) {
 	shardBase := filepath.Base(shard)
 	names, err := readCacheDir(shard)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, n := range names {
-		if !isValidShardEntry(shard, shardBase, n, rootInfo, euid) {
-			return false
+		valid, err := isValidShardEntry(shard, shardBase, n, rootInfo, euid)
+		if err != nil || !valid {
+			return false, err
 		}
 	}
-	return true
+	return true, nil
 }
 
-func isValidShardEntry(shard, shardBase string, n os.DirEntry, rootInfo os.FileInfo, euid int64) bool {
+func isValidShardEntry(shard, shardBase string, n os.DirEntry, rootInfo os.FileInfo, euid int64) (bool, error) {
 	name := n.Name()
 	if !cacheEntryFile.MatchString(name) || len(name) < 2 || name[:2] != shardBase {
-		return false
+		return false, nil
 	}
 	info, ierr := n.Info()
-	if ierr != nil || info.Mode()&os.ModeSymlink != 0 {
-		return false
+	if ierr != nil {
+		return false, fmt.Errorf("%s: %w", name, ierr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, nil
 	}
 	if !sameDevice(info, rootInfo) || !isOwner(info, euid) {
-		return false
+		return false, nil
 	}
 	if !n.IsDir() {
-		return info.Mode().IsRegular()
+		return info.Mode().IsRegular(), nil
 	}
 	if !strings.HasSuffix(name, "-d") {
-		return false
+		return false, nil
 	}
 	return isValidExecDirEntry(filepath.Join(shard, name), rootInfo, euid)
 }
 
-func isValidExecDirEntry(execDir string, rootInfo os.FileInfo, euid int64) bool {
+func isValidExecDirEntry(execDir string, rootInfo os.FileInfo, euid int64) (bool, error) {
 	execEntries, err := readCacheDir(execDir)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, ee := range execEntries {
 		einfo, err := ee.Info()
-		if err != nil || !einfo.Mode().IsRegular() || !sameDevice(einfo, rootInfo) || !isOwner(einfo, euid) {
-			return false
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", ee.Name(), err)
+		}
+		if !einfo.Mode().IsRegular() || !sameDevice(einfo, rootInfo) || !isOwner(einfo, euid) {
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // findBuildCacheRoots walks root to at most maxDepth levels and returns every

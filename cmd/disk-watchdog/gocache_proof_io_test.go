@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -284,45 +285,113 @@ func TestTrimCanonicalCaches_UnreadableRootEntryIsAnError(t *testing.T) {
 	}
 }
 
-// A root read error must reach the admission brake no matter when the
-// filesystem becomes unreadable during a pass. Replay every prefix of a
-// successful pass without assuming how many times the root is listed.
+// A single failed read must stop deletion and reach the admission brake.
+// Exercise every root listing of a real trim without pinning the number
+// of discovery, proof, or measurement passes.
 func TestCacheRootReadFailureDuringTrim(t *testing.T) {
-	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
-	cold := filepath.Join(root, "00", shardEntryName("00"))
-	old := time.Now().Add(-48 * time.Hour)
-	if err := os.Chtimes(cold, old, old); err != nil {
-		t.Fatal(err)
-	}
-	before := cacheBytes(t, root)
-	cfg := canonicalCacheConfig{Dirs: []string{root}}
 	saved := readCacheDir
 	t.Cleanup(func() { readCacheDir = saved })
+	fixture := func(t *testing.T) string {
+		t.Helper()
+		root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+		aged(t, filepath.Join(root, "00", shardEntryName("00")), 48*time.Hour)
+		return root
+	}
+	trim := func(root string) canonicalCacheTrimResult {
+		return trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}, Trim: true})
+	}
+
+	control := fixture(t)
 	reads := 0
 	readCacheDir = func(name string) ([]os.DirEntry, error) {
-		if name == root {
+		if name == control {
 			reads++
 		}
 		return saved(name)
 	}
-	if res := trimCanonicalCaches(cfg); len(res.Errors) != 0 || reads == 0 || res.BytesReclaimable == 0 {
-		t.Fatalf("fixture was not measured: %+v", res)
+	if res := trim(control); len(res.Errors) != 0 || reads == 0 || res.BytesReclaimed == 0 {
+		t.Fatalf("fixture not trimmed: %+v", res)
 	}
-	cfg.Trim = true
-	for allowed := range reads {
-		n := 0
-		readCacheDir = func(name string) ([]os.DirEntry, error) {
-			if name == root {
-				if n >= allowed {
+	for i := range reads {
+		for _, fault := range []string{"transient", "persistent", "disappeared", "metadata"} {
+			t.Run(fmt.Sprintf("%s/read-%d", fault, i+1), func(t *testing.T) {
+				root := fixture(t)
+				before := cacheBytes(t, root)
+				retained := root
+				n := 0
+				readCacheDir = func(name string) ([]os.DirEntry, error) {
+					if name != root {
+						return saved(name)
+					}
+					n++
+					if n == i+1 || fault == "persistent" && n > i {
+						switch fault {
+						case "disappeared":
+							retained += ".moved"
+							if err := os.Rename(root, retained); err != nil {
+								t.Fatal(err)
+							}
+						case "metadata":
+							entries, err := saved(name)
+							if err != nil || len(entries) == 0 {
+								t.Fatalf("missing fixture: %v", err)
+							}
+							entries[0] = faultyEntry{entries[0]}
+							return entries, nil
+						default:
+							return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.EIO}
+						}
+					}
+					return saved(name)
+				}
+				res := trim(root)
+				if n <= i || res.BytesReclaimed != 0 || len(res.Trimmed) != 0 || cacheBytes(t, retained) != before {
+					t.Errorf("failed read must leave all files intact: %+v", res)
+				}
+				if fault == "disappeared" {
+					if len(res.Errors) != 0 || res.Skipped[root] == "" {
+						t.Errorf("missing cache must be a skip: %+v", res)
+					}
+					return
+				}
+				if !strings.Contains(res.Errors[root], syscall.EIO.Error()) || res.Skipped[root] != "" {
+					t.Errorf("original read failure lost: %+v", res)
+				}
+				if d := decideBrake(true, &sweepResult{Removed: []string{"/w/a"}}, &res); !d.Engage {
+					t.Error("a breached tick with an unreadable cache did not engage the brake")
+				}
+			})
+		}
+	}
+}
+
+// Discovery errors on a child must survive even if the next read would
+// succeed. The same rule covers the shard sampled by the structural proof.
+func TestDiscoveredCacheReadErrorIsNotRetriedAway(t *testing.T) {
+	for _, where := range []string{"child", "sampled-shard"} {
+		t.Run(where, func(t *testing.T) {
+			parent := t.TempDir()
+			root := mkBuildCache(t, filepath.Join(parent, "go-build"))
+			aged(t, filepath.Join(root, "00", shardEntryName("00")), 48*time.Hour)
+			before := cacheBytes(t, root)
+			failed := root
+			if where == "sampled-shard" {
+				failed = filepath.Join(root, "00")
+			}
+			saved := readCacheDir
+			t.Cleanup(func() { readCacheDir = saved })
+			readCacheDir = func(name string) ([]os.DirEntry, error) {
+				if name == failed {
+					readCacheDir = saved
 					return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.EIO}
 				}
-				n++
+				return saved(name)
 			}
-			return saved(name)
-		}
-		res := trimCanonicalCaches(cfg)
-		if res.Errors[root] == "" || res.Skipped[root] != "" || res.BytesReclaimed != 0 || cacheBytes(t, root) != before {
-			t.Errorf("after %d root reads: want a visible failure and unchanged files, got %+v", allowed, res)
-		}
+			res := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{parent}, Trim: true})
+			if !strings.Contains(res.Errors[root], syscall.EIO.Error()) || res.Skipped[root] != "" ||
+				res.BytesReclaimed != 0 || len(res.Trimmed) != 0 || cacheBytes(t, root) != before {
+				t.Errorf("want original error at the child root with all files intact: %+v", res)
+			}
+		})
 	}
 }
