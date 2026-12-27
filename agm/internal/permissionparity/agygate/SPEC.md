@@ -13,7 +13,7 @@ file and decides each call with the same matching rules as `piadapter`.
 
 **AGY-GATE-01** When AGM prepares any AGY launch, the system shall write the session's mode and resolved allowlist to an owner-only policy file in AGM-private storage, keyed by a hash of the session name, through an atomic rename that refuses symlink and non-regular targets. A session without a recorded AGM policy gets AGM's default allowlist; a recorded policy without entries stays empty, and a resumed session gets the allowlist it was created with.
 
-**AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as its own named hook matching every tool in the user-level hooks file of the environment AGY will run with, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written.
+**AGY-GATE-02** When AGM prepares an AGY launch that bypasses AGY's prompts, the system shall register the gate as its own named hook matching every tool in the user-level hooks file of the environment AGY will run with, keep every other hook entry, replace an older AGM gate entry, and stop the launch if the file cannot be read, parsed or written, or if `AGM_AGY_GATE_ROOT` or `AGM_AGY_HOOKS_FILE` is a relative path.
 
 **AGY-GATE-03** When the private AGY executor is about to start a prompt-free launch, the system shall re-check, in the environment AGY will run with, that the session's policy is gated for that exact mode and that the registered gate is unchanged, enabled and points at the running agm binary, and shall refuse to start AGY otherwise.
 
@@ -21,7 +21,7 @@ file and decides each call with the same matching rules as `piadapter`.
 
 **AGY-GATE-05** When the gate receives a shell command with unquoted shell control, redirection or command substitution, the system shall not pre-approve it from a prefix allowlist entry.
 
-**AGY-GATE-06** When the gate receives an MCP call or another unmapped tool, the system shall name an MCP call `mcp__<server>__<tool>` from its arguments and allow the tool only for an allowlist entry naming that exact tool or its `mcp__<server>` prefix.
+**AGY-GATE-06** When the gate receives an MCP call or another unmapped tool, the system shall name an MCP call `mcp__<server>__<tool>` from its arguments and allow the tool only for an allowlist entry naming that exact tool or its `mcp__<server>` prefix. When AGY calls an eager MCP tool by its own name, `mcp_<server>_<tool>`, the system shall allow it for the entry naming that server and tool, and for a server entry only when no other server could own the name.
 
 **AGY-GATE-07** When the gate runs with `AGM_AGY_GATE_SESSION` set but the policy is missing, unreadable, group- or world-accessible, written for another session, the payload cannot be parsed, or the gate panics, the system shall deny the call.
 
@@ -41,6 +41,9 @@ file and decides each call with the same matching rules as `piadapter`.
   upgrade, because AGY 1.1.21 was reported not to run hooks under that flag.
 - Web tools have no target in the matcher shared with Pi. `WebFetch(*)` and
   `WebSearch(*)` work; a rule scoped to a site or query allows nothing.
+- An eager MCP tool whose name holds an underscore, such as
+  `mcp_github_get_issue`, does not show where its server name ends. An
+  `mcp__github` entry does not cover it; list `mcp__github__get_issue`.
 - AGY runs the tool when a user hook cannot start or times out. The launch-time
   check covers a missing or changed registration, not an agm binary removed
   while the session runs. Only organization-managed AGY hooks fail closed.

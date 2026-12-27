@@ -57,6 +57,12 @@ func TestDecide(t *testing.T) {
 		{"mcp server prefix needs separator", "call_mcp_tool", map[string]any{"ServerName": "beadsevil", "ToolName": "x"}, false},
 		{"mcp server posing as another", "call_mcp_tool", map[string]any{"ServerName": "beads__x", "ToolName": "y"}, false},
 		{"mcp call without a server", "call_mcp_tool", map[string]any{"ToolName": "close"}, false},
+		{"eager mcp exact tool", "mcp_github_get_pull_request", nil, true},
+		{"eager mcp server prefix", "mcp_beads_close", nil, true},
+		{"eager mcp other tool of exact-listed server", "mcp_github_merge_pull_request", nil, false},
+		{"eager mcp name that another server could own", "mcp_beads_admin_close", nil, false},
+		{"eager mcp server without a tool", "mcp_beads_", nil, false},
+		{"eager mcp server not listed", "mcp_other_close", nil, false},
 		{"subagent not listed", "invoke_subagent", map[string]any{"Subagents": []any{}}, false},
 		{"unknown tool fails closed", "delete_everything", nil, false},
 		{"empty tool name", "", nil, false},
@@ -68,6 +74,15 @@ func TestDecide(t *testing.T) {
 				t.Fatalf("Decide(%q, %v) = %+v, want allow=%v", tc.tool, tc.input, got, tc.allow)
 			}
 		})
+	}
+}
+
+func TestMCPEntryWithoutAServerAllowsNothing(t *testing.T) {
+	policy := gated([]string{"mcp__", "mcp____close"})
+	for _, tool := range []string{"mcp__close", "mcp_close", "mcp____close_x"} {
+		if decision := Decide(policy, tool, nil); decision.Allow {
+			t.Errorf("%s was allowed: %+v", tool, decision)
+		}
 	}
 }
 
@@ -99,6 +114,18 @@ func TestScopedWebRulesAllowNothing(t *testing.T) {
 	} {
 		if decision := Decide(policy, tool, args); decision.Allow {
 			t.Errorf("%s was allowed by a rule the gate cannot check: %+v", tool, decision)
+		}
+	}
+}
+
+// AGY starts in the session's directory, not in the caller's, so a relative
+// path would name one file while preparing the launch and another in the hook.
+func TestGatePathsMustBeAbsolute(t *testing.T) {
+	for name, resolve := range map[string]func(func(string) string) (string, error){
+		rootEnv: InstallRoot, hooksFileEnv: InstallHooksPath,
+	} {
+		if path, err := resolve(func(string) string { return "relative/path" }); err == nil {
+			t.Errorf("a relative %s was accepted as %q", name, path)
 		}
 	}
 }

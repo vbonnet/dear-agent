@@ -45,8 +45,9 @@ var piToolNames = map[string]string{
 // matching Claude Code, where reads and searches never prompt.
 var readOnlyPiTools = map[string]bool{"read": true, "grep": true, "find": true, "ls": true}
 
-// mcpCallTool is the one AGY tool every MCP call goes through; the server and
-// tool it reaches are arguments.
+// mcpCallTool is the AGY tool that MCP calls go through by default; the server
+// and tool it reaches are arguments. A server configured as eager exposes its
+// tools as mcp_<server>_<tool> instead.
 const mcpCallTool = "call_mcp_tool"
 
 var commandKeys = []string{"CommandLine", "command"}
@@ -105,12 +106,27 @@ func customToolAllowed(allow []string, name string) bool {
 		if entry == name {
 			return true
 		}
-		if strings.HasPrefix(entry, "mcp__") && !strings.Contains(strings.TrimPrefix(entry, "mcp__"), "__") &&
-			strings.HasPrefix(name, entry+"__") {
+		target, isMCP := strings.CutPrefix(entry, "mcp__")
+		server, tool, namesTool := strings.Cut(target, "__")
+		if !isMCP || server == "" {
+			continue
+		}
+		if namesTool && name == "mcp_"+server+"_"+tool {
+			return true
+		}
+		if !namesTool && (strings.HasPrefix(name, entry+"__") || eagerToolOf(server, name)) {
 			return true
 		}
 	}
 	return false
+}
+
+// eagerToolOf reports whether an eager MCP tool can only belong to server. One
+// underscore separates the two parts, so "mcp_a_b_c" may be tool b_c of server
+// a or tool c of server a_b, and an entry for either server does not cover it.
+func eagerToolOf(server, name string) bool {
+	owner, tool, ok := strings.Cut(strings.TrimPrefix(name, "mcp_"), "_")
+	return ok && strings.HasPrefix(name, "mcp_") && owner == server && tool != "" && !strings.Contains(tool, "_")
 }
 
 func piCall(name string, input map[string]any) piadapter.ToolCall {

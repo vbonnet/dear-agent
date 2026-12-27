@@ -38,7 +38,7 @@ func InstallHooksPath(getenv func(string) string) (string, error) {
 // hooks elsewhere.
 func UserHooksPathIn(getenv func(string) string) (string, error) {
 	if path := getenv(hooksFileEnv); path != "" {
-		return path, nil
+		return absoluteOverride(hooksFileEnv, path)
 	}
 	home := getenv("HOME")
 	if home == "" {

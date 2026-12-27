@@ -69,13 +69,22 @@ func InstallRoot(getenv func(string) string) (string, error) {
 // is where the hook looks for it.
 func RootIn(getenv func(string) string) (string, error) {
 	if root := getenv(rootEnv); root != "" {
-		return root, nil
+		return absoluteOverride(rootEnv, root)
 	}
 	home := getenv("HOME")
 	if home == "" {
 		return "", errors.New("cannot locate the AGM permission policy (HOME is unset)")
 	}
 	return filepath.Join(home, ".agm", "agy"), nil
+}
+
+// absoluteOverride refuses a relative path. AGY starts in the session's
+// directory, not the caller's, so it would name two different files.
+func absoluteOverride(name, path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s must be an absolute path, got %q", name, path)
+	}
+	return path, nil
 }
 
 // PolicyPath returns the owner-only policy path for one AGM session name.
