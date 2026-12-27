@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
+	gmhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"golang.org/x/net/html"
 )
@@ -20,6 +22,7 @@ var (
 	researchFieldRe       = regexp.MustCompile(`(?i)^[ \t]*(?:decision|overlap|reuse strategy|tools used|repositories searched|keywords used|what it does):`)
 	priorLessonsHeadingRe = regexp.MustCompile(`(?i)^prior lessons\b`)
 	inlineBreaks          = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+	lessonPlaceholderRe   = regexp.MustCompile(`<[\p{L}_][\p{L}\p{N} _./-]*>`)
 	lessonFieldRe         = regexp.MustCompile(`(?i)^[ \t]*(searched|found):[ \t]*(.*)$`)
 )
 
@@ -108,10 +111,11 @@ func lessonProse(block ast.Node, source []byte) string {
 		}
 		switch inline := n.(type) {
 		case *ast.Text:
-			value := string(inline.Value(source))
+			raw := inline.Value(source)
+			value := string(raw)
 			_, literal := inline.Parent().(*ast.CodeSpan)
 			if !literal {
-				value = html.UnescapeString(value)
+				value = lessonInlineText(raw)
 			}
 			// Only a real paragraph line break starts another field. A
 			// newline inside a code span or an entity stays inline.
@@ -138,6 +142,19 @@ func lessonProse(block ast.Node, source []byte) string {
 	return out.String()
 }
 
+// lessonInlineText decodes Markdown escapes and character references in
+// rendering order. An escaped ampersand must stay literal even before "lt;".
+func lessonInlineText(raw []byte) string {
+	if !bytes.ContainsAny(raw, "\\&") {
+		return string(raw)
+	}
+	var rendered strings.Builder
+	writer := bufio.NewWriterSize(&rendered, len(raw))
+	gmhtml.DefaultWriter.Write(writer, raw)
+	_ = writer.Flush() // A strings.Builder write always succeeds.
+	return html.UnescapeString(rendered.String())
+}
+
 // lessonFieldAnswered reports whether a field says something, on its own line
 // or in the lines that follow it up to the next field. An unfilled
 // "<placeholder>" is not an answer.
@@ -153,7 +170,7 @@ func lessonFieldAnswered(value string, following []string) bool {
 		}
 	}
 	text := strings.Trim(strings.TrimSpace(value), " \t*_`")
-	return text != "" && !strings.HasPrefix(text, "<") && !strings.Contains(text, "<placeholder>")
+	return text != "" && !strings.HasPrefix(text, "<") && !lessonPlaceholderRe.MatchString(text)
 }
 
 func priorLessonsError(op, problem string) error {

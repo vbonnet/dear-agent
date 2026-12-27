@@ -29,6 +29,10 @@ func writeLessonsSection(t *testing.T, section string) string {
 
 func TestResearchCompletion_AcceptsPriorLessons(t *testing.T) {
 	cases := map[string]string{
+		"escaped labels":       "## Prior lessons\nSearched\\: archive for locks\nFound\\: none",
+		"escaped entity text":  "## Prior lessons\nSearched: archive for \\&lt;terms\\&gt;\nFound: none",
+		"numeric comparison":   "## Prior lessons\nSearched: latency < 1 second and > 2 ms\nFound: none",
+		"inline code entities": "## Prior lessons\nSearched: literal `&lt;terms&gt;`\nFound: none",
 		"HTML link label":      "## Prior lessons\nSearched: archive for locks\nFound: [<em>RETRO-1</em>](https://example.org/RETRO-1.md)",
 		"HTML with attributes": "## Prior lessons\nSearched: <span class=\"source\">archive for locks</span>\nFound: <strong><em>none</em></strong>",
 		"HTML continuation":    "## Prior lessons\nSearched: archive for locks\nFound:\n\n<span>None</span>",
@@ -90,6 +94,14 @@ func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
 		"partial template":              {"## Prior lessons\nSearched: the archive for <terms>\nFound: none", noSearch},
 		"empty markup":                  {"## Prior lessons\nSearched: archive for locks\nFound: <span></span>", noFinding},
 		"comment only link":             {"## Prior lessons\nSearched: archive for locks\nFound: [<!-- source -->](https://example.org)", noFinding},
+		"escaped metadata":              {"## Prior lessons\nSearched:\nOverlap\\: 20%\nFound: none", noSearch},
+		"doubled escape":                {"## Prior lessons\nSearched\\\\: archive\nFound: none", noSearch},
+		"escaped code label":            {"## Prior lessons\nSearched: archive\n`Found\\: none`", noFinding},
+		"encoded template after prose":  {"## Prior lessons\nSearched: archive for &lt;terms&gt;\nFound: none", noSearch},
+		"numeric template after prose":  {"## Prior lessons\nSearched: archive for &#60;terms&#62;\nFound: none", noSearch},
+		"escaped template after prose":  {"## Prior lessons\nSearched: archive for \\<terms\\>\nFound: none", noSearch},
+		"inline template after prose":   {"## Prior lessons\nSearched: archive\nFound: see `<lesson or none>`", noFinding},
+		"formatted inline template":     {"## Prior lessons\nSearched: archive\nFound: see [&lt;**lesson**&gt;](https://example.org)", noFinding},
 		"inline example":                {"## Prior lessons\nSearched: archive for locks\n`Found: none`", noFinding},
 		"multiline code example":        {"## Prior lessons\nSearched: archive for locks\nExample: `Searched: x\nFound: none`", noFinding},
 		"multiline code example CRLF":   {"## Prior lessons\r\nSearched: archive for locks\r\nExample: `Searched: x\r\nFound: none`", noFinding},
