@@ -4565,6 +4565,10 @@ func validateAgainstInventory(semantic, inventory report) error {
 	if !sameStringSet(semantic.Scope.ActiveMembers, inventory.Scope.ActiveMembers) {
 		return errors.New("semantic report active members do not match the pinned inventory")
 	}
+	if semantic.Methodology.Collector != inventory.Methodology.Collector ||
+		!slices.Equal(semantic.Methodology.Reproduce, inventory.Methodology.Reproduce) {
+		return errors.New("semantic report collector or reproduction commands do not match the pinned inventory")
+	}
 	if !reflect.DeepEqual(semantic.Methodology.GitTrustInputs, inventory.Methodology.GitTrustInputs) {
 		return errors.New("semantic report Git trust inputs do not match the pinned inventory")
 	}

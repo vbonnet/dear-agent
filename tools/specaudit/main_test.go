@@ -3610,7 +3610,7 @@ func auditFixture(t *testing.T) (string, report, report) {
 			SpecFiles: 3, Requirements: 4, Diagnostics: 0, CandidateCount: 1,
 			ByVerdict: map[string]int{"merge-now": 1},
 		},
-		Methodology: methodology{Collector: "go run ./tools/specaudit inventory", SeedKinds: []string{"exact-body"}, SemanticReview: "source and BDD review", RuntimeStatus: runtimeStatusUnverified, GitEvidenceTrust: gitEvidenceTrustDisclosure, GitTrustInputs: inventoryReport.Methodology.GitTrustInputs, Reproduce: []string{"go run ./tools/specaudit validate fixture"}},
+		Methodology: methodology{Collector: inventoryReport.Methodology.Collector, SeedKinds: []string{"exact-body"}, SemanticReview: "source and BDD review", RuntimeStatus: runtimeStatusUnverified, GitEvidenceTrust: gitEvidenceTrustDisclosure, GitTrustInputs: inventoryReport.Methodology.GitTrustInputs, Reproduce: slices.Clone(inventoryReport.Methodology.Reproduce)},
 		Candidates: []finding{{
 			ID: "SPEC-CLUSTER-001", Rank: 1, Title: "Shared identity", Verdict: "merge-now", Relationship: "same-observable", Classification: "shared-contract", Confidence: "confirmed", Strength: "strong",
 			CurrentOwners: []ownerClaim{{Path: "one/SPEC.md", Rationale: "ONE-01 normatively claims the shared request outcome."}, {Path: "two/SPEC.md", Rationale: "TWO-01 independently claims the same request outcome."}}, OwnershipCompleteness: "The exact-body seed and repository search found only these two normative paths.",

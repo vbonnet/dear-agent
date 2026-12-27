@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -119,6 +120,29 @@ func assertPortableCommandIdentity(t *testing.T, field, value string) {
 	for _, checkoutRelative := range []string{"go run", "./tools/specaudit", "tools/specaudit"} {
 		if strings.Contains(value, checkoutRelative) {
 			t.Errorf("%s contains checkout-relative command identity %q: %q", field, checkoutRelative, value)
+		}
+	}
+}
+
+func TestReportCommandsMatchInventory(t *testing.T) {
+	repo, inventory, semantic := auditFixture(t)
+	dir := realTempDir(t)
+	pinned, input := filepath.Join(dir, "inventory.json"), filepath.Join(dir, "findings.json")
+	writeJSON(t, pinned, inventory)
+	for _, field := range []string{"collector", "reproduce"} {
+		changed := cloneReport(t, semantic)
+		if field == "collector" {
+			changed.Methodology.Collector = "other inventory"
+		} else {
+			changed.Methodology.Reproduce[0] = "other inventory"
+		}
+		writeJSON(t, input, changed)
+		for _, command := range []string{"validate", "render"} {
+			var stdout, stderr bytes.Buffer
+			args := []string{command, "-input", input, "-inventory", pinned, "-repo", repo}
+			if code := run(args, &stdout, &stderr); code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "collector or reproduction") {
+				t.Errorf("%s with changed %s: exit %d, stdout %d bytes, stderr %q", command, field, code, stdout.Len(), stderr.String())
+			}
 		}
 	}
 }
