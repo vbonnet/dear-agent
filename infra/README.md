@@ -298,24 +298,42 @@ gh api repos/vbonnet/dear-agent/rules/branches/main \
     '
 ```
 
-Use the next fresh pull request as an enforcement canary. The commands below
-prove every canonical context was emitted and every required check reached a
-mergeable result; GitHub returns non-zero while a required context is pending or
-failed.
+From the repository root at the trusted revision used for the apply, check
+a fresh documentation PR and a fresh Go PR targeting `main`. Run the block
+once per PR. An optional job can appear in the check list and even pass.
+Compare GitHub's **required** checks with the full set declared in
+`.github/rulesets/main.json`. Each name must appear exactly once with
+`SUCCESS`. Keep the preceding drift audit for the GitHub App identities
+and other ruleset fields.
 
 ```bash
 set -euo pipefail
 canary_pr="<fresh-pr-number>"
-gh pr checks "$canary_pr" --repo vbonnet/dear-agent --required --watch
-missing_contexts="$(comm -23 \
-  <(jq -r '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' .github/rulesets/main.json | sort) \
-  <(gh pr view "$canary_pr" --repo vbonnet/dear-agent --json statusCheckRollup --jq '.statusCheckRollup[].name' | sort -u))"
-test -z "$missing_contexts"
+repo=vbonnet/dear-agent
+canary_revision() {
+  gh pr view "$canary_pr" --repo "$repo" --json baseRefName,baseRefOid,headRefOid \
+    --jq 'select(.baseRefName == "main") | [.baseRefOid, .headRefOid] | @tsv'
+}
+before="$(canary_revision)"
+test -n "$before"
+gh pr checks "$canary_pr" --repo "$repo" --required --watch
+gh pr checks "$canary_pr" --repo "$repo" --required --json name,state |
+  jq -e --slurpfile policy .github/rulesets/main.json '
+    ([$policy[0].rules[] | select(.type == "required_status_checks")
+      | .parameters.required_status_checks[].context] | sort) as $expected
+    | ($expected | length) > 0
+      and ([.[].name] | sort) == $expected
+      and all(.[]; .state == "SUCCESS")
+  '
+after="$(canary_revision)"
+test "$before" = "$after"
 ```
 
-Also confirm strict up-to-date enforcement blocks an intentionally behind
-canary branch and that the normal squash merge succeeds only after the branch
-is current and all eight required contexts are green.
+If the PR changes or its base moves, repeat the check on the new revision.
+Treat any missing, extra, duplicate, skipped, pending or failed required
+check as incomplete verification. Confirm that strict up-to-date enforcement
+blocks a deliberately behind branch. Verify the normal squash merge only
+after the branch is current and the checks and reviews have passed.
 
 ## What this manages
 
