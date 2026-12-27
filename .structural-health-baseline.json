@@ -116,7 +116,7 @@
       "cmd/vroom-dispatch/main_test.go (1179 lines)",
       "engram/hooks-bin/internal/validator/validator_bdd_test.go (1009 lines)",
       "engram/internal/health/checks.go (1461 lines)",
-      "internal/safegit/merge.go (1052 lines)",
+      "internal/safegit/merge.go (1110 lines)",
       "pkg/headerlint/headerlint_test.go (1334 lines)",
       "pkg/instructionlint/instructionlint_test.go (1239 lines)",
       "pkg/llm/provider/provider_test.go (1307 lines)",
@@ -1202,7 +1202,7 @@
           "cmd/vroom-dispatch-direct/main.go (1081 lines)",
           "cmd/vroom-dispatch/main.go (1580 lines)",
           "cmd/vroom-dispatch/main_test.go (1179 lines)",
-          "internal/safegit/merge.go (1052 lines)",
+          "internal/safegit/merge.go (1110 lines)",
           "pkg/workflow/runner.go (1270 lines)",
           "wayfinder/cmd/wayfinder-session/internal/git/git_test.go (1232 lines)"
         ],
