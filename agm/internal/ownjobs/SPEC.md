@@ -10,7 +10,7 @@ are in [`evals/own-jobs`](../../../evals/own-jobs/README.md).
 
 ## Requirements
 
-**OWNJOBS-01** When job files are loaded, the system shall reject an unknown or missing field, a repeated id, and a job whose hidden tests or known answer are absent.
+**OWNJOBS-01** When job files are loaded, the system shall reject an unknown or missing field, a repeated id, a second document in one file, and a job whose hidden tests or known answer are absent.
 
 **OWNJOBS-02** When an attempt starts, the system shall give the coding tool a workspace that holds the job's base commit, the commit before it, and no later history.
 

@@ -9,8 +9,10 @@ package ownjobs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -88,40 +90,46 @@ var (
 
 // loadJobs reads every case file below dir.
 func loadJobs(dir string) ([]Job, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "cases", "*.yaml"))
+	files, err := filepath.Glob(filepath.Join(dir, "cases", "*.yaml"))
 	if err != nil {
 		return nil, err
 	}
-	if len(paths) == 0 {
+	if len(files) == 0 {
 		return nil, fmt.Errorf("no jobs in %s", filepath.Join(dir, "cases"))
 	}
-	jobs := make([]Job, 0, len(paths))
-	for _, path := range paths {
-		job, err := loadJob(path)
+	jobs := make([]Job, 0, len(files))
+	for _, file := range files {
+		job, err := loadJob(file)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		if err := job.validate(dir); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		if job.ID != strings.TrimSuffix(filepath.Base(path), ".yaml") {
-			return nil, fmt.Errorf("%s: id %q is not the file name", path, job.ID)
+		if job.ID != strings.TrimSuffix(filepath.Base(file), ".yaml") {
+			return nil, fmt.Errorf("%s: id %q is not the file name", file, job.ID)
 		}
 		jobs = append(jobs, job)
 	}
 	return jobs, nil
 }
 
-func loadJob(path string) (Job, error) {
+func loadJob(name string) (Job, error) {
 	var job Job
-	file, err := os.Open(path)
+	file, err := os.Open(name)
 	if err != nil {
 		return job, err
 	}
 	defer file.Close()
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
-	return job, decoder.Decode(&job)
+	if err := decoder.Decode(&job); err != nil {
+		return job, err
+	}
+	if err := decoder.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return job, errors.New("a case file holds one YAML document and nothing after it")
+	}
+	return job, nil
 }
 
 func (j Job) validate(dir string) error {
@@ -165,14 +173,36 @@ func (j Job) validateTests(dir string) error {
 	if len(j.Tests.Packages) == 0 || len(j.Tests.Names) == 0 {
 		return errors.New("tests need packages and names")
 	}
-	info, err := os.Stat(j.hiddenFiles(dir))
+	for _, pkg := range j.Tests.Packages {
+		if pkg != "." && (!strings.HasPrefix(pkg, "./") || !fs.ValidPath(pkg[2:])) {
+			return fmt.Errorf("package %q is not a folder of the repository, written as ./folder", pkg)
+		}
+	}
+	found := false
+	hidden := os.DirFS(j.hiddenFiles(dir))
+	err := fs.WalkDir(hidden, ".", func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if !strings.HasSuffix(file, "_test.go") || !j.Tests.covers(path.Dir(file)) {
+			return fmt.Errorf("%s is not a test file of a graded package", file)
+		}
+		found = true
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("hidden tests: %w", err)
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("hidden tests: %s is not a directory", j.hiddenFiles(dir))
+	if !found {
+		return fmt.Errorf("hidden tests: none in %s", j.hiddenFiles(dir))
 	}
 	return nil
+}
+
+// covers reports whether folder, relative to the repository, is one of the
+// packages under test.
+func (t TestCheck) covers(folder string) bool {
+	return slices.ContainsFunc(t.Packages, func(pkg string) bool { return path.Clean(pkg) == path.Clean(folder) })
 }
 
 func (r ReviewCheck) validate() error {

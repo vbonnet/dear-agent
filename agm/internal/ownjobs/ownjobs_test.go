@@ -57,10 +57,6 @@ func TestCasesAreComplete(t *testing.T) {
 			if err != nil || entry.IsDir() {
 				return err
 			}
-			relative, _ := filepath.Rel(job.hiddenFiles(casesDir), filepath.Dir(path))
-			if !strings.HasSuffix(path, "_test.go") || !slices.Contains(job.Tests.Packages, "./"+filepath.ToSlash(relative)) {
-				t.Errorf("%s: %s is not a test file of a graded package", job.ID, path)
-			}
 			data, err := os.ReadFile(path)
 			for _, match := range regexp.MustCompile(`(?m)^func (Test\w+)\(t `).FindAllSubmatch(data, -1) {
 				defined = append(defined, string(match[1]))
@@ -98,6 +94,66 @@ func TestCasesHoldNothingPrivate(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoaderReadsOneCompleteCasePerFile(t *testing.T) {
+	const testFile = "package x\n"
+	valid := fmt.Sprintf(`id: a-job
+role: implementer
+outcome: finished
+source: PR 1
+base_commit: %s
+reference_commit: %s
+prompt: Do it
+tests: {packages: [., ./internal/x], names: [TestX]}
+`, strings.Repeat("a", 40), strings.Repeat("b", 40))
+	for name, tt := range map[string]struct {
+		text   string
+		hidden []string
+		want   string // what the refusal names, or "" for a case that loads
+	}{
+		"test in the root package":       {valid, []string{"x_test.go"}, ""},
+		"test in a folder":               {valid, []string{"internal/x/x_test.go"}, ""},
+		"the same case twice":            {valid + "---\n" + valid, []string{"x_test.go"}, "one YAML document"},
+		"another document":               {valid + "---\nnote: x\n", []string{"x_test.go"}, "one YAML document"},
+		"no hidden test":                 {valid, nil, "none in"},
+		"file that is no test":           {valid, []string{"x_test.go", "x.go"}, "x.go is not a test file"},
+		"test outside the packages":      {valid, []string{"internal/y/y_test.go"}, "not a test file of a graded package"},
+		"package outside the repository": {strings.Replace(valid, "./internal/x", "./../x", 1), []string{"x_test.go"}, "./../x"},
+		"package that names no folder":   {strings.Replace(valid, "./internal/x", "internal/x", 1), []string{"x_test.go"}, "internal/x"},
+		"field that the format lacks":    {valid + "notes: x\n", []string{"x_test.go"}, "notes"},
+		"id that is not the file's own":  {strings.Replace(valid, "a-job", "b-job", 1), []string{"x_test.go"}, "b-job"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(file, text string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(dir, "cases", "a-job.yaml"), tt.text)
+			for _, id := range []string{"a-job", "b-job"} {
+				hidden := filepath.Join(dir, "testdata", id, "hidden")
+				if err := os.MkdirAll(hidden, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, file := range tt.hidden {
+					write(filepath.Join(hidden, file), testFile)
+				}
+			}
+			jobs, err := loadJobs(dir)
+			switch {
+			case tt.want == "" && (err != nil || len(jobs) != 1):
+				t.Errorf("jobs = %v, %v; want one", jobs, err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("error = %v, want one that says %q", err, tt.want)
+			}
+		})
 	}
 }
 
