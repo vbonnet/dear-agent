@@ -57,6 +57,9 @@ and does nothing at all while its kill switch is on: the file
   run Gemini yourself on the whole diff (`agy`), then post its result as a PR
   review that starts `Reviewed head: <sha>`. `gemini-review.yml` and
   `external-pr-reviewer` skip drafts, so don't wait for them.
+- Before you push new code to a ready PR, turn it back into a draft
+  (`gh pr ready <n> --undo`), then get both reviews again. `mergeloop` would
+  otherwise merge code that nobody reviewed.
 - Route every PR through Wayfinder V2 + `safe-pr`.
 - When unsure whether something is security/money/governance/control-surface,
   treat it as yes and leave the PR as a draft for a human. A product change
