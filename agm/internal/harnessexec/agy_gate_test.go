@@ -1,7 +1,10 @@
 package harnessexec
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +28,28 @@ func isolateAgyGate(t *testing.T) (root, hooksFile string) {
 	t.Cleanup(func() { executablePath = original })
 	executablePath = func() (string, error) { return "/opt/agm/bin/agm", nil }
 	return root, hooksFile
+}
+
+// stubAgyExec stops a launch at the point where AGY would replace the executor.
+func stubAgyExec(t *testing.T, execed func(argv, environ []string)) {
+	t.Helper()
+	originalLookPath := lookPathInEnvironment
+	originalChdir := changeDirectory
+	originalReplace := replaceProcess
+	originalCommit := commitLaunchOverrideProofs
+	t.Cleanup(func() {
+		lookPathInEnvironment = originalLookPath
+		changeDirectory = originalChdir
+		replaceProcess = originalReplace
+		commitLaunchOverrideProofs = originalCommit
+	})
+	lookPathInEnvironment = func(string, []string) (string, error) { return "/usr/local/bin/agy", nil }
+	changeDirectory = func(string) error { return nil }
+	commitLaunchOverrideProofs = func(string, ...override.AuthorizationProof) error { return nil }
+	replaceProcess = func(_ string, argv, environ []string) error {
+		execed(argv, environ)
+		return errors.New("fixture exec returned")
+	}
 }
 
 func TestPrepareAgyCommandInstallsGateForBypassModes(t *testing.T) {
@@ -93,25 +118,59 @@ func TestPrepareAgyCommandStopsWhenGateCannotInstall(t *testing.T) {
 	}
 }
 
-func TestAgyGateIsVerifiedInTheLaunchEnvironment(t *testing.T) {
-	isolateAgyGate(t)
-	launch := AgyEnvironment(os.Environ(), "agy-worker")
-	if err := installAgyPermissionGate(AgyLaunch{SessionName: "agy-worker", Permission: "auto"}, "/opt/agm/bin/agm"); err != nil {
-		t.Fatal(err)
-	}
-	if got := environmentMap(launch)[agygate.SessionEnv]; got != "agy-worker" {
-		t.Fatalf("gated session in the launch environment = %q", got)
-	}
+// The executor runs in a tmux pane whose server may have been started with
+// another policy root. The gate it checks and the one the hook reads must both
+// be the one this launch installed, for a new session and for a resumed one.
+func TestAgyHandoffCarriesTheGateToTheExecutor(t *testing.T) {
+	for name, conversation := range map[string]string{"create": "", "resume": "agy-conversation"} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := isolateAgyGate(t)
+			workDir := t.TempDir()
+			prepared, err := PrepareAgyCommand(AgyLaunch{
+				SessionName: "agy-worker", WorkDir: workDir, Permission: "auto",
+				ConversationID: conversation, PermissionAllow: []string{"Bash(git status:*)"},
+			}, os.Environ())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = prepared.Cancel() })
+			arguments := []string{
+				"--handoff", prepared.path, "--session", "agy-worker", "--workdir", workDir,
+				"--permission", "auto", "--conversation", conversation,
+			}
 
-	// The pane's tmux server was started before these were set, or with others.
-	t.Setenv("AGM_AGY_GATE_ROOT", t.TempDir())
-	t.Setenv("AGM_AGY_HOOKS_FILE", filepath.Join(t.TempDir(), "hooks.json"))
-	if err := guardAgyBypassLaunch("agy-worker", "auto", launch); err != nil {
-		t.Fatalf("the gate installed for this launch was not found: %v", err)
+			t.Setenv("AGM_AGY_GATE_ROOT", t.TempDir())
+			t.Setenv("AGM_AGY_HOOKS_FILE", filepath.Join(t.TempDir(), "hooks.json"))
+			t.Setenv(agygate.SessionEnv, "older-session")
+			var launched map[string]string
+			stubAgyExec(t, func(_, environ []string) { launched = environmentMap(environ) })
+			if err := Run(AgyProtocol, arguments); err == nil || !strings.Contains(err.Error(), "fixture exec returned") {
+				t.Fatalf("Run() error = %v, want the launch to reach AGY", err)
+			}
+			if launched["AGM_AGY_GATE_ROOT"] != root {
+				t.Fatalf("AGY got policy root %q, want %q", launched["AGM_AGY_GATE_ROOT"], root)
+			}
+			for command, want := range map[string]string{"git status": "allow", "rm -rf /": "deny"} {
+				if got := hookDecision(t, launched, command); got != want {
+					t.Errorf("%q in the launched session: %s, want %s", command, got, want)
+				}
+			}
+		})
 	}
-	if err := guardAgyBypassLaunch("agy-worker", "auto", os.Environ()); err == nil {
-		t.Fatal("a launch whose environment has no gate was accepted")
+}
+
+func hookDecision(t *testing.T, environ map[string]string, command string) string {
+	t.Helper()
+	payload := `{"toolCall":{"name":"run_command","args":{"CommandLine":"` + command + `"}}}`
+	var stdout bytes.Buffer
+	agygate.RunHook(strings.NewReader(payload), &stdout, io.Discard, func(name string) string { return environ[name] })
+	var output struct {
+		Decision string `json:"decision"`
 	}
+	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
+		t.Fatalf("decode decision %q: %v", stdout.String(), err)
+	}
+	return output.Decision
 }
 
 func TestOnlyAgyLaunchesCarryTheGatedSession(t *testing.T) {
@@ -129,24 +188,8 @@ func TestOnlyAgyLaunchesCarryTheGatedSession(t *testing.T) {
 func TestRunAgyRefusesBypassWithoutGate(t *testing.T) {
 	_, hooksFile := isolateAgyGate(t)
 	workDir := t.TempDir()
-	originalLookPath := lookPathInEnvironment
-	originalChdir := changeDirectory
-	originalReplace := replaceProcess
-	originalCommit := commitLaunchOverrideProofs
-	t.Cleanup(func() {
-		lookPathInEnvironment = originalLookPath
-		changeDirectory = originalChdir
-		replaceProcess = originalReplace
-		commitLaunchOverrideProofs = originalCommit
-	})
-	lookPathInEnvironment = func(string, []string) (string, error) { return "/usr/local/bin/agy", nil }
-	changeDirectory = func(string) error { return nil }
-	commitLaunchOverrideProofs = func(string, ...override.AuthorizationProof) error { return nil }
 	var execed []string
-	replaceProcess = func(_ string, argv, _ []string) error {
-		execed = argv
-		return errors.New("fixture exec returned")
-	}
+	stubAgyExec(t, func(argv, _ []string) { execed = argv })
 	args := []string{"--session", "agy-worker", "--workdir", workDir, "--permission", "auto"}
 
 	// No policy at all: refuse before exec.

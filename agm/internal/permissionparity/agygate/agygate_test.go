@@ -89,6 +89,20 @@ func TestBypassMode(t *testing.T) {
 	}
 }
 
+// The matcher shared with Pi has no target for web tools, so a rule that names
+// a site must allow nothing, never everything.
+func TestScopedWebRulesAllowNothing(t *testing.T) {
+	policy := gated([]string{"WebFetch(domain:example.com)", "WebFetch(https://example.com/*)", "WebSearch(cats)"})
+	for tool, args := range map[string]map[string]any{
+		"read_url_content": {"Url": "https://example.com/"},
+		"search_web":       {"query": "cats"},
+	} {
+		if decision := Decide(policy, tool, args); decision.Allow {
+			t.Errorf("%s was allowed by a rule the gate cannot check: %+v", tool, decision)
+		}
+	}
+}
+
 func TestPolicyRoundTripIsOwnerOnlyAndSessionBound(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "agy")
 	path, err := EnsurePolicy(root, "worker-1", "auto", []string{"Bash(git:*)"})

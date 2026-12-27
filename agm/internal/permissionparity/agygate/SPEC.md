@@ -39,6 +39,8 @@ file and decides each call with the same matching rules as `piadapter`.
   2026-12-26: under `--dangerously-skip-permissions` in print mode, a denied
   write left no file and an allowlisted command ran. Run it again after an AGY
   upgrade, because AGY 1.1.21 was reported not to run hooks under that flag.
+- Web tools have no target in the matcher shared with Pi. `WebFetch(*)` and
+  `WebSearch(*)` work; a rule scoped to a site or query allows nothing.
 - AGY runs the tool when a user hook cannot start or times out. The launch-time
   check covers a missing or changed registration, not an agm binary removed
   while the session runs. Only organization-managed AGY hooks fail closed.

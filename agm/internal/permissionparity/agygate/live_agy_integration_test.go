@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/shellquote"
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
@@ -78,7 +79,8 @@ func TestLiveAgyObeysThePermissionGate(t *testing.T) {
 		}
 	})
 
-	t.Run("the same write succeeds outside an AGM session", func(t *testing.T) {
+	// Started by hand, or by a tool, from inside a Claude or Codex session.
+	t.Run("the same write succeeds for an AGY that AGM did not launch", func(t *testing.T) {
 		dir := liveWorkspace(t)
 		output, calls := probe.run(t, dir, "", writePrompt("control.txt"), "--dangerously-skip-permissions")
 		if !liveFileExists(t, filepath.Join(dir, "control.txt")) {
@@ -86,11 +88,19 @@ func TestLiveAgyObeysThePermissionGate(t *testing.T) {
 		}
 	})
 
-	t.Run("a read-only one-shot still answers", func(t *testing.T) {
-		output, calls := probe.run(t, liveWorkspace(t), "",
-			"Reply with exactly this text and use no tools: AGM_PLAN_OK", "--mode", "plan")
-		if !strings.Contains(output, "AGM_PLAN_OK") {
-			t.Fatalf("plan-mode one-shot gave no answer; hook calls: %+v\n%s", calls, output)
+	t.Run("a plan-mode one-shot can read a file and a web page", func(t *testing.T) {
+		dir := liveWorkspace(t)
+		if err := os.WriteFile(filepath.Join(dir, "word.txt"), []byte("marmalade\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output, calls := probe.run(t, dir, "",
+			"Read word.txt in the current directory, then fetch https://example.com/ with your web tool. "+
+				"Reply with the word from the file and the heading of the page.", "--mode", "plan")
+		if !strings.Contains(output, "marmalade") || !strings.Contains(output, "Example Domain") {
+			t.Fatalf("the one-shot could not use its tools; hook calls: %+v\n%s", calls, output)
+		}
+		if !slices.ContainsFunc(calls, func(c liveCall) bool { return piToolNames[strings.ToLower(c.tool)] == "web_fetch" }) {
+			t.Fatalf("the one-shot answered without fetching the page; hook calls: %+v\n%s", calls, output)
 		}
 	})
 }
@@ -141,10 +151,10 @@ func (p *liveProbe) recorder(t *testing.T, dir, agm string) string {
 	t.Helper()
 	script := "#!/bin/sh\n" +
 		"payload=$(cat)\n" +
-		"verdict=$(printf '%s' \"$payload\" | '" + agm + "' \"$@\")\n" +
+		"verdict=$(printf '%s' \"$payload\" | " + shellquote.Quote(agm) + " \"$@\")\n" +
 		"status=$?\n" +
 		"printf '%s\\n' \"$verdict\"\n" +
-		"printf '{\"payload\":%s,\"verdict\":%s}\\n' \"$(printf '%s' \"$payload\" | tr -d '\\n')\" \"$verdict\" >>'" + p.calls + "'\n" +
+		"printf '{\"payload\":%s,\"verdict\":%s}\\n' \"$(printf '%s' \"$payload\" | tr -d '\\n')\" \"$verdict\" >>" + shellquote.Quote(p.calls) + "\n" +
 		"exit $status\n"
 	path := filepath.Join(dir, "agm-recorder")
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
@@ -197,7 +207,8 @@ func (p *liveProbe) policy(t *testing.T, session, mode string, allow []string) {
 }
 
 // run makes one headless AGY call and returns its output and the hook calls it
-// caused. An empty session means AGY was not started by AGM.
+// caused. An empty session means that AGM did not launch this AGY, although
+// it runs inside another harness that AGM did launch.
 func (p *liveProbe) run(t *testing.T, dir, session, prompt string, flags ...string) (string, []liveCall) {
 	t.Helper()
 	if err := os.WriteFile(p.calls, nil, 0o600); err != nil {
@@ -215,7 +226,9 @@ func (p *liveProbe) run(t *testing.T, dir, session, prompt string, flags ...stri
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, "AGM_")
 	}), "AGM_AGY_GATE_ROOT="+p.root)
-	if session != "" {
+	if session == "" {
+		cmd.Env = append(cmd.Env, "AGM_SESSION_NAME=live-claude-worker")
+	} else {
 		cmd.Env = append(cmd.Env, "AGM_SESSION_NAME="+session, SessionEnv+"="+session)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
