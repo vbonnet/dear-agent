@@ -47,6 +47,9 @@ func ListSessionsWithInfoStrict() ([]SessionInfo, error) {
 // it returns true with the reason, so that a caller about to delete what the
 // session uses errs on the side of keeping it.
 func SessionMayRun(ctx context.Context, name string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
 	socketPath := GetSocketPath()
 	if _, err := os.Lstat(socketPath); errors.Is(err, os.ErrNotExist) {
 		return false, nil

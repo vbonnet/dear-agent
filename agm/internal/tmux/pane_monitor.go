@@ -123,7 +123,8 @@ func SendKeysToPane(sessionName string, keys string) error {
 // ActivePanePID returns the active pane's process ID for an exact session on AGM's server.
 func ActivePanePID(ctx context.Context, sessionName string) (int, error) {
 	// display-message takes a pane, so an exact session target needs the colon.
-	pane := FormatSessionTarget(NormalizeTmuxSessionName(sessionName)) + ":"
+	sessionName = NormalizeTmuxSessionName(sessionName)
+	pane := FormatSessionTarget(sessionName) + ":"
 	out, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", GetSocketPath(), "display-message", "-t", pane, "-p", "#{pane_pid}")
 	if err != nil {
 		return 0, tmuxCommandError("read active pane PID", sessionName, out, err)
@@ -179,7 +180,7 @@ func KillSessionWithError(sessionName string) error {
 }
 
 // KillSessionChecked kills a tmux session and reports backend failures. A
-// confirmed missing target, or tmux's own word that no server runs, is treated as
+// confirmed missing target is treated as
 // idempotent success; socket, timeout, permission, and other command failures
 // remain observable.
 func KillSessionChecked(sessionName string) error {
@@ -192,7 +193,7 @@ func KillSessionCheckedContext(ctx context.Context, sessionName string) error {
 	socketPath := GetSocketPath()
 	normalizedName := NormalizeTmuxSessionName(sessionName)
 	output, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
-	if err == nil || isMissingSessionOutput(output) || isEmptyServerOutput(string(output)) {
+	if err == nil || isMissingSessionOutput(output) {
 		return nil
 	}
 	return tmuxCommandError("kill session", normalizedName, output, err)

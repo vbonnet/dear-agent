@@ -14,6 +14,30 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 )
 
+// Transactional callers must distinguish a missing backend from a missing
+// session. Archive has its own policy for confirming a stopped server.
+func TestArchiveStopBackendEvidence(t *testing.T) {
+	agm, _ := tmuxServers(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if mayRun, err := tmux.SessionMayRun(ctx, "work"); !mayRun || !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled probe returned %v, %v", mayRun, err)
+	}
+	if err := tmux.KillSessionChecked("work"); err == nil {
+		t.Error("checked kill masked a missing server")
+	}
+	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err != nil {
+		t.Errorf("archive of an ended session: %v", err)
+	}
+	startSession(t, agm, "work-next")
+	if err := tmux.KillSessionChecked("work"); err != nil {
+		t.Errorf("missing exact target on a live server: %v", err)
+	}
+	if got := sessionsOf(agm); !slices.Equal(got, []string{"work-next"}) {
+		t.Errorf("expected the other session to survive: %v", got)
+	}
+}
+
 func TestArchiveUnknownRetainsBackendError(t *testing.T) {
 	tmuxServers(t)
 	unreadableSocket(t)
@@ -28,29 +52,34 @@ func TestArchiveUnknownRetainsBackendError(t *testing.T) {
 	}
 }
 
+func installArchiveClient(t *testing.T, script string) {
+	t.Helper()
+	executable, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_TMUX", executable)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // Pause the client while it asks for a PID. The target is a real live
 // session, and cancellation must prevent a subsequent stop request.
 func TestArchiveCancellationKeepsSession(t *testing.T) {
 	agm, _ := tmuxServers(t)
 	startSession(t, agm, "work")
-	executable, err := exec.LookPath("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "prompt")
+	marker := filepath.Join(t.TempDir(), "prompt")
 	t.Setenv("QUERY_MARKER", marker)
-	t.Setenv("REAL_TMUX", executable)
 	script := `#!/bin/sh
 case " $* " in
  *" display-message "*) : > "$QUERY_MARKER"; exec sleep 30 ;;
 esac
 exec "$REAL_TMUX" "$@"
 `
-	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installArchiveClient(t, script)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	go func() {
@@ -68,7 +97,7 @@ exec "$REAL_TMUX" "$@"
 			}
 		}
 	}()
-	err = killTmuxAndProcessGroup(ctx, workSession())
+	err := killTmuxAndProcessGroup(ctx, workSession())
 	if ctx.Err() != context.Canceled {
 		t.Fatalf("did not cancel the live query: %v", ctx.Err())
 	}
@@ -87,11 +116,6 @@ func TestArchiveStopWhenServerChanges(t *testing.T) {
 		t.Run(tc.scenario, func(t *testing.T) {
 			agm, _ := tmuxServers(t)
 			startSession(t, agm, "work")
-			executable, err := exec.LookPath("tmux")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("REAL_TMUX", executable)
 			t.Setenv("SCENARIO", tc.scenario)
 			dir := t.TempDir()
 			witness := filepath.Join(dir, "reached")
@@ -112,10 +136,7 @@ case " $* " in
 esac
 exec "$REAL_TMUX" "$@"
 `
-			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			installArchiveClient(t, script)
 			if tc.scenario == "pane-timeout" {
 				old := tmux.GetTimeout()
 				tmux.SetTimeout(500 * time.Millisecond)

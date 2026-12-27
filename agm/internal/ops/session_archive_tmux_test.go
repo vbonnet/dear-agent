@@ -170,8 +170,14 @@ func TestKillTmuxAndProcessGroup_GivesUpOnAHangingServer(t *testing.T) {
 	if err := killTmuxAndProcessGroup(t.Context(), workSession()); err == nil {
 		t.Error("tmux never answered, and nobody hears about it")
 	}
-	if took := time.Since(begin); took > 20*time.Second {
+	if took := time.Since(begin); took > 2*time.Second {
 		t.Errorf("gave up after %v", took)
+	}
+	var op *OpError
+	var timeout *tmux.TimeoutError
+	err := checkActiveTmuxBlock(t.Context(), workSession(), false)
+	if !errors.As(err, &op) || op.Type != "archive/tmux_state_unknown" || !errors.As(err, &timeout) {
+		t.Fatalf("unforced archive must report the server timeout: %v", err)
 	}
 }
 
