@@ -57,6 +57,10 @@ that triggered it.
 
 **GITHOOK-20** When build-relevant AGM source triggers a pair rebuild, the system shall require an immutable detached checkout at freshly resolved origin trunk or pinned local HEAD, derive Version as `dev-<revision>`, GitCommit as the pinned exact 12-character lowercase hexadecimal revision without truncating an overlength uniqueness abbreviation, BuildDate as the pinned commit time in UTC RFC3339 form, and BuiltBy as `post-merge-hook` before either build, pass the same complete profile as one argument following `-ldflags` to both builds, and preserve the installed pair if the checkout, revision, or commit time cannot be resolved.
 
+**GITHOOK-21** When a post-merge hook exits for any reason it can observe, including a hangup, interrupt or termination signal, the system shall remove the temporary build checkout it created and its Git worktree registration.
+
+**GITHOOK-22** When a post-merge hook is about to create a build checkout, the system shall first remove each build checkout that an earlier hook created and whose creating process no longer exists, and shall leave every other worktree in place, so that a run ended by an uncatchable signal cannot leak a copy of the repository.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/hook_parity.feature`
