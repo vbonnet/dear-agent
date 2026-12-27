@@ -56,8 +56,7 @@ func parseReview(text string) (Review, error) {
 		return Review{}, errors.New("review answer holds no JSON object")
 	}
 	var r Review
-	dec := json.NewDecoder(strings.NewReader(text[start : end+1]))
-	if err := dec.Decode(&r); err != nil {
+	if err := json.Unmarshal([]byte(text[start:end+1]), &r); err != nil {
 		return Review{}, fmt.Errorf("decode review answer: %w", err)
 	}
 	if strings.TrimSpace(r.Summary) == "" && len(r.Findings) == 0 {
