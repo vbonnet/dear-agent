@@ -417,8 +417,8 @@ func TestAstraCrossHarnessMapsToClaudeFrontier(t *testing.T) {
 
 func TestCrossHarnessAliases_Fable51(t *testing.T) {
 	// The old AGY Opus 4.6 target is absent from the live catalog.
-	if got := ResolveModelFullName("agy", "fable5.1"); strings.Contains(got, "Opus 4.6") {
-		t.Errorf("Fable 5.1 falls back to a retired AGY model: %q", got)
+	if got := ResolveModelFullName("agy", "fable5.1"); got != "fable5.1" {
+		t.Errorf("unmapped AGY model changed to %q, want literal fable5.1", got)
 	}
 	for _, harness := range []string{"gemini-cli", "codex-cli"} {
 		want := ResolveModelFullName(harness, "fable")

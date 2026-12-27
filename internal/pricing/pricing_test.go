@@ -165,7 +165,7 @@ func TestLookup_NewModels2026_09(t *testing.T) {
 // fallback: "gemini-3.8-flash" must not collide with the older "3-flash" or
 // "2.5-flash" entries, which are priced differently.
 func TestGemini38FlashDoesNotShadowOlderFlashRates(t *testing.T) {
-	if got := Lookup("gemini-3.5-flash"); got.InputPerMillion == 0.75 {
+	if got := Lookup("gemini-3.5-flash"); got.Model == "3.8-flash" {
 		t.Errorf("gemini-3.5-flash wrongly resolved to the 3.8 Flash rate: %+v", got)
 	}
 	if got := Lookup("gemini-3-flash-preview"); got.InputPerMillion != 0.30 {
