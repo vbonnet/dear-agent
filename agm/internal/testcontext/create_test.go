@@ -13,6 +13,11 @@ func TestCreateOnce(t *testing.T) {
 	require.Error(t, tc.Create("invalid"))
 	require.NoDirExists(t, tc.BaseDir)
 
+	// An empty folder under the name is taken too.
+	require.NoError(t, os.Mkdir(tc.BaseDir, 0700))
+	require.ErrorIs(t, tc.Create(AuthModeNone), os.ErrExist)
+	require.NoError(t, os.Remove(tc.BaseDir))
+
 	results := make(chan error, 2)
 	for range 2 {
 		go func() { results <- tc.Create(AuthModeNone) }()
