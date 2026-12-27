@@ -75,7 +75,7 @@ func TestWalkBetweenEntries(t *testing.T) {
 				}
 				return visit(path, entry, walkErr)
 			})
-			if action == "cancel" && !errors.Is(err, context.Canceled) || action != "cancel" && err != nil {
+			if (action == "cancel" && !errors.Is(err, context.Canceled)) || (action != "cancel" && err != nil) {
 				t.Fatalf("walk after %s: %v", action, err)
 			}
 			if u.Partial != (action == "cancel") || u.Files != 1 || u.ApparentBytes != 4096 {
@@ -163,8 +163,11 @@ func TestMeasureReportsCloneLength(t *testing.T) {
 	}
 }
 
-func TestMeasureIgnoresSymlinkTargets(t *testing.T) {
+func TestMeasureIgnoresSymlinksAndPipes(t *testing.T) {
 	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	outside := filepath.Join(t.TempDir(), "outside.bin")
 	writeFile(t, outside, 1<<20)
 	for name, target := range map[string]string{"file": outside, "dir": filepath.Dir(outside)} {
@@ -180,7 +183,7 @@ func TestMeasureIgnoresSymlinkTargets(t *testing.T) {
 	}
 	got, err := Measure(dir)
 	if err != nil || got != (Usage{Dirs: 1, AllocatedBytes: referencedBytes(t, dir)}) {
-		t.Errorf("directory containing only links: %+v, %v", got, err)
+		t.Errorf("directory containing only links and a pipe: %+v, %v", got, err)
 	}
 }
 
@@ -195,6 +198,9 @@ func TestMeasurePreservesReadableSiblings(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
 	if _, err := os.ReadDir(blocked); !errors.Is(err, os.ErrPermission) {
 		t.Skipf("requires an unreadable subtree, got %v", err)
+	}
+	if root, err := Measure(blocked); err != nil || !root.Partial || root.Missing || root.Files != 0 || root.Dirs != 1 {
+		t.Fatalf("unreadable root: %+v, %v", root, err)
 	}
 	got, err := Measure(dir)
 	if err != nil || !got.Partial || got.Missing || got.Files != 1 || got.ApparentBytes != 8192 {

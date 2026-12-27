@@ -14,6 +14,8 @@ import (
 	"syscall"
 )
 
+const statBlockBytes = 512
+
 // Usage reports distinct files and directories on one device.
 type Usage struct {
 	// AllocatedBytes counts blocks referenced by files and directories.
@@ -38,6 +40,8 @@ func Measure(path string) (Usage, error) {
 }
 
 // MeasureContext is Measure with cancellation before lookup and between entries.
+// It retains one inode number per distinct entry. WalkDir reads and sorts
+// each directory before visiting the children, so a read can delay cancellation.
 func MeasureContext(ctx context.Context, path string) (Usage, error) {
 	if err := ctx.Err(); err != nil {
 		return Usage{}, err
@@ -139,5 +143,3 @@ func unixStat(info os.FileInfo) *syscall.Stat_t {
 
 // Compare dev_t directly, preserving its full width on each Unix platform.
 func sameDevice(a, b *syscall.Stat_t) bool { return a.Dev == b.Dev }
-
-const statBlockBytes = 512
