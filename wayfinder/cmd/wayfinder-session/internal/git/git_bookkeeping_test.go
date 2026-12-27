@@ -4,78 +4,59 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/history"
 )
 
-// commitReadme commits a README so the repo has a clean base to dirty.
-func commitReadme(t *testing.T, repoDir string) {
-	t.Helper()
-	os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Test\n"), 0644)
-	gittest.Command(t, repoDir, "add", ".").Run()
-	gittest.Command(t, repoDir, "commit", "-m", "Initial").Run()
-}
-
-// writeGateCache writes files the way the doc-quality and code-verification
-// gates do under .wayfinder-cache/.
-func writeGateCache(t *testing.T, repoDir string) {
-	t.Helper()
-	cacheDir := filepath.Join(repoDir, ".wayfinder-cache", "code-verification")
-	os.MkdirAll(cacheDir, 0755)
-	os.WriteFile(filepath.Join(repoDir, ".wayfinder-cache", "doc-quality-scores.json"), []byte("{}"), 0644)
-	os.WriteFile(filepath.Join(cacheDir, "bead-1.json"), []byte("{}"), 0644)
-}
-
 func TestGetUncommittedFilesInProjectDirIgnoresBookkeeping(t *testing.T) {
-	tests := []struct {
-		name      string
-		setup     func(t *testing.T) string
-		wantFiles []string
+	const seed = "{\"type\":\"seed\"}\n"
+	for _, tc := range []struct {
+		name           string
+		trackedHistory bool
+		want           []string
 	}{
-		{
-			name: "history log appended after commit and gate cache are ignored",
-			setup: func(t *testing.T) string {
-				repoDir := setupGitRepo(t)
-				os.WriteFile(filepath.Join(repoDir, history.HistoryFilename), []byte("{\"type\":\"seed\"}\n"), 0644)
-				commitReadme(t, repoDir)
-
-				// A refused start-phase appends a validation.failed event.
-				f, _ := os.OpenFile(filepath.Join(repoDir, history.HistoryFilename), os.O_APPEND|os.O_WRONLY, 0644)
-				f.WriteString("{\"type\":\"validation.failed\"}\n")
-				f.Close()
-				writeGateCache(t, repoDir)
-				return repoDir
-			},
-			wantFiles: nil,
-		},
-		{
-			name: "ordinary uncommitted file still reported beside bookkeeping",
-			setup: func(t *testing.T) string {
-				repoDir := setupGitRepo(t)
-				commitReadme(t, repoDir)
-				os.WriteFile(filepath.Join(repoDir, history.HistoryFilename), []byte("{}\n"), 0644)
-				writeGateCache(t, repoDir)
-				os.WriteFile(filepath.Join(repoDir, "notes.txt"), []byte("user change\n"), 0644)
-				return repoDir
-			},
-			wantFiles: []string{"notes.txt"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := New(tt.setup(t)).GetUncommittedFilesInProjectDir()
-			if err != nil {
-				t.Fatalf("GetUncommittedFilesInProjectDir() error = %v", err)
-			}
-			if len(got) != len(tt.wantFiles) {
-				t.Fatalf("got %v, want %v", got, tt.wantFiles)
-			}
-			for _, want := range tt.wantFiles {
-				if !slices.Contains(got, want) {
-					t.Errorf("got %v, missing %q", got, want)
+		{"tracked history updated after a refusal", true, nil},
+		{"new history and an ordinary change", false, []string{"notes.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := setupGitRepo(t)
+			write := func(name, body string) {
+				t.Helper()
+				path := filepath.Join(repo, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
 				}
+				if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("README.md", "# Test\n")
+			if tc.trackedHistory {
+				write(history.HistoryFilename, seed)
+			}
+			gittest.Run(t, repo, "add", ".")
+			gittest.Run(t, repo, "commit", "-m", "Initial")
+			write(history.HistoryFilename, seed+"{\"type\":\"validation.failed\"}\n")
+			write(".wayfinder-cache/doc-quality-scores.json", "{}")
+			write(".wayfinder-cache/code-verification/bead-1.json", "{}")
+			if !tc.trackedHistory {
+				write("notes.txt", "user change\n")
+			}
+			status := gittest.Run(t, repo, "status", "--porcelain", "--untracked-files=all")
+			for _, name := range []string{history.HistoryFilename, ".wayfinder-cache/doc-quality-scores.json", ".wayfinder-cache/code-verification/bead-1.json"} {
+				if !strings.Contains(status, name) {
+					t.Fatalf("expected dirty fixture %s, got git status %q", name, status)
+				}
+			}
+			got, err := New(repo).GetUncommittedFilesInProjectDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
 	}
