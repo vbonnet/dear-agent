@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// singleLogFile checks the link count on a handle to the selected file.
 func singleLogFile(path string, info os.FileInfo) bool {
 	f, err := os.Open(path)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -111,6 +112,35 @@ func TestRotationPrunesOnlySelectedHistory(t *testing.T) {
 		t.Errorf("old selected history was not pruned: %v", err)
 	}
 	wantLog(t, unrelated, testLogContent)
+}
+
+func TestHomeGlobPreservesPatternSyntax(t *testing.T) {
+	for _, pattern := range []string{"~/[broken/../chosen.log", "~/[broken"} {
+		t.Run(pattern, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "home[1]")
+			setLogHome(t, home)
+			log := filepath.Join(home, "chosen.log")
+			putLog(t, log)
+			code, err := run([]string{"--max-size", "1B", "~/chosen.log", pattern}, io.Discard, io.Discard)
+			if code != 2 || !errors.Is(err, filepath.ErrBadPattern) || !strings.Contains(err.Error(), pattern) {
+				t.Errorf("invalid pattern %q: exit %d, error %v", pattern, code, err)
+			}
+			wantLog(t, log, testLogContent)
+		})
+	}
+	for _, pattern := range []string{"~/missing*/../chosen.log", "~/chosen.log/"} {
+		t.Run(pattern, func(t *testing.T) {
+			home := t.TempDir()
+			setLogHome(t, home)
+			log := filepath.Join(home, "chosen.log")
+			putLog(t, log)
+			code, err := run([]string{"--max-size", "1B", pattern}, io.Discard, io.Discard)
+			if code != 0 || err != nil {
+				t.Errorf("unmatched pattern %q: exit %d, error %v", pattern, code, err)
+			}
+			wantLog(t, log, testLogContent)
+		})
+	}
 }
 
 func TestHomeGlobUsesOnlyTheRequestedDirectory(t *testing.T) {

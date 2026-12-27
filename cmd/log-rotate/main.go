@@ -149,7 +149,7 @@ func resolvePaths(targets string, positional []string) ([]string, error) {
 		}
 		matches, err := filepath.Glob(pat)
 		if err != nil {
-			return nil, fmt.Errorf("bad pattern %q: %w", pat, err)
+			return nil, fmt.Errorf("bad pattern %q: %w", pattern, err)
 		}
 		for _, m := range matches {
 			info, err := os.Lstat(m)
@@ -172,6 +172,8 @@ func absoluteHome() (string, error) {
 	return filepath.Clean(home), nil
 }
 
+var escapeHomeGlob = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+
 func expandHome(pattern string) (string, error) {
 	if pattern != "~" && !strings.HasPrefix(pattern, "~/") {
 		return pattern, nil
@@ -186,9 +188,14 @@ func expandHome(pattern string) (string, error) {
 		// Windows glob patterns use backslashes as path separators.
 		literal = strings.ReplaceAll(home, "[", "[[]")
 	} else {
-		literal = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(home)
+		literal = escapeHomeGlob.Replace(home)
 	}
-	return filepath.Join(literal, strings.TrimPrefix(pattern, "~")), nil
+	if pattern == "~" {
+		return literal, nil
+	}
+	// Joining would clean the suffix before Glob could validate it. Keep
+	// directory wildcards, parent segments and trailing separators intact.
+	return strings.TrimSuffix(literal, string(filepath.Separator)) + filepath.FromSlash(pattern[1:]), nil
 }
 
 // defaultPaths restricts automatic rotation to the two original log locations.
@@ -223,6 +230,7 @@ func defaultPaths(home string) ([]string, error) {
 		if err != nil {
 			failures = append(failures, err)
 		}
+		// ReadDir can return usable entries alongside an error.
 		for _, file := range files {
 			name := file.Name()
 			if strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".jsonl") {
