@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/sandboxgc"
@@ -24,10 +25,12 @@ const (
 // can inspect. It is how a sweep sees sessions that agm did not start: desktop
 // apps and CLIs of any harness run in their worktree without a session record.
 func ProcessWorkingDirs() ([]string, error) {
-	if dirs, err := processDirsFromProc("/proc"); err == nil {
-		return dirs, nil
+	dirs, err := processDirsFromProc("/proc")
+	if errors.Is(err, os.ErrNotExist) {
+		// Only a system without /proc asks lsof, which would hide any other failure.
+		return processDirsFromLsof()
 	}
-	return processDirsFromLsof()
+	return dirs, err
 }
 
 func processDirsFromProc(root string) ([]string, error) {
@@ -40,9 +43,14 @@ func processDirsFromProc(root string) ([]string, error) {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		// Processes of other users, and ones that just exited, are unreadable.
-		if dir, err := os.Readlink(filepath.Join(root, e.Name(), "cwd")); err == nil {
+		process := filepath.Join(root, e.Name())
+		dir, err := os.Readlink(filepath.Join(process, "cwd"))
+		switch {
+		case err == nil:
 			dirs = append(dirs, dir)
+		case hasExited(err), errors.Is(err, os.ErrPermission) && !startedByThisUser(process):
+		default:
+			return nil, fmt.Errorf("working directory of process %s: %w", e.Name(), err)
 		}
 	}
 	if len(dirs) == 0 {
@@ -50,6 +58,23 @@ func processDirsFromProc(root string) ([]string, error) {
 		return nil, errors.New("no process working directory is readable")
 	}
 	return dirs, nil
+}
+
+func hasExited(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
+// startedByThisUser reports whether a process whose directory is hidden runs like
+// any other program of this user. The kernel gives root the entries of programs
+// with privileges of their own, such as login helpers, ssh-agent and a browser's
+// sandbox. Every desktop has some, and no harness runs that way.
+func startedByThisUser(process string) bool {
+	info, err := os.Stat(process)
+	if err != nil {
+		return !hasExited(err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return !ok || stat.Uid != 0 && int(stat.Uid) == os.Geteuid()
 }
 
 // processDirsFromLsof tolerates a non-zero exit with output, which lsof uses

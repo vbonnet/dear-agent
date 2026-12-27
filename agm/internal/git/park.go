@@ -319,13 +319,23 @@ func verifySaved(worktreePath string, env []string, head string) error {
 	return nil
 }
 
+// repositoryLinkMode is what git records for a folder that is another repository.
+const repositoryLinkMode = "160000"
+
 func checkRepositoryLinks(worktreePath string, env []string, head string) error {
-	changed, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "-z", head)
+	changed, err := gitOutput(worktreePath, env, "diff-index", "--cached", "--raw", "--no-renames", "-z", head)
 	if err != nil {
 		return err
 	}
-	if bytes.Contains(changed, []byte(" 160000 ")) {
-		return fmt.Errorf("%w: another repository inside it has changes", ErrCannotPark)
+	// Each entry is ":<old mode> <new mode> ..." and then its path, which can read
+	// like anything.
+	fields := strings.Split(string(changed), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		oldMode, rest, _ := strings.Cut(fields[i], " ")
+		newMode, _, _ := strings.Cut(rest, " ")
+		if oldMode == ":"+repositoryLinkMode || newMode == repositoryLinkMode {
+			return fmt.Errorf("%w: another repository inside it has changes: %s", ErrCannotPark, fields[i+1])
+		}
 	}
 	return nil
 }

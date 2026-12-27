@@ -236,6 +236,22 @@ func TestParkWorktree_SavesIgnoredFilesThatAreNotBuildOutput(t *testing.T) {
 	}
 }
 
+// 160000 is the mode git records for a link to another repository.
+func TestParkWorktree_SavesAFileNamedLikeARepositoryLink(t *testing.T) {
+	const name = "quarterly 160000 report"
+	r := newParkRepo(t)
+	r.write(name, "numbers\n")
+
+	ref, err := ParkWorktree(r.wt, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.git(r.repo, "show", ref+":"+name); got != "numbers" {
+		t.Errorf("the saved file reads %q", got)
+	}
+}
+
 func TestParkWorktree_KeepsStagedContentThatTheFileNoLongerHas(t *testing.T) {
 	r := newParkRepo(t)
 	r.write("tracked.txt", "staged version\n")

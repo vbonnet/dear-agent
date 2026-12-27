@@ -262,3 +262,41 @@ func TestSweep_KeepsAWorktreeLockedMeanwhile(t *testing.T) {
 		t.Errorf("failure = %q, want git's own reason", res.Failed[wt])
 	}
 }
+
+// Whatever the idle time is, a sweep that cannot read the last use does not know.
+func TestSweep_KeepsAnUnreadableLastUseWithoutAnIdleTime(t *testing.T) {
+	const wt = "/wt/repo/done"
+	f := mergedWorktrees("done")
+	f.activityErr = map[string]error{wt: errors.New("unreadable")}
+	opts := executeOpts()
+	opts.MinIdle = 0
+
+	res, err := Sweep(opts, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if class, reason := classOf(t, res, wt); class != ClassUnknown || reason != "activity-check-failed" {
+		t.Errorf("got %s/%s", class, reason)
+	}
+	if len(f.removed) > 0 {
+		t.Errorf("removed %v", f.removed)
+	}
+}
+
+func TestSweep_DoesNotCallABranchOrphanedWhenItsPullRequestCannotBeCompared(t *testing.T) {
+	f := mergedWorktrees("done")
+	f.ancestor = nil
+	f.prState = map[string]string{"done": "MERGED"}
+	f.prKnown = map[string]bool{"done": true}
+	f.beyondPRErr = map[string]error{"done": errors.New("offline")}
+
+	res, err := Sweep(executeOpts(), f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if class, reason := classOf(t, res, "/wt/repo/done"); class != ClassUnknown || reason != "merged-pr-head-unverified" {
+		t.Errorf("got %s/%s", class, reason)
+	}
+}
