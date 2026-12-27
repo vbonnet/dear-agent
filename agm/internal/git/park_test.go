@@ -626,6 +626,65 @@ func TestCheckParkableCountsIgnoredFileOnce(t *testing.T) {
 	}
 }
 
+func TestCheckParkableExecutableBit(t *testing.T) {
+	r := newParkRepo(t)
+	r.git(r.wt, "config", "core.fileMode", "true")
+	r.write("tool", "")
+	path := filepath.Join(r.wt, "tool")
+	if err := os.Truncate(path, MaxParkedBytes/2+1); err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.wt, "add", "tool")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.git(r.wt, "diff", "--name-only"); got != "tool" {
+		t.Fatalf("fixture has no mode change: %q", got)
+	}
+	if err := CheckParkable(r.wt); err != nil {
+		t.Errorf("counted identical staged content twice after chmod: %v", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("different"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckParkable(r.wt); !errors.Is(err, ErrCannotPark) {
+		t.Errorf("missed a real edit alongside the mode change: %v", err)
+	}
+}
+
+func TestCheckParkableDirectoryBecomesFile(t *testing.T) {
+	r := newParkRepo(t)
+	if err := os.Rename(filepath.Join(r.wt, "docs"), filepath.Join(r.wt, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	r.write("docs", "a file now")
+	if err := CheckParkable(r.wt); err != nil {
+		t.Errorf("deleted child treated as unreadable: %v", err)
+	}
+}
+
+func TestCheckParkableUnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can inspect the directory")
+	}
+	r := newParkRepo(t)
+	folder := filepath.Join(r.wt, "docs")
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	if err := CheckParkable(r.wt); err == nil {
+		t.Error("accepted a directory with unknown contents")
+	}
+}
+
 // Staged content is saved as well where the disk no longer has it, so its size
 // counts, and once only where the disk still has it.
 func TestCheckParkable_CountsStagedContent(t *testing.T) {

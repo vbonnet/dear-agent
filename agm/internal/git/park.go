@@ -451,8 +451,8 @@ func CheckParkable(worktreePath string) error {
 	var total int64
 	for _, f := range slices.Compact(paths) {
 		info, err := os.Lstat(filepath.Join(worktreePath, f))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue // deleted, including when a file now occupies an ancestor
 		}
 		if err != nil {
 			return fmt.Errorf("size of %s: %w", f, err)
@@ -481,7 +481,9 @@ func stagedOnlyBytes(worktreePath string) (int64, error) {
 	if err != nil || len(staged) == 0 {
 		return 0, err
 	}
-	out, err := gitOutput(worktreePath, nil, "diff", "--name-only", "--no-renames", "-z")
+	// A chmod can change the saved mode without adding a second blob.
+	// Ignore the executable bit for this content comparison only.
+	out, err := gitOutput(worktreePath, nil, "-c", "core.fileMode=false", "diff", "--name-only", "--no-renames", "-z")
 	if err != nil {
 		return 0, err
 	}
