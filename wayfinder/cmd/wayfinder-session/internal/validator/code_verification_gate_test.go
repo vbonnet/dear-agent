@@ -317,7 +317,7 @@ func TestCalculateFilesHash(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hash, err := calculateFilesHash(tt.files)
+			hash, err := calculateFilesHash(tmpDir, tt.files)
 			if tt.wantError {
 				if err == nil {
 					t.Errorf("calculateFilesHash() expected error, got nil")
@@ -339,8 +339,8 @@ func TestCalculateFilesHash(t *testing.T) {
 	}
 
 	// Test hash consistency (same files = same hash)
-	hash1, _ := calculateFilesHash([]string{file1, file2})
-	hash2, _ := calculateFilesHash([]string{file1, file2})
+	hash1, _ := calculateFilesHash(tmpDir, []string{file1, file2})
+	hash2, _ := calculateFilesHash(tmpDir, []string{file1, file2})
 	if hash1 != hash2 {
 		t.Errorf("calculateFilesHash() not consistent: %s != %s", hash1, hash2)
 	}
@@ -349,7 +349,7 @@ func TestCalculateFilesHash(t *testing.T) {
 	if err := os.WriteFile(file1, []byte("modified content"), 0600); err != nil {
 		t.Fatalf("Failed to modify file: %v", err)
 	}
-	hash3, _ := calculateFilesHash([]string{file1, file2})
+	hash3, _ := calculateFilesHash(tmpDir, []string{file1, file2})
 	if hash1 == hash3 {
 		t.Errorf("calculateFilesHash() did not change after content modification")
 	}

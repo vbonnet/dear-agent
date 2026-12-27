@@ -791,6 +791,9 @@ func jsonLine(rec AlertRecord) ([]byte, error) {
 // The real watcher builds an OpContext with no Config, so workspace scoping
 // has to work without one or the dedupe fix is inert in production.
 func TestAlertRouterDerivesWorkspaceWithoutAConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ENGRAM_TEST_MODE", "")
+	t.Setenv("ENGRAM_TEST_WORKSPACE", "")
 	t.Setenv("ENGRAM_WORKSPACE", "/tmp/workspace-alpha")
 	router := NewAlertRouter(&OpContext{})
 	if router.workspace != "/tmp/workspace-alpha" {

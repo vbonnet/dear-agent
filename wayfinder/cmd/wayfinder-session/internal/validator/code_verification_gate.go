@@ -2,11 +2,8 @@
 package validator
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,13 +17,16 @@ const (
 	buildTimeoutMinutes  = 5        // SPEC-defined build timeout
 	testTimeoutMinutes   = 10       // SPEC-defined test timeout
 	cacheExpiryHours     = 24       // SPEC-defined cache expiry
+
+	// codeVerificationCacheID names Gate 9's one cache entry.
+	codeVerificationCacheID = "gate9-verification"
 )
 
-// CodeVerificationCache represents cache entry for bead code verification
+// CodeVerificationCache represents cache entry for bead code verification.
+// SourceHash covers every Gate 9 input; see calculateFilesHash.
 type CodeVerificationCache struct {
 	BeadID          string    `json:"bead_id"`
 	SourceHash      string    `json:"source_hash"`
-	TestHash        string    `json:"test_hash"`
 	BuildPassed     bool      `json:"build_passed"`
 	TestPassed      bool      `json:"test_passed"`
 	ArtifactsPassed bool      `json:"artifacts_passed"`
@@ -81,10 +81,10 @@ func validateCodeDeliverables(phaseName, projectDir string, code codeTarget, led
 		return nil
 	}
 
-	// Check cache (skip validation if files and checkout unchanged)
+	// Check cache (skip validation if files and checkout unchanged). The hash
+	// covers codeDir's code and build inputs; the cache lives in projectDir.
 	checkout := gateCheckout(codeDir)
-	beadID := "gate9-verification"
-	cache, cacheHit := checkCodeVerificationCache(projectDir, beadID, codeFiles, codeFiles)
+	cache, inputHash, cacheHit := checkCodeVerificationCache(projectDir, codeDir, codeFiles)
 	if cacheHit && cache.Checkout == checkout && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
 		ledger.pass(GateCodeVerification, "cached")
@@ -95,27 +95,8 @@ func validateCodeDeliverables(phaseName, projectDir string, code codeTarget, led
 		return err
 	}
 
-	// Update cache with successful verification
-	newCache := &CodeVerificationCache{
-		BeadID:          beadID,
-		SourceHash:      "", // Will be calculated in updateCache
-		TestHash:        "", // Will be calculated in updateCache
-		BuildPassed:     true,
-		TestPassed:      true,
-		ArtifactsPassed: true,
-		LastVerified:    time.Now(),
-		Checkout:        checkout,
-	}
-
-	// Calculate hashes for cache
-	sourceHash, err := calculateFilesHash(codeFiles)
-	if err == nil {
-		newCache.SourceHash = sourceHash
-		newCache.TestHash = sourceHash
-	}
-
-	// Update cache (non-critical, don't fail on error)
-	if err := updateCodeVerificationCache(projectDir, newCache); err != nil {
+	// Cache the pass (non-critical, don't fail on error)
+	if err := cacheVerifiedPass(projectDir, codeDir, inputHash, checkout); err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Failed to update verification cache: %v\n", err)
 	}
 
@@ -169,7 +150,8 @@ var codeFileExtensions = map[string]bool{
 // recognises. Test files are source files too.
 func isCodeFile(name string) bool { return codeFileExtensions[filepath.Ext(name)] }
 
-// findCodeFiles recursively finds all code files in project directory.
+// findCodeFiles recursively finds all code files in project directory, whatever
+// the directory itself is called: a session can live in a hidden worktree.
 // Returns list of absolute file paths.
 func findCodeFiles(projectDir string) ([]string, error) {
 	var codeFiles []string
@@ -182,9 +164,7 @@ func findCodeFiles(projectDir string) ([]string, error) {
 
 		// Skip directories
 		if info.IsDir() {
-			// Skip hidden directories and common build/dependency directories
-			name := info.Name()
-			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" {
+			if path != projectDir && skipsCodeDir(info.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -202,6 +182,12 @@ func findCodeFiles(projectDir string) ([]string, error) {
 	}
 
 	return codeFiles, nil
+}
+
+// skipsCodeDir reports whether a directory holds no code of the project's own:
+// hidden directories and the common build and dependency directories.
+func skipsCodeDir(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target"
 }
 
 // validateFilesExist verifies all extracted file paths exist on filesystem.
@@ -519,54 +505,78 @@ func validateArtifactsExist(projectDir, language string) error {
 	return nil
 }
 
-// checkCodeVerificationCache checks if bead has valid cached verification result.
-// Returns (cache, true) if cache hit, (nil, false) if cache miss.
-func checkCodeVerificationCache(projectDir, beadID string, sourceFiles, testFiles []string) (*CodeVerificationCache, bool) {
-	cachePath := filepath.Join(projectDir, ".wayfinder-cache", "code-verification", beadID+".json")
+// checkCodeVerificationCache checks for a valid cached Gate 9 result for
+// codeFiles under codeRoot, reading the cache from projectDir. It returns
+// the current input hash, or "" when the inputs could not be hashed, so a miss
+// can store it without hashing the tree again. The cache is a hit only when
+// the stored hash equals that hash.
+func checkCodeVerificationCache(projectDir, codeRoot string, codeFiles []string) (*CodeVerificationCache, string, bool) {
+	inputHash, err := calculateFilesHash(codeRoot, codeFiles)
+	if err != nil {
+		// Hash calculation failed - treat as miss, and store nothing
+		return nil, "", false
+	}
+
+	cachePath := filepath.Join(projectDir, ".wayfinder-cache", "code-verification", codeVerificationCacheID+".json")
 
 	// Read cache file
 	data, err := os.ReadFile(cachePath)
 	if err != nil {
 		// Cache doesn't exist - cache miss
-		return nil, false
+		return nil, inputHash, false
 	}
 
 	// Parse cache
 	var cache CodeVerificationCache
 	if err := json.Unmarshal(data, &cache); err != nil {
 		// Corrupted cache - treat as miss
-		fmt.Fprintf(os.Stderr, "⚠️  Corrupted code verification cache for bead %s: %v\n", beadID, err)
-		return nil, false
+		fmt.Fprintf(os.Stderr, "⚠️  Corrupted code verification cache %s: %v\n", cachePath, err)
+		return nil, inputHash, false
 	}
 
 	// Check the SPEC-defined 24-hour cache expiry.
 	if time.Since(cache.LastVerified) > cacheExpiryHours*time.Hour {
 		// Cache expired - treat as miss
-		return nil, false
+		return nil, inputHash, false
 	}
 
-	// Calculate current source hash
-	sourceHash, err := calculateFilesHash(sourceFiles)
-	if err != nil {
-		// Hash calculation failed - treat as miss
-		return nil, false
-	}
-
-	// Calculate current test hash
-	testHash, err := calculateFilesHash(testFiles)
-	if err != nil {
-		// Hash calculation failed - treat as miss
-		return nil, false
-	}
-
-	// Check if hashes match
-	if cache.SourceHash != sourceHash || cache.TestHash != testHash {
-		// Files changed - cache miss
-		return nil, false
+	// Inputs changed, or the entry predates the current hash format - miss
+	if cache.SourceHash != inputHash {
+		return nil, inputHash, false
 	}
 
 	// Cache hit
-	return &cache, true
+	return &cache, inputHash, true
+}
+
+// cacheVerifiedPass stores a pass for the inputs whose hash was inputHash before
+// the build ran, if codeRoot still holds exactly those inputs. When the run or
+// anyone else changed them meanwhile, no single state of the tree was built and
+// tested, so nothing is stored and the next run verifies again. The same holds
+// for an empty inputHash, which means the inputs could not be hashed. checkout
+// is stored with the pass, so only a run in the same worktree at the same
+// commit reuses it.
+func cacheVerifiedPass(projectDir, codeRoot, inputHash, checkout string) error {
+	if inputHash == "" {
+		return nil
+	}
+	after, err := currentInputHash(codeRoot)
+	if err != nil {
+		return err
+	}
+	if after != inputHash {
+		fmt.Fprintf(os.Stderr, "ℹ️  Gate 9: the code changed during verification - not caching this pass\n")
+		return nil
+	}
+	return updateCodeVerificationCache(projectDir, &CodeVerificationCache{
+		BeadID:          codeVerificationCacheID,
+		SourceHash:      inputHash,
+		BuildPassed:     true,
+		TestPassed:      true,
+		ArtifactsPassed: true,
+		LastVerified:    time.Now(),
+		Checkout:        checkout,
+	})
 }
 
 // updateCodeVerificationCache updates cache with new verification result.
@@ -591,23 +601,4 @@ func updateCodeVerificationCache(projectDir string, cache *CodeVerificationCache
 	}
 
 	return nil
-}
-
-// calculateFilesHash calculates SHA-256 hash of all files concatenated.
-func calculateFilesHash(filePaths []string) (string, error) {
-	hasher := sha256.New()
-
-	for _, path := range filePaths {
-		file, err := os.Open(path)
-		if err != nil {
-			return "", err
-		}
-		defer func() { _ = file.Close() }()
-
-		if _, err := io.Copy(hasher, file); err != nil {
-			return "", err
-		}
-	}
-
-	return hex.EncodeToString(hasher.Sum(nil)), nil
 }

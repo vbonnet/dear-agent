@@ -206,3 +206,34 @@ func TestGate9_CacheIsBoundToTheCheckout(t *testing.T) {
 	_, err = verify()
 	wantRejection(t, err, "Test Hygiene")
 }
+
+// Gate 9's input hash covers the code repository's build inputs, not the
+// session folder's: with the cache in the session folder and the code
+// elsewhere, a go.mod change in the code repository on the same commit must
+// still make the next run verify again.
+func TestGate9_HashCoversTheCodeRepositorysManifests(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go build and go test in a temporary module")
+	}
+	t.Setenv("GOWORK", "off")
+	repo := newCodeRepo(t)
+	session := newSessionDir(t, "")
+	verify := func() string {
+		t.Helper()
+		ledger := &GateLedger{}
+		if err := validateCodeDeliverables(status.PhaseV2Build, session, inDir(repo.dir), ledger); err != nil {
+			t.Fatalf("Gate 9 refused a passing module: %v", err)
+		}
+		return ledger.Stamp()
+	}
+	if stamp := verify(); stamp != "code-verification=passed" {
+		t.Fatalf("first run = %q, want a fresh pass", stamp)
+	}
+	if stamp := verify(); stamp != "code-verification=passed (cached)" {
+		t.Fatalf("second run = %q, want the unchanged tree to reuse the pass", stamp)
+	}
+	mustWrite(t, filepath.Join(repo.dir, "go.mod"), "module example.com/greet\n\n// changed after the pass\ngo 1.26\n")
+	if stamp := verify(); stamp != "code-verification=passed" {
+		t.Errorf("run after a go.mod change in the code repository = %q, want it verified again", stamp)
+	}
+}
