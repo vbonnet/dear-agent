@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/vbonnet/dear-agent/internal/earsbdd"
+	"github.com/vbonnet/dear-agent/internal/earslint"
 )
 
 // maxFileBytes bounds every SPEC, feature, and config file this package reads.
@@ -91,13 +93,19 @@ func idStem(id string) string {
 // reports per-requirement coverage. An error is returned only when a file
 // cannot be read or parsed; coverage gaps are findings.
 func Check(specPath string, featurePaths []string) (Report, error) {
+	return CheckKeyword(specPath, "", featurePaths)
+}
+
+// CheckKeyword is Check for a SPEC whose requirements use keyword (for
+// example "must") instead of "shall". An empty keyword means "shall".
+func CheckKeyword(specPath, keyword string, featurePaths []string) (Report, error) {
 	report := Report{Covered: map[string][]string{}}
 
 	specData, err := readBounded(specPath)
 	if err != nil {
 		return report, err
 	}
-	reqs, err := earsbdd.Extract(specPath, bytes.NewReader(specData))
+	reqs, err := earsbdd.ExtractKeyword(specPath, bytes.NewReader(specData), keyword)
 	if err != nil {
 		return report, err
 	}
@@ -275,6 +283,11 @@ func LoadConfig(path string) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)
 	}
+	// Only one document: a later one would otherwise go unchecked.
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return cfg, fmt.Errorf("parse %s: the coverage config must be a single YAML document", path)
+	}
 	if len(cfg.Features) == 0 {
 		return cfg, fmt.Errorf("%s lists no feature files", path)
 	}
@@ -336,6 +349,10 @@ const ConfigFile = ".bddcoverage.yml"
 // project which meant to opt in is not silently left ungated.
 const misspelledConfigFile = ".bddcoverage.yaml"
 
+// EARSConfigFile is the per-project EARS lint config whose requirement
+// keyword the coverage check follows, as the SPEC gate does.
+const EARSConfigFile = ".earslint.yml"
+
 // ErrNotConfigured reports that a project has no ConfigFile, so the coverage
 // gate does not apply to it.
 var ErrNotConfigured = errors.New(ConfigFile + " not present")
@@ -365,6 +382,27 @@ func CheckProject(projectDir, specFile string) (Report, []string, error) {
 	if err != nil {
 		return Report{}, nil, err
 	}
-	report, err := Check(filepath.Join(projectDir, specFile), features)
+	keyword, err := earsKeyword(projectDir)
+	if err != nil {
+		return Report{}, nil, err
+	}
+	report, err := CheckKeyword(filepath.Join(projectDir, specFile), keyword, features)
 	return report, features, err
+}
+
+// earsKeyword returns the requirement keyword that the project's EARS lint
+// config sets, so coverage reads the SPEC the way the SPEC gate does.
+func earsKeyword(projectDir string) (string, error) {
+	path := filepath.Join(projectDir, EARSConfigFile)
+	if _, err := os.Lstat(path); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("check %s: %w", path, err)
+	}
+	cfg, err := earslint.LoadConfig(path)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s: %w", path, err)
+	}
+	return cfg.RequirementKeyword, nil
 }

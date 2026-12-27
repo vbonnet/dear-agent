@@ -22,6 +22,9 @@ func TestStartBuildRejectsMalformedCoverageConfig(t *testing.T) {
 		},
 		"empty file": func(t *testing.T, dir string) { writeCoverageFile(t, dir, ".bddcoverage.yml", "") },
 		"empty list": func(t *testing.T, dir string) { writeCoverageFile(t, dir, ".bddcoverage.yml", "features: []\n") },
+		"second document": func(t *testing.T, dir string) {
+			writeCoverageFile(t, dir, ".bddcoverage.yml", "features:\n  - demo.feature\n---\nfeaturez: [oops\n")
+		},
 		"no match": func(t *testing.T, dir string) {
 			writeCoverageFile(t, dir, ".bddcoverage.yml", "features:\n  - missing/*.feature\n")
 		},

@@ -150,6 +150,50 @@ Feature: Requirement coverage gate
     Then requirement coverage reports a "unknown-requirement-tag" finding for "DEMO-09"
     And requirement coverage reports 1 finding
 
+  @RQC-11
+  Scenario: A config with a second YAML document stops the check
+    Given the coverage project has feature "demo.feature":
+      """
+      Feature: Demo
+        @DEMO-01 @DEMO-02
+        Scenario: Both
+          Then the records change
+      """
+    And the coverage config is:
+      """
+      features:
+        - demo.feature
+      ---
+      featurez: [oops
+      """
+    When requirement coverage is checked
+    Then the requirement coverage check fails with "single YAML document"
+
+  @RQC-17
+  Scenario: The project's EARS keyword is honored
+    Given the coverage project SPEC is replaced with:
+      """
+      **REQ-1** The system must persist all state.
+      """
+    And the coverage project has file ".earslint.yml":
+      """
+      requirement_keyword: must
+      patterns:
+        - name: ubiquitous
+          description: always
+          regex: '(?i)^(?:[A-Z][A-Z0-9-]*\d+\s+)?the\s+.+\s+must\s+.+'
+      """
+    And the coverage project has feature "demo.feature":
+      """
+      Feature: Demo
+        @REQ-1
+        Scenario: Persist
+          Then state is persisted
+      """
+    And the coverage config lists "demo.feature"
+    When requirement coverage is checked
+    Then requirement coverage passes
+
   @RQC-16
   Scenario: A misspelled coverage config is an error, not an opt-out
     Given the coverage project has file ".bddcoverage.yaml":

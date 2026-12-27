@@ -40,6 +40,8 @@ by the developer in the same change per ADR-027.
 
 **EBD-06** When `ExtractFile()` is called with a non-existent or unreadable path, the system shall return a non-nil error wrapping the OS-level failure.
 
+**EBD-15** When `ExtractKeyword()` is called with a non-empty keyword, the system shall detect and split requirement lines on that keyword instead of "shall".
+
 ### Generation
 
 **EBD-07** When `Generate()` is called with a non-empty requirement slice, the system shall emit a Gherkin Feature block with one Scenario per requirement tagged `@ears` and `@<ID>` where an ID is present.

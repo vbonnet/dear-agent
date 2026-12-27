@@ -168,3 +168,14 @@ func TestLcFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractKeywordUsesConfiguredRequirementWord(t *testing.T) {
+	spec := "**REQ-1** The system must persist all state.\n\nThe system shall not appear here.\n"
+	reqs, err := ExtractKeyword("SPEC.md", strings.NewReader(spec), "must")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reqs) != 1 || reqs[0].ID != "REQ-1" || reqs[0].Action != "persist all state" {
+		t.Fatalf("expected one must-requirement REQ-1, got %+v", reqs)
+	}
+}

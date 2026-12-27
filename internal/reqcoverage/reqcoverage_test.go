@@ -390,3 +390,26 @@ func TestCheckProjectRejectsMisspelledConfigName(t *testing.T) {
 		t.Fatalf("expected .bddcoverage.yaml to be rejected rather than ignored, got %v", err)
 	}
 }
+
+func TestCheckProjectHonorsEARSRequirementKeyword(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "SPEC-solution-requirements.md", "**REQ-1** The system must persist all state.\n")
+	write(t, dir, ".earslint.yml", "requirement_keyword: must\npatterns:\n  - name: ubiquitous\n    description: always\n    regex: '(?i)^(?:[A-Z][A-Z0-9-]*\\d+\\s+)?the\\s+.+\\s+must\\s+.+'\n")
+	write(t, dir, "demo.feature", "Feature: Demo\n  @REQ-1\n  Scenario: Persist\n    Then state is persisted\n")
+	write(t, dir, ConfigFile, "features:\n  - demo.feature\n")
+	r, _, err := CheckProject(dir, "SPEC-solution-requirements.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Passed() || len(r.Covered["REQ-1"]) != 1 {
+		t.Fatalf("expected REQ-1 covered under requirement_keyword must, got %v", r.Findings)
+	}
+}
+
+func TestLoadConfigRejectsTrailingDocuments(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir, ConfigFile, "features:\n  - demo.feature\n---\nfeaturez: [oops\n")
+	if _, err := LoadConfig(path); err == nil {
+		t.Fatal("expected a second YAML document to be rejected")
+	}
+}

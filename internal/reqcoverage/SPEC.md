@@ -38,7 +38,7 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-10** When a coverage configuration entry matches no regular `.feature` file, the system shall return an error naming the entry.
 
-**RQC-11** When a coverage configuration has an unknown field or an empty feature list, the system shall return an error.
+**RQC-11** When a coverage configuration has an unknown field, an empty feature list, or more than one YAML document, the system shall return an error.
 
 **RQC-12** When a project directory has no `.bddcoverage.yml`, the system shall report that coverage is not configured instead of reporting findings.
 
@@ -49,6 +49,8 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 **RQC-15** When a requirement identifier has no hyphen before its number, the system shall match scenario tags to that identifier exactly as it matches hyphenated identifiers.
 
 **RQC-16** When a project directory has a `.bddcoverage.yaml` instead of a `.bddcoverage.yml`, or its `.bddcoverage.yml` is a link to a missing file, the system shall return an error instead of reporting that coverage is not configured.
+
+**RQC-17** When a project directory has a `.earslint.yml` that sets a requirement keyword, the system shall detect SPEC requirements by that keyword instead of "shall".
 
 ## BDD Traceability
 

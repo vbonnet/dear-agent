@@ -53,6 +53,21 @@ var (
 // Extract reads from r and returns every EARS requirement found.
 // name is used as the File field in each returned Requirement.
 func Extract(name string, r io.Reader) ([]Requirement, error) {
+	return extract(name, r, shallDetect)
+}
+
+// ExtractKeyword is Extract with a project's own requirement keyword (for
+// example "must", as set by requirement_keyword in .earslint.yml) in place of
+// "shall". An empty keyword means "shall".
+func ExtractKeyword(name string, r io.Reader, keyword string) ([]Requirement, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" || strings.EqualFold(keyword, "shall") {
+		return extract(name, r, shallDetect)
+	}
+	return extract(name, r, regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(keyword)+`\b`))
+}
+
+func extract(name string, r io.Reader, detect *regexp.Regexp) ([]Requirement, error) {
 	var reqs []Requirement
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -72,7 +87,7 @@ func Extract(name string, r io.Reader) ([]Requirement, error) {
 			continue
 		}
 
-		if !shallDetect.MatchString(trimmed) {
+		if !detect.MatchString(trimmed) {
 			continue
 		}
 
@@ -91,7 +106,7 @@ func Extract(name string, r io.Reader) ([]Requirement, error) {
 			clean = strings.TrimSpace(strings.TrimPrefix(clean, id))
 		}
 
-		condition, action := splitShall(clean)
+		condition, action := splitOn(clean, detect)
 		reqs = append(reqs, Requirement{
 			ID:        id,
 			FullText:  clean,
@@ -122,11 +137,16 @@ func ExtractFile(path string) ([]Requirement, error) {
 // (after). If no "shall" is found, condition is the full text and action
 // is empty.
 func splitShall(text string) (condition, action string) {
+	return splitOn(text, shallDetect)
+}
+
+// splitOn is splitShall for any requirement keyword detector.
+func splitOn(text string, detect *regexp.Regexp) (condition, action string) {
 	// Use shallDetect.FindStringIndex on the original text: it returns byte
 	// offsets directly into text, so slicing is UTF-8 safe. Indexing into a
 	// strings.ToLower copy would be unsafe because ToLower can change byte
 	// lengths of non-ASCII runes, shifting the offsets.
-	loc := shallDetect.FindStringIndex(text)
+	loc := detect.FindStringIndex(text)
 	if loc == nil {
 		return text, ""
 	}
