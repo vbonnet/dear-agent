@@ -131,29 +131,34 @@ func TestStderrTailAcrossSmallWrites(t *testing.T) {
 	}
 }
 
-// The deadline must expire before the one-second pipe drain does, after
-// the shell has had time to exit. The longer-lived descendant holds stderr.
-const drainDeadline = 950 * time.Millisecond
+// A descendant holds stderr open. The POSIX shell keeps $$ equal to the
+// original shell PID in the subshell. Notify the test only once the shell
+// has been reaped, so cancellation happens during drain, never during startup.
+const holdStderrAfterExit = `
+(
+    tries=0
+    while kill -0 "$$" 2>/dev/null; do
+        tries=$((tries+1))
+        [ "$tries" -lt 100 ] || exit 1
+        sleep 0.01
+    done
+    : > "$1"
+    for attempt in 1 2; do
+        printf 'draining\n' >&2 || break
+        sleep 1
+    done
+) &
+`
 
 func TestSuccessfulRebaseWithInheritedStderr(t *testing.T) {
-	// The direct child succeeds. A descendant retaining the pipe must not
-	// turn the result into a timeout when the deadline passes during drain.
-	err := runStreaming(t.Context(), drainDeadline, "sh", "-c", "sleep 2 & exit 0")
+	err := cancelAtMarker(t, holdStderrAfterExit+"exit 0")
 	if err != nil {
 		t.Fatalf("successful command reported a failure: %v", err)
 	}
 }
 
 func TestFailedRebaseWithInheritedStderr(t *testing.T) {
-	// A descendant holds the pipe open beyond the deadline and WaitDelay. The direct
-	// child's status and diagnostic still belong to the audit entry.
-	err := runStreaming(t.Context(), drainDeadline, "sh", "-c", `
-		printf 'branch moved\n' >&2
-		(for attempt in 1 2 3; do
-			printf 'branch moved\n' >&2 || break
-			sleep 1
-		done) &
-		exit 17`)
+	err := cancelAtMarker(t, holdStderrAfterExit+`printf 'branch moved\n' >&2; exit 17`)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "branch moved") {
 		t.Fatalf("lost cause or exit status: %v", err)
@@ -161,10 +166,7 @@ func TestFailedRebaseWithInheritedStderr(t *testing.T) {
 }
 
 func TestSignaledRebaseWithInheritedStderr(t *testing.T) {
-	// The shell terminates itself well before the deadline. Its background
-	// child keeps the pipe open while the command context expires.
-	err := runStreaming(t.Context(), drainDeadline, "sh", "-c",
-		`printf 'interrupted\n' >&2; sleep 2 & kill -TERM "$$"`)
+	err := cancelAtMarker(t, holdStderrAfterExit+`printf 'interrupted\n' >&2; kill -TERM "$$"`)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.Exited() || !strings.Contains(err.Error(), "interrupted") {
 		t.Fatalf("lost signal or diagnostic: %v", err)
@@ -187,30 +189,47 @@ func TestRebaseRespectsCallerCancellation(t *testing.T) {
 	}
 }
 
+func TestCallerDeadlineDuringRebase(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	marker := filepath.Join(t.TempDir(), "started")
+	err := runStreaming(ctx, time.Minute, "sh", "-c", `: > "$1" && exec sleep 10`, "fixture", marker)
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("fixture did not start: %v", statErr)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timed out after") {
+		t.Fatalf("expected caller deadline, got %v", err)
+	}
+}
+
 func TestCallerCancelsRunningRebase(t *testing.T) {
+	err := cancelAtMarker(t, `: > "$1" && exec sleep 10`)
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("lost caller cancellation: %v", err)
+	}
+}
+
+// cancelAtMarker exercises a running or exited child through the same path.
+// The script writes $1 at the boundary the test wants to observe.
+func cancelAtMarker(t *testing.T, script string) error {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	started := filepath.Join(t.TempDir(), "started")
+	marker := filepath.Join(t.TempDir(), "ready")
 	done := make(chan error, 1)
-	go func() {
-		done <- runStreaming(ctx, 15*time.Second, "sh", "-c",
-			`touch "$1" && exec sleep 10`, "test", started)
-	}()
-	// The child reports readiness. A timer alone cannot prove it ran.
+	go func() { done <- runStreaming(ctx, 15*time.Second, "sh", "-c", script, "fixture", marker) }()
 	for {
-		if _, err := os.Stat(started); err == nil {
+		if _, err := os.Stat(marker); err == nil {
 			break
 		} else if !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("child exited before cancellation: %v", err)
+			t.Fatalf("command returned before cancellation: %v", err)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("lost caller cancellation: %v", err)
-	}
+	return <-done
 }
