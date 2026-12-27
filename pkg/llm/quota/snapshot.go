@@ -258,10 +258,49 @@ func (p ProviderQuota) MostConstrainedActive(now time.Time) (Window, bool) {
 // where no later sample could ever replace them. The caller has
 // already judged the provider's own UpdatedAt, which covers undated windows.
 func (p ProviderQuota) recent(now time.Time, maxAge time.Duration) ProviderQuota {
-	if maxAge > 0 {
-		p.Windows = slices.DeleteFunc(slices.Clone(p.Windows), func(w Window) bool {
-			return !w.UpdatedAt.IsZero() && (now.Sub(w.UpdatedAt) > maxAge || w.UpdatedAt.After(now))
-		})
-	}
+	p.Windows = slices.DeleteFunc(slices.Clone(p.Windows), func(w Window) bool { return !w.recent(now, maxAge) })
 	return p
+}
+
+func (w Window) recent(now time.Time, maxAge time.Duration) bool {
+	return maxAge <= 0 || w.UpdatedAt.IsZero() || now.Sub(w.UpdatedAt) <= maxAge && !w.UpdatedAt.After(now)
+}
+
+// paceWindow returns the window the burn rate was measured on, when the burn
+// rate names one that the reading has.
+func (p ProviderQuota) paceWindow() (Window, bool) {
+	if p.Pace == nil || p.Pace.Window == "" {
+		return Window{}, false
+	}
+	i := slices.IndexFunc(p.Windows, func(w Window) bool { return w.ID == p.Pace.Window })
+	if i < 0 {
+		return Window{}, false
+	}
+	return p.Windows[i], true
+}
+
+// livePace returns the burn rate until the window it was measured on resets or
+// that window's sample runs out. That needn't be the window with the least left.
+// A burn rate that names no window in the reading can't be checked, and stays.
+func (p ProviderQuota) livePace(now time.Time, maxAge time.Duration) *Pace {
+	w, ok := p.paceWindow()
+	if ok && (!w.recent(now, maxAge) || !w.ResetAt.IsZero() && !now.Before(w.ResetAt)) {
+		return nil
+	}
+	return p.Pace
+}
+
+// sampledBy returns the family's newest sample time that isn't after now. After
+// a join, UpdatedAt can come from a source whose clock is wrong.
+func (p ProviderQuota) sampledBy(now time.Time) time.Time {
+	if !p.UpdatedAt.After(now) {
+		return p.UpdatedAt
+	}
+	var newest time.Time
+	for _, w := range p.Windows {
+		if w.UpdatedAt.After(newest) && !w.UpdatedAt.After(now) {
+			newest = w.UpdatedAt
+		}
+	}
+	return firstTime(newest, p.UpdatedAt)
 }

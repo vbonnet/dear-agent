@@ -201,6 +201,15 @@ func (m *Meter) DecisionFor(family string) Decision {
 	return decision
 }
 
+// livePace is the provider's burn rate, if it still counts under this meter's
+// own age limit.
+func (m *Meter) livePace(p ProviderQuota) *Pace {
+	if !m.Enabled() {
+		return nil
+	}
+	return p.livePace(m.now(), m.policy.maxAge())
+}
+
 // DecisionForModel resolves a model id to its family and returns that
 // family's verdict. A model the resolver cannot place yields
 // ClassUnknown, so an unrecognised model routes unchanged.

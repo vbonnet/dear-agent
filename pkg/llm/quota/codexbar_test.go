@@ -374,6 +374,43 @@ func TestParseCodexBarDashboardKeepsSampleTimesAcrossThreeSources(t *testing.T) 
 	}
 }
 
+// One source with no sample time, or an impossible one, must not spoil the date
+// of the source beside it (review on #1720).
+func TestParseCodexBarDashboardDatesAFamilyByItsUsableSource(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	const (
+		undated = `{"id":"codex","enabled":true,"windows":[{"kind":"weekly","label":"weekly","remainingPercent":30,"usedPercent":70}]}`
+		old     = `{"id":"openai","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":0,"usedPercent":100}]}`
+		fresh   = `{"id":"codex","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":20,"usedPercent":80}]}`
+		future  = `{"id":"openai","enabled":true,"updatedAt":"2026-01-01T13:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":60,"usedPercent":40}]}`
+	)
+	for name, tc := range map[string]struct {
+		first, second string
+		want          float64
+	}{
+		"undated, then old":  {undated, old, 30},
+		"old, then undated":  {old, undated, 30},
+		"fresh, then future": {fresh, future, 20},
+		"future, then fresh": {future, fresh, 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshot, err := quota.ParseCodexBarDashboard(fmt.Appendf(nil, `{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[%s,%s]}`, tc.first, tc.second), nil)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snapshot}, RefreshInterval: -1, Now: func() time.Time { return now }})
+			if _, err := meter.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			state := quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+			p, _ := state.Provider("openai")
+			if !p.Readable || p.RemainingPercent != tc.want || !p.UpdatedAt.Equal(now) {
+				t.Errorf("published %.0f%%, readable %t, dated %s (%s), want %.0f%% dated %s", p.RemainingPercent, p.Readable, p.UpdatedAt, p.Reason, tc.want, now)
+			}
+		})
+	}
+}
+
 func TestParseCodexBarDashboardKeepsUnmappedProviderUnderItsOwnID(t *testing.T) {
 	payload := `{"schemaVersion":1,"providers":[{"id":"NewVendor","enabled":true,"windows":[{"kind":"weekly","remainingPercent":40,"usedPercent":60}]}]}`
 	snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)

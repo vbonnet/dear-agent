@@ -98,11 +98,11 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-41** When the window behind a published verdict has reset, the system shall judge the provider by its windows that are still running, and shall treat it as unreadable when there are none.
 
-**LLM-QUOTA-42** When two sources report usable readings for one provider family, the system shall keep the windows of both, each with its own sample time, so the reader's freshness policy decides which still count.
+**LLM-QUOTA-42** When several sources report usable readings for one provider family, the system shall keep the windows of each with that source's own sample time, or the dashboard's where it has none, and shall date the family by its newest sample that is not in the future.
 
 **LLM-QUOTA-43** When a new reading has no usable sample for a provider whose published guardrail is open, the system shall carry that provider's entry over with its original sample time and shall publish the other providers' new readings.
 
-**LLM-QUOTA-45** When a published verdict rests on a burn rate, the system shall judge the provider again without it once the window it was measured on has reset or that window's sample is past the gating age, even while the constrained window is still running.
+**LLM-QUOTA-45** When the window a burn rate was measured on has reset or its sample is past the age limit, the system shall judge the provider without that burn rate, both when publishing and when a published reading is consulted, even while the constrained window is still running.
 
 **LLM-QUOTA-46** When a provider has no usable reading, the system shall publish its windows for diagnosis and no burn-rate warning or reset time for it.
 

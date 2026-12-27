@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 )
 
@@ -173,10 +172,12 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) Prov
 	dated := maxAge > 0 && !sampled.IsZero()
 	tooOld, future := dated && age > maxAge, dated && age < 0
 	reset := p.ResetsAt != nil && !now.Before(*p.ResetsAt)
-	if !tooOld && !future && !reset && !p.paceExpired(now, firstTime(p.UpdatedAt, generatedAt), maxAge) {
+	q := p.quota(firstTime(p.UpdatedAt, generatedAt))
+	burnOver := q.Pace != nil && q.livePace(now, maxAge) == nil
+	if !tooOld && !future && !reset && !burnOver {
 		return p
 	}
-	if current, ok := p.rejudge(now, firstTime(p.UpdatedAt, generatedAt), maxAge); ok {
+	if current, ok := p.rejudge(q, now, maxAge); ok {
 		return current
 	}
 	switch {
@@ -190,29 +191,9 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration) Prov
 	return p.unreadable(p.Family + " has no window still running")
 }
 
-// paceExpired reports whether the burn rate behind a verdict was measured on a
-// window that has reset or whose sample has run out. That window needn't be the
-// one with the least left, so it can end while the verdict's own still runs. A
-// burn rate that names no published window lasts as long as the verdict.
-func (p ProviderState) paceExpired(now, sampled time.Time, maxAge time.Duration) bool {
-	if !p.Overspending || p.PaceWindow == "" {
-		return false
-	}
-	i := slices.IndexFunc(p.Windows, func(w WindowState) bool { return w.ID == p.PaceWindow })
-	if i < 0 {
-		return false
-	}
-	w := p.Windows[i]
-	if w.ResetAt != nil && !now.Before(*w.ResetAt) {
-		return true
-	}
-	sampled = firstTime(w.UpdatedAt, sampled)
-	return maxAge > 0 && !sampled.IsZero() && (now.Sub(sampled) > maxAge || sampled.After(now))
-}
-
-// rejudge replaces a verdict whose own window has run out, going by the windows
-// that are still running and recent enough. It reports false when none are.
-func (p ProviderState) rejudge(now, sampled time.Time, maxAge time.Duration) (ProviderState, bool) {
+// quota turns a published entry back into the reading it came from. Windows
+// without a sample time of their own get sampled.
+func (p ProviderState) quota(sampled time.Time) ProviderQuota {
 	q := ProviderQuota{Family: p.Family, Availability: AvailabilityOK}
 	for _, w := range p.Windows {
 		window := Window{ID: w.ID, Label: w.Label, RemainingPercent: w.RemainingPercent, UsedPercent: w.UsedPercent, UpdatedAt: firstTime(w.UpdatedAt, sampled)}
@@ -221,18 +202,26 @@ func (p ProviderState) rejudge(now, sampled time.Time, maxAge time.Duration) (Pr
 		}
 		q.Windows = append(q.Windows, window)
 	}
-	q = q.recent(now, maxAge)
-	decision := Evaluate(&Snapshot{Providers: []ProviderQuota{q}}, p.Family, now, Policy{MaxSnapshotAge: -1})
+	if p.Overspending {
+		q.Pace = &Pace{Summary: p.PaceSummary, Window: p.PaceWindow}
+	}
+	return q
+}
+
+// rejudge replaces a verdict whose own evidence has run out, going by the
+// windows that are still running and recent enough. It reports false when none
+// are.
+func (p ProviderState) rejudge(q ProviderQuota, now time.Time, maxAge time.Duration) (ProviderState, bool) {
+	pace := q.livePace(now, maxAge)
+	if _, named := q.paceWindow(); !named {
+		// It belonged to the verdict that just ended, as far as anyone knows.
+		pace = nil
+	}
+	decision := Evaluate(&Snapshot{Providers: []ProviderQuota{q.recent(now, maxAge)}}, p.Family, now, Policy{MaxSnapshotAge: -1})
 	if !decision.Known() {
 		return p, false
 	}
-	// A burn rate counts for as long as the window it was measured on.
-	var pace *Pace
-	if p.Overspending && slices.ContainsFunc(q.Windows, func(w Window) bool {
-		return p.PaceWindow != "" && w.ID == p.PaceWindow && (w.ResetAt.IsZero() || now.Before(w.ResetAt))
-	}) {
-		pace = &Pace{Summary: p.PaceSummary}
-	} else {
+	if pace == nil {
 		p.Overspending, p.PaceSummary, p.PaceWindow = false, "", ""
 	}
 	verdict := (&Breaker{}).verdictFor(decision, pace)
@@ -296,7 +285,7 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			Reason:            verdict.Reason,
 		}
 		// An undated plan is as old as the dashboard that carried it.
-		entry.UpdatedAt = firstTime(p.UpdatedAt, snapshot.GeneratedAt)
+		entry.UpdatedAt = firstTime(p.sampledBy(now), snapshot.GeneratedAt)
 		if !decision.SampledAt.Equal(entry.UpdatedAt) {
 			entry.SampledAt = decision.SampledAt
 		}
@@ -307,9 +296,9 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 		}
 		// A plan nobody could read keeps its windows for diagnosis, but a
 		// burn-rate warning or a reset time beside them would look current.
-		if entry.Readable && p.Pace != nil {
-			entry.Overspending = p.Pace.Overspending()
-			entry.PaceSummary, entry.PaceWindow = p.Pace.Summary, p.Pace.Window
+		if pace := meter.livePace(p); entry.Readable && pace != nil {
+			entry.Overspending = pace.Overspending()
+			entry.PaceSummary, entry.PaceWindow = pace.Summary, pace.Window
 		}
 		if entry.Readable && !verdict.ResetsAt.IsZero() {
 			resets := verdict.ResetsAt

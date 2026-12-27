@@ -191,7 +191,7 @@ func (b *Breaker) Evaluate(family string) Verdict {
 	decision := b.meter.DecisionFor(family)
 	snapshot, _ := b.meter.Snapshot()
 	provider, _ := snapshot.Provider(family)
-	verdict := b.verdictFor(decision, provider.Pace)
+	verdict := b.verdictFor(decision, b.meter.livePace(provider))
 	verdict.ResetsAt = decision.ResetsAt
 	return verdict
 }

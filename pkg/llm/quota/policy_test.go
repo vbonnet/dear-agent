@@ -343,3 +343,24 @@ func TestBuildStatePublishesNoWarningForAnUnreadablePlan(t *testing.T) {
 		t.Errorf("readable plan lost its warning or its reset: %+v", p)
 	}
 }
+
+// CodexBar can hand over a session that has reset since it was sampled. The
+// session's burn rate is over too, and must not open the breaker for the week.
+func TestBuildStateIgnoresTheBurnRateOfAWindowThatHasReset(t *testing.T) {
+	now := time.Now()
+	for reset, burning := range map[time.Duration]bool{0: false, time.Hour: true} {
+		p := readable("openai",
+			quota.Window{ID: "session", Label: "Session", RemainingPercent: 50, UsedPercent: 50, ResetAt: now.Add(reset)},
+			quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 18, UsedPercent: 82, ResetAt: now.Add(72 * time.Hour)})
+		p.UpdatedAt, p.Pace = now, &quota.Pace{DeltaPercent: 40, Summary: "runs out in 10m", Window: "session"}
+		snap := snapshotAt(now, p)
+		meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := quota.BuildState(snap, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now).Provider("openai")
+		if (got.BreakerState == string(quota.BreakerOpen)) != burning || got.Overspending != burning || (got.PaceSummary != "") != burning {
+			t.Errorf("session resets in %s: %+v", reset, got)
+		}
+	}
+}

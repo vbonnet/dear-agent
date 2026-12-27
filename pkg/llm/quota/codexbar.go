@@ -413,16 +413,19 @@ func mergeFamily(existing, incoming ProviderQuota, now time.Time) ProviderQuota 
 	case !existingOK:
 		return incoming
 	case incomingWorst.RemainingPercent < existingWorst.RemainingPercent:
-		return joinSources(incoming, existing)
+		return joinSources(incoming, existing, now)
 	}
-	return joinSources(existing, incoming)
+	return joinSources(existing, incoming, now)
 }
 
 // joinSources adds the looser source's windows to the tighter source's entry.
 // Each window keeps its own sample time, because only the policy that reads the
-// snapshot knows how old is too old. With three sources, an entry can be joined
-// already, and its UpdatedAt is then the newest of its windows' times.
-func joinSources(tight, loose ProviderQuota) ProviderQuota {
+// snapshot knows how old is too old. A source without one is as old as the
+// dashboard. With three sources, an entry can be joined already, and its windows
+// are dated.
+func joinSources(tight, loose ProviderQuota, generated time.Time) ProviderQuota {
+	tight.UpdatedAt = firstTime(tight.UpdatedAt, generated)
+	loose.UpdatedAt = firstTime(loose.UpdatedAt, generated)
 	windows := make([]Window, 0, len(tight.Windows)+len(loose.Windows))
 	for _, w := range tight.Windows {
 		w.UpdatedAt = firstTime(w.UpdatedAt, tight.UpdatedAt)
