@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,8 +20,13 @@ import (
 
 type requiredCheckProjector func(context.Context, int, string) ([]safegit.RequiredCheck, error)
 
+// changedFilesFetcher returns every path a pull request touches, counting both
+// sides of a rename or copy, and whether the provider capped the list.
+type changedFilesFetcher func(ctx context.Context, pr int, repo string) (files []string, truncated bool, err error)
+
 type ghLister struct {
 	project requiredCheckProjector
+	files   changedFilesFetcher
 }
 
 // ghPR mirrors the gh pr list --json schema we request.
@@ -36,19 +42,34 @@ type ghPR struct {
 	Labels           []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
-	Files []struct {
-		Path string `json:"path"`
-	} `json:"files"`
+	Author struct {
+		Login string `json:"login"`
+	} `json:"author"`
+	IsCrossRepository bool `json:"isCrossRepository"`
 }
 
-// ghChangedFilePageSize is the page size gh hard-codes for a pull request's
-// `files` connection. A response at exactly this size may be truncated.
-const ghChangedFilePageSize = 100
+// trustedPRAuthor reports whether mergeloop may act on a PR. The repo is
+// public, so a PR from anyone else could carry text that steers a fix agent or
+// code that merges once CI is green. Only the repo owner's own branches and
+// Dependabot qualify; a missing author fails closed.
+func trustedPRAuthor(r ghPR, repo string) bool {
+	if r.IsCrossRepository {
+		return false
+	}
+	owner, _, _ := strings.Cut(repo, "/")
+	login := r.Author.Login
+	return login != "" && (strings.EqualFold(login, owner) || login == "app/dependabot")
+}
+
+// restChangedFileCap is the most files GitHub's REST pull-request files
+// endpoint returns, however it is paginated. A list of this size may be
+// incomplete.
+const restChangedFileCap = 3000
 
 func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
 	args := []string{
 		"pr", "list", "--state", "open",
-		"--json", "number,title,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,files",
+		"--json", "number,title,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
 		"--limit", strconv.Itoa(maxOpen + 1),
 	}
 	if repo != "" {
@@ -58,23 +79,47 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	if err != nil {
 		return nil, err
 	}
-	var raw []ghPR
-	if err := json.Unmarshal(out, &raw); err != nil {
+	var listed []ghPR
+	if err := json.Unmarshal(out, &listed); err != nil {
 		return nil, fmt.Errorf("parsing gh pr list: %w", err)
 	}
-	prs := make([]mergeloop.PR, 0, len(raw))
-	if len(raw) > maxOpen {
-		for _, r := range raw {
+	// Backpressure counts every open PR, so decide overflow before filtering
+	// by author: dropping strangers' PRs first could bring the count under the
+	// cap and let the tick act. Above the cap the driver acts on nothing, so
+	// these metadata-only entries only carry the count.
+	if len(listed) > maxOpen {
+		prs := make([]mergeloop.PR, 0, len(listed))
+		for _, r := range listed {
 			prs = append(prs, toPR(r, nil))
 		}
 		return prs, nil
 	}
+	raw := make([]ghPR, 0, len(listed))
+	for _, r := range listed {
+		if trustedPRAuthor(r, repo) {
+			raw = append(raw, r)
+		}
+	}
+	prs := make([]mergeloop.PR, 0, len(raw))
 	project := g.project
 	if project == nil {
 		project = safegit.ProjectRequiredChecks
 	}
+	fetchFiles := g.files
+	if fetchFiles == nil {
+		fetchFiles = ghChangedFiles
+	}
 	for _, r := range raw {
 		pr := toPR(r, nil)
+		files, truncated, err := fetchFiles(ctx, r.Number, repo)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("listing changed files for PR #%d: %w", r.Number, ctx.Err())
+			}
+			pr.ChangedFilesError = fmt.Sprintf("listing changed files: %v", err)
+		}
+		pr.ChangedFiles = files
+		pr.ChangedFilesTruncated = truncated
 		projectionCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		required, err := project(projectionCtx, r.Number, repo)
 		cancel()
@@ -113,14 +158,57 @@ func toPR(r ghPR, required []mergeloop.Check) mergeloop.PR {
 	for _, l := range r.Labels {
 		pr.Labels = append(pr.Labels, l.Name)
 	}
-	for _, f := range r.Files {
-		pr.ChangedFiles = append(pr.ChangedFiles, f.Path)
-	}
-	// gh generates `files(first: 100)` for this connection and never paginates
-	// it, so a full page means the list may be incomplete. Report that rather
-	// than letting classification treat a partial list as exhaustive.
-	pr.ChangedFilesTruncated = len(r.Files) >= ghChangedFilePageSize
 	return pr
+}
+
+// restChangedFile mirrors the fields of GitHub's REST pull-request files
+// endpoint that classification needs.
+type restChangedFile struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename"`
+}
+
+// ghChangedFiles lists a pull request's changed files through the REST API.
+//
+// `gh pr list --json files` reports a renamed file by its destination path
+// alone, so a PR that moved a file out of a sensitive directory showed only
+// the new, unprotected path and could classify green. The REST endpoint
+// carries `previous_filename`, and both sides are returned, the same contract
+// cmd/changed-paths keeps for CI path scoping.
+func ghChangedFiles(ctx context.Context, pr int, repo string) ([]string, bool, error) {
+	if repo == "" {
+		return nil, false, fmt.Errorf("repository is required to list changed files")
+	}
+	args := []string{"api", "--paginate", "--slurp", fmt.Sprintf("repos/%s/pulls/%d/files?per_page=100", repo, pr)}
+	out, err := ghJSON(ctx, 60*time.Second, args)
+	if err != nil {
+		return nil, false, err
+	}
+	var pages [][]restChangedFile
+	if err := json.Unmarshal(out, &pages); err != nil {
+		return nil, false, fmt.Errorf("parsing changed files: %w", err)
+	}
+	return flattenChangedFiles(pages)
+}
+
+// flattenChangedFiles returns every path on either side of each change and
+// whether the list reached the provider's cap.
+func flattenChangedFiles(pages [][]restChangedFile) ([]string, bool, error) {
+	var paths []string
+	count := 0
+	for _, page := range pages {
+		for _, f := range page {
+			count++
+			if f.Filename == "" {
+				return nil, false, fmt.Errorf("changed file %d has no filename", count)
+			}
+			paths = append(paths, f.Filename)
+			if f.PreviousFilename != "" && f.PreviousFilename != f.Filename {
+				paths = append(paths, f.PreviousFilename)
+			}
+		}
+	}
+	return paths, count >= restChangedFileCap, nil
 }
 
 func mergeLoopChecks(effective []safegit.RequiredCheck) ([]mergeloop.Check, error) {
@@ -174,12 +262,21 @@ func (s *safeRebaser) Rebase(ctx context.Context, repo string, pr int) error {
 		fmt.Printf("  [dry-run] would rebase PR #%d\n", pr)
 		return nil
 	}
-	// Prefer the deterministic safe-rebase wrapper once it lands on main
-	// (PR #465); fall back to gh's update-branch --rebase until then.
-	if path, err := exec.LookPath("safe-rebase"); err == nil {
-		return runStreaming(ctx, 90*time.Second, path, "--pr", strconv.Itoa(pr), "--repo", repo)
+	// Rebase only through safe-rebase's PR mode, which carries the head SHA it
+	// read as the expected head and refuses forks, protected heads and
+	// conflicts. There is deliberately no raw `gh pr update-branch` fallback:
+	// it rebased whatever head was current, unguarded.
+	path, err := exec.LookPath("safe-rebase")
+	if err != nil {
+		return fmt.Errorf("safe-rebase not installed (go install ./cmd/safe-rebase): %w", err)
 	}
-	return runStreaming(ctx, 90*time.Second, "gh", "pr", "update-branch", "--rebase", strconv.Itoa(pr), "--repo", repo)
+	return runStreaming(ctx, 90*time.Second, path, safeRebaseArgs(repo, pr)...)
+}
+
+// safeRebaseArgs is mergeloop's invocation contract with safe-rebase's PR
+// mode (cmd/safe-rebase, SAFE-REBASE-06).
+func safeRebaseArgs(repo string, pr int) []string {
+	return []string{"--pr", strconv.Itoa(pr), "--repo", repo}
 }
 
 // ---- safe-merge backed merger ----
@@ -192,8 +289,22 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
 		Repo:     repo,
 		DryRun:   s.dryRun,
 	})
-	if err != nil && isSoftMergeError(err) {
+	return classifyMergeError(err)
+}
+
+// classifyMergeError maps a safe-merge failure onto the driver's sentinels: a
+// soft gate is ErrNotReady, and a requested branch update, which safe-merge
+// returns before any merge request, is ErrMergeNotStarted so the driver gives
+// the merge allowance back. Anything else may follow an accepted merge.
+func classifyMergeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if isSoftMergeError(err) {
 		return fmt.Errorf("%w: %w", mergeloop.ErrNotReady, err)
+	}
+	if errors.Is(err, safegit.ErrBranchUpdateRequested) {
+		return fmt.Errorf("%w: %w", mergeloop.ErrMergeNotStarted, err)
 	}
 	return err
 }
@@ -221,29 +332,83 @@ type agmSpawner struct {
 }
 
 func (a *agmSpawner) ActiveSession(ctx context.Context, _ string, pr int) (bool, error) {
-	// Best-effort: query agm for an active session with our deterministic name.
+	// Any failure is returned, never read as "no session": an unknown
+	// inventory must defer spawning rather than risk a duplicate worker.
+	return activeSessionInInventory(ctx, runAGMSessionPage, mergeloop.SessionName(pr))
+}
+
+// agmSessionPageSize is agm session list's largest page (its --limit cap).
+const agmSessionPageSize = 1000
+
+// agmMaxSessionPages bounds the walk so a misbehaving agm that always returns
+// full pages cannot keep a tick busy forever; hitting it is an error.
+const agmMaxSessionPages = 50
+
+// sessionPageFunc returns one `agm session list` JSON page at offset.
+type sessionPageFunc func(ctx context.Context, offset int) ([]byte, error)
+
+func runAGMSessionPage(ctx context.Context, offset int) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "agm", "session", "list", "--all", "--output", "json")
+	cmd := exec.CommandContext(cctx, "agm", "session", "list", "--all", "--stable-order",
+		"--output", "json", "--limit", strconv.Itoa(agmSessionPageSize), "--offset", strconv.Itoa(offset))
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
-		return false, nil // agm unavailable → assume no active session
+		return nil, err
 	}
-	var sessions []struct {
-		Name   string `json:"name"`
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &sessions); err != nil {
-		return false, nil
-	}
-	want := mergeloop.SessionName(pr)
-	for _, s := range sessions {
-		if s.Name == want && !isTerminalStatus(s.Status) {
-			return true, nil
+	return stdout.Bytes(), nil
+}
+
+// activeSessionInInventory reports whether want is a non-terminal session,
+// reading every page. agm's "total" counts only the returned page, so a full
+// page is the only sign that more may follow; the walk stops at a short page.
+func activeSessionInInventory(ctx context.Context, page sessionPageFunc, want string) (bool, error) {
+	for n := range agmMaxSessionPages {
+		offset := n * agmSessionPageSize
+		data, err := page(ctx, offset)
+		if err != nil {
+			return false, fmt.Errorf("agm session list (offset %d): %w", offset, err)
+		}
+		sessions, err := decodeSessionPage(data)
+		if err != nil {
+			return false, err
+		}
+		for _, s := range sessions {
+			if s.Name == want && !isTerminalStatus(s.Status) {
+				return true, nil
+			}
+		}
+		if len(sessions) < agmSessionPageSize {
+			return false, nil
 		}
 	}
-	return false, nil
+	return false, fmt.Errorf("agm session list: more than %d pages; inventory treated as unknown", agmMaxSessionPages)
+}
+
+type agmSessionRow struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+// agmSessionList is the envelope `agm session list --output json` prints
+// (agm/internal/ops.ListSessionsResult). Sessions is a pointer so a payload
+// without the field is distinguishable from an empty page.
+type agmSessionList struct {
+	Sessions *[]agmSessionRow `json:"sessions"`
+}
+
+// decodeSessionPage decodes one page. A malformed or field-less payload is an
+// error, never an empty inventory.
+func decodeSessionPage(data []byte) ([]agmSessionRow, error) {
+	var list agmSessionList
+	if err := json.Unmarshal(bytes.TrimSpace(data), &list); err != nil {
+		return nil, fmt.Errorf("decode agm session list: %w", err)
+	}
+	if list.Sessions == nil {
+		return nil, errors.New("decode agm session list: payload has no sessions field")
+	}
+	return *list.Sessions, nil
 }
 
 func isTerminalStatus(s string) bool {

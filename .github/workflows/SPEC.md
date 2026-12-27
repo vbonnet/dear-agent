@@ -20,6 +20,8 @@
 
 **DECL-WORKFLOW-08** When the monthly cognitive-complexity audit evaluates the repository, the system shall report bounded findings from a complete trustworthy scan and shall fail without reporting clean whenever the scan is unavailable, invalid, incomplete, or violates its expected result protocol.
 
+**DECL-WORKFLOW-09** When a workflow creates an issue carrying a label, the workflow shall first ensure that the label exists in the repository, so a missing label cannot stop the alert from being filed. It shall leave an existing label as it is, and a failure to create the label shall not stop the step from updating an existing issue.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/declarative_runtime_guardrails.feature`
@@ -33,3 +35,4 @@
   Actions runner and external scanner are not exposed by the repository BDD
   harness; deterministic Bats fixtures and workflow-source checks exercise the
   observable result protocol.
+- Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.

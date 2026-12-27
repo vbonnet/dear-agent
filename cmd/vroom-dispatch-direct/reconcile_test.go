@@ -47,7 +47,8 @@ func TestReconcileBead(t *testing.T) {
 		{"merged PR closes as done regardless of note", false, true, "FAILED", 0, reconcileCloseDone},
 		{"merged PR closes as done with no note at all", false, true, "", 0, reconcileCloseDone},
 		{"no PR, DONE note closes as no-op", false, false, "DONE\n\ndetails", 0, reconcileCloseNoOp},
-		{"no PR, DONE_WITH_CONCERNS note closes as no-op", false, false, "DONE_WITH_CONCERNS\n\ndetails", 0, reconcileCloseNoOp},
+		{"no PR, DONE_WITH_CONCERNS note blocks for review", false, false, "DONE_WITH_CONCERNS\n\ndetails", 0, reconcileBlockConcerns},
+		{"merged PR with DONE_WITH_CONCERNS still closes as done", false, true, "DONE_WITH_CONCERNS\n\ndetails", 0, reconcileCloseDone},
 		{"no PR, FAILED note blocks", false, false, "FAILED\n\nblocked by permission classifier", 0, reconcileBlockFailed},
 		{"no PR, no note, first exit strikes", false, false, "", 0, reconcileStrike},
 		{"no PR, no note, strike limit reached blocks", false, false, "", noProgressStrikeLimit - 1, reconcileBlockNoProgress},
@@ -245,6 +246,44 @@ func TestReconcile_NoOpDoneNoteClosesWithoutPR(t *testing.T) {
 
 	if !resolved["ce-noop"] || closedID != "ce-noop" {
 		t.Fatalf("expected ce-noop to close as no-op, resolved=%v closedID=%q", resolved, closedID)
+	}
+}
+
+// VDD-18: DONE_WITH_CONCERNS promises a merged change plus a concern; with no
+// merged PR the bead is blocked for review, never closed as a no-op.
+func TestReconcile_ConcernsWithoutPRBlocks(t *testing.T) {
+	assertNoteBlocksWithoutPR(t, "ce-cnc1",
+		"DONE_WITH_CONCERNS\n\nshipped, but the retry budget looks too low", "DONE_WITH_CONCERNS")
+}
+
+// assertNoteBlocksWithoutPR reconciles one ledgered bead with no PR whose
+// last note is notes, and asserts it is blocked (never closed) with a block
+// note containing wantInNote.
+func assertNoteBlocksWithoutPR(t *testing.T, id, notes, wantInNote string) {
+	t.Helper()
+	origClose, origBlock, origNotes := closeBead, blockBead, queryBeadNotes
+	defer func() { closeBead, blockBead, queryBeadNotes = origClose, origBlock, origNotes }()
+
+	closeBead = func(ctx context.Context, db, id, reason string) error {
+		t.Fatalf("closeBead must not be called for %s", id)
+		return nil
+	}
+	var blockedID, blockedNote string
+	blockBead = func(ctx context.Context, db, id, note string) error {
+		blockedID, blockedNote = id, note
+		return nil
+	}
+	queryBeadNotes = func(ctx context.Context, db, id string) (string, error) { return notes, nil }
+
+	ledger := &dispatchLedger{Beads: map[string]*ledgerEntry{id: {}}}
+	var out, errOut bytes.Buffer
+	resolved := reconcile(context.Background(), "db", []bead{{ID: id}}, nil, nil, nil, ledger, false, &out, &errOut)
+
+	if !resolved[id] || blockedID != id {
+		t.Fatalf("expected %s to be blocked, resolved=%v blockedID=%q", id, resolved, blockedID)
+	}
+	if !strings.Contains(blockedNote, wantInNote) {
+		t.Errorf("block note should mention %s, got %q", wantInNote, blockedNote)
 	}
 }
 

@@ -831,7 +831,7 @@ func TestValidateGateIntegration(t *testing.T) {
 	}
 
 	// Test gate validation (should pass Lateral Thinking, persona review via CLI)
-	err := ValidateGate(tmpDir, "PLAN", st)
+	err := ValidateGate(tmpDir, "PLAN", st, nil)
 
 	// Should pass: Lateral Thinking validates 3 approaches, personas vote via CLI
 	if err != nil {

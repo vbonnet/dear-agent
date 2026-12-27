@@ -83,6 +83,33 @@ still treat a flagged PR as needing a split before line-by-line review, but an
 oversized diff does not by itself force escalation the way the triggers above
 do.
 
+**Code health is flagged the same way, and is also advisory:** the same
+deterministic Action runs `tools/crap-lint`, which joins cyclomatic complexity
+with test coverage on the functions the diff changed
+(`complexity^2 * (1 - coverage)^3 + complexity`, the Crap4j formula) and folds
+its findings into the same comment. It names changed functions scoring over 30
+and touched packages measured at 0% coverage, and asks for tests or a split. It
+comments only and never forces `needs-human-review`; its advisory verdict does
+not fail a check, although the separate gocyclo parity verification underneath
+the workflow is a hard gate and fails when installation or verification fails.
+
+That signal owns exactly one thing: complexity no test exercises. Discarded
+error returns are owned by `errcheck` and raw complexity by `gocyclo`, both
+already enabled in `.golangci.yml` with `new-from-merge-base: origin/main`
+and therefore already diff-scoped for a `main`-targeted PR and already
+hard-gating (a `develop`-targeted PR is linted against everything `develop`
+already differs from `main` by, not only its own diff); packages that ship no test files
+are owned by the `zero-test` scan in `cmd/structural-health`. Reviewers should
+not ask `crap-lint` to cover those, and should not treat its silence as
+evidence about them. A package it reports as *unknown* rather than untested is one whose coverage
+could not be collected at all. Missing infrastructure is the common cause here
+(a live tmux socket, a Dolt server, a container runtime), but it is not the
+only one: a package whose tests fail to compile, time out, or fail outright is
+also reported unknown, because a failed run can leave a partial profile that
+would understate coverage. Unknown means "not measured", never "measured and
+fine", so treat it as a gap to explain rather than a package to wave through.
+`.claude/skills/code-health-budget/SKILL.md` is the author-side companion.
+
 **Stacked PRs and this protocol:** the five-dimension review workflow only
 triggers for `branches: [main]`, and additionally validates that
 `.base.ref == "main"`. A stacked PR (base ≠ `main`) does not get this review
@@ -252,6 +279,29 @@ partial evidence as complete.
 The semantic reviewer must keep uncertain ownership separate from confirmed
 defects: incomplete or low-confidence semantic evidence is
 `needs-human-review`, not an invented canonical owner or a blocking conclusion.
+
+### Routine dependency updates
+
+The dependency-graph paths are a §3 trigger because the reviewer builds from
+them, but "the file changed at all" is the wrong boundary. It escalated every
+routine bump to a human, including the OpenTelemetry family bump in PR 1434
+and the `x/crypto` and `fast-uri` security patches in PR 1441, whose only
+finding was that `go.mod` had changed. A security patch that has to wait on a
+sleeping maintainer is a hazard, not a control.
+
+The plan therefore proves the delta rather than the filename. The canonical
+eligibility rule is `AIREV-33` in [`cmd/ai-review/SPEC.md`](cmd/ai-review/SPEC.md);
+this section does not restate it. In short, a version update of modules the
+manifest already required records no maintainer requirement, while anything
+the proof cannot establish keeps the fail-closed requirement and names the
+refused difference in the escalation itself.
+
+Routine updates take the ordinary path: green CI, the five-dimension review,
+and the vulnerability scans, with no human decision, unless the trusted
+workflow authenticates the update as the Dependabot case below. They are not
+exempt from review, only from mandatory escalation. Escalations from any other
+trigger are unaffected, so a dependency bump paired with a SPEC, policy, or
+workflow change still requires a human.
 
 ### Authenticated dependency automation
 

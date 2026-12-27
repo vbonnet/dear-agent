@@ -89,38 +89,21 @@ Test coverage includes:
 - Environment isolation between tests
 - Unknown provider handling
 
-## Claude Code OAuth (Max-plan) tokens
+## Claude subscription token
 
-`OAuthResolver` / `ResolveOAuthToken()` resolve the Claude Code OAuth access
-token used by agm-spawned workers and the VROOM supervisor mesh. They prefer
-the live token in `~/.claude/.credentials.json` over the
-`CLAUDE_CODE_OAUTH_TOKEN` environment variable (which goes stale once Claude
-Code refreshes the file), and **auto-refresh** when the on-disk token is
-expired:
+`OAuthResolver` / `ResolveOAuthToken()` return the `CLAUDE_CODE_OAUTH_TOKEN`
+environment variable that agm forwards to spawned Claude Code sessions and the
+VROOM supervisor mesh. Set it to a token from `claude setup-token`, which runs
+Anthropic's own browser sign-in and prints a one-year subscription token for
+scripts. When the variable is unset, a spawned `claude` uses its own login.
 
-- The whole read → freshness-check → refresh-exchange → write cycle runs under
-  a **cross-process advisory file lock** (`~/.claude/.credentials.lock`), so the
-  separate tmux-pane processes that share one credentials file never each spend
-  the single-use refresh token (the rotation race that poisons the token
-  family). The freshness check is re-evaluated under the lock.
-- The credentials file is backed up to `.credentials.json.bak` before a
-  refresh, then written atomically (temp file + rename, mode `0600`).
-- Errors are typed: `ErrTokenFamilyDead` (a `400 invalid_grant` — re-auth
-  required) and `ErrRefreshNotPersisted` (rotated token could not be written —
-  critical). Neither is ever silently swallowed.
-- The token endpoint, client ID, and request User-Agent are overridable via
-  `CLAUDE_OAUTH_TOKEN_ENDPOINT`, `CLAUDE_OAUTH_CLIENT_ID`, and
-  `CLAUDE_OAUTH_USER_AGENT` (the endpoint and client ID have migrated before).
+dear-agent does not read, refresh, or write Claude Code's own credentials
+(`~/.claude/.credentials.json` or the macOS Keychain entry). Anthropic does not
+permit tools to collect, store, or intermediate Claude.ai credentials or session
+tokens. Check when a sign-in ends with `claude auth status --text`.
 
-The standalone `cmd/token-refresher` binary drives this on a schedule (the
-launchd idle backstop). See its package doc for modes and exit codes.
-
-It must **not** be wired in as a Claude Code `apiKeyHelper`. That wiring was
-retired on 2026-07-10: since claude-code 2.1.205 a configured helper is treated
-as an external API key that shadows a healthy claude.ai OAuth login and refuses
-to fall back to it (anthropics/claude-code#11587). See
-[`cmd/token-refresher/README.md`](../../../cmd/token-refresher/README.md)
-("Retired wiring").
+A setup-token cannot start Remote Control sessions or load claude.ai
+connectors; locally configured MCP servers still work.
 
 ## Future Enhancements
 

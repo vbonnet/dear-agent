@@ -284,7 +284,7 @@ func TestSPECInvariants_ScanLoop(t *testing.T) {
 
 	t.Run("Invariant3_AutoApproveOnlyRBACAllowlist", func(t *testing.T) {
 		cfg := ops.DefaultCrossCheckConfig()
-		expected := []string{"Read", "Glob", "Grep", "Write", "Edit"}
+		expected := []string{"Read", "Glob", "Grep"}
 		for _, pattern := range expected {
 			found := false
 			for _, entry := range cfg.RBACAllowlist {
@@ -295,6 +295,15 @@ func TestSPECInvariants_ScanLoop(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("RBAC allowlist missing %q", pattern)
+			}
+		}
+		// Write and Edit stay out: the tool name is scraped from pane text that
+		// a web page or PR can print, so file changes always need a human.
+		for _, tool := range []string{"Write", "Edit"} {
+			for _, entry := range cfg.RBACAllowlist {
+				if entry == tool || strings.HasPrefix(entry, tool+"(") {
+					t.Errorf("RBAC allowlist must not auto-approve %q (found %q)", tool, entry)
+				}
 			}
 		}
 		dangerous := []string{"rm", "sudo", "kill", "chmod"}

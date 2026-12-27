@@ -15,6 +15,8 @@
 
 **WFREAD-04** When a consumer already holds status bytes, the system shall fully validate those exact bytes without requiring a second filesystem read.
 
+**WFREAD-05** When a consumer asks whether a summary is completed, the system shall answer from the canonical lifecycle status alone.
+
 ## Traceability
 
 - Tests: `wayfinder/cmd/wayfinder-session/statusread/statusread_test.go`

@@ -178,8 +178,12 @@ func printOrchestratorDashboardTable(cmd *cobra.Command, result *ops.Orchestrato
 		result.Resources.Memory.UsedMB, result.Resources.Memory.TotalMB, result.Resources.Memory.UsedPercent)
 	if len(result.Resources.Disk) > 0 {
 		disk := result.Resources.Disk[0]
-		_, _ = fmt.Fprintf(out, "  Disk:  %.1f/%.1f GB (%.1f%% used) at %s\n\n",
-			disk.UsedGB, disk.TotalGB, disk.UsedPercent, disk.Mount)
+		if disk.OverflowErr != "" {
+			_, _ = fmt.Fprintf(out, "  Disk:  unavailable at %s (%s)\n\n", disk.Mount, disk.OverflowErr)
+		} else {
+			_, _ = fmt.Fprintf(out, "  Disk:  %.1f/%.1f GB (%.1f%% used) at %s\n\n",
+				disk.UsedGB, disk.TotalGB, disk.UsedPercent, disk.Mount)
+		}
 	} else {
 		_, _ = fmt.Fprintf(out, "\n")
 	}

@@ -17,7 +17,7 @@ import "strings"
 //
 // AIREV-26 therefore treats a keyless run whose reasons are all bound proofs
 // as a cannot-run disposition rather than a conclusive verdict. Classification
-// is by leading text, the same idiom onlyReviewerDependencyReasons uses,
+// is by leading text, the same idiom reviewerDependencyReasonPrefix supports,
 // because three of these reasons interpolate a measured byte count.
 //
 // Every reason recorded by a bound proof in spec_contract.go must be prefixed
