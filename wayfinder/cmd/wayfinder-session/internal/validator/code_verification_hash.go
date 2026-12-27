@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,43 +19,64 @@ import (
 // format can never match a new hash and gives one miss instead of a stale hit.
 const codeVerificationHashVersion = "wayfinder-gate9-inputs-v2\x00"
 
-// rootManifestPatterns name the dependency manifests and lock files whose
-// contents decide what the build and tests run against. Only those at the code
-// root are hashed: that is where the fixed build and test commands look.
-var rootManifestPatterns = []string{
-	"go.mod", "go.sum",
-	"package.json", "package-lock.json",
-	"Cargo.toml", "Cargo.lock",
-	"pyproject.toml", "requirements*.txt",
-	"pom.xml", "build.gradle*",
+// buildInputPatterns name the files other than source code that decide what the
+// build and tests run and against what: dependency manifests, lock files,
+// workspace definitions and build configuration. They count at any depth,
+// because one command at the code root builds every workspace member.
+var buildInputPatterns = []string{
+	// Go
+	"go.mod", "go.sum", "go.work", "go.work.sum",
+	// JavaScript and TypeScript
+	"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+	"pnpm-lock.yaml", "pnpm-workspace.yaml", "turbo.json", "tsconfig*.json",
+	// Rust
+	"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
+	// Python
+	"pyproject.toml", "requirements*.txt", "poetry.lock", "uv.lock",
+	"Pipfile", "Pipfile.lock", "setup.cfg", "tox.ini", "pytest.ini",
+	// Java
+	"pom.xml", "build.gradle*", "settings.gradle*", "gradle.properties",
+	"gradle-wrapper.properties",
+	// C and C++, whose headers are not among the code files
+	"Makefile", "makefile", "GNUmakefile", "*.mk", "CMakeLists.txt", "*.cmake",
+	"*.h", "*.hpp",
 }
 
-// findRootManifests returns the dependency manifests that exist as regular
-// files directly in root.
-func findRootManifests(root string) ([]string, error) {
-	entries, err := os.ReadDir(root)
+// findBuildInputs returns the files under root that match buildInputPatterns,
+// outside the directories that findCodeFiles skips too.
+func findBuildInputs(root string) ([]string, error) {
+	var inputs []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && skipsCodeDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !matchesBuildInput(entry.Name()) {
+			return nil
+		}
+		// Follow a link to the file the build tool would read.
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			inputs = append(inputs, path)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var manifests []string
-	for _, entry := range entries {
-		if !matchesRootManifest(entry.Name()) {
-			continue
-		}
-		path := filepath.Join(root, entry.Name())
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, err
-		}
-		if info.Mode().IsRegular() {
-			manifests = append(manifests, path)
-		}
-	}
-	return manifests, nil
+	return inputs, nil
 }
 
-func matchesRootManifest(name string) bool {
-	for _, pattern := range rootManifestPatterns {
+func matchesBuildInput(name string) bool {
+	for _, pattern := range buildInputPatterns {
 		if ok, _ := filepath.Match(pattern, name); ok {
 			return true
 		}
@@ -62,20 +84,30 @@ func matchesRootManifest(name string) bool {
 	return false
 }
 
+// currentInputHash finds the code files under root as they are now and returns
+// their calculateFilesHash.
+func currentInputHash(root string) (string, error) {
+	codeFiles, err := findCodeFiles(root)
+	if err != nil {
+		return "", err
+	}
+	return calculateFilesHash(root, codeFiles)
+}
+
 // calculateFilesHash returns the SHA-256 of Gate 9's inputs under root: the
-// given code files plus the dependency manifests at root. Each file adds its
+// given code files plus the build inputs in the tree. Each file adds its
 // slash-separated path relative to root, a NUL, its length in bytes, a NUL and
 // its contents, in path order, so the hash changes when content moves between
 // files, when a file is renamed, and when a dependency changes, and does not
 // depend on the order the files were found in.
 func calculateFilesHash(root string, codeFiles []string) (string, error) {
-	manifests, err := findRootManifests(root)
+	buildInputs, err := findBuildInputs(root)
 	if err != nil {
 		return "", err
 	}
 
-	byRel := make(map[string]string, len(codeFiles)+len(manifests))
-	for _, path := range slices.Concat(codeFiles, manifests) {
+	byRel := make(map[string]string, len(codeFiles)+len(buildInputs))
+	for _, path := range slices.Concat(codeFiles, buildInputs) {
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return "", fmt.Errorf("hash %s: %w", path, err)

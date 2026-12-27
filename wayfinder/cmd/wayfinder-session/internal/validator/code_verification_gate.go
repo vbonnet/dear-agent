@@ -97,23 +97,9 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 		return err
 	}
 
-	// Update cache with successful verification
-	// The stored hash is the one taken before the build ran, so an input that
-	// changed during the run makes the next run verify again. With no hash
-	// there is nothing a later run could match, so no entry is written.
-	if inputHash != "" {
-		newCache := &CodeVerificationCache{
-			BeadID:          codeVerificationCacheID,
-			SourceHash:      inputHash,
-			BuildPassed:     true,
-			TestPassed:      true,
-			ArtifactsPassed: true,
-			LastVerified:    time.Now(),
-		}
-		// Update cache (non-critical, don't fail on error)
-		if err := updateCodeVerificationCache(projectDir, newCache); err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Failed to update verification cache: %v\n", err)
-		}
+	// Cache the pass (non-critical, don't fail on error)
+	if err := cacheVerifiedPass(projectDir, projectDir, inputHash); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠️  Failed to update verification cache: %v\n", err)
 	}
 
 	fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed\n")
@@ -153,9 +139,7 @@ func findCodeFiles(projectDir string) ([]string, error) {
 
 		// Skip directories
 		if info.IsDir() {
-			// Skip hidden directories and common build/dependency directories
-			name := info.Name()
-			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" {
+			if skipsCodeDir(info.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -175,6 +159,12 @@ func findCodeFiles(projectDir string) ([]string, error) {
 	}
 
 	return codeFiles, nil
+}
+
+// skipsCodeDir reports whether a directory holds no code of the project's own:
+// hidden directories and the common build and dependency directories.
+func skipsCodeDir(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target"
 }
 
 // validateFilesExist verifies all extracted file paths exist on filesystem.
@@ -534,6 +524,33 @@ func checkCodeVerificationCache(projectDir, codeRoot string, codeFiles []string)
 
 	// Cache hit
 	return &cache, inputHash, true
+}
+
+// cacheVerifiedPass stores a pass for the inputs whose hash was inputHash before
+// the build ran, if codeRoot still holds exactly those inputs. When the run or
+// anyone else changed them meanwhile, no single state of the tree was built and
+// tested, so nothing is stored and the next run verifies again. The same holds
+// for an empty inputHash, which means the inputs could not be hashed.
+func cacheVerifiedPass(projectDir, codeRoot, inputHash string) error {
+	if inputHash == "" {
+		return nil
+	}
+	after, err := currentInputHash(codeRoot)
+	if err != nil {
+		return err
+	}
+	if after != inputHash {
+		fmt.Fprintf(os.Stderr, "ℹ️  Gate 9: the code changed during verification - not caching this pass\n")
+		return nil
+	}
+	return updateCodeVerificationCache(projectDir, &CodeVerificationCache{
+		BeadID:          codeVerificationCacheID,
+		SourceHash:      inputHash,
+		BuildPassed:     true,
+		TestPassed:      true,
+		ArtifactsPassed: true,
+		LastVerified:    time.Now(),
+	})
 }
 
 // updateCodeVerificationCache updates cache with new verification result.

@@ -123,6 +123,93 @@ func TestGate9HashCoversRootManifests(t *testing.T) {
 	})
 }
 
+// TestGate9HashCoversWorkspaceBuildInputs pins that a workspace member's own
+// manifest, and the files that define or configure the workspace, are inputs
+// too: the one build command at the root reads them all.
+func TestGate9HashCoversWorkspaceBuildInputs(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{
+		"modules/api/go.mod", "go.work", "packages/client/package.json", "pnpm-workspace.yaml", "yarn.lock",
+		"packages/client/tsconfig.json", "crates/core/Cargo.toml", "rust-toolchain.toml", "services/api/pyproject.toml",
+		"api/pom.xml", "settings.gradle.kts", "Makefile", "src/include/api.h",
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			root, _ := writeGate9Tree(t, map[string]string{"main.go": "package main\n", input: "v1\n"})
+			codeFiles := []string{filepath.Join(root, "main.go")}
+			before := mustHash(t, root, codeFiles)
+
+			path := filepath.Join(root, filepath.FromSlash(input))
+			mustWrite(t, path, "v2\n")
+			if mustHash(t, root, codeFiles) == before {
+				t.Errorf("changing %s left the Gate 9 hash unchanged", input)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if mustHash(t, root, codeFiles) == before {
+				t.Errorf("removing %s left the Gate 9 hash unchanged", input)
+			}
+		})
+	}
+
+	t.Run("dependency and hidden directories are left out", func(t *testing.T) {
+		t.Parallel()
+		root, _ := writeGate9Tree(t, map[string]string{"main.go": "package main\n"})
+		codeFiles := []string{filepath.Join(root, "main.go")}
+		before := mustHash(t, root, codeFiles)
+		writeTree(t, root, map[string]string{
+			"node_modules/left-pad/package.json": "{}\n",
+			"vendor/example.com/m/go.mod":        "module m\n",
+			".wayfinder-cache/package.json":      "{}\n",
+		})
+		if mustHash(t, root, codeFiles) != before {
+			t.Error("a file the code search skips changed the Gate 9 hash")
+		}
+	})
+}
+
+// TestGate9CachesOnlyAnUnchangedTree runs the real gate on a Go module. A pass
+// is reused while nothing changes. A pass whose own tests wrote a source file
+// is not stored, even if that file is gone by the next run, because the tree
+// that was tested is not the tree that was hashed.
+func TestGate9CachesOnlyAnUnchangedTree(t *testing.T) {
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOWORK", "off")
+	const plainTest = "package m\n\nimport \"testing\"\n\nfunc TestM(t *testing.T) {}\n"
+	const generatingTest = "package m\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestM(t *testing.T) {\n" +
+		"\tif err := os.WriteFile(\"generated.go\", []byte(\"package m\\n\"), 0o600); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n"
+
+	for _, tc := range []struct {
+		name, test string
+		wantHit    bool
+	}{
+		{"tests leave the tree alone", plainTest, true},
+		{"tests write a source file", generatingTest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := writeGate9Tree(t, map[string]string{
+				"go.mod": "module m\n\ngo 1.24\n", "m.go": "package m\n", "m_test.go": tc.test,
+			})
+			ledger := &GateLedger{}
+			if err := validateCodeDeliverables("BUILD", root, ledger); err != nil {
+				t.Fatalf("Gate 9 refused a passing module: %v", err)
+			}
+			if err := os.Remove(filepath.Join(root, "generated.go")); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			codeFiles, err := findCodeFiles(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, hit := checkCodeVerificationCache(root, root, codeFiles); hit != tc.wantHit {
+				t.Errorf("cache hit after the run = %v, want %v", hit, tc.wantHit)
+			}
+		})
+	}
+}
+
 // TestGate9CacheMissesAfterManifestChange runs the cache round trip a BUILD
 // completion takes: a stored pass is reused while nothing changes, and a
 // dependency change at the code root makes the next run verify again.
