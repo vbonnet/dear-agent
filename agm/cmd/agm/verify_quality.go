@@ -27,15 +27,9 @@ func runVerifyQualityGate(sessionName string) error {
 	}
 	defer func() { _ = adapter.Close() }()
 
-	m, err := adapter.GetSessionByName(sessionName)
+	m, err := resolveVerifySession(adapter, sessionName)
 	if err != nil {
-		m, err = adapter.GetSession(sessionName)
-		if err != nil {
-			ui.PrintError(err, "Failed to find session",
-				"  * Session may not exist: "+sessionName+"\n"+
-					"  * Try: agm session list")
-			return err
-		}
+		return err
 	}
 
 	displayName := sessionDisplayNameVerify(m)

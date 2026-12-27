@@ -106,19 +106,27 @@ func runVerifyWorker(cmd *cobra.Command, args []string) error {
 	}
 	defer func() { _ = adapter.Close() }()
 
-	m, err := adapter.GetSessionByName(sessionName)
+	m, err := resolveVerifySession(adapter, sessionName)
 	if err != nil {
-		// Try by session ID
-		m, err = adapter.GetSession(sessionName)
-		if err != nil {
-			ui.PrintError(err, "Failed to find session",
-				"  * Session may not exist: "+sessionName+"\n"+
-					"  * Try: agm session list")
-			return err
-		}
+		return err
 	}
-
 	return verifySingleWorker(adapter, m)
+}
+
+// Keep explicit names first. A name miss returns (nil, nil), while an ID
+// lookup can also return archived sessions that verification must skip.
+func resolveVerifySession(adapter *dolt.Adapter, key string) (*manifest.Manifest, error) {
+	m, err := adapter.GetSessionByName(key)
+	if err == nil && m == nil {
+		m, err = adapter.GetSession(key)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find session %q: %w", key, err)
+	}
+	if m == nil || m.Lifecycle == manifest.LifecycleArchived {
+		return nil, fmt.Errorf("session not found: %s", key)
+	}
+	return m, nil
 }
 
 func verifySingleWorker(adapter *dolt.Adapter, m *manifest.Manifest) error {
