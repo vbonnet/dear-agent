@@ -49,6 +49,7 @@ func TestCmdValidateAgreesWithRouter(t *testing.T) {
 	}{
 		"no version":           {reader, 0},
 		"version 1":            {"version: 1\n" + reader, 0},
+		"version 0":            {"version: 0\n" + reader, 1},
 		"unsupported version":  {"version: 2\n" + reader, 1},
 		"known default role":   {"default_role: reader\n" + reader, 0},
 		"unknown default role": {"default_role: unknown\n" + reader, 1},

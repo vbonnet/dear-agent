@@ -39,7 +39,7 @@ func (s RoleSpec) Candidates() []string {
 // is a valid roles file of bare model ids; read one with ParseConfig, which
 // also takes tier objects.
 type Config struct {
-	Version     int                 `yaml:"version"`
+	Version     int                 `yaml:"version,omitempty"`
 	DefaultRole string              `yaml:"default_role,omitempty"`
 	Roles       map[string]RoleSpec `yaml:"roles"`
 }
@@ -73,7 +73,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	cfg := &Config{
-		Version:     roles.SchemaVersion,
+		Version:     reg.Version,
 		DefaultRole: reg.DefaultRole,
 		Roles:       make(map[string]RoleSpec, len(reg.Roles)),
 	}

@@ -69,6 +69,45 @@ roles:
 	}
 }
 
+func TestLoadBytesVersion(t *testing.T) {
+	const reader = "roles: {reader: {primary: m}}\n"
+	for name, tc := range map[string]struct {
+		header  string
+		wantErr bool
+	}{
+		"missing":     {"", false},
+		"null":        {"version:\n", false},
+		"current":     {"version: 1\n", false},
+		"zero":        {"version: 0\n", true},
+		"unsupported": {"version: 2\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg, err := LoadBytes([]byte(tc.header + reader))
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "version") {
+					t.Fatalf("err = %v, want a version error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadBytes: %v", err)
+			}
+			if reg.Version != SchemaVersion {
+				t.Errorf("version = %d, want %d", reg.Version, SchemaVersion)
+			}
+		})
+	}
+}
+
+// Only a file has to name a real version. A registry built in code may leave
+// it unset.
+func TestValidateAcceptsUnsetVersion(t *testing.T) {
+	reg := &Registry{Roles: map[string]Role{"reader": {Primary: &Tier{Model: "m"}}}}
+	if err := reg.Validate(); err != nil {
+		t.Errorf("Validate: %v", err)
+	}
+}
+
 func TestLoadBytesRejectsRoleWithNoTiers(t *testing.T) {
 	y := `
 roles:

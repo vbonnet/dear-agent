@@ -134,6 +134,22 @@ func TestConfig_MarshalsToAFileItCanRead(t *testing.T) {
 	}
 }
 
+// A Config built in code may leave Version unset, and the file it writes must
+// not then claim version 0.
+func TestConfig_MarshalsUnsetVersionAsMissing(t *testing.T) {
+	data, err := yaml.Marshal(&Config{Roles: map[string]RoleSpec{"reader": {Primary: "m"}}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	cfg, err := ParseConfig(data)
+	if err != nil {
+		t.Fatalf("ParseConfig of\n%s: %v", data, err)
+	}
+	if cfg.Version != 1 {
+		t.Errorf("version = %d, want 1", cfg.Version)
+	}
+}
+
 func TestParseConfig_EmptyVersionDefaultsToOne(t *testing.T) {
 	cfg, err := ParseConfig([]byte("roles: {orchestrator: {primary: gpt-4o}}\n"))
 	if err != nil {

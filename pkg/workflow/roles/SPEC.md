@@ -24,7 +24,7 @@ satisfies override, capability, capacity, and budget constraints.
 
 **WORKFLOW-ROLES-PKG-15** When a tier is written as a bare model id, the system shall load it as a tier with that model and no other settings.
 
-**WORKFLOW-ROLES-PKG-16** When a registry declares a version other than 1, the system shall reject the registry, and shall take a missing version as 1.
+**WORKFLOW-ROLES-PKG-16** When a roles file declares a version other than 1, zero included, the system shall reject the file, and shall load a missing version as 1.
 
 **WORKFLOW-ROLES-PKG-17** When a registry names a default role, the system shall reject the registry unless that role is defined in it.
 
@@ -46,4 +46,6 @@ satisfies override, capability, capacity, and budget constraints.
 
 ## BDD Traceability
 
-- `agm/test/bdd/features/workflow_package_guardrails.feature` enforces that this package keeps co-located SPEC coverage.
+- Feature: `agm/test/bdd/features/workflow_package_guardrails.feature`
+- Package tests: `pkg/workflow/roles/registry_test.go`
+- Test consequence: Deterministic unit test `TestCmdValidateAgreesWithRouter` in `cmd/workflow-roles/main_test.go` fails when `workflow-roles validate` and the router disagree on a schema version or a default role.

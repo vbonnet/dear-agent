@@ -31,7 +31,8 @@ import (
 // Registry is treated as "no roles defined" — Resolver.Resolve will
 // fall back to BuiltinRegistry.
 type Registry struct {
-	// Version is the file format, SchemaVersion or unset.
+	// Version is the file format. Loading sets it to SchemaVersion when the
+	// file has none; it may stay zero in a registry built in code.
 	Version int `yaml:"version,omitempty"`
 	// DefaultRole is the role pkg/llm/router uses for a node that names
 	// neither a role nor a model. Optional.
@@ -106,9 +107,12 @@ func LoadFile(path string) (*Registry, error) {
 // LoadBytes parses YAML from an in-memory buffer. Used by tests and
 // callers embedding a registry via go:embed.
 func LoadBytes(data []byte) (*Registry, error) {
-	var r Registry
+	r := Registry{Version: SchemaVersion}
 	if err := yaml.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("roles: parse yaml: %w", err)
+	}
+	if r.Version == 0 { // Validate reads zero as unset, but this file says 0
+		return nil, unsupportedVersion(r.Version)
 	}
 	if err := r.Validate(); err != nil {
 		return nil, err
@@ -156,7 +160,7 @@ func (r *Registry) Validate() error {
 		return nil
 	}
 	if r.Version != 0 && r.Version != SchemaVersion {
-		return fmt.Errorf("roles: unsupported version: %d (this binary supports %d)", r.Version, SchemaVersion)
+		return unsupportedVersion(r.Version)
 	}
 	if r.DefaultRole != "" {
 		if _, ok := r.Roles[r.DefaultRole]; !ok {
@@ -182,6 +186,10 @@ func (r *Registry) Validate() error {
 		}
 	}
 	return nil
+}
+
+func unsupportedVersion(v int) error {
+	return fmt.Errorf("roles: unsupported version: %d (this binary supports %d)", v, SchemaVersion)
 }
 
 // RoleNames returns the role names in deterministic alphabetical order.
