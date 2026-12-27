@@ -144,15 +144,13 @@ jobs:
           ./engram/internal/tokentracking
           ./engram/retrieval
 
-      - name: Verify log rotation with locked files and hard links
+      - name: Verify log rotation with access restrictions and hard links
         shell: bash
         run: |
           set -euo pipefail
           results=$(mktemp)
           trap 'rm -f "$results"' EXIT
-          go test -count=1 -timeout 5m -v \
-            -run '^(TestWindowsLogInspectionFailure|TestDefaultRotationPreservesSharedInodes|TestHomeGlobPreservesPatternSyntax|TestHomeGlobUsesOnlyTheRequestedDirectory)$' \
-            ./cmd/log-rotate | tee "$results"
+          go test -count=1 -timeout 5m -v ./cmd/log-rotate ./internal/logrotate | tee "$results"
           # Guard against a green run with missing or skipped Windows cases.
           for scenario in only_locked_log locked_log_and_eligible_neighbor; do
             grep -Eq "^[[:space:]]*--- PASS: TestWindowsLogInspectionFailure/$scenario " "$results" || {

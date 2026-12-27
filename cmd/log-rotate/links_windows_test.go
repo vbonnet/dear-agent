@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -31,24 +32,29 @@ func TestWindowsLogInspectionFailure(t *testing.T) {
 				putLog(t, other)
 			}
 			func() {
-				path, err := windows.UTF16PtrFromString(locked)
+				user, err := windows.GetCurrentProcessToken().GetTokenUser()
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Windows still permits attribute lookup, but an exclusive handle
-				// prevents a second reader from inspecting the link count.
-				handle, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-				if err != nil {
-					t.Fatal(err)
+				// Deny read-data only on the new fixture. The inherited access
+				// still permits attribute lookup and restoration of its ACL.
+				sid := "*" + user.User.Sid.String()
+				acl := func(args ...string) {
+					t.Helper()
+					out, err := exec.CommandContext(t.Context(), "icacls.exe", append([]string{locked}, args...)...).CombinedOutput()
+					if err != nil {
+						t.Fatalf("configure test file permissions: %v, %s", err, out)
+					}
 				}
-				defer windows.CloseHandle(handle)
+				acl("/deny", sid+":(RD)")
+				defer acl("/remove:d", sid)
 				if info, err := os.Lstat(locked); err != nil || !info.Mode().IsRegular() {
 					t.Fatalf("expected readable attributes: %v, %v", info, err)
 				}
 				if f, err := os.Open(locked); err == nil {
 					f.Close()
-					t.Fatal("exclusive handle allowed a second reader")
-				} else if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+					t.Fatal("expected data access to be denied")
+				} else if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 					t.Fatalf("unexpected open failure: %v", err)
 				}
 				var out, stderr bytes.Buffer

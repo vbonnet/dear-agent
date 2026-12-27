@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -16,6 +18,10 @@ func TestSelectedRetentionRequiresALiveName(t *testing.T) {
 	}
 	link := filepath.Join(dir, "one.log.20000101-000001.gz")
 	if err := os.Symlink(old, link); err != nil {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+			t.Skipf("host requires privilege to create a symlink: %v", err)
+		}
 		t.Fatal(err)
 	}
 	r := New(Config{})

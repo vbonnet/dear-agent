@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -27,6 +29,17 @@ func wantLog(t *testing.T, name, want string) {
 	got, err := os.ReadFile(name)
 	if err != nil || string(got) != want {
 		t.Errorf("%s: got %q, %v; want %q", name, got, err, want)
+	}
+}
+
+func linkLogFixture(t *testing.T, target, path string) {
+	t.Helper()
+	if err := os.Symlink(target, path); err != nil {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+			t.Skipf("host requires privilege to create a symlink: %v", err)
+		}
+		t.Fatal(err)
 	}
 }
 
@@ -56,9 +69,7 @@ func TestDefaultRotationUsesLiteralHomeAndRegularFiles(t *testing.T) {
 	putLog(t, other)
 	ledger := filepath.Join(home, ".agm", "logs", "diskledger.jsonl")
 	putLog(t, ledger)
-	if err := os.Symlink(ledger, filepath.Join(filepath.Dir(live), "redirect.log")); err != nil {
-		t.Fatal(err)
-	}
+	linkLogFixture(t, ledger, filepath.Join(filepath.Dir(live), "redirect.log"))
 	var out bytes.Buffer
 	if code, err := run([]string{"--max-size", "1B"}, &out, io.Discard); code != 0 || err != nil {
 		t.Fatalf("exit %d: %v", code, err)
@@ -78,18 +89,14 @@ func TestDefaultRotationLeavesRedirectedTargetsAlone(t *testing.T) {
 	if err := os.MkdirAll(state, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(foreign, filepath.Join(state, "dear-agent")); err != nil {
-		t.Fatal(err)
-	}
+	linkLogFixture(t, foreign, filepath.Join(state, "dear-agent"))
 	trail := filepath.Join(home, ".agm", "vroom", "trail.jsonl")
 	if err := os.MkdirAll(filepath.Dir(trail), 0700); err != nil {
 		t.Fatal(err)
 	}
 	victim := filepath.Join(foreign, "ledger.jsonl")
 	putLog(t, victim)
-	if err := os.Symlink(victim, trail); err != nil {
-		t.Fatal(err)
-	}
+	linkLogFixture(t, victim, trail)
 	if code, err := run([]string{"--max-size", "1B"}, io.Discard, io.Discard); code != 0 || err != nil {
 		t.Fatalf("exit %d: %v", code, err)
 	}
@@ -195,9 +202,7 @@ func TestExplicitSymlinkCannotRotateItsReferent(t *testing.T) {
 	victim := filepath.Join(home, "state.jsonl")
 	alias := filepath.Join(home, "linked.log")
 	putLog(t, victim)
-	if err := os.Symlink(victim, alias); err != nil {
-		t.Fatal(err)
-	}
+	linkLogFixture(t, victim, alias)
 	var out bytes.Buffer
 	if code, err := run([]string{"--max-size", "1B", alias}, &out, io.Discard); err != nil || code != 0 || !bytes.Contains(out.Bytes(), []byte("no matching log files")) {
 		t.Fatalf("exit %d: %v %s", code, err, out.String())
@@ -295,6 +300,64 @@ func TestRotationFailurePreservesOnlyFailedHistory(t *testing.T) {
 	wantLog(t, bad+suffix, testLogContent)
 	if _, err := os.Stat(good + suffix); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("successful log kept expired history: %v", err)
+	}
+}
+
+func TestExplicitDiscoveryReportsInaccessibleMatches(t *testing.T) {
+	for _, shape := range []string{"literal", "glob", "unreadable directory", "glob with healthy neighbor", "invalid pattern last"} {
+		t.Run(shape, func(t *testing.T) {
+			dir := t.TempDir()
+			blocked := filepath.Join(dir, "blocked")
+			bad := filepath.Join(blocked, "bad.log")
+			good := filepath.Join(dir, "good.log")
+			history := bad + ".20000101-000000.gz"
+			for _, path := range []string{bad, good, history} {
+				putLog(t, path)
+			}
+			mode := os.FileMode(0400) // List names but deny access to their metadata.
+			if shape == "unreadable directory" {
+				mode = 0
+			}
+			if err := os.Chmod(blocked, mode); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Chmod(blocked, 0700)
+			if _, err := os.Lstat(bad); !errors.Is(err, os.ErrPermission) {
+				t.Skipf("need denied lookup, got %v", err)
+			}
+			pattern := filepath.Join(blocked, "*.log")
+			wantPath := bad
+			if shape == "literal" {
+				pattern = bad
+			}
+			if shape == "unreadable directory" {
+				wantPath = blocked
+			}
+			args := []string{"--max-size", "1B", pattern}
+			wantGood := testLogContent
+			if shape == "glob with healthy neighbor" {
+				args = append(args, good)
+				wantGood = ""
+			}
+			if shape == "invalid pattern last" {
+				args = append(args, good, "[bad")
+			}
+			var out, stderr bytes.Buffer
+			code, err := run(args, &out, &stderr)
+			if err := os.Chmod(blocked, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if shape == "invalid pattern last" {
+				if code != 2 || !errors.Is(err, filepath.ErrBadPattern) {
+					t.Errorf("bad input must win over discovery errors: exit %d, %v", code, err)
+				}
+			} else if code != 1 || err != nil || !strings.Contains(stderr.String(), wantPath) || strings.Contains(out.String(), "no matching") {
+				t.Errorf("exit %d, error %v, stdout %q, stderr %q", code, err, out.String(), stderr.String())
+			}
+			wantLog(t, bad, testLogContent)
+			wantLog(t, history, testLogContent)
+			wantLog(t, good, wantGood)
+		})
 	}
 }
 
