@@ -287,3 +287,50 @@ func TestTrimSeparatesFailedRootsFromSkips(t *testing.T) {
 		t.Errorf("cold sibling survived: %v", err)
 	}
 }
+
+// A parent budget can be breached by just one checkout. A sibling with
+// only recently used inputs must stay intact and must not earn any credit.
+func TestTrimMixedCheckoutAges(t *testing.T) {
+	parent := t.TempDir()
+	cold := mkBuildCache(t, filepath.Join(parent, "cold"))
+	warm := mkBuildCache(t, filepath.Join(parent, "warm"))
+	fatten(t, cold, 4)
+	eligible, recent := cacheBytes(t, cold), cacheBytes(t, warm)
+	cfg := canonicalCacheConfig{Dirs: []string{parent}, MaxBytes: eligible - 1}
+	dry := trimCanonicalCaches(cfg)
+	if dry.BytesReclaimable != eligible || dry.BytesRecent != recent || len(dry.Errors) > 0 {
+		t.Fatalf("dry-run totals do not separate the two checkouts: %+v", dry)
+	}
+	cfg.Trim = true
+	res := trimCanonicalCaches(cfg)
+	if len(res.Trimmed) != 1 || res.Trimmed[0] != cold || res.Skipped[warm] == "" || len(res.Errors) > 0 ||
+		res.BytesReclaimed != eligible || res.BytesRecent != recent || cacheBytes(t, warm) != recent || cacheBytes(t, cold) != 0 {
+		t.Fatalf("expected only the cold checkout to be trimmed: %+v", res)
+	}
+}
+
+// A second cleaner can remove a listed object before its metadata is read.
+// A dry run must neither promise its bytes nor turn normal churn into an error.
+func TestTrimDryRunExcludesVanishedObject(t *testing.T) {
+	root := mkBuildCache(t, filepath.Join(t.TempDir(), "go-build"))
+	fatten(t, root, 4)
+	shard := filepath.Join(root, "ff")
+	name := filepath.Join(shard, shardEntryName("ff"))
+	saved := readCacheDir
+	t.Cleanup(func() { readCacheDir = saved })
+	removed := false
+	readCacheDir = func(path string) ([]os.DirEntry, error) {
+		entries, err := saved(path)
+		if path == shard && err == nil && !removed {
+			if err := os.Remove(name); err != nil {
+				t.Fatal(err)
+			}
+			removed = true
+		}
+		return entries, err
+	}
+	dry := trimCanonicalCaches(canonicalCacheConfig{Dirs: []string{root}})
+	if !removed || len(dry.Errors) != 0 || dry.BytesReclaimable != cacheBytes(t, root) || dry.BytesReclaimed != 0 {
+		t.Fatalf("vanished object must not count as an error or a reclaim: %+v", dry)
+	}
+}

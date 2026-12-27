@@ -426,8 +426,6 @@ func (p *cachePass) removeExecutable(path string, files []os.DirEntry) (int64, e
 	return reclaimed, err
 }
 
-func gib(b int64) float64 { return float64(b) / (1 << 30) }
-
 // humanBytes renders a reclaim figure in a unit that shows it. "0.0 GiB" for a
 // real 900 MiB reclaim reads as "reclaimed nothing", which is the exact
 // ambiguity this watchdog keeps getting caught by.
