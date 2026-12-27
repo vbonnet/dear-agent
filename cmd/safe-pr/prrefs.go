@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -113,6 +114,10 @@ type gitRemotes []gitRemote
 func listRemotes(ctx context.Context, dir string) (gitRemotes, error) {
 	out, err := gitOutput(ctx, dir, "config", "-z", "--get-regexp", `^remote\..*\.(url|gh-resolved)$`)
 	if err != nil {
+		// git config --get-regexp exits 1 without a diagnostic when nothing matches.
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+			return nil, errors.New("no Git remotes configured")
+		}
 		return nil, fmt.Errorf("listing the Git remotes: %w", err)
 	}
 	var remotes gitRemotes
@@ -153,7 +158,11 @@ func (r gitRemotes) base(repo string) (string, error) {
 		if remote.resolved != "" {
 			// gh stores OWNER/REPO here and means the remote's own host.
 			host, _, _ := strings.Cut(repoID(remote.url), "/")
-			return r.pointingAt(host + "/" + remote.resolved)
+			_, name, valid := strings.Cut(repoID(remote.resolved), "/")
+			if !valid {
+				return "", fmt.Errorf("invalid remote.%s.gh-resolved: expected base or OWNER/REPO", remote.name)
+			}
+			return r.pointingAt(host + "/" + name)
 		}
 	}
 	for _, name := range []string{"upstream", "github", "origin"} {
