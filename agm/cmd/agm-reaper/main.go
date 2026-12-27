@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
 	"github.com/vbonnet/dear-agent/agm/internal/logging"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/reaper"
@@ -131,7 +132,7 @@ func sweepRepository(repo string) error {
 		"worktree", "sweep", "--execute", "--repo", repo)
 	// Keep the caller's checkout visible to the sweep's self-worktree guard.
 	// Fall back to the main checkout if the archive removed the original one.
-	if _, err := os.Getwd(); err != nil {
+	if _, err := fileutil.WorkingDir(); err != nil {
 		cmd.Dir = repo
 	}
 	out, err := cmd.CombinedOutput()

@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/cleanup"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
+	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
 	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
@@ -500,7 +501,7 @@ func sweepRepositoryAfterArchive(repo string) {
 	// The archive may have removed the folder it was started in, and git does not
 	// work from there. A folder that still exists stays, because the sweep keeps
 	// the worktree it runs in.
-	if _, err := os.Getwd(); err != nil {
+	if _, err := fileutil.WorkingDir(); err != nil {
 		if err := os.Chdir(repo); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: the session is archived, but its repository cannot be opened for cleanup: %v\n", err)
 			return
