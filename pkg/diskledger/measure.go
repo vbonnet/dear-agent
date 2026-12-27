@@ -1,8 +1,11 @@
+//go:build unix
+
 // Package diskledger measures the footprint of a filesystem tree.
 // Referenced blocks can survive deletion through other links or clones.
 package diskledger
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -18,8 +21,9 @@ type Usage struct {
 	ApparentBytes int64 `json:"apparent_bytes"`
 	Files         int64 `json:"files"`
 	Dirs          int64 `json:"dirs"`
-	// Missing is a confirmed absent root. Partial indicates an incomplete walk.
+	// Missing is a confirmed absent root.
 	Missing bool `json:"missing,omitempty"`
+	// Partial indicates an incomplete walk.
 	Partial bool `json:"partial,omitempty"`
 }
 
@@ -27,6 +31,14 @@ type Usage struct {
 // An absent root returns a missing measurement. Unreadable descendants leave
 // the readable total intact and mark it partial.
 func Measure(path string) (Usage, error) {
+	return MeasureContext(context.Background(), path)
+}
+
+// MeasureContext checks cancellation before lookup and between entries.
+func MeasureContext(ctx context.Context, path string) (Usage, error) {
+	if err := ctx.Err(); err != nil {
+		return Usage{}, err
+	}
 	root, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Usage{Missing: true}, nil
@@ -35,19 +47,23 @@ func Measure(path string) (Usage, error) {
 		return Usage{}, err
 	}
 	var u Usage
-	err = filepath.WalkDir(path, u.visitor(path, root))
+	err = filepath.WalkDir(path, u.visitor(ctx, path, root))
 	return u, err
 }
 
-func (u *Usage) visitor(path string, root os.FileInfo) fs.WalkDirFunc {
-	base, ok := root.Sys().(*syscall.Stat_t)
-	if !ok || base == nil {
+func (u *Usage) visitor(ctx context.Context, path string, root os.FileInfo) fs.WalkDirFunc {
+	base := unixStat(root)
+	if base == nil {
 		u.Partial = true
 	}
 	// All counted inodes are on the root device, so the inode number alone
-	// identifies a repeat. Directory aliases must also stop descent.
+	// identifies a repeat. Renames can repeat even a single-link file.
 	seen := make(map[uint64]struct{})
 	return func(name string, d fs.DirEntry, err error) error {
+		if stop := ctx.Err(); stop != nil {
+			u.Partial = true
+			return stop
+		}
 		if err != nil {
 			u.noteError(name == path, err)
 			return nil
@@ -63,12 +79,12 @@ func (u *Usage) visitor(path string, root os.FileInfo) fs.WalkDirFunc {
 		if !info.IsDir() && !info.Mode().IsRegular() {
 			return skipEntry(d)
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st == nil || base == nil {
+		st := unixStat(info)
+		if st == nil || base == nil {
 			u.Partial = true
 			return skipEntry(d)
 		}
-		if devKey(st) != devKey(base) {
+		if !sameDevice(st, base) {
 			return skipEntry(d)
 		}
 		ino := uint64(st.Ino)
@@ -76,7 +92,7 @@ func (u *Usage) visitor(path string, root os.FileInfo) fs.WalkDirFunc {
 			return skipEntry(d)
 		}
 		seen[ino] = struct{}{}
-		u.AllocatedBytes += int64(st.Blocks) * 512
+		u.AllocatedBytes += int64(st.Blocks) * statBlockBytes
 		if info.IsDir() {
 			u.Dirs++
 		} else {
@@ -103,3 +119,13 @@ func skipEntry(d fs.DirEntry) error {
 	}
 	return nil
 }
+
+func unixStat(info os.FileInfo) *syscall.Stat_t {
+	st, _ := info.Sys().(*syscall.Stat_t)
+	return st
+}
+
+// Compare dev_t directly, preserving its full width on each Unix platform.
+func sameDevice(a, b *syscall.Stat_t) bool { return a.Dev == b.Dev }
+
+const statBlockBytes = 512

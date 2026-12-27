@@ -1,6 +1,9 @@
+//go:build unix
+
 package diskledger
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -20,99 +23,104 @@ func writeFile(t *testing.T, path string, size int) {
 	}
 }
 
-func TestEvictionBetweenListingAndMeasurementPreservesRemainingFiles(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"evicted", "retained"} {
-		writeFile(t, filepath.Join(dir, name), 4096)
-	}
-	root, err := os.Stat(dir)
+func statForTest(t *testing.T, path string) *syscall.Stat_t {
+	t.Helper()
+	info, err := os.Lstat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat == nil {
+		t.Fatalf("no block accounting for %s", path)
 	}
-	if err := os.Rename(filepath.Join(dir, "evicted"), filepath.Join(dir, "moved")); err != nil {
-		t.Fatal(err)
+	return stat
+}
+
+func referencedBytes(t *testing.T, paths ...string) int64 {
+	t.Helper()
+	var total int64
+	for _, path := range paths {
+		total += int64(statForTest(t, path).Blocks) * 512
 	}
-	if _, err := entries[0].Info(); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected evicted entry, got %v", err)
-	}
-	var usage Usage
-	visit := usage.visitor(dir, root)
-	for _, entry := range entries {
-		if err := visit(filepath.Join(dir, entry.Name()), entry, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if usage.Partial || usage.Files != 1 || usage.ApparentBytes != 4096 {
-		t.Fatalf("eviction lost or degraded the remaining inventory: %+v", usage)
+	return total
+}
+
+func TestWalkWhileNamesChange(t *testing.T) {
+	for _, action := range []string{"evict", "rename"} {
+		t.Run(action, func(t *testing.T) {
+			dir := t.TempDir()
+			a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+			writeFile(t, a, 4096)
+			writeFile(t, b, 4096)
+			root, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var u Usage
+			visit := u.visitor(t.Context(), dir, root)
+			for i, entry := range entries {
+				if i == 0 && action == "evict" {
+					err = os.Rename(a, a+".gone")
+				}
+				if i == 1 && action == "rename" {
+					err = os.Rename(a, b)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := visit(filepath.Join(dir, entry.Name()), entry, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if u.Partial || u.Files != 1 || u.ApparentBytes != 4096 {
+				t.Fatalf("expected one file after %s: %+v", action, u)
+			}
+		})
 	}
 }
 
 func TestMeasureCountsRegularFiles(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "a.bin"), 8192)
-	writeFile(t, filepath.Join(dir, "sub", "b.bin"), 8192)
-
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "sub", "b")
+	writeFile(t, a, 8192)
+	writeFile(t, b, 8192)
 	got, err := Measure(dir)
-	if err != nil {
-		t.Fatalf("Measure: %v", err)
-	}
-	if got.Files != 2 {
-		t.Errorf("Files = %d, want 2", got.Files)
-	}
-	if got.ApparentBytes != 16384 {
-		t.Errorf("ApparentBytes = %d, want 16384", got.ApparentBytes)
-	}
-	if got.Partial || got.Dirs != 2 {
-		t.Errorf("incomplete regular file inventory: %+v", got)
+	want := referencedBytes(t, dir, a, filepath.Dir(b), b)
+	if err != nil || got.Files != 2 || got.Dirs != 2 || got.ApparentBytes != 16384 || got.AllocatedBytes != want || got.Partial {
+		t.Fatalf("expected two files, two directories and %d referenced bytes: %+v, %v", want, got, err)
 	}
 }
 
 func TestMeasureMissingPathIsZeroNotError(t *testing.T) {
-	got, err := Measure(filepath.Join(t.TempDir(), "does-not-exist"))
-	if err != nil {
-		t.Fatalf("Measure on missing path should not error, got %v", err)
+	got, err := Measure(filepath.Join(t.TempDir(), "missing"))
+	if err != nil || got != (Usage{Missing: true}) {
+		t.Fatalf("missing root: %+v, %v", got, err)
 	}
-	if got.AllocatedBytes != 0 || got.Files != 0 {
-		t.Errorf("missing path = %+v, want zero usage", got)
-	}
-	if !got.Missing {
-		t.Error("Missing = false, want true for absent path")
+}
+
+func TestMeasureCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := MeasureContext(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled walk: %v", err)
 	}
 }
 
 func TestMeasureDeduplicatesHardlinks(t *testing.T) {
 	dir := t.TempDir()
-	orig := filepath.Join(dir, "orig.bin")
+	orig := filepath.Join(dir, "orig")
 	writeFile(t, orig, 65536)
-	if err := os.Link(orig, filepath.Join(dir, "link.bin")); err != nil {
-		t.Skipf("hardlink unsupported: %v", err)
+	if err := os.Link(orig, filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
 	}
-
 	got, err := Measure(dir)
-	if err != nil {
-		t.Fatalf("Measure: %v", err)
-	}
-	if got.Files != 1 {
-		t.Errorf("Files = %d, want 1 (hardlink must not double-count)", got.Files)
-	}
-	var want int64
-	for _, name := range []string{dir, orig} {
-		info, err := os.Lstat(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			t.Fatal("no block accounting available")
-		}
-		want += int64(stat.Blocks) * 512
-	}
-	if got.AllocatedBytes != want || got.ApparentBytes != 65536 || got.Dirs != 1 {
-		t.Errorf("usage = %+v, want one directory plus one file (%d allocated bytes)", got, want)
+	want := referencedBytes(t, dir, orig)
+	if err != nil || got.Files != 1 || got.Dirs != 1 || got.ApparentBytes != 65536 || got.AllocatedBytes != want {
+		t.Fatalf("expected one directory and one inode with %d referenced bytes: %+v, %v", want, got, err)
 	}
 }
 
@@ -130,15 +138,10 @@ func TestMeasureReportsCloneLength(t *testing.T) {
 		t.Skipf("cp -c (clonefile) unavailable: %v", err)
 	}
 
-	cloneUsage, err := Measure(dst)
-	if err != nil {
-		t.Fatalf("Measure clone: %v", err)
-	}
-	if cloneUsage.Files != 1 {
-		t.Fatalf("clone Files = %d, want 1", cloneUsage.Files)
-	}
-	if cloneUsage.ApparentBytes != 1<<20 {
-		t.Errorf("clone ApparentBytes = %d, want %d", cloneUsage.ApparentBytes, 1<<20)
+	got, err := Measure(dst)
+	want := referencedBytes(t, dst, filepath.Join(dst, "big.bin"))
+	if err != nil || got.Files != 1 || got.ApparentBytes != 1<<20 || got.AllocatedBytes != want {
+		t.Fatalf("clone: %+v, %v, want %d referenced bytes", got, err, want)
 	}
 }
 
@@ -146,16 +149,18 @@ func TestMeasureIgnoresSymlinkTargets(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.bin")
 	writeFile(t, outside, 1<<20)
-	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
-		t.Skipf("symlink unsupported: %v", err)
+	for name, target := range map[string]string{"file": outside, "dir": filepath.Dir(outside)} {
+		link := filepath.Join(dir, name)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Measure(link); err != nil || got != (Usage{}) {
+			t.Errorf("root symlink: %+v, %v", got, err)
+		}
 	}
-
 	got, err := Measure(dir)
-	if err != nil {
-		t.Fatalf("Measure: %v", err)
-	}
-	if got.Files != 0 || got.ApparentBytes != 0 || got.Dirs != 1 || got.Partial {
-		t.Errorf("unexpected usage for a directory containing only a link: %+v", got)
+	if err != nil || got != (Usage{Dirs: 1, AllocatedBytes: referencedBytes(t, dir)}) {
+		t.Errorf("directory containing only links: %+v, %v", got, err)
 	}
 }
 
@@ -184,11 +189,7 @@ func TestMeasureSparseFileUsesReportedBlocks(t *testing.T) {
 	if err := os.Truncate(file, apparent); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	allocated := int64(info.Sys().(*syscall.Stat_t).Blocks) * 512
+	allocated := referencedBytes(t, file)
 	got, err := Measure(file)
 	if err != nil || got.ApparentBytes != apparent || got.AllocatedBytes != allocated || got.Files != 1 || got.Partial {
 		t.Fatalf("sparse file: got %+v, %v, want %d referenced bytes and %d apparent", got, err, allocated, apparent)

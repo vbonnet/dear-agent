@@ -14,7 +14,7 @@ import (
 func TestDeviceIdentityKeepsHighBits(t *testing.T) {
 	low := syscall.Stat_t{Dev: 7}
 	high := syscall.Stat_t{Dev: 1<<32 | 7}
-	if devKey(&low) == devKey(&high) {
+	if sameDevice(&low, &high) {
 		t.Fatal("two distinct Linux devices received the same identity")
 	}
 }
@@ -26,11 +26,11 @@ func TestForeignMountIsNotCharged(t *testing.T) {
 		t.Fatal(err)
 	}
 	mount, err := os.Stat("/proc")
-	if err != nil || mount.Sys().(*syscall.Stat_t).Dev == root.Sys().(*syscall.Stat_t).Dev {
+	if err != nil || statForTest(t, "/proc").Dev == statForTest(t, dir).Dev {
 		t.Skip("requires a separate proc filesystem")
 	}
 	var u Usage
-	err = u.visitor(dir, root)("/proc", fs.FileInfoToDirEntry(mount), nil)
+	err = u.visitor(t.Context(), dir, root)("/proc", fs.FileInfoToDirEntry(mount), nil)
 	if !errors.Is(err, filepath.SkipDir) || u != (Usage{}) {
 		t.Fatalf("foreign mount: got %+v, %v", u, err)
 	}
