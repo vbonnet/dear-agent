@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
@@ -35,20 +34,6 @@ const (
 	subChangedSig     = "package sub\n\nfunc Sub(n int) int { return n }\n"
 	subChangedSigTest = "package sub\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tif Sub(1) != 1 {\n\t\tt.Fatal(Sub(1))\n\t}\n}\n"
 )
-
-// repoWithChange is a repository whose origin/main commits base and whose
-// checked-out branch commits change on top.
-func repoWithChange(t *testing.T, base, change map[string]string) fixRepo {
-	t.Helper()
-	r := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
-	r.run(t, "init", "--quiet")
-	r.git.HardenRepo(t, r.dir)
-	r.commit(t, "start", base)
-	r.run(t, "update-ref", "refs/remotes/origin/main", "HEAD")
-	r.run(t, "checkout", "--quiet", "-b", "change")
-	r.commit(t, "change", change)
-	return r
-}
 
 // buildChange completes a feature BUILD for repo with GOWORK as given.
 func buildChange(t *testing.T, repo fixRepo, gowork string) (string, error) {

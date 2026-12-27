@@ -37,9 +37,7 @@ func TestCodeChange_CodeNoToolchainChecks(t *testing.T) {
 		files    map[string]string
 		language string
 	}{
-		{name: "javascript beside a Go module", files: map[string]string{"web/app.js": "const invalid = ;\n"}, language: "javascript"},
 		{name: "C outside any Go package", files: map[string]string{"native/lib.c": "int lib(void) { return 1; }\n"}, language: "c++"},
-		{name: "a pyproject Python tool", files: map[string]string{"tools/pyproject.toml": "[project]\nname = \"gen\"\n", "tools/gen.py": "print('gen')\n"}, language: "python"},
 		{name: "a Gradle Kotlin build", files: map[string]string{"android/build.gradle.kts": "plugins {}\n"}, language: "java"},
 	}
 	for _, tt := range tests {
@@ -50,26 +48,41 @@ func TestCodeChange_CodeNoToolchainChecks(t *testing.T) {
 		})
 	}
 	t.Run("infrastructure records them as not built", func(t *testing.T) {
-		_, section := changeBeside(t, map[string]string{"web/app.js": "const invalid = ;\n"})
+		_, section := changeBeside(t, map[string]string{"native/lib.c": "int lib(void) { return 1; }\n"})
 		infrastructure := &status.StatusV2{ProjectType: status.ProjectTypeInfrastructure}
 		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), infrastructure)
 		if err != nil {
 			t.Fatalf("rejected: %v", err)
 		}
-		if !strings.Contains(stamp, "not built or tested: web/app.js (javascript)") {
-			t.Errorf("stamp = %q, want the JavaScript named as not built", stamp)
+		if !strings.Contains(stamp, "not built or tested: native/lib.c (c++)") {
+			t.Errorf("stamp = %q, want the C file named as not built", stamp)
 		}
 	})
-	t.Run("beside Go that is built, the rest is named", func(t *testing.T) {
-		_, section := changeBeside(t, map[string]string{"greet/greet.go": greetAfter, "web/app.js": "const invalid = ;\n"})
-		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), feature())
-		if err != nil {
-			t.Fatalf("rejected: %v", err)
-		}
-		if !strings.Contains(stamp, "not built or tested: web/app.js (javascript)") {
-			t.Errorf("stamp = %q, want the JavaScript named as not built", stamp)
-		}
+	t.Run("beside Go that is built, it still blocks", func(t *testing.T) {
+		repo, section := changeBeside(t, map[string]string{"greet/greet.go": greetAfter, "native/lib.c": "int lib(void) { return 1; }\n"})
+		_, _, err := checkCodeChange(t, newSessionDir(t, section), feature())
+		wantRejection(t, err, "native/lib.c (c++), which no c++ project holds")
+		wantRejection(t, err, "BUILD builds and tests go in "+repo.dir)
 	})
+	for name, tt := range map[string]struct {
+		files   map[string]string
+		project string
+	}{
+		"javascript beside a Go module is built in its package": {files: map[string]string{"web/app.js": webApp + "// changed\n"}, project: "web"},
+		"a pyproject Python tool is built in its project":       {files: map[string]string{"tools/pyproject.toml": "[project]\nname = \"gen\"\n", "tools/gen.py": "print('gen')\n"}, project: "tools"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, section := changeBeside(t, tt.files)
+			ledger := &GateLedger{}
+			code, err := validateCodeChange(newSessionDir(t, section), status.PhaseV2Build, feature(), ledger)
+			if err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if project := filepath.Join(code.dir, tt.project); !slices.Contains(code.builds, project) {
+				t.Errorf("builds %v, want %s among them", code.builds, project)
+			}
+		})
+	}
 	t.Run("C in a Go package is built by cgo", func(t *testing.T) {
 		_, section := changeBeside(t, map[string]string{"greet/greet.c": "int greet(void) { return 1; }\n"})
 		_, stamp, err := checkCodeChange(t, newSessionDir(t, section), feature())
@@ -87,17 +100,19 @@ func TestCodeChange_CodeNoToolchainChecks(t *testing.T) {
 }
 
 // The defect as reported: only the JavaScript changed, and BUILD ran Go's
-// build and tests and recorded every gate as passed.
+// build and tests and recorded every gate as passed. Its package is now
+// built with npm, which rejects it.
 func TestCanCompletePhase_JavaScriptBesideAGoModuleIsNotPassed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("completes BUILD through every gate")
 	}
+	skipWithoutNPM(t)
 	_, section := changeBeside(t, map[string]string{"web/app.js": "const invalid = ;\n"})
 	stamp, err := completeBuild(t, status.ProjectTypeFeature, "", newSessionDir(t, section))
 	if err == nil {
 		t.Fatalf("an unbuilt JavaScript change completed BUILD (verified: %s)", stamp)
 	}
-	wantRejection(t, err, "BUILD can't verify the javascript changes")
+	wantRejection(t, err, "build failed")
 }
 
 // Gate 9 runs the toolchain the build and tests gates run: the one the

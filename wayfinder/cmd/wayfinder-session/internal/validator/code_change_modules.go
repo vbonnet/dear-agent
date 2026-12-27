@@ -12,12 +12,11 @@ import (
 
 // codeTarget is where BUILD's build and test gates run: the repository that
 // holds the change, and the directories inside it whose builds cover the
-// change. A Go build from a module's root does not build a module nested
-// below it, even when a go.work above both lists it, so a change to a nested
-// module runs the gates in that module.
+// change. Each changed file is built in its owning project, so a change to a
+// nested module or crate runs the gates there.
 type codeTarget struct {
 	dir    string   // the repository the code checks looked at
-	builds []string // where the build and tests run: dir, or the modules the change touches
+	builds []string // where the build and tests run: dir, or the projects the change touches
 }
 
 // inDir is a target that builds and tests dir alone, as for a session whose
@@ -33,112 +32,95 @@ func (c codeTarget) note() string {
 	return strings.Join(c.builds, ", ")
 }
 
-// buildDirs returns the directories the build and test gates should run in
-// for a change to files, given as slash-separated paths from the top of the
-// worktree at root, in the repository directory dir:
-//
-//   - a changed Go file, go.mod or go.sum builds in the nearest module below
-//     dir that holds it, or in dir when its module is dir's own. A module
-//     under a testdata directory is a fixture, which the go command ignores,
-//     so its files count as the module's that holds the testdata directory;
-//   - a changed go.work or go.work.sum builds the modules that go.work lists
-//     inside dir, since a workspace root is no module go build can run in. One
-//     under testdata is a fixture, and builds the module that holds it;
-//   - a changed Go input with no module but dir, when dir is no module,
-//     builds nowhere: its module was removed, or dir is a workspace root;
-//   - any other changed code builds in dir, as its toolchain reads dir.
-//
-// dir is kept whenever it is a Go module itself, so a root module that uses a
-// changed nested module, through a replace directive or the workspace, is
-// still compiled against it. Documentation adds nothing. dir comes first and
-// the rest are sorted, without repeats; with nothing selected, dir alone is
-// returned.
+// buildDirs returns the directories the build and test gates run in for a
+// change to files, given as slash-separated paths from the top of the
+// worktree at root, in the repository directory dir. It applies the rule
+// unbuiltCode checks: each changed code file is built in its owning project
+// (owningProject), or in dir when that project is above dir, so that the
+// build runs where Repo points. A changed go.work outside testdata is built by
+// the modules it uses inside dir. dir is kept whenever it is a Go module, so a
+// root module that uses a changed nested module, through a replace directive
+// or the workspace, is compiled against it. A directory the go command cannot
+// build, such as a root that is only a go.work, is never picked for a Go
+// file. dir comes first and the rest are sorted, without repeats; with
+// nothing picked, dir alone is returned.
 func buildDirs(root, dir string, files []string) []string {
-	within, err := filepath.Rel(root, dir)
-	if err != nil || within == ".." || strings.HasPrefix(within, ".."+string(filepath.Separator)) {
+	repo := worktreePath(root, dir)
+	if repo == ".." || strings.HasPrefix(repo, "../") {
 		return []string{dir}
 	}
-	modules, inRepo := changedModules(root, filepath.ToSlash(within), files)
-	var dirs []string
-	if inRepo || len(modules) == 0 || fileExists(filepath.Join(dir, "go.mod")) {
-		dirs = append(dirs, dir)
+	picked := changedProjects(root, repo, files)
+	if fileExists(filepath.Join(dir, "go.mod")) && goWithoutModule(dir) == "" && !slices.Contains(picked, repo) {
+		picked = append(picked, repo)
 	}
-	for _, module := range modules {
-		dirs = append(dirs, filepath.Join(root, filepath.FromSlash(module)))
+	if len(picked) == 0 {
+		return []string{dir}
+	}
+	slices.SortFunc(picked, func(a, b string) int {
+		switch {
+		case a == repo:
+			return -1
+		case b == repo:
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	dirs := make([]string, 0, len(picked))
+	for _, project := range picked {
+		dirs = append(dirs, filepath.Join(root, filepath.FromSlash(project)))
 	}
 	return dirs
 }
 
-// changedModules returns the modules below within, from root, that the
-// changed files select, and whether any changed code builds in within itself.
-func changedModules(root, within string, files []string) (modules []string, inRepo bool) {
-	add := func(module string) {
-		switch {
-		case module == "" || module == within:
-			inRepo = true
-		case !slices.Contains(modules, module):
-			modules = append(modules, module)
+// changedProjects returns the directories, from root, where the changed
+// files are built: each one's owning project, or repo when that project is
+// above repo, and the modules a changed go.work uses, without repeats.
+func changedProjects(root, repo string, files []string) []string {
+	var picked []string
+	pick := func(project, language string) {
+		if language == "go" && goWithoutModule(filepath.Join(root, filepath.FromSlash(project))) != "" {
+			return
+		}
+		if !slices.Contains(picked, project) {
+			picked = append(picked, project)
 		}
 	}
 	for _, file := range files {
-		if !isChangedCode(file) {
+		language := codeLanguage(root, file)
+		if language == "" {
 			continue
 		}
-		workspace := isWorkspaceFile(file)
-		if workspace && !isTestdata(path.Dir(file)) {
-			members, ok := workspaceMembers(root, within, path.Dir(file))
-			if !ok {
-				inRepo = true
+		owner, owned := owningProject(root, repo, file, language)
+		switch {
+		case !owned:
+		case isWorkspaceFile(file) && owner == path.Dir(file):
+			members, readable := workspaceMembers(root, repo, owner)
+			if !readable {
+				pick(repo, language)
 			}
 			for _, member := range members {
-				add(member)
+				pick(member, language)
 			}
-			continue
+		case within(repo, owner):
+			pick(owner, language)
+		default:
+			pick(repo, language)
 		}
-		if !workspace && !isGoModuleInput(file) {
-			add("")
-			continue
-		}
-		// A Go input, or a go.work fixture under testdata, builds in its
-		// module. With none but within, and within no module, nothing builds
-		// it: its module was removed, or within is a workspace root.
-		module := nestedGoModule(root, within, file)
-		if module == "" && !fileExists(filepath.Join(root, filepath.FromSlash(within), "go.mod")) {
-			continue
-		}
-		add(module)
 	}
-	slices.Sort(modules)
-	return modules, inRepo
-}
-
-// isGoModuleInput reports whether a changed path is one a module's own build
-// reads: a Go source file, its go.mod or its go.sum.
-func isGoModuleInput(file string) bool {
-	name := path.Base(file)
-	return path.Ext(name) == ".go" || name == "go.mod" || name == "go.sum"
+	return picked
 }
 
 // workspaceMembers returns the modules, from root, that the go.work in
-// workDir lists inside within: each a directory with a go.mod and outside any
+// workDir uses inside within: each a directory with a go.mod and outside any
 // testdata directory. It reports false when the go.work cannot be read, so
 // the caller builds within as before.
 func workspaceMembers(root, within, workDir string) ([]string, bool) {
-	workFile := filepath.Join(root, filepath.FromSlash(workDir), "go.work")
-	data, err := os.ReadFile(workFile)
-	if err != nil {
-		return nil, false
-	}
-	work, err := modfile.ParseWork(workFile, data, nil)
-	if err != nil {
+	uses, ok := workspaceUses(filepath.Join(root, filepath.FromSlash(workDir), "go.work"))
+	if !ok {
 		return nil, false
 	}
 	var members []string
-	for _, use := range work.Use {
-		member := filepath.FromSlash(use.Path)
-		if !filepath.IsAbs(member) {
-			member = filepath.Join(root, filepath.FromSlash(workDir), member)
-		}
+	for _, member := range uses {
 		relative, err := filepath.Rel(root, member)
 		if err != nil {
 			continue
@@ -150,4 +132,82 @@ func workspaceMembers(root, within, workDir string) ([]string, bool) {
 		}
 	}
 	return members, true
+}
+
+// workspaceUses returns the directories, absolute, that the go.work file
+// workFile uses, and false when it cannot be read.
+func workspaceUses(workFile string) ([]string, bool) {
+	data, err := os.ReadFile(workFile)
+	if err != nil {
+		return nil, false
+	}
+	work, err := modfile.ParseWork(workFile, data, nil)
+	if err != nil {
+		return nil, false
+	}
+	uses := make([]string, 0, len(work.Use))
+	for _, use := range work.Use {
+		member := filepath.FromSlash(use.Path)
+		if !filepath.IsAbs(member) {
+			member = filepath.Join(filepath.Dir(workFile), member)
+		}
+		uses = append(uses, filepath.Clean(member))
+	}
+	return uses, true
+}
+
+// activeGoWork is the go.work the go command reads in dir, as it finds it:
+// none with GOWORK=off, the file GOWORK names, else the nearest go.work at or
+// above dir. "" when there is none.
+func activeGoWork(dir string) string {
+	switch gowork := os.Getenv("GOWORK"); {
+	case gowork == "off":
+		return ""
+	case gowork != "":
+		return gowork
+	}
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		if work := filepath.Join(parent, "go.work"); fileExists(work) {
+			return work
+		}
+		if filepath.Dir(parent) == parent {
+			return ""
+		}
+	}
+}
+
+// goModule is the directory of the nearest go.mod at or above dir, or "".
+func goModule(dir string) string {
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		if fileExists(filepath.Join(parent, "go.mod")) {
+			return parent
+		}
+		if filepath.Dir(parent) == parent {
+			return ""
+		}
+	}
+}
+
+// goWithoutModule says why the go command cannot build dir as Go, or "" when
+// it can. go build ./... and go test ./... run only inside a module, and in
+// workspace mode only inside a module the active go.work uses, so the gates
+// record a skip in any other directory, such as a root that is only a
+// go.work, instead of running the go command there.
+func goWithoutModule(dir string) string {
+	module := goModule(dir)
+	if work := activeGoWork(dir); work != "" && module != "" {
+		uses, _ := workspaceUses(work)
+		if !slices.ContainsFunc(uses, func(use string) bool { return samePath(use, module) }) {
+			module = ""
+		}
+	}
+	switch {
+	case module != "":
+		return ""
+	case fileExists(filepath.Join(dir, "go.work")) && !fileExists(filepath.Join(dir, "go.mod")):
+		return "Go workspace root with no go.mod: go build ./... runs only in a module, so BUILD runs it in the workspace's modules"
+	case activeGoWork(dir) != "":
+		return "no module the Go workspace " + activeGoWork(dir) + " uses holds it: go build ./... runs only in one of them"
+	}
+	return "Go files with no go.mod: go build ./... runs only in a module"
 }

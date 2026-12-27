@@ -43,21 +43,29 @@ files, since the checks run on the worktree and must build what was committed
 much as the `Repo:` directory does), and at least one committed
 change between HEAD and its merge base with `Base:`; this
 session's own Wayfinder documents do not count. The build, test and Gate 9
-checks then run there when it is a Go module or the change touches its other
-code, and in each Go module nested below it that the change touches or a
-changed `go.work` lists (a module under `testdata` is a fixture, built by the
-module that owns it), each with the toolchain its own manifest names; the
+checks then run in the owning project of each changed code file (defined
+below), or in `Repo:` when that project is above it, in each module a changed
+`go.work` uses, and in `Repo:` when it is a Go module, each with the
+toolchain its own manifest names, and never as Go where the go command builds
+no module (a root that is only a `go.work`, or a directory outside every
+module the active `go.work` uses); the
 stamp records each directory's result, and the `code-change` entry of the verification stamp
 names the worktree and the commit range. A feature, bugfix or refactor change
 must also be in a project those checks recognise (Go, JavaScript, TypeScript
 including `.jsx` and `.tsx`, Python, Rust or Java) and touch its source, tests or a build file such as
-`go.mod` or a lock file; documentation alone is not a code change. The checks
-build a file only where they run a toolchain for its language, the one the
-directory's `go.mod`, `package.json`, `Cargo.toml`, `requirements.txt`,
-`setup.py`, `pom.xml` or `build.gradle` names: a change none of whose code is
-built that way, such as only `web/app.js` in a Go module, is rejected (point
-`Repo:` at the directory whose manifest builds it), and files beside a built
-change that are not built are named in the stamp.
+`go.mod` or a lock file; documentation alone is not a code change. Each
+changed code file belongs to its owning project: the nearest directory at or
+above it with a manifest for its language (`go.mod`, `package.json`,
+`Cargo.toml`, `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`,
+`pom.xml` or `build.gradle`, a `Makefile` or `CMakeLists.txt`; C beside Go
+source is Go's, and a file under a `testdata` directory below `Repo:` belongs
+to the project around that directory). A file counts as built only when the
+checks ran a build of its language in that directory, or in `Repo:` when
+`Repo:` is inside it, which the selection above makes the case for every file
+some project holds and some toolchain builds. While any changed code file is
+not built, such as a C file no `Makefile` holds or a Go file outside every
+module the workspace uses, a feature, bugfix or refactor BUILD is rejected
+with the file and its project named. An infrastructure BUILD names those files in the stamp instead.
 Infrastructure needs a change to something other than documentation. When a
 project of these types changes no code, a `No code change: <reason>` line of at
 least eight words replaces the others and is recorded as a skip. Research

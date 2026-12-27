@@ -576,13 +576,23 @@ func validateArtifactsExist(projectDir, language string) error {
 		return nil
 	}
 
-	// Check if any expected artifact exists
+	// Check if any expected artifact exists. A member of a Cargo workspace
+	// builds into the workspace root's target directory, a directory above
+	// it with its own Cargo.toml.
+	dirs := []string{projectDir}
+	if language == "rust" {
+		for parent := filepath.Dir(projectDir); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+			if fileExists(filepath.Join(parent, "Cargo.toml")) {
+				dirs = append(dirs, parent)
+			}
+		}
+	}
 	found := false
-	for _, artifact := range expectedArtifacts {
-		artifactPath := filepath.Join(projectDir, artifact)
-		if _, err := os.Stat(artifactPath); err == nil {
-			found = true
-			break
+	for _, dir := range dirs {
+		for _, artifact := range expectedArtifacts {
+			if _, err := os.Stat(filepath.Join(dir, artifact)); err == nil {
+				found = true
+			}
 		}
 	}
 
