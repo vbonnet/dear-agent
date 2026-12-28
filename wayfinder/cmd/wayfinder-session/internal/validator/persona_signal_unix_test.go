@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -80,5 +82,55 @@ func runInterruptedReview(t *testing.T, mode string) {
 	}
 	if err := g.run("SPEC", cfg, reviewer, timeout, nil); err != nil {
 		t.Fatalf("ordinary validation error lost the signal: %v", err)
+	}
+}
+
+// The reviewer's worker inherits standard output and error. Waiting only for
+// the launcher can block on those pipes or return while the worker runs on.
+func TestDefaultReviewStopsWorkerAtGateDeadline(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "worker")
+	if err := exec.CommandContext(t.Context(), "mkfifo", fifo).Run(); err != nil {
+		t.Fatal(err)
+	}
+	// The worker alone holds the FIFO open. Its read end closes on exit, even
+	// when an orphaned process remains as a zombie in a Linux container.
+	const script = `#!/bin/sh
+(
+  exec 3<> "$REVIEW_DIR/worker" || exit 1
+  : > "$REVIEW_DIR/started"
+  /bin/sleep 4
+  : > "$REVIEW_DIR/expired"
+) &
+wait
+`
+	if err := os.WriteFile(filepath.Join(dir, "multi-persona-review"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("REVIEW_DIR", dir)
+	t.Setenv("ANTHROPIC_API_KEY", "fixture")
+	t.Setenv("VERTEX_PROJECT_ID", "")
+	reviewer, reason, err := selectReviewer(os.Getenv)
+	if err != nil || reviewer == nil {
+		t.Fatalf("default reviewer unavailable: %s (%v)", reason, err)
+	}
+	g := NewMultiPersonaGate(dir, &status.StatusV2{})
+	writeDeliverable(t, dir, "PLAN-design.md", "# PLAN")
+	cfg := &GateConfig{Tier: GateTierBlocking, RequiredPersonas: []string{"tech-lead"}}
+	if err := g.run("PLAN", cfg, reviewer, time.Second, nil); err == nil || !strings.Contains(err.Error(), "CONDITIONAL") {
+		t.Fatalf("a timeout must leave the blocking review incomplete, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "started")); err != nil {
+		t.Fatalf("worker never started: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "expired")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("gate waited for the worker to finish naturally: %v", err)
+	}
+	if pipe, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+		_ = pipe.Close()
+		t.Error("worker survived the gate deadline")
+	} else if !errors.Is(err, syscall.ENXIO) {
+		t.Fatalf("cannot check worker exit: %v", err)
 	}
 }

@@ -43,6 +43,26 @@ func childStopped(pid int) bool {
 	return false
 }
 
+// Start an owned child and deliberately defer Wait, so the child stays
+// unreaped without depending on the container's init process.
+func TestUnreapedChildCountsAsStopped(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux exposes zombie state through /proc")
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for !childStopped(cmd.Process.Pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("an exited but unreaped child was reported as running")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestRunningChildIsNotMistakenForAnExit(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "sleep", "30")
 	if err := cmd.Start(); err != nil {
