@@ -38,15 +38,18 @@ Subscription logins keep review costs down, and the API path stays supported.
 
 **REVIEWPERSONA-13** When the system calls the Anthropic API for a review, the system shall use the API key and the public API endpoint explicitly, so a bearer token or base URL set for another tool cannot redirect the call.
 
+**REVIEWPERSONA-17** If the API backend is called directly while its API key is empty or blank, then the system shall report refused credentials without sending a request, unless the caller has already given up, in which case it shall report the cancellation.
+
 **REVIEWPERSONA-14** If the caller's context is cancelled or past its deadline, then the system shall not start the review and shall report the cancellation.
 
 **REVIEWPERSONA-15** If `CLAUDE_CODE_USE_VERTEX` is `1` during automatic resolution and the Claude Code CLI, the Vertex project or the region is missing, then the system shall return a configuration error instead of selecting another backend.
 
-**REVIEWPERSONA-16** If a CLI review is cancelled, runs out of time or has its output cut short, including when the caller gives up as the run finishes, then the system shall report the review as failed whatever the output says, and shall not read it as refused credentials or as an answer.
+**REVIEWPERSONA-16** If a review on either backend is cancelled or runs out of time, including when the caller gives up just as the backend answers, or a CLI review has its output cut short, then the system shall report the review as failed whatever the backend returned, and shall not read it as refused credentials or as an answer.
 
-## Traceability
+## BDD Traceability
 
-- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`, which completes Wayfinder phases through the gate that uses this package
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- That feature completes Wayfinder phases through the gate that uses this package.
 - Package tests: `pkg/reviewpersona/reviewpersona_test.go`
 - Registry: `pkg/reviewpersona/personas.yaml`
 - Consumer: the Wayfinder multi-persona gate, `wayfinder/cmd/wayfinder-session/internal/validator/multi_persona_gate.go`

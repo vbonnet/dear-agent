@@ -24,8 +24,9 @@ const DefaultAPIModel = anthropic.ModelClaudeOpus4_8
 const apiMaxTokens = 4096
 
 // messagesAPIBaseURL is the public Anthropic API, the API backend's only
-// endpoint.
-const messagesAPIBaseURL = "https://api.anthropic.com/"
+// endpoint. It is a variable only so tests can point it at a local server;
+// nothing outside the package can change it.
+var messagesAPIBaseURL = "https://api.anthropic.com/"
 
 // CLIRunner runs the Claude Code CLI with the given arguments, environment
 // and standard input, and returns what it printed. The prompt travels on
@@ -74,6 +75,23 @@ func (r Runner) Review(ctx context.Context, p Persona, phase, artifactName, cont
 			return Review{}, fmt.Errorf("%s review: %w", p.ID, err)
 		}
 		text, err := r.generate(ctx, b, system, user)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// The caller gave up while the backend was answering. Whatever
+			// came back, an answer or a refusal, is not read: a cut-short
+			// review never passes and never becomes a missing login
+			// (REVIEWPERSONA-16).
+			switch {
+			case err == nil || errors.Is(err, ctxErr):
+				return Review{}, fmt.Errorf("%s review via %s: %w", p.ID, b, ctxErr)
+			case errors.Is(err, ErrCredentials):
+				// Keep the refusal's text but not its sentinel, so the
+				// caller can't take a cancelled review for refused
+				// credentials.
+				return Review{}, fmt.Errorf("%s review via %s: %w (backend also said: %s)", p.ID, b, ctxErr, err.Error())
+			default:
+				return Review{}, fmt.Errorf("%s review via %s: %w: %w", p.ID, b, ctxErr, err)
+			}
+		}
 		if errors.Is(err, ErrCredentials) {
 			refused = append(refused, fmt.Sprintf("%s: %v", b, err))
 			continue
@@ -237,7 +255,10 @@ func cliResult(out string, runErr error) (string, error) {
 		return "", fmt.Errorf("claude CLI reported an error: %s", res.Result)
 	case res != nil && runErr == nil:
 		return res.Result, nil
-	case runErr != nil && looksLikeAuthFailure(out):
+	case res == nil && runErr != nil && looksLikeAuthFailure(out):
+		// Only output with no structured result is read for a login
+		// message: once a result line parsed, the text around it is the
+		// review itself, and a failed run with one is an execution failure.
 		return "", fmt.Errorf("%w: %w", ErrCredentials, runErr)
 	case runErr != nil:
 		return "", fmt.Errorf("claude CLI failed: %w (output: %s)", runErr, tail(out, 600))
@@ -292,11 +313,20 @@ func ExecCLI(ctx context.Context, args, env []string, stdin string) (string, err
 // CallMessagesAPI is the default API backend. It reads ANTHROPIC_API_KEY.
 // A 401 or 403 is reported as ErrCredentials; anything else is a failure.
 func CallMessagesAPI(ctx context.Context, model, system, user string) (string, error) {
+	// A direct caller may skip Resolve, so apply its rule here too: a blank
+	// key is a missing login, found before any request goes out.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	key := os.Getenv(APIKeyEnv)
+	if strings.TrimSpace(key) == "" {
+		return "", fmt.Errorf("%w: %s is not set", ErrCredentials, APIKeyEnv)
+	}
 	// Name the key and endpoint explicitly, so a base URL left in the
 	// environment for another tool cannot redirect the call. An explicit key
 	// also keeps the SDK from reaching for a bearer token or a profile.
 	return callMessagesAPI(ctx, model, system, user,
-		option.WithAPIKey(os.Getenv(APIKeyEnv)),
+		option.WithAPIKey(key),
 		option.WithBaseURL(messagesAPIBaseURL))
 }
 

@@ -290,6 +290,24 @@ func TestReviewKilledByCancelIsNotAMissingLogin(t *testing.T) {
 	}
 }
 
+// TestCLIResultReadsALoginMessageOnlyWithoutAResult: a run that printed a
+// structured, non-error result and then exited non-zero is an execution
+// failure, even when the review text mentions a login (REVIEWPERSONA-09).
+func TestCLIResultReadsALoginMessageOnlyWithoutAResult(t *testing.T) {
+	exit := errors.New("exit status 1")
+	for _, review := range []string{"Handle the empty selection", "Handle the not logged in message"} {
+		line, _ := json.Marshal(map[string]any{"type": "result", "is_error": false, "result": review})
+		_, err := cliResult(string(line), exit)
+		if err == nil || errors.Is(err, ErrCredentials) || !errors.Is(err, exit) {
+			t.Errorf("review %q: got %v, want the exit failure", review, err)
+		}
+	}
+	// With no result line, a login message in the output is still refused credentials.
+	if _, err := cliResult("Error: not logged in · Please run /login", exit); !errors.Is(err, ErrCredentials) {
+		t.Errorf("bare login message gave %v", err)
+	}
+}
+
 // TestCLIResultPutsExecutionFailuresFirst: a run that was cancelled, timed
 // out or truncated is a failure even when its output reads "not signed in",
 // so it never becomes a missing login (a skip) or a move to the next backend.

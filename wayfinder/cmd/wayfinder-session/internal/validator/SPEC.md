@@ -97,7 +97,7 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-44** When a multi-persona gate requires lateral thinking, the system shall enforce it only after a review has run or failed, so a login that turns out to be missing skips the review instead of blocking on lateral thinking.
 
-## Traceability
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`

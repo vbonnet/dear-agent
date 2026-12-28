@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vbonnet/dear-agent/internal/mergeloop"
 	"github.com/vbonnet/dear-agent/internal/safegit"
@@ -270,7 +273,7 @@ func (s *safeRebaser) Rebase(ctx context.Context, repo string, pr int) error {
 	if err != nil {
 		return fmt.Errorf("safe-rebase not installed (go install ./cmd/safe-rebase): %w", err)
 	}
-	return runStreaming(ctx, 90*time.Second, path, safeRebaseArgs(repo, pr)...)
+	return runStreaming(ctx, 90*time.Second, os.Stderr, path, safeRebaseArgs(repo, pr)...)
 }
 
 // safeRebaseArgs is mergeloop's invocation contract with safe-rebase's PR
@@ -453,20 +456,97 @@ func (a *agmSpawner) Spawn(ctx context.Context, req mergeloop.AgentRequest) (str
 
 // ---- shared helpers ----
 
-func runStreaming(ctx context.Context, timeout time.Duration, name string, args ...string) error {
+func runStreaming(ctx context.Context, timeout time.Duration, log io.Writer, name string, args ...string) error {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, name, args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	// Keep the live log and a bounded diagnostic for the audit record.
+	// A descendant can retain the pipe after the direct child exits.
+	cmd.WaitDelay = time.Second
+	// A signaled child has no exit code. Distinguish its own signal from
+	// cancellation by the command context while the child was still alive.
+	var stoppedByContext atomic.Bool
+	stopChild := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := stopChild()
+		stoppedByContext.Store(err == nil)
+		return err
+	}
+	diagnostic := stderrCapture{log: log}
+	cmd.Stderr = &diagnostic
 	if err := cmd.Run(); err != nil {
-		if cctx.Err() != nil {
-			return fmt.Errorf("%s timed out after %s", name, timeout)
+		// A deadline reached just while draining stderr is not a timeout.
+		if cause := cctx.Err(); cause != nil && (cmd.ProcessState == nil || stoppedByContext.Load()) {
+			if ctx.Err() != nil {
+				return fmt.Errorf("%s: %w", name, cause)
+			}
+			return fmt.Errorf("%s timed out after %s: %w", name, timeout, cause)
+		}
+		// ErrWaitDelay means the child succeeded but an inherited pipe
+		// remained open. Draining a log must not change that result.
+		if errors.Is(err, exec.ErrWaitDelay) {
+			return nil
+		}
+		if msg := diagnostic.excerpt(); msg != "" {
+			return fmt.Errorf("%s: %w: %s", name, err, msg)
 		}
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
+}
+
+const (
+	maxStderrCapture = 4 * 1024
+	maxStderrInError = 500
+)
+
+// stderrCapture retains the tail so progress cannot crowd out the cause.
+// os/exec joins its copy goroutine before Run returns, even on WaitDelay.
+type stderrCapture struct {
+	log       io.Writer
+	buf       []byte
+	truncated bool
+}
+
+func (c *stderrCapture) Write(p []byte) (int, error) {
+	// Continue draining if the service log is closed. Its write errors must
+	// not replace the child status or suppress the audit excerpt.
+	if c.log != nil {
+		_, _ = c.log.Write(p)
+	}
+	n := len(p)
+	if drop := len(c.buf) + n - maxStderrCapture; drop > 0 {
+		c.truncated = true
+		if n >= maxStderrCapture {
+			c.buf = c.buf[:0]
+			p = p[n-maxStderrCapture:]
+		} else {
+			c.buf = c.buf[:copy(c.buf, c.buf[drop:])]
+		}
+	}
+	c.buf = append(c.buf, p...)
+	return n, nil
+}
+
+func (c *stderrCapture) excerpt() string {
+	b := c.buf
+	// The byte limit may have split a multibyte character.
+	for c.truncated && len(b) > 0 && !utf8.RuneStart(b[0]) {
+		b = b[1:]
+	}
+	msg := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), string(utf8.RuneError))), " ")
+	if msg == "" {
+		return ""
+	}
+	if runes := []rune(msg); len(runes) > maxStderrInError {
+		return "..." + string(runes[len(runes)-maxStderrInError:])
+	}
+	if c.truncated {
+		return "..." + msg
+	}
+	return msg
 }
 
 func detectRepo() (string, error) {

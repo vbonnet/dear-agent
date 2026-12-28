@@ -299,6 +299,14 @@ func (g *MultiPersonaGate) executeReview(ctx context.Context, phaseName string, 
 	broken := false
 
 	for i, persona := range config.RequiredPersonas {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// The caller gave up: start no more reviews, and name every
+			// persona left unreviewed in one line (WFVALID-39, 43). One
+			// persona's own timeout does not stop the loop; only the
+			// caller's context does.
+			blockers = append(blockers, fmt.Sprintf("%s review could not run: %v", strings.Join(config.RequiredPersonas[i:], ", "), ctxErr))
+			break
+		}
 		vote, err := g.reviewer(ctx, persona, filepath.Base(deliverablePath), string(content), phaseName)
 		if errors.Is(err, reviewpersona.ErrNoCredentials) {
 			// The login ran out, so the remaining personas cannot run
