@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,5 +130,41 @@ func TestStopChecksTheWorktreeInUse(t *testing.T) {
 		if _, blocked := stop("Stop", cwd); !blocked {
 			t.Errorf("no feedback for %s after a new prompt", cwd)
 		}
+	}
+}
+
+func TestFeedbackListsABoundedBatch(t *testing.T) {
+	findings := []specguard.Finding{{Message: "no path"}}
+	for i := range 6 {
+		findings = append(findings, specguard.Finding{Code: "c", Path: fmt.Sprintf("p%d", i), Message: strings.Repeat("m", 9000)})
+	}
+	got := describe(findings)
+	if !strings.Contains(got, "\n- no path\n- p0: m") || !strings.HasSuffix(got, "m (c)\n2 more not shown.") || strings.Contains(got, "p4") || len(got) > 4096 {
+		t.Errorf("%d bytes: %s", len(got), got)
+	}
+}
+
+func TestStopReadsTheIndexOfARealRepository(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	repo := gittest.NewRepo(t)
+	// Each step writes one file, stages it if asked, and stops the session.
+	for _, step := range []struct{ file, text, stage, want string }{
+		{"notes.txt", "unrelated\n", "add", ""},
+		{"SPEC.md", "# Broken\n", "add", "(missing-"},
+		{"SPEC.md", "# Repaired\n", "status", "(dirty-governed-worktree)"},
+	} {
+		if err := os.WriteFile(filepath.Join(repo, step.file), []byte(step.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, repo, step.stage, step.file)
+		got := review(repo, strings.NewReader(`{"session_id":"s","hook_event_name":"Stop","stop_hook_active":false}`), evaluateStaged)
+		if (got.Decision == "block") != (step.want != "") || !strings.Contains(got.Reason, step.want) {
+			t.Fatalf("%+v: %+v", step, got)
+		}
+	}
+	saved, err := os.ReadFile(filepath.Join(repo, "SPEC.md"))
+	if staged := gittest.Run(t, repo, "show", ":SPEC.md"); err != nil || string(saved) != "# Repaired\n" || strings.TrimSpace(staged) != "# Broken" {
+		t.Fatalf("the hook changed the files: staged %q, saved %q, %v", staged, saved, err)
 	}
 }

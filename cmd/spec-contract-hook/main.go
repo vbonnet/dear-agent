@@ -35,12 +35,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
-	out := review(project, os.Stdin, func(root string) specguard.Result {
-		return specguard.Evaluate(context.Background(), specguard.Request{Repository: root, Mode: specguard.ModeStaged})
-	})
+	out := review(project, os.Stdin, evaluateStaged)
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
+}
+
+func evaluateStaged(root string) specguard.Result {
+	return specguard.Evaluate(context.Background(), specguard.Request{Repository: root, Mode: specguard.ModeStaged})
 }
 
 func review(project string, r io.Reader, evaluate func(root string) specguard.Result) response {
@@ -112,10 +114,31 @@ func feedback(session, root string, active bool, result specguard.Result) respon
 	}
 	reason := "Review staged contracts using docs/spec-authoring.md and spec-governance/skills/write-spec/SKILL.md."
 	if len(result.Findings) > 0 {
-		f := result.Findings[0]
-		reason = fmt.Sprintf("Fix staged SPEC check %.128s in %.512s: %.512s. %s", f.Code, f.Path, f.Message, reason)
+		reason = describe(result.Findings) + "\n" + reason
 	}
 	return response{Decision: "block", Reason: reason}
+}
+
+// describe lists enough findings to fix a batch at once, without letting a
+// long list fill the agent's context.
+func describe(findings []specguard.Finding) string {
+	const shown = 5
+	var b strings.Builder
+	b.WriteString("Fix these staged SPEC checks:")
+	for _, f := range findings[:min(shown, len(findings))] {
+		b.WriteString("\n-")
+		if f.Path != "" {
+			fmt.Fprintf(&b, " %.512s:", f.Path)
+		}
+		fmt.Fprintf(&b, " %.512s", f.Message)
+		if f.Code != "" {
+			fmt.Fprintf(&b, " (%.128s)", f.Code)
+		}
+	}
+	if more := len(findings) - shown; more > 0 {
+		fmt.Fprintf(&b, "\n%d more not shown.", more)
+	}
+	return b.String()
 }
 
 // An empty identity starts a new prompt. Atomic directory creation admits
