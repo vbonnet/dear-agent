@@ -354,8 +354,16 @@ func TestReconcile_SilentExitStrikesThenBlocks(t *testing.T) {
 		t.Fatalf("expected 1 strike recorded, got %d", got)
 	}
 
-	// The dispatch cap can hold the bead back, so the next tick sees the same
-	// exit again. That is still one strike.
+	// The next tick is a new process. If the dispatch cap held the bead
+	// back, the saved ledger must still identify this as the same exit.
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	if err := saveLedger(path, ledger); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := loadLedger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var outSame, errOutSame bytes.Buffer
 	resolvedSame := reconcile(context.Background(), "db", beads, nil, nil, nil, ledger, false, &outSame, &errOutSame)
 	if len(resolvedSame) != 0 || blockCalls != 0 || ledger.Beads["ce-silent"].NoProgressStrikes != 1 {
@@ -378,13 +386,14 @@ func TestReconcile_SilentExitStrikesThenBlocks(t *testing.T) {
 // real progress: it must not be reconciled away, and it must reset any
 // accumulated no-progress strikes.
 func TestReconcile_OpenPRResetsStrikesAndSkips(t *testing.T) {
-	origClose, origNotes := closeBead, queryBeadNotes
-	defer func() { closeBead, queryBeadNotes = origClose, origNotes }()
+	origClose, origBlock, origNotes := closeBead, blockBead, queryBeadNotes
+	defer func() { closeBead, blockBead, queryBeadNotes = origClose, origBlock, origNotes }()
 	queryBeadNotes = func(ctx context.Context, db, id string) (string, error) { return "", nil }
-	closeBead = func(ctx context.Context, db, id, reason string) error {
-		t.Fatal("closeBead must not be called while a PR is still open")
+	unexpected := func(ctx context.Context, db, id, reason string) error {
+		t.Fatalf("unexpected close or block of %s: %s", id, reason)
 		return nil
 	}
+	closeBead, blockBead = unexpected, unexpected
 
 	ledger := &dispatchLedger{Beads: map[string]*ledgerEntry{"ce-inflight": {NoProgressStrikes: 1, ExitCounted: true}}}
 	beads := []bead{{ID: "ce-inflight", Title: "still cooking"}}
