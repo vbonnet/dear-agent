@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -240,8 +241,15 @@ func validateFiles(files []string) *ValidationSummary {
 		// Run appropriate validator
 		result, err := runValidatorForFile(file, validatorType)
 		if err != nil {
-			// Non-fatal: log error but continue with other files
-			fmt.Fprintf(os.Stderr, "Error validating %s: %v\n", file, err)
+			// A checker that could not run proves nothing about the file, so
+			// report it as an error and keep going with the other files.
+			result.Errors = append(result.Errors, ValidationError{
+				FilePath: file,
+				Type:     "validator_failed",
+				Message:  err.Error(),
+			})
+			summary.ErrorCount++
+			summary.Results = append(summary.Results, result)
 			continue
 		}
 
@@ -435,6 +443,15 @@ func runYAMLTokenCounter(filePath string) (ValidationResult, error) {
 	})
 
 	countResult, err := counter.CountFile(filePath)
+	if errors.Is(err, validator.ErrNoFrontmatter) {
+		// Most YAML files have none, and counting is informational.
+		result.Warnings = append(result.Warnings, ValidationWarning{
+			FilePath: filePath,
+			Type:     "no_frontmatter",
+			Message:  "No frontmatter, so no tokens to count",
+		})
+		return result, nil
+	}
 	if err != nil {
 		return result, fmt.Errorf("failed to count tokens: %w", err)
 	}

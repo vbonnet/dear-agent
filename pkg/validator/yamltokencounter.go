@@ -1,12 +1,16 @@
 package validator
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/vbonnet/dear-agent/internal/tokens/tokenizers"
 	configloader "github.com/vbonnet/dear-agent/pkg/config-loader"
 )
+
+// ErrNoFrontmatter means a file has no complete frontmatter block to count.
+var ErrNoFrontmatter = errors.New("no frontmatter block")
 
 // CountResult holds token counting results for a file.
 type CountResult struct {
@@ -86,7 +90,7 @@ func (c *YAMLTokenCounter) countHeuristic(text string) int {
 //
 // Returns:
 //   - CountResult with token counts and metadata
-//   - error if file cannot be read or has no frontmatter
+//   - error if the file cannot be read, or ErrNoFrontmatter if it has none
 func (c *YAMLTokenCounter) CountFile(filepath string) (*CountResult, error) {
 	// Read file
 	content, err := os.ReadFile(filepath)
@@ -97,7 +101,7 @@ func (c *YAMLTokenCounter) CountFile(filepath string) (*CountResult, error) {
 	// Extract frontmatter
 	frontmatter, _, err := configloader.ParseFrontmatter(string(content))
 	if err != nil {
-		return nil, fmt.Errorf("parse frontmatter: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoFrontmatter, err)
 	}
 
 	// Count frontmatter tokens
