@@ -35,6 +35,16 @@ func kinds(r Report) map[FindingKind]int {
 	return out
 }
 
+func TestCoverageGateMeetsItsOwnRequirements(t *testing.T) {
+	report, err := Check("SPEC.md", []string{"../../agm/test/bdd/features/requirement_coverage_gate.feature"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Passed() {
+		t.Fatalf("coverage gate requirements: %v", report.Findings)
+	}
+}
+
 func TestCheckPassesWhenEveryRequirementHasTaggedScenario(t *testing.T) {
 	dir := t.TempDir()
 	spec := write(t, dir, "SPEC.md", twoReqSpec)
