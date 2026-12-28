@@ -640,13 +640,7 @@ func TestArchiveSession_ReloadedSandboxOwnershipControlsCleanup(t *testing.T) {
 			}
 
 			var cleanupCalls int
-			checker := &sandboxgc.Checker{
-				Base:          base,
-				ListMounts:    func(context.Context) ([]string, error) { return nil, nil },
-				ListProcPaths: func(context.Context) ([]sandboxgc.ProcPath, error) { return nil, nil },
-				Unmount:       func(string) error { return nil },
-				Remove:        os.RemoveAll,
-			}
+			checker := idleSandboxChecker(base)
 			ctx := &OpContext{
 				Storage: archiveReloadStorage{Storage: adapter},
 				ExternalSessionArchiver: testExternalArchiver(func(context.Context, *manifest.Manifest) []ExternalArchiveOutcome {

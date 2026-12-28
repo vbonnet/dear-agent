@@ -259,6 +259,8 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-74** When `KillSession` resolves an identifier, the system shall lock the immutable session ID, reload mutable session and tmux identity under that lock, and honor caller cancellation before the irreversible tmux mutation.
 
+**OPS-150** When archiving a session, the system shall look for and stop its tmux session on AGM's own tmux server by exact name only, and shall leave every other tmux session running. If tmux cannot establish within its time limit whether the session runs, then the system shall refuse the archive unless it is forced. If tmux cannot establish that the session is stopped after the archive, then the system shall report that in the archive result and shall keep the session's worktree, branch and sandbox.
+
 **OPS-75** The system shall assign a unique code to every stable RFC 7807 error in the shared operations catalog so programmatic callers can distinguish lifecycle guards and failures without parsing human-readable text.
 
 **OPS-92** When a shared operation wraps a typed backend failure in its stable RFC 7807 error envelope, the in-process error chain shall preserve the original cause for `errors.Is` and `errors.As` while JSON and human-readable output retain the stable operation code and actionable detail.
