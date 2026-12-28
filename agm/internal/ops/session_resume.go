@@ -189,6 +189,17 @@ func resumeSessionLocked( //nolint:gocyclo // keeping the ordered transaction an
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	// Only a new launch needs quota. Decide before migrating the stored
+	// model or creating a pane so a refusal leaves the session untouched.
+	sendCommand, err := shouldSubmitResumeCommand(ctx, tmuxAdapter, harnessName, health)
+	if err != nil {
+		return result, err
+	}
+	if sendCommand {
+		if err := CheckPlanQuota(harnessName, m.Model); err != nil {
+			return result, err
+		}
+	}
 	if err := migrateResumeAgyModel(store, m, harnessName); err != nil {
 		return result, ErrStorageError("session/resume.migrate-agy-model", err)
 	}
@@ -204,13 +215,6 @@ func resumeSessionLocked( //nolint:gocyclo // keeping the ordered transaction an
 		return result, err
 	}
 
-	sendCommand, err := shouldSubmitResumeCommand(ctx, tmuxAdapter, harnessName, health)
-	if err != nil {
-		if created.owned() {
-			return result, rollbackResumeTmux(ctx, tmuxAdapter, store, m, created, resumeTmuxNameChange{}, err)
-		}
-		return result, err
-	}
 	result.StartedHarness = sendCommand
 
 	piLaunchID := ""

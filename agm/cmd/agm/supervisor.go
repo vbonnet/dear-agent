@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/agm/internal/harnessexec"
+	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 	"github.com/vbonnet/dear-agent/internal/supervisorheartbeat"
 	"github.com/vbonnet/dear-agent/pkg/llm/auth"
@@ -339,6 +340,9 @@ func submitSupervisorLaunch(
 		if err != nil {
 			return fmt.Errorf("supervisor: launch admission: %w", err)
 		}
+	}
+	if err := ops.CheckPlanQuota("claude-code", supervisorClaudeModel); err != nil {
+		return err
 	}
 	if bind == nil {
 		return errors.New("supervisor: private Claude executor cannot bind launch effects")

@@ -1,12 +1,25 @@
 package bdd
 
 import (
+	"fmt"
+	"os"
 	"testing"
 
 	"github.com/cucumber/godog"
 
 	"github.com/vbonnet/dear-agent/agm/test/bdd/steps"
+	"github.com/vbonnet/dear-agent/pkg/llm/quota"
 )
+
+// Launch tests must not depend on what this machine's own plans have left. A
+// test of the quota check clears this and brings its own reading.
+func TestMain(m *testing.M) {
+	if err := os.Setenv(quota.SpawnGateOverrideEnvVar, "off"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 // TestFeatures runs every Gherkin scenario in features/. There is no tag
 // filter on purpose: every direct-child feature file in this directory MUST

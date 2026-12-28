@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -449,6 +448,12 @@ func CreateSessionWithContext(callCtx context.Context, opCtx *OpContext, req *Cr
 		if err != nil {
 			return nil, ErrStorageError("agy.identity.snapshot", err)
 		}
+	}
+
+	// Check the prepared route before creating either a tmux session or
+	// a remote Codex thread. Each routed fallback enters here afresh.
+	if err := CheckPlanQuota(params.harness, params.model); err != nil {
+		return nil, err
 	}
 
 	exists, err := prepareCreateTmux(opCtx, req, params.name)
@@ -1131,42 +1136,6 @@ func buildCreateSessionManifest(req *CreateSessionRequest, params *createSession
 		m.OpenCode = &manifest.OpenCode{ServerPort: 4096, ServerHost: host, AttachTime: now}
 	}
 	return m
-}
-
-func cloneCreateString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	clone := *value
-	return &clone
-}
-
-func cloneCreatePermissionPolicy(policy *manifest.PermissionPolicy) *manifest.PermissionPolicy {
-	if policy == nil {
-		return nil
-	}
-	clone := *policy
-	clone.Sources = append([]string{}, policy.Sources...)
-	clone.Explicit = append([]string{}, policy.Explicit...)
-	clone.Allow = append([]string{}, policy.Allow...)
-	clone.Targets = append([]manifest.PermissionPolicyTarget{}, policy.Targets...)
-	return &clone
-}
-
-func cloneCreateSandboxConfig(sandbox *manifest.SandboxConfig) *manifest.SandboxConfig {
-	if sandbox == nil {
-		return nil
-	}
-	clone := *sandbox
-	clone.ExtraAddDirs = append([]string{}, sandbox.ExtraAddDirs...)
-	return &clone
-}
-
-func appendUniqueString(values []string, value string) []string {
-	if slices.Contains(values, value) {
-		return values
-	}
-	return append(values, value)
 }
 
 func createSessionResult(req *CreateSessionRequest, params *createSessionParams, sessionID string) *CreateSessionResult {
