@@ -147,6 +147,7 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		subdir  string
 		args    []string
 		ghHost  string
+		ghRepo  string
 		wantErr string // empty means both sides of the rename are listed
 	}{
 		"current branch":           {},
@@ -175,7 +176,15 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		"default elsewhere":          {setup: append(trunk("work"), []string{"remote", "add", "work", "ssh://git@ssh.github.com:443/Other/Fork.git"}, []string{"config", "remote.origin.gh-resolved", "other/fork"}), args: []string{"-Btrunk"}},
 		"another host":               {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), wantErr: "github.com and gitlab.com"},
 		"another host, one named":    {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), ghHost: "github.com"},
-		"remote gh can't use":        {setup: mirror("/srv/backup/dear-agent.git")},
+		"named, on another host":     {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), args: []string{"-R", "vbonnet/dear-agent"}, wantErr: "github.com and gitlab.com"},
+		"GH_REPO, on another host":   {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), ghRepo: "vbonnet/dear-agent", wantErr: "github.com and gitlab.com"},
+		"named with its host":        {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), args: []string{"-R", "github.com/vbonnet/dear-agent"}},
+		"GH_REPO with its host":      {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), ghRepo: "https://github.com/vbonnet/dear-agent"},
+		"local path remote":          {setup: mirror("/srv/backup/dear-agent.git")},
+		"relative path remote":       {setup: mirror("../backup.git")},
+		"relative path, named":       {setup: mirror("vbonnet/dear-agent"), args: []string{"-R", "vbonnet/dear-agent"}},
+		"push address only":          {setup: append(trunk("fork"), []string{"remote", "add", "fork", "/srv/mirror.git"}, []string{"remote", "set-url", "--push", "fork", "https://github.com/other/fork"}), args: []string{"-Rother/fork", "-Btrunk"}},
+		"shortened address":          {setup: append(trunk("fork"), []string{"config", "url.https://github.com/.insteadOf", "gh:"}, []string{"remote", "add", "fork", "gh:other/fork"}), args: []string{"-Rother/fork", "-Btrunk"}},
 		"no remote gh can use":       {setup: [][]string{{"remote", "set-url", "origin", "/srv/backup/dear-agent.git"}}, wantErr: "no Git remote here is a GitHub repository"},
 		"only remote":                {setup: [][]string{{"remote", "rename", "origin", "work"}}},
 		"no clear remote":            {setup: [][]string{{"remote", "rename", "origin", "work"}, {"remote", "add", "home", "https://github.com/other/fork"}}, wantErr: "gh repo set-default"},
@@ -186,7 +195,7 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("GH_REPO", "")
+			t.Setenv("GH_REPO", tc.ghRepo)
 			t.Setenv("GH_HOST", tc.ghHost)
 			dir, want := renameRepo(t)
 			for _, args := range tc.setup {
@@ -208,20 +217,36 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 
 func TestRepoID(t *testing.T) {
 	t.Setenv("GH_HOST", "")
-	for repo, want := range map[string]string{
-		"Owner/Repo":                             "github.com/owner/repo",
-		"github.com/owner/repo":                  "github.com/owner/repo",
-		"https://www.github.com/owner/repo.git/": "github.com/owner/repo",
+	addresses := map[string]string{
+		"https://www.github.com/Owner/Repo.git/": "github.com/owner/repo",
 		"https://user@github.com/owner/repo.git": "github.com/owner/repo",
 		"git@github.com:owner/repo.git":          "github.com/owner/repo",
 		"ssh://git@ghe.example:2222/owner/repo":  "ghe.example/owner/repo",
-		"ghe.example/owner/repo":                 "ghe.example/owner/repo",
-		"repo":                                   "",
-		"/owner/":                                "",
 		"https://ghe.example/group/owner/repo":   "",
+		"file:///owner/repo":                     "",
+	}
+	for address, want := range addresses {
+		if got := remoteID(address); got != want {
+			t.Errorf("remoteID(%q) = %q, want %q", address, got, want)
+		}
+		if got := repoID(address); got != want {
+			t.Errorf("repoID(%q) = %q, want %q", address, got, want)
+		}
+	}
+	// A remote's address may be a path. The same words name a repository when
+	// they are an argument.
+	for argument, want := range map[string]string{
+		"Owner/Repo":             "github.com/owner/repo",
+		"github.com/owner/repo":  "github.com/owner/repo",
+		"ghe.example/owner/repo": "ghe.example/owner/repo",
+		"repo":                   "",
+		"/owner/":                "",
 	} {
-		if got := repoID(repo); got != want {
-			t.Errorf("repoID(%q) = %q, want %q", repo, got, want)
+		if got := repoID(argument); got != want {
+			t.Errorf("repoID(%q) = %q, want %q", argument, got, want)
+		}
+		if got := remoteID(argument); got != "" {
+			t.Errorf("remoteID(%q) = %q, want nothing for a local path", argument, got)
 		}
 	}
 	t.Setenv("GH_HOST", "ghe.example")

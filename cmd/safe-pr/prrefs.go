@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -109,39 +109,38 @@ func parsePRTarget(args []string) (prTarget, error) {
 }
 
 type gitRemote struct {
-	name, url string
-	resolved  string // gh repo set-default: "base", or another repository's name
+	name     string
+	id       string // host/owner/repo, never empty
+	resolved string // gh repo set-default: "base", or another repository's name
 }
 
 type gitRemotes []gitRemote
 
+// listRemotes returns the remotes that point at HOST/OWNER/REPO, which are the
+// only ones gh looks at. Like gh, it reads the addresses git remote prints,
+// after any url.*.insteadOf, and the fetch address before the push address.
 func listRemotes(ctx context.Context, dir string) (gitRemotes, error) {
-	out, err := gitOutput(ctx, dir, "config", "-z", "--get-regexp", `^remote\..*\.(url|gh-resolved)$`)
+	out, err := gitOutput(ctx, dir, "remote", "-v")
 	if err != nil {
-		// git config --get-regexp exits 1 without a diagnostic when nothing matches.
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
-			return nil, errors.New("no Git remotes configured")
-		}
 		return nil, fmt.Errorf("listing the Git remotes: %w", err)
 	}
+	if out == "" {
+		return nil, errors.New("no Git remotes configured")
+	}
 	var remotes gitRemotes
-	for entry := range strings.SplitSeq(out, "\x00") {
-		key, value, ok := strings.Cut(entry, "\n")
-		if !ok {
+	for line := range strings.Lines(out) {
+		name, address, _ := strings.Cut(line, "\t")
+		if i := strings.LastIndex(address, " ("); i >= 0 {
+			address = address[:i]
+		}
+		id := remoteID(address)
+		if id == "" || slices.ContainsFunc(remotes, func(r gitRemote) bool { return r.name == name }) {
 			continue
 		}
-		key = strings.TrimPrefix(key, "remote.")
-		dot := strings.LastIndex(key, ".")
-		name, setting := key[:dot], key[dot+1:]
-		i := slices.IndexFunc(remotes, func(r gitRemote) bool { return r.name == name })
-		if i < 0 {
-			i, remotes = len(remotes), append(remotes, gitRemote{name: name})
-		}
-		if setting == "gh-resolved" {
-			remotes[i].resolved = value
-		} else if remotes[i].url == "" {
-			remotes[i].url = value
-		}
+		remotes = append(remotes, gitRemote{name: name, id: id, resolved: gitSetting(ctx, dir, "config", "--get", "remote."+name+".gh-resolved")})
+	}
+	if len(remotes) == 0 {
+		return nil, errors.New("no Git remote here is a GitHub repository")
 	}
 	return remotes, nil
 }
@@ -149,14 +148,17 @@ func listRemotes(ctx context.Context, dir string) (gitRemotes, error) {
 // base returns the remote gh opens the pull request in: the repository named
 // by the caller, else the one set with gh repo set-default, else the first of
 // upstream, github and origin, else the only remote there is. Unless the caller
-// names a repository, only the remotes gh would use count.
+// names a host too, only the remotes gh would use count.
 func (r gitRemotes) base(repo string) (string, error) {
-	if repo != "" {
+	if namesHost(repo) {
 		return r.pointingAt(repo)
 	}
 	r, err := r.usable(strings.ToLower(os.Getenv("GH_HOST")))
 	if err != nil {
 		return "", err
+	}
+	if repo != "" {
+		return r.pointingAt(repo)
 	}
 	for _, remote := range r {
 		if remote.resolved == "base" {
@@ -166,7 +168,7 @@ func (r gitRemotes) base(repo string) (string, error) {
 	for _, remote := range r {
 		if remote.resolved != "" {
 			// gh stores OWNER/REPO here and means the remote's own host.
-			host, _, _ := strings.Cut(repoID(remote.url), "/")
+			host, _, _ := strings.Cut(remote.id, "/")
 			_, name, valid := strings.Cut(repoID(remote.resolved), "/")
 			if !valid {
 				return "", fmt.Errorf("invalid remote.%s.gh-resolved: expected base or OWNER/REPO", remote.name)
@@ -185,14 +187,14 @@ func (r gitRemotes) base(repo string) (string, error) {
 	return r[0].name, nil
 }
 
-// usable drops the remotes gh skips: those that name no HOST/OWNER/REPO, and
-// with GH_HOST those on another host. Without GH_HOST, gh skips hosts it isn't
-// signed in to. Only gh knows which those are, so several hosts are an error.
+// usable drops the remotes on hosts gh skips. With GH_HOST those are all other
+// hosts. Without it they are the hosts gh isn't signed in to, which only gh
+// knows, so remotes on several hosts are an error.
 func (r gitRemotes) usable(ghHost string) (gitRemotes, error) {
 	var hosts []string
 	kept := slices.DeleteFunc(slices.Clone(r), func(remote gitRemote) bool {
-		host, _, valid := strings.Cut(repoID(remote.url), "/")
-		if !valid || ghHost != "" && host != ghHost {
+		host, _, _ := strings.Cut(remote.id, "/")
+		if ghHost != "" && host != ghHost {
 			return true
 		}
 		if !slices.Contains(hosts, host) {
@@ -200,15 +202,13 @@ func (r gitRemotes) usable(ghHost string) (gitRemotes, error) {
 		}
 		return false
 	})
-	switch {
-	case len(hosts) > 1:
-		slices.Sort(hosts)
-		return nil, fmt.Errorf("the Git remotes here are on %s, and gh uses only the hosts it is signed in to; set GH_HOST or pass --repo",
-			strings.Join(hosts, " and "))
-	case len(hosts) == 0 && ghHost != "":
+	if len(hosts) == 0 {
 		return nil, fmt.Errorf("no Git remote here is on GH_HOST %s", ghHost)
-	case len(hosts) == 0:
-		return nil, errors.New("no Git remote here is a GitHub repository")
+	}
+	if len(hosts) > 1 {
+		slices.Sort(hosts)
+		return nil, fmt.Errorf("the Git remotes here are on %s, and gh uses only the hosts it is signed in to; set GH_HOST or pass --repo HOST/OWNER/REPO",
+			strings.Join(hosts, " and "))
 	}
 	return kept, nil
 }
@@ -217,14 +217,14 @@ func (r gitRemotes) usable(ghHost string) (gitRemotes, error) {
 // points at. Another repository of the same owner doesn't count.
 func (r gitRemotes) fork(baseRemote, owner string) (string, error) {
 	i := slices.IndexFunc(r, func(remote gitRemote) bool { return remote.name == baseRemote })
-	parts := strings.Split(repoID(r[i].url), "/")
+	parts := strings.Split(r[i].id, "/")
 	return r.pointingAt(parts[0] + "/" + owner + "/" + parts[len(parts)-1])
 }
 
 func (r gitRemotes) pointingAt(repo string) (string, error) {
 	if id := repoID(repo); id != "" {
 		for _, remote := range r {
-			if repoID(remote.url) == id {
+			if remote.id == id {
 				return remote.name, nil
 			}
 		}
@@ -232,27 +232,56 @@ func (r gitRemotes) pointingAt(repo string) (string, error) {
 	return "", fmt.Errorf("no Git remote here points at %s", repo)
 }
 
-// repoID turns OWNER/REPO, HOST/OWNER/REPO or a remote URL into
-// host/owner/repo, in lower case because GitHub ignores case. It returns ""
-// for anything else. A missing host means GH_HOST or github.com, as in gh.
+// namesHost reports whether a repository argument says which host it is on.
+func namesHost(repo string) bool {
+	return isAddress(repo) || strings.Count(repo, "/") == 2
+}
+
+// isAddress tells an address such as git@HOST:OWNER/REPO from OWNER/REPO.
+func isAddress(repo string) bool {
+	return strings.HasPrefix(repo, "git@") || strings.Contains(repo, "://")
+}
+
+// repoID turns a repository argument (OWNER/REPO, HOST/OWNER/REPO or an
+// address) into host/owner/repo, or "" when it is none of these. A missing host
+// means GH_HOST or github.com, as in gh.
 func repoID(repo string) string {
-	repo = strings.ToLower(repo)
-	if _, rest, isURL := strings.Cut(repo, "://"); isURL {
-		repo = rest
-	} else {
-		repo = strings.Replace(repo, ":", "/", 1) // git@host:owner/repo
+	if isAddress(repo) {
+		return remoteID(repo)
 	}
-	parts := strings.Split(strings.TrimSuffix(repo, "/"), "/")
+	parts := strings.Split(repo, "/")
 	if len(parts) == 2 {
-		parts = slices.Insert(parts, 0, strings.ToLower(cmp.Or(os.Getenv("GH_HOST"), "github.com")))
+		parts = slices.Insert(parts, 0, cmp.Or(os.Getenv("GH_HOST"), "github.com"))
 	}
+	return joinID(parts)
+}
+
+// remoteID turns the address of a Git remote into host/owner/repo. It returns
+// "" for a local path and for anything else without a host, an owner and a name.
+func remoteID(address string) string {
+	if !strings.Contains(address, "://") {
+		host, path, scp := strings.Cut(address, ":")
+		if !scp || strings.ContainsAny(host, `/\`) {
+			return ""
+		}
+		address = "ssh://" + host + "/" + strings.TrimPrefix(path, "/")
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme == "file" {
+		return ""
+	}
+	return joinID(append([]string{parsed.Hostname()}, strings.Split(strings.Trim(parsed.Path, "/"), "/")...))
+}
+
+// joinID joins a host, an owner and a name, in lower case because GitHub
+// ignores case.
+func joinID(parts []string) string {
 	if len(parts) != 3 || slices.Contains(parts, "") {
 		return ""
 	}
-	host := parts[0][strings.LastIndex(parts[0], "@")+1:]
-	host, _, _ = strings.Cut(host, ":")
-	if strings.HasSuffix(host, ".github.com") {
-		host = "github.com" // www and ssh
+	id := strings.ToLower(strings.TrimSuffix(strings.Join(parts, "/"), ".git"))
+	if host, rest, _ := strings.Cut(id, "/"); strings.HasSuffix(host, ".github.com") {
+		return "github.com/" + rest // www and ssh
 	}
-	return host + "/" + parts[1] + "/" + strings.TrimSuffix(parts[2], ".git")
+	return id
 }
