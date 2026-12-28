@@ -265,8 +265,28 @@ func TestDetectFromCodexUsesMarkedHeuristic(t *testing.T) {
 	usage, err := detector.Detect()
 	require.NoError(t, err)
 	assert.Equal(t, "codex-cli", usage.Source)
-	assert.Equal(t, "gpt-5.5", usage.ModelID)
+	assert.Equal(t, "gpt-6.2-sol", usage.ModelID)
 	assert.True(t, usage.Estimated)
+}
+
+// A model the shipped catalog doesn't list gets a 200K guess, so an estimate for
+// Codex's default would fill more than twice as fast as the session does.
+func TestDetectFromCodexKnowsItsDefaultModelsWindow(t *testing.T) {
+	registry, err := NewRegistry("models.yaml")
+	require.NoError(t, err)
+	detector := NewDetector(registry)
+
+	for name, model := range map[string]string{"no model named": "", "model named": "gpt-6.2-sol"} {
+		t.Run(name, func(t *testing.T) {
+			clearHarnessDetectionEnvironment(t)
+			t.Setenv("CODEX_SESSION_ID", "test-session-789")
+			t.Setenv("CODEX_MODEL", model)
+			usage, err := detector.Detect()
+			require.NoError(t, err)
+			assert.Equal(t, "gpt-6.2-sol", usage.ModelID)
+			assert.Equal(t, 500_000, usage.TotalTokens)
+		})
+	}
 }
 
 func TestDetectFromPiUsesMarkedHeuristic(t *testing.T) {

@@ -5,7 +5,7 @@ Status: Accepted (2026-06-15) · Epic ce-sbnd · relates ce-cd14, ce-m3ya, ce-qp
 PRs kept stalling: CI fails or the branch goes stale, the agent reports "unable
 to merge," a human says "just go fix it." Fixing CI, resolving conflicts, and
 clicking merge are 100% agent work; the only legitimate human escalation is a
-*policy* block (security, product, money).
+*policy* block (`docs/policies/autonomous-merge.ai.md`).
 
 **Decision.** The persistent merge driver is a host-side Go orchestrator
 (`cmd/mergeloop`) run by launchd as an idempotent `tick`, with a `run` daemon

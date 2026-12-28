@@ -5,7 +5,7 @@ status: active
 created: 2026-07-01
 tokens: 280
 title: Autonomous Merge Policy
-description: Agents mark ready, review, and merge their own PRs autonomously — except changes touching security, product behavior, money, agent governance, or agent control surfaces, which a human marks ready and merges.
+description: Agents mark ready and merge PRs once checks pass and the Codex and Gemini reviews are clean — except changes touching security, money, agent governance, or agent control surfaces, which a human marks ready and merges.
 tags: [policy, merge, autonomy, security]
 ---
 
@@ -16,17 +16,20 @@ boundary that keeps consequential changes in front of a human.
 
 ## NEVER
 
-- Autonomously merge a change touching **security**, **product behavior**,
-  **money/billing**, **agent governance** (`docs/policies/`, alignment docs,
-  and other documents that define agent behavior), or an **agent control
-  surface** (auth, quota, notification, or merge-policy controls) — create
-  those PRs as drafts and hold them for a human to mark ready and merge.
+- Autonomously merge a change touching **security**, **money/billing**,
+  **agent governance** (`docs/policies/`, alignment docs, and other documents
+  that define agent behavior), or an **agent control surface** (auth, quota,
+  notification, or merge-policy controls) — create those PRs as drafts and hold
+  them for a human to mark ready and merge.
 - Mark a carve-out PR ready for review or arm auto-merge on it. The
   draft→ready transition for these categories is human-only.
 - Use `safe-merge --skip-review-check` or `safe-merge break-glass` in an agent
   or routine merge flow. The audited, TTY-only break-glass path is reserved for
   an explicit human emergency action.
 - Merge a PR with unresolved review threads.
+- Mark a PR ready before both reviews under ALWAYS are clean, or remove a
+  person's hold (the `needs-human` label, or a request in the PR to wait).
+  `mergeloop` merges ready PRs and does not read the reviews itself.
 
 These categories are enforced in code by `internal/mergeloop.DefaultSensitiveGlobs`
 (`Classify` returns `blocked-policy`). A category added here without a matching
@@ -44,17 +47,29 @@ and does nothing at all while its kill switch is on: the file
   merge state (mergeStateStatus, required checks, review threads including
   outdated ones). Guessing at a merge blocker is a defect
   (`.claude/skills/pr-merge-blockers`).
-- For routine (non-carve-out) changes, mark your own draft ready for review,
-  review it, and merge it once checks are green and threads are resolved —
-  `safe-merge --pr <number>`, via the normal gate. The draft→ready transition
-  is agent-owned for ordinary PRs; it is not a human-only step by default.
+- For routine (non-carve-out) changes, including changes to what the product
+  does, get a Codex review and a Gemini review of the PR's current commit. When
+  neither has an open finding, checks are green and threads are resolved, mark
+  it ready and merge it with `safe-merge --pr <number>`, via the normal gate.
+  Any agent may do this for any routine PR, not only its author. An update from
+  `main` that leaves the PR's own diff unchanged keeps its reviews.
+- Get both reviews while the PR is still a draft: comment `@codex review`, and
+  run Gemini yourself on the whole diff (`agy`), then post its result as a PR
+  review that starts `Reviewed head: <sha>` and has the line
+  `Gemini verdict: clean` or `Gemini verdict: findings`. `gemini-review.yml`
+  and `external-pr-reviewer` skip drafts, so don't wait for them.
+- Before you push new code to a ready PR, turn it back into a draft
+  (`gh pr ready <n> --undo`), then get both reviews again. `mergeloop` would
+  otherwise merge code that nobody reviewed.
 - Route every PR through Wayfinder V2 + `safe-pr`.
-- When unsure whether something is security/product/money/governance/control-
-  surface, treat it as yes and leave the PR as a draft for a human.
+- When unsure whether something is security/money/governance/control-surface,
+  treat it as yes and leave the PR as a draft for a human. A product change
+  alone is not a reason to wait.
 
 ## REMINDER
 
 The carve-out exists because the changes that most need eyes — a guard, an auth
 path, a price, a policy — are exactly the ones an over-eager agent will wave
-through. When in doubt, open a draft PR and stop. Autonomy is a default, not an
-obligation.
+through. When in doubt about one of those, open a draft PR and stop. For the
+rest, a reviewed PR that nobody merges is a defect too: it goes stale and has to
+be updated, tested and reviewed again.

@@ -120,11 +120,7 @@ func TestNewSession_WorkDirHonored(t *testing.T) {
 	defer cleanup()
 	setupTestState(t)
 
-	// Edge whitespace is the hardest path tmux still reports verbatim, so it
-	// counter-checks the comparison without needing a corrective `cd`. Control
-	// bytes cannot serve here: tmux renders them as "_" in format output, so the
-	// pane never compares equal and the paste guard refuses the repair (see
-	// TestNewSession_ControlByteWorkDirFailsClosed).
+	// Leading and trailing spaces are part of the path and must survive verification.
 	workDir := filepath.Join(t.TempDir(), " valid workdir ")
 	require.NoError(t, os.Mkdir(workDir, 0o755))
 	sessionName := "test-workdir-honored"
@@ -140,23 +136,26 @@ func TestNewSession_WorkDirHonored(t *testing.T) {
 		"happy path should not exhaust the verify deadline")
 }
 
-// TestNewSession_ControlByteWorkDirFailsClosed pins the end-to-end refusal: a
-// workdir tmux cannot report faithfully must fail with the paste guard's error
-// rather than send a corrective `cd` carrying terminal control bytes.
-func TestNewSession_ControlByteWorkDirFailsClosed(t *testing.T) {
+// A UTF-8 client can report a tab faithfully. Force an actual mismatch so
+// the paste boundary is exercised regardless of the tmux version and locale.
+func TestEnsureSessionWorkDirRejectsControlByteRepair(t *testing.T) {
 	skipIfNoTmux(t)
 	_, cleanup := setupTestSocket(t)
 	defer cleanup()
 	setupTestState(t)
 
+	start := t.TempDir()
 	workDir := filepath.Join(t.TempDir(), "tab\tworkdir")
 	require.NoError(t, os.Mkdir(workDir, 0o755))
-	sessionName := "test-workdir-control-byte"
-	err := NewSession(sessionName, workDir)
+	const sessionName = "test-workdir-control-byte"
+	require.NoError(t, NewSession(sessionName, start))
 	defer killSession(sessionName)
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "control characters")
+	err := EnsureSessionWorkDir(sessionName, workDir)
+	require.ErrorContains(t, err, "control characters")
+	got, err := PaneCurrentPath(sessionName)
+	require.NoError(t, err)
+	assert.True(t, samePath(got, start), "rejected repair changed directory to %q", got)
 }
 
 func tmuxVersionString(t *testing.T) string {

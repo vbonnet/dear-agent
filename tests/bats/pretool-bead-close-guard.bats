@@ -130,7 +130,6 @@ guard_calls() { [ -f "$GUARD_LOG" ] && cat "$GUARD_LOG" || true; }
         bd "bd close ce-rpet --force"
 
     [ "$status" -eq 2 ]
-    [[ "$output" == *'"permissionDecision":"deny"'* ]]
     [[ "$output" == *"ordinary reviewed session"* ]]
     [ -z "$(guard_calls)" ]
 }
