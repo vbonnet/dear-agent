@@ -104,6 +104,9 @@ func runAGY(g *fsguard.Guard, env envelope, identity string, out io.Writer) int 
 		_, msg = g.CheckSupervisorCommand(identity, call.Args.CommandLine, env.CWD)
 	case "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
 		path := firstNonEmpty(call.Args.Path, call.Args.TargetFile)
+		if path == "" {
+			return 0 // No target to evaluate, as for an empty Edit envelope (PSG-06).
+		}
 		_, msg = g.CheckSupervisorWrite(identity, call.Name, path, env.CWD)
 	}
 	if msg != "" {

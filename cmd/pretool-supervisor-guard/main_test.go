@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -35,14 +36,42 @@ func workerEnv(key string) string {
 	return ""
 }
 
-func runHook(t *testing.T, envelope string, getenv func(string) string) (int, string) {
+func runHook(t *testing.T, envelope string, getenv func(string) string) (int, string, string) {
 	t.Helper()
 	// fsguard.New() resolves the home from the process environment, so the
 	// test process's HOME must match the one the fake getenv reports.
 	t.Setenv("HOME", testHome)
-	var errBuf bytes.Buffer
-	code := run(strings.NewReader(envelope), &errBuf, &errBuf, getenv)
-	return code, errBuf.String()
+	var stdout, stderr bytes.Buffer
+	code := run(strings.NewReader(envelope), &stdout, &stderr, getenv)
+	return code, stdout.String(), stderr.String()
+}
+
+func wantPass(t *testing.T, envelope string, getenv func(string) string) {
+	t.Helper()
+	code, stdout, stderr := runHook(t, envelope, getenv)
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Errorf("want silent pass, got exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func wantGuidance(t *testing.T, reason, attempt string) {
+	t.Helper()
+	for _, want := range []string{attempt, "Delegate", "vroom-dispatch-direct", "permission prompt"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("guidance is missing %q; got:\n%s", want, reason)
+		}
+	}
+}
+
+// Claude and Codex consume refusal guidance on stderr, never on stdout.
+func wantTextRefusal(t *testing.T, envelope string, getenv func(string) string, attempt string) string {
+	t.Helper()
+	code, stdout, stderr := runHook(t, envelope, getenv)
+	if code != 2 || stdout != "" {
+		t.Fatalf("want exit 2 and empty stdout, got exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	wantGuidance(t, stderr, attempt)
+	return stderr
 }
 
 // TestSupervisorEditIsBlocked is the end-to-end regression for the incident:
@@ -55,15 +84,7 @@ func TestSupervisorEditIsBlocked(t *testing.T) {
 		"tool_input": {"file_path": "/Users/tester/worktrees/dear-agent/b/SPEC.md"}
 	}`
 
-	code, stderr := runHook(t, envelope, supervisorEnv)
-	if code != 2 {
-		t.Fatalf("exit code = %d, want 2 (hard block); stderr: %s", code, stderr)
-	}
-	for _, want := range []string{"Delegate", "vroom-dispatch-direct", "permission prompt"} {
-		if !strings.Contains(stderr, want) {
-			t.Errorf("guidance is missing %q; got:\n%s", want, stderr)
-		}
-	}
+	wantTextRefusal(t, envelope, supervisorEnv, "SPEC.md")
 }
 
 // TestWorkerIsUnaffected is the other half of the contract: the identical call
@@ -87,10 +108,7 @@ func TestWorkerIsUnaffected(t *testing.T) {
 
 	for _, e := range envelopes {
 		t.Run(e.name, func(t *testing.T) {
-			code, stderr := runHook(t, e.json, workerEnv)
-			if code != 0 || stderr != "" {
-				t.Errorf("worker call blocked with exit %d; the guard must be role-scoped.\n%s", code, stderr)
-			}
+			wantPass(t, e.json, workerEnv)
 		})
 	}
 }
@@ -99,78 +117,112 @@ func TestSupervisorToolCoverage(t *testing.T) {
 	tests := []struct {
 		name     string
 		envelope string
-		wantCode int
+		attempt  string // empty for a silent pass
 	}{
-		{"unreadable Codex patch", `{"tool_name":"apply_patch","tool_input":"patch"}`, 2},
+		{"Codex patch", `{"tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: a.go\n+package a\n*** End Patch"}}`, "apply_patch"},
+		// PSG-08 covers the operation itself, even when its body is unreadable.
+		{"unreadable Codex patch", `{"tool_name":"apply_patch","tool_input":"patch"}`, "apply_patch"},
+		{"missing Codex patch", `{"tool_name":"apply_patch"}`, "apply_patch"},
+		{"MultiEdit", `{"tool_name":"MultiEdit","tool_input":{"file_path":"/repo/one.go"}}`, "one.go"},
 		{
 			name: "Write into a worktree is blocked",
 			envelope: `{"tool_name":"Write","cwd":"/Users/tester/worktrees/dear-agent/b",
 				"tool_input":{"file_path":"/Users/tester/worktrees/dear-agent/b/NEW.md"}}`,
-			wantCode: 2,
+			attempt: "NEW.md",
 		},
 		{
 			name: "NotebookEdit is blocked through notebook_path",
 			envelope: `{"tool_name":"NotebookEdit","cwd":"/Users/tester/worktrees/dear-agent/b",
 				"tool_input":{"notebook_path":"/Users/tester/worktrees/dear-agent/b/a.ipynb"}}`,
-			wantCode: 2,
+			attempt: "a.ipynb",
 		},
 		{
 			name: "a git commit is blocked",
 			envelope: `{"tool_name":"Bash","cwd":"/Users/tester/worktrees/dear-agent/b",
 				"tool_input":{"command":"git commit -am wip"}}`,
-			wantCode: 2,
+			attempt: "git commit",
 		},
 		{
 			name: "a shell write is blocked",
 			envelope: `{"tool_name":"Bash","cwd":"/Users/tester/worktrees/dear-agent/b",
 				"tool_input":{"command":"sed -i '' s/a/b/ SPEC.md"}}`,
-			wantCode: 2,
+			attempt: "sed",
 		},
 		{
 			name: "the heartbeat still runs",
 			envelope: `{"tool_name":"Bash","cwd":"/Users/tester",
 				"tool_input":{"command":"agm supervisor heartbeat --id vroom-meta-orchestrator"}}`,
-			wantCode: 0,
 		},
 		{
 			name: "the ready queue still runs",
 			envelope: `{"tool_name":"Bash","cwd":"/Users/tester",
 				"tool_input":{"command":"bd --db ~/beads/context-engine/.beads --dolt-auto-commit on ready --json"}}`,
-			wantCode: 0,
 		},
 		{
 			name: "dispatch still runs",
 			envelope: `{"tool_name":"Bash","cwd":"/Users/tester",
 				"tool_input":{"command":"~/go/bin/vroom-dispatch-direct -db ~/beads/context-engine/.beads -repo vbonnet/dear-agent"}}`,
-			wantCode: 0,
 		},
 		{
 			name: "reading a repository file is untouched",
 			envelope: `{"tool_name":"Read","cwd":"/Users/tester/worktrees/dear-agent/b",
 				"tool_input":{"file_path":"/Users/tester/worktrees/dear-agent/b/SPEC.md"}}`,
-			wantCode: 0,
 		},
 		{
 			name: "writing the heartbeat file is allowed",
 			envelope: `{"tool_name":"Write","cwd":"/Users/tester",
 				"tool_input":{"file_path":"/Users/tester/.agm/vroom/heartbeat/meta-o.json"}}`,
-			wantCode: 0,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, stderr := runHook(t, tt.envelope, supervisorEnv)
-			if code != tt.wantCode {
-				t.Errorf("exit code = %d, want %d; stderr: %s", code, tt.wantCode, stderr)
+			if tt.attempt == "" {
+				wantPass(t, tt.envelope, supervisorEnv)
+			} else {
+				wantTextRefusal(t, tt.envelope, supervisorEnv, tt.attempt)
 			}
 		})
 	}
 }
 
-// TestFailsOpen pins the safety property: nothing the hook cannot read may ever
-// block a tool call, since a guard bug would otherwise wedge the supervisor it
-// exists to protect.
+// AGY reads a JSON decision on stdout. Exit 2 or guidance on stderr cannot
+// communicate a refusal to that harness.
+func TestAGYSupervisorToolCoverage(t *testing.T) {
+	t.Setenv("FSGUARD_ENFORCEMENT", "ask")
+	for _, tc := range []struct{ name, envelope, attempt string }{
+		{"run_command", `{"toolCall":{"name":"run_command","args":{"CommandLine":"git commit"}}}`, "git commit"},
+		{"edit_file", `{"toolCall":{"name":"edit_file","args":{"Path":"/repo/edit.go"}}}`, "edit.go"},
+		{"write_file", `{"toolCall":{"name":"write_file","args":{"Path":"/repo/new.go"}}}`, "new.go"},
+		{"write_to_file", `{"toolCall":{"name":"write_to_file","args":{"TargetFile":"/repo/spec.md"}}}`, "spec.md"},
+		{"replace_file_content", `{"toolCall":{"name":"replace_file_content","args":{"TargetFile":"/repo/one.go"}}}`, "one.go"},
+		{"multi_replace_file_content", `{"toolCall":{"name":"multi_replace_file_content","args":{"TargetFile":"/repo/many.go"}}}`, "many.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runHook(t, tc.envelope, supervisorEnv)
+			if code != 0 || stderr != "" {
+				t.Fatalf("want exit 0 and empty stderr, got exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			var reply map[string]string
+			if err := json.Unmarshal([]byte(stdout), &reply); err != nil {
+				t.Fatalf("invalid AGY response %q: %v", stdout, err)
+			}
+			if reply["decision"] != "deny" {
+				t.Fatalf("want AGY deny decision, got %q", stdout)
+			}
+			wantGuidance(t, reply["reason"], tc.attempt)
+		})
+	}
+	t.Run("allowed command", func(t *testing.T) {
+		wantPass(t, `{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}`, supervisorEnv)
+	})
+	t.Run("heartbeat write", func(t *testing.T) {
+		wantPass(t, `{"toolCall":{"name":"write_file","args":{"Path":"/Users/tester/.agm/vroom/heartbeat/meta-o.json"}}}`, supervisorEnv)
+	})
+}
+
+// PSG-06 permits unreadable envelopes and empty inputs. A recognized Codex
+// apply_patch is covered separately by PSG-08.
 func TestFailsOpen(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -180,8 +232,20 @@ func TestFailsOpen(t *testing.T) {
 		{"malformed JSON", `{not json`, supervisorEnv},
 		{"empty input", ``, supervisorEnv},
 		{"unknown tool", `{"tool_name":"WebFetch","tool_input":{"url":"https://example.com"}}`, supervisorEnv},
-		{"empty path", `{"tool_name":"Edit","cwd":"/Users/tester","tool_input":{}}`, supervisorEnv},
+		{"missing tool input", `{"tool_name":"Edit"}`, supervisorEnv},
+		{"malformed tool input", `{"tool_name":"Write","tool_input":"invalid"}`, supervisorEnv},
+		{"missing path", `{"tool_name":"Edit","cwd":"/Users/tester","tool_input":{}}`, supervisorEnv},
+		{"empty path", `{"tool_name":"Edit","tool_input":{"file_path":""}}`, supervisorEnv},
+		{"missing command", `{"tool_name":"Bash","tool_input":{}}`, supervisorEnv},
 		{"empty command", `{"tool_name":"Bash","cwd":"/Users/tester","tool_input":{"command":""}}`, supervisorEnv},
+		{"AGY other tool", `{"toolCall":{"name":"read_file","args":{"Path":"/repo/a.go"}}}`, supervisorEnv},
+		{"AGY malformed args", `{"toolCall":{"name":"write_file","args":"invalid"}}`, supervisorEnv},
+		{"AGY missing args", `{"toolCall":{"name":"edit_file"}}`, supervisorEnv},
+		{"AGY missing path", `{"toolCall":{"name":"write_file","args":{}}}`, supervisorEnv},
+		{"AGY empty path", `{"toolCall":{"name":"edit_file","args":{"Path":""}}}`, supervisorEnv},
+		{"AGY empty target", `{"toolCall":{"name":"replace_file_content","args":{"TargetFile":""}}}`, supervisorEnv},
+		{"AGY missing command", `{"toolCall":{"name":"run_command","args":{}}}`, supervisorEnv},
+		{"AGY empty command", `{"toolCall":{"name":"run_command","args":{"CommandLine":""}}}`, supervisorEnv},
 		{
 			"unparseable command",
 			`{"tool_name":"Bash","cwd":"/Users/tester","tool_input":{"command":"echo \"unterminated"}}`,
@@ -193,10 +257,7 @@ func TestFailsOpen(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, stderr := runHook(t, tt.envelope, tt.getenv)
-			if code != 0 || stderr != "" {
-				t.Errorf("exit code = %d, want 0 (fail open); stderr: %s", code, stderr)
-			}
+			wantPass(t, tt.envelope, tt.getenv)
 		})
 	}
 }
@@ -211,10 +272,7 @@ func TestBlockIsNeverAnAsk(t *testing.T) {
 	envelope := `{"tool_name":"Edit","cwd":"/Users/tester/worktrees/dear-agent/b",
 		"tool_input":{"file_path":"/Users/tester/worktrees/dear-agent/b/SPEC.md"}}`
 
-	code, stderr := runHook(t, envelope, supervisorEnv)
-	if code != 2 {
-		t.Fatalf("exit code = %d, want 2 even under FSGUARD_ENFORCEMENT=ask", code)
-	}
+	stderr := wantTextRefusal(t, envelope, supervisorEnv, "SPEC.md")
 	if strings.Contains(stderr, "permissionDecision") {
 		t.Errorf("hook emitted a permission decision; it must hard-block:\n%s", stderr)
 	}
@@ -237,10 +295,7 @@ func TestSupervisorRunSpawnPathIsDetected(t *testing.T) {
 	envelope := `{"tool_name":"Edit","cwd":"/Users/tester/worktrees/dear-agent/b",
 		"tool_input":{"file_path":"/Users/tester/worktrees/dear-agent/b/SPEC.md"}}`
 
-	code, stderr := runHook(t, envelope, getenv)
-	if code != 2 {
-		t.Fatalf("exit code = %d, want 2; AGM_SUPERVISOR_ID must be honoured", code)
-	}
+	stderr := wantTextRefusal(t, envelope, getenv, "SPEC.md")
 	if !strings.Contains(stderr, "vroom-overseer") {
 		t.Errorf("guidance should name the supervisor; got:\n%s", stderr)
 	}
