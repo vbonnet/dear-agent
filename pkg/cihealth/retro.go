@@ -8,14 +8,14 @@ import (
 // Retro is the incident brief the watchdog files when main goes red.
 //
 // It is NOT a completed DEAR retrospective, and calling it one would be a lie
-// the policy can check. DEAR is Define the defect, Execute the fix, Audit the
-// outcome, Retro the prevention (docs/policies/dear-retro.ai.md). At detection
-// time only Define is knowable: nothing has been executed, so there is no
+// the policy can check. DEAR is Definitions, Enforcement, Audit, Retro
+// (docs/policies/dear-retro.ai.md). At detection time only Definitions is
+// knowable: no check holds the rule yet, nothing has been fixed, so there is no
 // outcome to audit, and prevention proposed before a fix exists is a
-// hypothesis. The brief therefore renders Define in full, states the
-// prevention analysis as provisional, and leaves Execute and Audit as sections
-// for whoever fixes the failure to append — at which point the issue becomes
-// the retrospective.
+// hypothesis. The brief therefore renders Definitions in full, states the
+// prevention analysis as provisional, and leaves Enforcement and Audit as
+// sections for whoever fixes the failure to append — at which point the issue
+// becomes the retrospective.
 type Retro struct {
 	Repo         string
 	FailingCheck string
@@ -53,11 +53,11 @@ func (r Retro) Title() string {
 func (r Retro) Body() string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "> **Incident brief — not yet a DEAR retrospective.** `Define` below is complete. ")
-	fmt.Fprintf(&b, "`Execute` and `Audit` are empty because nothing has been fixed yet, and `Retro` is provisional until it has. ")
+	fmt.Fprintf(&b, "> **Incident brief — not yet a DEAR retrospective.** `Definitions` below is complete. ")
+	fmt.Fprintf(&b, "`Enforcement` and `Audit` are empty because nothing has been fixed yet, and `Retro` is provisional until it has. ")
 	fmt.Fprintf(&b, "Whoever fixes this completes the remaining sections; the issue becomes the retrospective at that point.\n\n")
 
-	fmt.Fprintf(&b, "## Define — what broke\n\n")
+	fmt.Fprintf(&b, "## Definitions — what broke\n\n")
 	fmt.Fprintf(&b, "`%s` is failing on `main` at [`%s`](%s).\n\n", r.FailingCheck, shortSHA(r.MainSHA), r.RunURL)
 	if r.WorkflowName != "" {
 		fmt.Fprintf(&b, "Workflow: **%s**\n\n", r.WorkflowName)
@@ -74,11 +74,11 @@ func (r Retro) Body() string {
 		fmt.Fprintf(&b, "**No.** Refining path filters will not prevent this class. Selection did what it was told; the gap is elsewhere. Editing filters in response to this would add cost without removing risk.\n\n")
 	}
 
-	fmt.Fprintf(&b, "## Execute — the fix\n\n")
-	fmt.Fprintf(&b, "_Not started. Record what was changed and link the PR._\n\n")
+	fmt.Fprintf(&b, "## Enforcement — what holds this now\n\n")
+	fmt.Fprintf(&b, "_None yet. Name the check that now stops this (CI, a linter, a guardrail, a permission) and link it._\n\n")
 
 	fmt.Fprintf(&b, "## Audit — did the fix hold?\n\n")
-	fmt.Fprintf(&b, "_Nothing to audit yet. Record whether `main` went green and whether the prevention below was actually landed._\n\n")
+	fmt.Fprintf(&b, "_Nothing to audit yet. Record what was changed and link the PR, whether `main` went green, and whether the prevention below was actually landed._\n\n")
 	// The sweep reads the newest CONCLUSIVE run of the workflow. For one that
 	// only runs on a schedule, that is still the pre-fix failure until the next
 	// cron fires — so closing on the strength of a merged PR gets the incident

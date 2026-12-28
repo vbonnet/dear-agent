@@ -12,7 +12,9 @@ import (
 // The analysis is pure static analysis of a retrospective markdown FILE: it
 // parses the existing retro content and extracts structured insights per lens.
 // It does NOT re-run the session or call out to an LLM — the DEAR retro format
-// (Define / Enforce / Audit / Refine) is structured enough to mine directly.
+// (Definitions / Enforcement / Audit / Retro) is structured enough to mine
+// directly. Older retros use Define, Enforce or Execute, and Refine; those
+// headings are still read.
 type AnalyzeRetroRequest struct {
 	// InputPath is the path to the retrospective markdown file to analyze.
 	InputPath string `json:"input_path"`
@@ -261,23 +263,47 @@ func firstParagraph(body []string) string {
 	return strings.TrimSpace(strings.Join(para, " "))
 }
 
-// analyzeRootCause mines the Enforce/root-cause section for the failure chain.
+// isEnforcementHeading reports whether a heading opens the Enforcement part of a
+// retro. Only a leading "Enforcement" counts, so a finding whose sentence merely
+// mentions enforcement is not mistaken for it.
+func isEnforcementHeading(heading string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(heading)), "enforcement")
+}
+
+// findRootCauseSection returns the section that holds the causal chain: an
+// explicit root-cause heading or the older Enforce heading, otherwise the
+// Definitions section, where current retros list what broke. The Enforcement
+// part is skipped on purpose: it names the checks that now hold the rule, not
+// causes, and a plain "enforce" substring match would read it as the chain.
+func (d retroDoc) findRootCauseSection() *retroSection {
+	for i := range d.sections {
+		h := strings.ToLower(d.sections[i].heading)
+		if strings.Contains(h, "root cause") || strings.Contains(h, "root-cause") ||
+			strings.Contains(h, "why this happened") ||
+			(strings.Contains(h, "enforce") && !isEnforcementHeading(h)) {
+			return &d.sections[i]
+		}
+	}
+	return d.findSection("definitions")
+}
+
+// analyzeRootCause mines the root-cause section for the failure chain.
 func analyzeRootCause(doc retroDoc) *RootCauseLens {
 	lens := &RootCauseLens{Chain: []string{}}
 
-	// Summary: prefer the Define section's invariant/prose; fall back to a
+	// Summary: prefer the Definitions section's invariant/prose; fall back to a
 	// Summary section or the document title.
-	if s := doc.findSection("define", "summary", "what happened", "central finding"); s != nil {
+	if s := doc.findSection("definitions", "define", "summary", "what happened", "central finding"); s != nil {
 		lens.Summary = firstParagraph(s.body)
 	}
 	if lens.Summary == "" {
 		lens.Summary = doc.title
 	}
 
-	// Chain: prefer the Enforce / root-cause section. Collect its sub-headings
+	// Chain: prefer the root-cause section. Collect its sub-headings
 	// (### items) as the ordered chain of contributing factors; if there are
 	// none, fall back to top-level numbered/bulleted list items.
-	src := doc.findSection("enforce", "root cause", "root-cause", "why this happened")
+	src := doc.findRootCauseSection()
 	if src != nil {
 		lens.Chain = append(lens.Chain, subHeadingsAfter(doc, src)...)
 		if len(lens.Chain) == 0 {
@@ -506,7 +532,7 @@ func analyzeRemediation(doc retroDoc) *RemediationLens {
 		s := &doc.sections[i]
 		// Whole-section scan when the heading itself is remediation-flavored
 		// (e.g. "## Refine", "## Follow-ups").
-		if headingMatchesAny(s.heading, remediationHeadings) {
+		if isEnforcementHeading(s.heading) || headingMatchesAny(s.heading, remediationHeadings) {
 			for _, item := range listItems(s.body) {
 				add(item)
 			}

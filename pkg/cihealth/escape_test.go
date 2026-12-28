@@ -545,8 +545,8 @@ func TestRequiredContextMatchesOnProducingApp(t *testing.T) {
 }
 
 // The watchdog files this at detection time, when nothing has been fixed. DEAR
-// is Define, Execute, Audit, Retro; calling a document with no execution and no
-// outcome a completed retrospective is a claim the policy can check.
+// is Definitions, Enforcement, Audit, Retro; calling a document with no check and
+// no outcome a completed retrospective is a claim the policy can check.
 func TestBriefDoesNotClaimToBeACompletedRetro(t *testing.T) {
 	r := Retro{
 		FailingCheck:  "Build & Test (ubuntu-latest)",
@@ -561,14 +561,17 @@ func TestBriefDoesNotClaimToBeACompletedRetro(t *testing.T) {
 	body := r.Body()
 	for _, want := range []string{
 		"Incident brief",
-		"## Define",
-		"## Execute",
+		"## Definitions",
+		"## Enforcement",
 		"## Audit",
 		"## Retro — prevention (provisional)",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "Execute") {
+		t.Errorf("body names an Execute step, which DEAR does not have:\n%s", body)
 	}
 }
 

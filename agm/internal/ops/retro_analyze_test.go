@@ -116,6 +116,41 @@ func TestAnalyzeRetro_AllLenses(t *testing.T) {
 	}
 }
 
+// Current headings: causes sit under Definitions, and Enforcement names checks.
+// Reading Enforcement as the cause would report the prevention as the defect.
+func TestAnalyzeRetro_CurrentHeadings(t *testing.T) {
+	retro := "# DEAR Retro: main red\n\n## Definitions\n\nMain should be green.\n\n" +
+		"- Merges were not gated\n- The toolchain was out of date\n\n" +
+		"## Enforcement\n\n- Required status checks protect main (ce-abc1)\n\n" +
+		"## Audit\n\nMain went green.\n\n## Retro\n\nGate first.\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	rc := res.Lenses.RootCause
+	if rc.Summary != "Main should be green." {
+		t.Errorf("summary = %q, want the Definitions prose", rc.Summary)
+	}
+	if got := strings.Join(rc.Chain, "|"); got != "Merges were not gated|The toolchain was out of date" {
+		t.Errorf("chain = %q, want the Definitions items", got)
+	}
+	if acts := res.Lenses.Remediation.Actions; len(acts) != 1 || acts[0].Bead != "ce-abc1" {
+		t.Errorf("remediation = %+v, want the Enforcement item", acts)
+	}
+}
+
+// An explicit root-cause heading still wins over Definitions, wherever it sits.
+func TestAnalyzeRetro_RootCauseHeadingBeatsDefinitions(t *testing.T) {
+	retro := "# R\n\n## Definitions\n\n- what broke\n\n## Enforcement\n\n- a check\n\n## Root cause\n\n- the cause\n"
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), Lens: "root-cause"})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	if got := strings.Join(res.Lenses.RootCause.Chain, "|"); got != "the cause" {
+		t.Errorf("chain = %q, want the root-cause section's items", got)
+	}
+}
+
 func TestAnalyzeRetro_SingleLens(t *testing.T) {
 	p := writeTemp(t, sampleRetro)
 	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "root-cause"})
