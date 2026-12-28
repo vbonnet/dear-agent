@@ -2,13 +2,13 @@ package main
 
 import (
 	"encoding/json"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/internal/specguard"
 )
 
@@ -82,16 +82,9 @@ func TestStopChecksTheWorktreeInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	project, worktree, other := filepath.Join(dir, "project"), filepath.Join(dir, "worktree"), filepath.Join(dir, "other")
-	for _, args := range [][]string{
-		{"init", "-q", project},
-		{"-C", project, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"},
-		{"-C", project, "worktree", "add", "-q", worktree},
-		{"init", "-q", other},
-	} {
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	gittest.InitRepo(t, project)
+	gittest.InitRepo(t, other)
+	gittest.Run(t, project, "worktree", "add", worktree)
 	bad := specguard.Result{Decision: specguard.DecisionBlock}
 	stop := func(event, cwd string) (checked string, blocked bool) {
 		data, err := json.Marshal(map[string]any{"hook_event_name": event, "session_id": "s", "stop_hook_active": false, "cwd": cwd})
