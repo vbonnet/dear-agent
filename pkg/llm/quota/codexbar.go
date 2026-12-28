@@ -187,7 +187,7 @@ const supportedDashboardSchema = 1
 type codexBarProvider struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
-	Enabled   bool   `json:"enabled"`
+	Enabled   *bool  `json:"enabled"`
 	Source    string `json:"source"`
 	UpdatedAt string `json:"updatedAt"`
 	Identity  *struct {
@@ -263,8 +263,9 @@ const PartnerFamily = "gemini-partner"
 // family. It has none unless p is a Google source that reports them.
 func partnerBudget(p codexBarProvider, own ProviderQuota) ProviderQuota {
 	partner := own
-	partner.Family, partner.Availability = PartnerFamily, AvailabilityOK
+	partner.Family = PartnerFamily
 	partner.Windows = p.windows(func(label string) bool { return windowForeignToFamily(label, own.Family) })
+	partner.Availability, partner.Note = p.availability(partner.Windows)
 	return partner
 }
 
@@ -322,7 +323,16 @@ func convertProvider(p codexBarProvider, aliases map[string]string) ProviderQuot
 		quota.Plan = p.Identity.Plan
 	}
 	quota.Windows = p.windows(func(label string) bool { return !windowForeignToFamily(label, family) })
+	quota.Availability, quota.Note = p.availability(quota.Windows)
+	return quota
+}
 
+func (p codexBarProvider) availability(windows []Window) (Availability, string) {
+	// An explicit opt-out wins over cached windows. A missing flag alone
+	// says nothing about the windows the dashboard supplied.
+	if p.Enabled != nil && !*p.Enabled {
+		return AvailabilityDisabled, "provider disabled in codexbar"
+	}
 	var message string
 	if p.Error != nil {
 		message = p.Error.Message
@@ -331,27 +341,16 @@ func convertProvider(p codexBarProvider, aliases map[string]string) ProviderQuot
 	// Windows outrank the error field. CodexBar reports partial failures
 	// (a cost-refresh timeout, say) alongside good rate-limit windows; a
 	// provider that told us its remaining percentage is readable.
-	if len(quota.Windows) > 0 {
-		quota.Availability = AvailabilityOK
-		quota.Note = message
-		return quota
-	}
-
 	switch {
-	case !p.Enabled:
-		quota.Availability = AvailabilityDisabled
-		quota.Note = "provider disabled in codexbar"
+	case len(windows) > 0:
+		return AvailabilityOK, message
 	case classifyAuthFailure(message):
-		quota.Availability = AvailabilityAuthRequired
-		quota.Note = message
+		return AvailabilityAuthRequired, message
 	case message != "":
-		quota.Availability = AvailabilityUnavailable
-		quota.Note = message
+		return AvailabilityUnavailable, message
 	default:
-		quota.Availability = AvailabilityUnavailable
-		quota.Note = "provider reported no usage windows"
+		return AvailabilityUnavailable, "provider reported no usage windows"
 	}
-	return quota
 }
 
 // authFailureMarkers are the phrases CodexBar uses when a provider needs

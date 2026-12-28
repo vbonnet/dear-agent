@@ -26,7 +26,9 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-05** When a dashboard provider is parsed, the system shall map its source identifier to a provider family through the configured alias table and shall fall back to the source identifier when no alias matches.
 
-**LLM-QUOTA-06** When a dashboard provider reports at least one usage window, the system shall classify it as readable regardless of any accompanying error.
+**LLM-QUOTA-06** When a dashboard source has not been explicitly disabled and reports at least one usage window for a budget, the system shall classify that budget as readable regardless of any accompanying error.
+
+**LLM-QUOTA-48** When a dashboard source is explicitly disabled, the system shall treat its own and partner budgets as disabled and retain their windows only for diagnosis.
 
 **LLM-QUOTA-07** When a dashboard provider reports no usage window, the system shall classify it as disabled, authentication-required, or unavailable, and shall never classify it as exhausted.
 

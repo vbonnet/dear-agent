@@ -109,6 +109,59 @@ func TestParseCodexBarDashboardExcludesForeignWindowsFromGeminiFamily(t *testing
 	}
 }
 
+func TestDashboardKeepsPartnerWindowEvidenceSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, note string
+		readable           bool
+	}{
+		{"only a partner window", `"enabled":true`, "", true},
+		{"flag omitted", `"name":"Antigravity"`, "", true},
+		{"partial failure", `"enabled":true,"error":{"message":"cost refresh timed out"}`, "cost refresh timed out", true},
+		{"source error with a usable window", `"enabled":true,"error":{"message":"Not logged in to Gemini."}`, "Not logged in to Gemini.", true},
+		{"disabled with cached windows", `"enabled":false`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := `{"schemaVersion":1,"providers":[{"id":"antigravity",` + tc.source + `,
+				"windows":[{"kind":"weekly","label":"Claude/GPT weekly","remainingPercent":0}]}]}`
+			s, err := quota.ParseCodexBarDashboard([]byte(data), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if own, ok := s.Provider("gemini"); !ok || own.Availability.Known() {
+				t.Errorf("partner window credited to Gemini: %+v", own)
+			}
+			p, ok := s.Provider(quota.PartnerFamily)
+			if !tc.readable {
+				if !ok || p.Availability != quota.AvailabilityDisabled || len(p.Windows) != 1 {
+					t.Errorf("disabled source should retain its window only for diagnosis: %+v", p)
+				}
+				return
+			}
+			if !ok || !p.Availability.Known() || len(p.Windows) != 1 || p.Note != tc.note {
+				t.Errorf("want a readable partner with note %q, got %+v", tc.note, p)
+			}
+		})
+	}
+}
+
+func TestDisabledSourceCannotExhaustEitherBudget(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	data := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%q,"providers":[
+		{"id":"antigravity","enabled":false,"windows":[
+			{"kind":"session","label":"Gemini","remainingPercent":0},
+			{"kind":"weekly","label":"Claude/GPT","remainingPercent":0}]}]}`, now.Format(time.RFC3339))
+	s, err := quota.ParseCodexBarDashboard([]byte(data), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range []string{"gemini", quota.PartnerFamily} {
+		d := quota.Evaluate(s, family, now, quota.Policy{})
+		if d.Known() || d.Availability != quota.AvailabilityDisabled {
+			t.Errorf("disabled %s affected routing: %+v", family, d)
+		}
+	}
+}
+
 // Antigravity's Claude and GPT models draw on a budget of their own, so it is a
 // plan of its own. Either one can be empty while the other has room.
 func TestParseCodexBarDashboardKeepsThePartnerBudgetApart(t *testing.T) {
