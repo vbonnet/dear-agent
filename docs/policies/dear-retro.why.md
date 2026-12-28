@@ -25,7 +25,9 @@ prevention portable across harnesses and machines.
   been possible." Not every trivial bug — the *class*-worthy ones.
 - Location: `~/src/engram-research` (temporal/knowledge store), via a worktree —
   `~/src` is read-only golden.
-- Output: Define / Execute / Audit / Retro, then one bead per prevention.
+- Output: Definitions / Enforcement / Audit / Retro, then one bead per prevention.
+- Retros written before 2026-12-27 have an Execute section where Enforcement now
+  stands. They stay as written.
 
 ## Pare over-fits in the retro, not "later"
 A retro that touches an over-fit must pare it *there*, because the deferred
