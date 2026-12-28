@@ -126,7 +126,7 @@ func refreshQuotaMeter(cmd *cobra.Command, path, command string) (*quota.State, 
 	return state, nil
 }
 
-// validateReading accepts a reading as soon as one plan in it is usable. The
+// validateReading accepts a usable plan or an explicit source opt-out. The
 // others stay in the file marked unreadable, which every consumer treats as
 // unknown. Refusing the whole reading instead would let one signed-out plan
 // switch the guardrail off for the plans that do have a number.
@@ -143,8 +143,9 @@ func validateReading(s *quota.State, now time.Time) error {
 	first := errors.New("missing usable quota readings")
 	found := false
 	for _, p := range s.Providers {
-		if p.Availability == string(quota.AvailabilityDisabled) {
-			continue
+		if p.Availability == string(quota.AvailabilityDisabled) && p.SourceID != "" {
+			// The last enabled source can be turned off, too.
+			return nil
 		}
 		err := validateProvider(p, now)
 		if err == nil {
@@ -191,8 +192,8 @@ func publishQuotaReading(path string, next *quota.State) error {
 	// A file this build can't parse holds nothing worth protecting. Refusing to
 	// replace it would leave the guardrail off until someone deleted it by hand.
 	// The same goes for one dated in the future, left by a clock that was wrong.
-	if prev, err := quota.ReadStateFile(path); err == nil {
-		if !prev.GeneratedAt.After(now) && next.GeneratedAt.Before(prev.GeneratedAt) {
+	if prev, err := quota.ReadStateFile(path); err == nil && !prev.GeneratedAt.After(now) {
+		if next.GeneratedAt.Before(prev.GeneratedAt) {
 			return errors.New("refusing to publish an older quota reading")
 		}
 		keepEarlierPlans(prev, next, now)
@@ -207,6 +208,13 @@ func publishQuotaReading(path string, next *quota.State) error {
 // entry keeps its sample time and runs out when that sample would have.
 func keepEarlierPlans(prev, next *quota.State, now time.Time) {
 	for _, old := range prev.At(now, quota.DefaultMaxSnapshotAge).Providers {
+		// A disabled source may omit its partner windows altogether. Its
+		// opt-out applies to both budgets, even when only one row remains.
+		if old.SourceID != "" && slices.ContainsFunc(next.Providers, func(p quota.ProviderState) bool {
+			return p.SourceID == old.SourceID && p.Availability == string(quota.AvailabilityDisabled)
+		}) {
+			continue
+		}
 		if old.UpdatedAt.IsZero() {
 			old.UpdatedAt = prev.GeneratedAt
 		}

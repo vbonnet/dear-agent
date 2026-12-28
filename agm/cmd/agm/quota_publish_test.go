@@ -401,13 +401,70 @@ func TestQuotaCheckSkipsAPlanWhoseSampleHasRunOut(t *testing.T) {
 	}
 }
 
+func TestPublicationHonorsSourceOptOut(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	const cached = `{"label":"Gemini","remainingPercent":0},{"label":"Claude/GPT","remainingPercent":0}`
+	const other = `,{"id":"claude","windows":[{"label":"week","remainingPercent":90}]}`
+	const disabled = `{"id":"antigravity","enabled":false}`
+	for name, tc := range map[string]struct {
+		providers string
+		diagnosis bool
+	}{
+		"cached budgets": {`{"id":"antigravity","enabled":false,"windows":[` + cached + `]}` + other, true},
+		"no windows":     {disabled + other, false},
+		"only source":    {disabled, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "quota.json")
+			publish := func(at time.Time, providers string) *quota.State {
+				t.Helper()
+				data := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%q,"providers":[%s]}`, at.Format(time.RFC3339), providers)
+				snapshot, err := quota.ParseCodexBarDashboard([]byte(data), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				meter := quota.New(quota.Options{Reader: snapshotReader{snapshot}, RefreshInterval: -1})
+				if _, err := meter.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := publishQuotaReading(path, quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), at)); err != nil {
+					t.Fatal(err)
+				}
+				s, err := quota.ReadStateFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			before := publish(now.Add(-time.Minute), `{"id":"antigravity","enabled":true,"windows":[`+cached+`]},
+				{"id":"codex","windows":[{"label":"week","remainingPercent":0}]}`)
+			after := publish(now, tc.providers)
+			if p, ok := after.Provider("openai"); !ok || p.BreakerState != "open" {
+				t.Errorf("missing source lost its earlier exhaustion: %+v", p)
+			}
+			for _, family := range []string{"gemini", quota.PartnerFamily} {
+				if p, ok := before.Provider(family); !ok || p.BreakerState != "open" {
+					t.Fatalf("expected initial exhaustion for %s, got %+v", family, p)
+				}
+				p, ok := after.Provider(family)
+				if ok && (p.Readable || p.BreakerState == "open" || p.Availability != string(quota.AvailabilityDisabled)) {
+					t.Errorf("disabled %s still in effect: %+v", family, p)
+				}
+				if tc.diagnosis && (!ok || len(p.Windows) != 1) {
+					t.Errorf("lost cached %s diagnostic: %+v", family, p)
+				}
+			}
+		})
+	}
+}
+
 func TestPublicationReplacesAnUnreadableFile(t *testing.T) {
 	now := time.Now().UTC().Add(-time.Minute)
 	// Written while the clock was a day ahead. Every reader refuses it, so it must
 	// not hold back a reading of today.
 	tomorrow, err := json.Marshal(quota.State{
 		Version: quota.StateFileVersion, GeneratedAt: now.Add(24 * time.Hour),
-		Providers: []quota.ProviderState{{Family: "openai", Readable: true, RoutingClass: "healthy", BreakerState: "closed"}},
+		Providers: []quota.ProviderState{{Family: "anthropic", UpdatedAt: now, Readable: true, RoutingClass: "exhausted", BreakerState: "open"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -425,7 +482,7 @@ func TestPublicationReplacesAnUnreadableFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := quota.ReadStateFile(path); err != nil || !got.GeneratedAt.Equal(now) {
+			if got, err := quota.ReadStateFile(path); err != nil || !got.GeneratedAt.Equal(now) || len(got.Providers) != 1 || got.Providers[0].Family != "openai" {
 				t.Fatalf("published %+v, %v, want the reading of %v", got, err, now)
 			}
 		})
