@@ -680,6 +680,51 @@ func nestedSection(enclosing section, heading string) section {
 	return own
 }
 
+// undecidedRe matches a statement that says the cause is still open, such as "TBD".
+var undecidedRe = regexp.MustCompile(`(?i)^[^\p{L}\p{N}]*(?:(?:tbd|tba|todo|to be determined)\b.*|(?:pending|unknown|n/?a|none|none yet|not yet known)[^\p{L}\p{N}]*)?$`)
+
+// causeStatement is cleanStatement for text that should state a cause.
+func causeStatement(s string) string {
+	if s = cleanStatement(s); undecidedRe.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+// causeSection collects what one root-cause section states, subsections included.
+type causeSection struct {
+	stated []string // in its heading, or listed
+	prose  []string // first paragraph under each heading, its own first
+	ended  bool     // the first paragraph under the current heading is over
+}
+
+func (c *causeSection) readProse(line string) {
+	last := len(c.prose) - 1
+	if text := strings.TrimSpace(line); text == "" {
+		c.ended = c.ended || c.prose[last] != ""
+	} else if !c.ended {
+		c.prose[last] += " " + text
+	}
+}
+
+// causes returns the stated causes. When there are none, the section's own first
+// paragraph is the cause, or failing that the first paragraph of each subsection.
+func (c *causeSection) causes() []string {
+	if len(c.stated) > 0 {
+		return c.stated
+	}
+	var out []string
+	for i, p := range c.prose {
+		if txt := causeStatement(p); txt != "" {
+			out = append(out, txt)
+		}
+		if i == 0 && len(out) > 0 {
+			break
+		}
+	}
+	return out
+}
+
 // currentRetro reads the body of a retro in the Definitions, Enforcement, Audit,
 // Retro format. Its causes are, in order of preference: a labelled cause or the
 // contents of a root-cause section, then what Definitions says broke. Audit records
@@ -688,10 +733,9 @@ type currentRetro struct {
 	section     section
 	open        []openHeading // the headings that enclose the current line
 	definitions definitionsScope
+	cause       *causeSection // the root-cause section being read, or nil
 
-	causes       []string // labelled, or listed under a root-cause heading
-	causeProse   []string // first paragraph under a root-cause heading
-	proseEnded   bool
+	causes       []string // labelled, or stated by a root-cause section
 	defects      []string // items under Definitions
 	remediations []string // items under Retro
 }
@@ -702,17 +746,21 @@ func (r *currentRetro) read(line string) {
 		return
 	}
 	if rcLabelPattern.MatchString(line) {
-		if txt := afterRootCause(line); txt != "" {
-			r.causes = append(r.causes, txt)
-			return
+		if txt := causeStatement(afterRootCause(line)); txt != "" {
+			r.addCause(txt)
+		} else if r.section == sectionDefinitions {
+			r.definitions.isCause(line) // a bare label still covers the bullets after it
 		}
+		return
 	}
 	if r.section == sectionDefinitions && !r.definitions.isCause(line) {
 		return
 	}
 	item, ok := listItem(line)
 	if !ok {
-		r.readProse(line)
+		if r.cause != nil {
+			r.cause.readProse(line)
+		}
 		return
 	}
 	txt := cleanStatement(item)
@@ -723,7 +771,9 @@ func (r *currentRetro) read(line string) {
 	case sectionDefinitions:
 		r.defects = append(r.defects, txt)
 	case sectionRootCause:
-		r.causes = append(r.causes, txt)
+		if txt = causeStatement(txt); txt != "" {
+			r.addCause(txt)
+		}
 	case sectionRetro:
 		r.remediations = append(r.remediations, txt)
 	case sectionNone, sectionEnforcement, sectionAudit, sectionOther:
@@ -744,31 +794,45 @@ func (r *currentRetro) enter(level int, heading string) {
 	if r.section == sectionDefinitions {
 		r.definitions.enter(level, heading)
 	}
+	if r.section != sectionRootCause || enclosing != sectionRootCause {
+		r.closeCause()
+	}
+	if r.section != sectionRootCause {
+		return
+	}
+	if r.cause == nil {
+		r.cause = &causeSection{}
+	}
+	r.cause.prose, r.cause.ended = append(r.cause.prose, ""), false
 	// "Root cause: the gate never ran" states the cause in the heading.
 	if m := causeHeading.FindStringSubmatch(heading); m != nil {
-		if txt := cleanStatement(m[1]); txt != "" {
-			r.causes = append(r.causes, txt)
+		if txt := causeStatement(m[1]); txt != "" {
+			r.addCause(txt)
 		}
 	}
 }
 
-func (r *currentRetro) readProse(line string) {
-	if r.section != sectionRootCause || r.proseEnded {
+// addCause records a cause with its root-cause section, if it is in one.
+func (r *currentRetro) addCause(txt string) {
+	if r.cause != nil {
+		r.cause.stated = append(r.cause.stated, txt)
 		return
 	}
-	if text := strings.TrimSpace(line); text != "" {
-		r.causeProse = append(r.causeProse, text)
-	} else if len(r.causeProse) > 0 {
-		r.proseEnded = true
+	r.causes = append(r.causes, txt)
+}
+
+func (r *currentRetro) closeCause() {
+	if r.cause != nil {
+		r.causes = append(r.causes, r.cause.causes()...)
+		r.cause = nil
 	}
 }
 
+// rootCauses ends the reading and returns the causes.
 func (r *currentRetro) rootCauses() []string {
+	r.closeCause()
 	if len(r.causes) > 0 {
 		return r.causes
-	}
-	if txt := cleanStatement(strings.Join(r.causeProse, " ")); txt != "" {
-		return []string{txt}
 	}
 	return r.defects
 }

@@ -200,6 +200,12 @@ func TestAnalyzeRetro_CriteriaAreNotCauses(t *testing.T) {
 		{"root cause in the heading", "## Definitions — invariants\n\n" + rule + "\n## Root cause: the gate never ran\n", "the gate never ran"},
 		{"cause before the first section", "**Root cause:** the gate never ran\n\n## Definitions\n\n- A change was untested\n", "the gate never ran"},
 		{"placeholder root cause", "## Definitions\n\n- A change was untested\n\n## Root cause\n\nTBD\n", "A change was untested"},
+		{"placeholder in the heading", "## Definitions\n\n- A change was untested\n\n## Root cause: TBD\n", "A change was untested"},
+		{"placeholder heading over a list", "## Definitions\n\n- A change was untested\n\n## Root cause: TBD\n\n- The gate never ran\n", "The gate never ran"},
+		{"placeholder label", "## Definitions\n\n- A change was untested\n- **Root cause:** TBD\n", "A change was untested"},
+		{"placeholder with a promise", "## Definitions\n\n- A change was untested\n\n## Root cause\n\n- TBD after the vendor replies\n", "A change was untested"},
+		{"two root causes in prose", "## Definitions\n\n- A change was untested\n\n## Root cause: CI\n\n## Root cause\n\nThe gate never ran.\n\n## Root cause 2\n\nThe image was stale.\n", "CI|The gate never ran.|The image was stale."},
+		{"labelled cause in its section", "## Definitions\n\n- A change was untested\n\n## Root cause\n\n**Root cause:** the gate never ran\n", "the gate never ran"},
 		{"empty root cause", "## Definitions\n\n- A change was untested\n\n## Root cause\n", "A change was untested"},
 		{"colon outside bold", "## Definitions\n\n**Acceptance criteria**:\n\n" + rule, ""},
 		{"plain label", "## Definitions\n\nAcceptance criteria:\n\n" + rule, ""},
@@ -269,9 +275,12 @@ func TestAnalyzeRetro_LabelledCauseBeatsDefinitionsItems(t *testing.T) {
 // Audit section, which held findings, is not read for them.
 func TestAnalyzeRetro_AuditFixes(t *testing.T) {
 	audit := "## Audit\n\n- Pin the toolchain (PR #123)\n- Main went green\n\n" +
-		"| Change | PR | Bead |\n| --- | --- | --- |\n| Gate merges on checks | #124 | ce-gate1 |\n"
+		"| Change | PR | Bead |\n| --- | --- | --- |\n| Gate merges on checks | #124 | ce-gate1 |\n" +
+		"| Retry it | [change](https://github.com/o/r/pull/125) | |\n| Log it | https://github.com/o/r/pull/7 | |\n" +
+		"\n- Cache it ([change](https://github.com/o/r/pull/126))\n- See https://github.com/o/r/actions/runs/99\n"
 	for _, tc := range []struct{ name, first, want string }{
-		{"current", "## Definitions\n\nMain broke.\n\n## Enforcement\n\nNone yet.\n\n", "Gate merges on checks [#124 ce-gate1]|Pin the toolchain (PR #123) [#123 ]"},
+		{"current", "## Definitions\n\nMain broke.\n\n## Enforcement\n\nNone yet.\n\n", "Gate merges on checks [#124 ce-gate1]|Retry it [#125 ]|Log it [#7 ]|Pin the toolchain (PR #123) [#123 ]|" +
+			"Cache it ([change](https://github.com/o/r/pull/126)) [#126 ]"},
 		{"older", "## Define\n\nMain broke.\n\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

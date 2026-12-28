@@ -104,6 +104,7 @@ type AnalyzeRetroResult struct {
 var (
 	beadRe    = regexp.MustCompile(`\bce-[a-z0-9]{3,}\b`)
 	prRe      = regexp.MustCompile(`(?i)\bPR[ -]?#?(\d{2,})\b|#(\d{2,})\b`)
+	prURLRe   = regexp.MustCompile(`/pull/(\d+)\b`)
 	headingRe = regexp.MustCompile(`^#{1,4}\s+(.*\S)\s*$`)
 	// numbered or bulleted list item: "1. foo", "- foo", "* foo"
 	listItemRe = regexp.MustCompile(`^\s*(?:\d+\.|[-*])\s+(.*\S)\s*$`)
@@ -358,6 +359,9 @@ func causeItems(body []string, criteria bool) []string {
 		if m := listItemRe.FindStringSubmatch(line); m != nil {
 			text, isItem = m[1], true
 		}
+		if rootCauseLineRe.MatchString(line) {
+			continue // read by labelledRootCauses
+		}
 		m := labelRe.FindStringSubmatch(text)
 		switch {
 		case m != nil && isItem && m[2] != "":
@@ -420,11 +424,19 @@ func newAction(desc, source string) RemediationAction {
 	return RemediationAction{Bead: firstMatch(beadRe, source), PR: firstPR(source), Description: desc}
 }
 
-// tableActions returns one action per table row, with the row's references.
+// mdLinkRe and urlRe match a link's Markdown and a bare URL.
+var (
+	mdLinkRe = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	urlRe    = regexp.MustCompile(`https?://[^\s|)>]+`)
+)
+
+// tableActions returns one action per table row, with the row's references. The
+// description is chosen by the text a reader sees, so a long URL does not win.
 func tableActions(body []string) []RemediationAction {
 	var out []RemediationAction
 	for _, line := range body {
-		for _, desc := range tableActionRows([]string{line}) {
+		visible := urlRe.ReplaceAllString(mdLinkRe.ReplaceAllString(line, "$1"), "")
+		for _, desc := range tableActionRows([]string{visible}) {
 			out = append(out, newAction(desc, line))
 		}
 	}
@@ -465,41 +477,59 @@ func (d retroDoc) labelledRootCauses() []string {
 			out = append(out, stripMarkdownEmphasis(m[1]))
 		}
 	}
-	return out
+	return slices.DeleteFunc(out, undecidedRe.MatchString)
 }
 
 // causeHeadingRe is a root-cause heading that states the cause itself.
 var causeHeadingRe = regexp.MustCompile(`(?i)\broot[ -]causes?[^:]*:\s*(.+)$`)
 
-// minCauseLen drops prose too short to state a cause, such as "TBD".
-const minCauseLen = 12
+// undecidedRe matches a statement that says the cause is still open, such as "TBD".
+var undecidedRe = regexp.MustCompile(`(?i)^[^\p{L}\p{N}]*(?:(?:tbd|tba|todo|to be determined)\b.*|(?:pending|unknown|n/?a|none|none yet|not yet known)[^\p{L}\p{N}]*)?$`)
 
-// withStatedCause adds the cause that a root-cause section states outside a list:
-// in its heading, or in its first paragraph when nothing else names one.
-func withStatedCause(s *retroSection, chain []string) []string {
+// sectionCauses returns what one root-cause section of a current retro states: the
+// cause in its heading, then its subsection headings or its list items. When it has
+// none of these, its first paragraph is the cause.
+func (d retroDoc) sectionCauses(s *retroSection) []string {
+	causes := subHeadingsAfter(d, s)
+	if len(causes) == 0 {
+		causes = listItems(s.body)
+	}
 	if m := causeHeadingRe.FindStringSubmatch(s.heading); m != nil {
-		return append([]string{strings.TrimSpace(m[1])}, chain...)
+		causes = append([]string{stripMarkdownEmphasis(m[1])}, causes...)
 	}
-	if prose := firstParagraph(s.body); len(chain) == 0 && len(prose) >= minCauseLen {
-		return []string{prose}
+	causes = slices.DeleteFunc(causes, undecidedRe.MatchString)
+	if len(causes) > 0 {
+		return causes
 	}
-	return chain
+	prose := firstParagraph(s.body)
+	if m := rootCauseLineRe.FindStringSubmatch(prose); m != nil {
+		prose = m[1]
+	}
+	if prose = stripMarkdownEmphasis(prose); undecidedRe.MatchString(prose) {
+		return nil
+	}
+	return []string{prose}
 }
 
 // rootCauseHeadings name a section that holds the causal chain.
 var rootCauseHeadings = []string{"root cause", "root-cause", "why this happened"}
 
-// findCauseSection is findSection limited to sections that can hold a cause. In a
-// current retro, Enforcement, Audit and Retro name checks, fixes and prevention
-// even when their heading also mentions a cause or a failure. Of their subsections,
-// only one headed as a root cause can hold one.
-func (d retroDoc) findCauseSection(keywords ...string) *retroSection {
-	if !d.usesCurrentHeadings() {
-		return d.findSection(keywords...)
-	}
+// causeSections returns the sections of a current retro whose heading contains one
+// of the keywords and that can hold a cause. Enforcement, Audit and Retro name
+// checks, fixes and prevention even when their heading also mentions a cause or a
+// failure. Of their subsections, only one headed as a root cause can hold one. A
+// section nested in another match is read as part of it.
+func (d retroDoc) causeSections(keywords ...string) []*retroSection {
+	var out []*retroSection
 	parts := d.parts()
+	within := 0 // level of the last match while inside it, 0 outside
 	for i := range d.sections {
-		h := d.sections[i].heading
+		s := &d.sections[i]
+		if within > 0 && s.level > within {
+			continue
+		}
+		within = 0
+		h := s.heading
 		if isEnforcementHeading(h) || headingNames(h, "audit") || headingNames(h, "retro") || statesCriteria(h) {
 			continue
 		}
@@ -507,20 +537,34 @@ func (d retroDoc) findCauseSection(keywords ...string) *retroSection {
 			continue
 		}
 		if headingMatchesAny(h, keywords) {
-			return &d.sections[i]
+			out = append(out, s)
+			within = s.level
 		}
 	}
-	return nil
+	return out
 }
 
-// findRootCauseSection returns the section that holds the causal chain: an
-// explicit root-cause heading, or in an older retro Enforce. A current retro
-// without one lists what broke under Definitions: see definitionCauses.
-func (d retroDoc) findRootCauseSection() *retroSection {
-	if !d.usesCurrentHeadings() {
-		return d.findSection(append(slices.Clone(rootCauseHeadings), "enforce")...)
+// currentCauses returns the causes of a current retro, in order of preference:
+// from its root-cause sections, from lines labelled as a root cause, or from what
+// Definitions says broke. Definitions can also list what should be true, so a
+// labelled cause wins over its items.
+func (d retroDoc) currentCauses() []string {
+	var chain []string
+	for _, s := range d.causeSections(rootCauseHeadings...) {
+		chain = append(chain, d.sectionCauses(s)...)
 	}
-	return d.findCauseSection(rootCauseHeadings...)
+	if len(chain) == 0 {
+		chain = d.labelledRootCauses()
+	}
+	if len(chain) == 0 {
+		chain = d.definitionCauses()
+	}
+	if len(chain) == 0 {
+		if s := d.causeSections("cause", "failure", "gap"); len(s) > 0 {
+			chain = listItems(s[0].body)
+		}
+	}
+	return chain
 }
 
 // analyzeRootCause mines the root-cause section for the failure chain.
@@ -536,29 +580,24 @@ func analyzeRootCause(doc retroDoc) *RootCauseLens {
 		lens.Summary = doc.title
 	}
 
-	// Chain: prefer the root-cause section. Collect its sub-headings
+	if doc.usesCurrentHeadings() {
+		lens.Chain = append(lens.Chain, doc.currentCauses()...)
+		return lens
+	}
+
+	// Chain: prefer the Enforce / root-cause section. Collect its sub-headings
 	// (### items) as the ordered chain of contributing factors; if there are
 	// none, fall back to top-level numbered/bulleted list items.
-	src := doc.findRootCauseSection()
+	src := doc.findSection(append(slices.Clone(rootCauseHeadings), "enforce")...)
 	if src != nil {
 		lens.Chain = append(lens.Chain, subHeadingsAfter(doc, src)...)
 		if len(lens.Chain) == 0 {
 			lens.Chain = listItems(src.body)
 		}
-		if doc.usesCurrentHeadings() {
-			lens.Chain = withStatedCause(src, lens.Chain)
-		}
-	}
-	if len(lens.Chain) == 0 && doc.usesCurrentHeadings() {
-		// Definitions can also list what should be true, so a labelled cause wins
-		// over its items.
-		if lens.Chain = doc.labelledRootCauses(); len(lens.Chain) == 0 {
-			lens.Chain = doc.definitionCauses()
-		}
 	}
 	if len(lens.Chain) == 0 {
 		// Last resort: any section mentioning "cause" contributes its list items.
-		if s := doc.findCauseSection("cause", "failure", "gap"); s != nil {
+		if s := doc.findSection("cause", "failure", "gap"); s != nil {
 			lens.Chain = listItems(s.body)
 		}
 	}
@@ -983,6 +1022,9 @@ func firstMatch(re *regexp.Regexp, s string) string {
 // firstPR returns a normalized "PR #N" string for the first PR reference, or "".
 func firstPR(s string) string {
 	m := prRe.FindStringSubmatch(s)
+	if m == nil {
+		m = prURLRe.FindStringSubmatch(s) // a link whose text has no number
+	}
 	if m == nil {
 		return ""
 	}
