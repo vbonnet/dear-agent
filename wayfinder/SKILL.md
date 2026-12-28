@@ -41,13 +41,14 @@ optional, you can verify a contained routine change directly.
    ```
 
 Pick the level by consequence first and size second. Changes reserved for
-human approval require L or XL and a draft, even for one line. These two
-examples use the dear-agent merge policy.
+human approval require L or XL, even for one line. These two examples use the
+dear-agent merge policy. Open both as drafts: `safe-pr` refuses a critical
+change without `--draft`, and a routine one is reviewed before it is ready.
 
-| Changed path | Tier | Example level | Open as |
+| Changed path | Tier | Example level | Marked ready by |
 | --- | --- | --- | --- |
-| `README.md` | routine | S | ready |
-| `internal/mergeloop/classify.go` | critical | L | draft |
+| `README.md` | routine | S | an agent, after two clean reviews |
+| `internal/mergeloop/classify.go` | critical | L | a human |
 
 If the same PR touches both files, use the critical tier. A reviewer must
 still check for sensitive behavior when the path alone does not reveal it.

@@ -54,7 +54,7 @@ wins, and size never lowers it.
 | Tier | What it covers | Wayfinder session | Who merges |
 |---|---|---|---|
 | exploration | spikes, prototypes and research that never merge to `main` | optional | nobody |
-| routine | changes to `main` outside the critical categories | yes, usually XS or S for a small routine change | the agent that owns it |
+| routine | changes to `main` outside the critical categories | yes, usually XS or S for a small routine change | any agent, once both reviews are clean |
 | critical | the categories under NEVER | yes, at L or XL however small the diff | a human |
 
 `internal/mergeloop.Policy.TierForPaths` decides the tier from changed paths.

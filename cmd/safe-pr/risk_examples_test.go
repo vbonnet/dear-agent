@@ -41,7 +41,7 @@ func riskBranch(t *testing.T, paths ...string) string {
 
 // A ready refusal must name the actual critical file. An unrelated problem
 // listing paths must not make the mixed-change example pass.
-func checkPublishedExample(t *testing.T, path, tier, level, form string) {
+func checkPublishedExample(t *testing.T, path, tier, level string, humanOnly bool) {
 	t.Helper()
 	dir := riskBranch(t, path)
 	request := safepr.Request{
@@ -49,7 +49,7 @@ func checkPublishedExample(t *testing.T, path, tier, level, form string) {
 		Session: &safepr.Session{ID: "example", RiskLevel: level},
 		GhArgs:  []string{"--title", "example"},
 	}
-	if form == "draft" {
+	if humanOnly {
 		err := applyRiskTier(t.Context(), dir, &request)
 		if err == nil || !strings.Contains(err.Error(), path) {
 			t.Errorf("want a refusal naming %s, got %v", path, err)
@@ -78,25 +78,26 @@ func TestWayfinderPublishedRiskExamples(t *testing.T) {
 			continue
 		}
 		path := strings.Trim(strings.TrimSpace(c[1]), "`")
-		tier, level, form := strings.TrimSpace(c[2]), strings.TrimSpace(c[3]), strings.TrimSpace(c[4])
+		tier, level := strings.TrimSpace(c[2]), strings.TrimSpace(c[3])
+		humanOnly := strings.TrimSpace(c[4]) == "a human"
 		switch tier {
 		case "routine":
-			if (level != "XS" && level != "S") || form != "ready" {
+			if (level != "XS" && level != "S") || humanOnly {
 				t.Fatalf("routine example: %s", row)
 			}
 			routine = path
 		case "critical":
-			if (level != "L" && level != "XL") || form != "draft" {
+			if (level != "L" && level != "XL") || !humanOnly {
 				t.Fatalf("critical example: %s", row)
 			}
 			critical = path
 		default:
 			continue
 		}
-		checkPublishedExample(t, path, tier, level, form)
+		checkPublishedExample(t, path, tier, level, humanOnly)
 	}
 	if routine == "" || critical == "" {
-		t.Fatal("Wayfinder must illustrate both ready and draft outcomes for a one-line change")
+		t.Fatal("Wayfinder must show both a routine and a critical one-line change")
 	}
 
 	// Remove only the critical file from the mixed change and try again.
