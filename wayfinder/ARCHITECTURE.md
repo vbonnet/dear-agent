@@ -51,9 +51,11 @@ ledger. `complete-phase` writes that ledger to the history log and to a
 `Wayfinder-Verified` commit trailer, with `none` when no gate passed, so
 unverified completions can be found by query.
 
-A project that has a `.bddcoverage.yml` beside its SPEC deliverable cannot start
-BUILD until every SPEC requirement has an identifier and is named by a tagged,
-non-empty scenario in the listed feature files (`internal/reqcoverage`).
+When a project opts in with `.bddcoverage.yml` and its profile includes SPEC,
+BUILD requires a tagged, non-empty scenario for each requirement ID.
+`internal/reqcoverage` checks the project's Godog events for discovery and step
+bindings without running project code. See [Before BUILD](SPEC.md#before-build)
+for how to generate the evidence.
 
 The stop hook reads the same canonical state. Invalid active state blocks
 stopping; absence of a session remains a no-op.

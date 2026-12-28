@@ -1715,15 +1715,20 @@ maintained contract discoverable and test-enforced.
 BUILD-start gate that consumes it.
 
 **Key scenarios:**
-- Full coverage lets BUILD start; an uncovered requirement blocks it.
+- The Wayfinder CLI stays at SETUP with static tags alone. A matching Godog
+  run with bound steps lets BUILD start. Profiles that skip SPEC remain exempt.
+- [RQC-19](../../internal/reqcoverage/SPEC.md) rejects generated steps without
+  bindings and credited features the runner missed or saw before they changed.
+  A bound assertion may still fail before implementation.
+- An uncovered requirement keeps an opted-in session at SETUP.
 - Feature and Rule tags, and tagged scenarios without steps, do not count.
 - Missing, duplicate, and stale requirement identifiers are reported.
 - Bad Gherkin, oversized files, and bad configs stop the check.
 
 **Why this matters:** A SPEC and a feature can reference each other while half
-the requirements have no scenario. Tagging scenarios with requirement IDs makes
-coverage checkable before implementation starts. Each scenario in this feature
-carries the IDs it covers.
+the requirements have no scenario. Generated scenarios can also have tags
+before the runner can find or bind them. The gate checks both conditions
+while allowing failing assertions during test-driven development.
 
 ### Cross-Language Implementation Guardrails
 

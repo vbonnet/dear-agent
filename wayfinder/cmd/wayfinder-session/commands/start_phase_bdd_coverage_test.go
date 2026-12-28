@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cucumber/godog"
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
@@ -59,8 +60,36 @@ func TestStartBuildCoverageGate(t *testing.T) {
 			},
 			wantRefuse: "BDD coverage is incomplete",
 		},
-		"full coverage": {setup: writeCfg("features:\n  - demo.feature\n")},
-		"no config":     {setup: func(*testing.T, string) {}},
+		"tags without runner evidence": {
+			setup:      writeCfg("features: [demo.feature]\n"),
+			wantRefuse: ".bddcoverage.ndjson",
+		},
+		"full coverage": {
+			setup: func(t *testing.T, dir string) {
+				writeCfg("features: [demo.feature]\n")(t, dir)
+				suite := godog.TestSuite{
+					Options: &godog.Options{
+						Paths:  []string{filepath.Join(dir, "demo.feature")},
+						Format: "events:" + filepath.Join(dir, ".bddcoverage.ndjson"),
+						Strict: true,
+					},
+					ScenarioInitializer: func(sc *godog.ScenarioContext) {
+						path := filepath.Join(dir, "record")
+						sc.When(`^a user saves$`, func() error {
+							return os.WriteFile(path, []byte("saved"), 0o600)
+						})
+						sc.Then(`^the record is persisted$`, func() error {
+							_, err := os.Stat(path)
+							return err
+						})
+					},
+				}
+				if code := suite.Run(); code != 0 {
+					t.Fatalf("strict demo suite exited with %d", code)
+				}
+			},
+		},
+		"no config": {setup: func(*testing.T, string) {}},
 		"SPEC skipped by profile": {
 			skipSpec: true,
 			setup: func(t *testing.T, dir string) {

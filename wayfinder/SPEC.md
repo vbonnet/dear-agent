@@ -5,6 +5,15 @@
 **Status:** Active
 **Scope:** The canonical Wayfinder session lifecycle and its AI-facing contract.
 
+## Before BUILD
+
+For projects with `.bddcoverage.yml` that include SPEC, run the project's
+strict Godog suite from the project directory with
+`Format: "pretty,events:.bddcoverage.ndjson"`. Add `.bddcoverage.ndjson`
+to the project's `.gitignore`. Rerun after changing features, step definitions
+or runner filters. [RQC-19](../internal/reqcoverage/SPEC.md) defines which
+cases need evidence and why a bound assertion may still fail.
+
 ## EARS requirements
 
 **WAY-01** When a session is created, the system shall persist schema version 2.0 and one of the nine named phases.
@@ -45,7 +54,7 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
-**WAY-20** When BUILD is started in a project that has a `.bddcoverage.yml` and did not skip SPEC, the system shall require every SPEC requirement to carry an identifier and be covered by a tagged, non-empty BDD scenario in the configured features.
+**WAY-20** When BUILD is started in a project that has a `.bddcoverage.yml` and did not skip SPEC, the system shall require every SPEC requirement to carry an identifier and be covered by a tagged, non-empty scenario with runner evidence of discovery and step bindings as defined in [RQC-19](../internal/reqcoverage/SPEC.md).
 
 **WAY-21** When SPEC is completed, the system shall record a content hash of every `SPEC-*.md` deliverable in the history log.
 

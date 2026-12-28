@@ -21,9 +21,8 @@ const specRequirementsFile = "SPEC-solution-requirements.md"
 const maxListedFindings = 20
 
 // validateBDDCoverage gates the start of BUILD on per-requirement BDD
-// coverage: every EARS requirement in the SPEC deliverable must carry an ID and
-// be named by at least one non-empty scenario tag in the configured features.
-// This is the "BDD before BUILD" stage of the SPEC -> BDD -> BUILD pipeline.
+// coverage. Static references and runner discovery are separate checks so a
+// scaffold cannot start BUILD, but a bound failing assertion can.
 func validateBDDCoverage(projectDir string) error {
 	const op = "start BUILD"
 	report, features, err := reqcoverage.CheckProject(projectDir, specRequirementsFile)
@@ -33,8 +32,8 @@ func validateBDDCoverage(projectDir string) error {
 	if err != nil {
 		return NewValidationError(op,
 			fmt.Sprintf("BDD coverage check could not run: %v", err),
-			fmt.Sprintf("Fix %s (relative feature paths resolve from the project directory) and make %s and the features readable, valid Gherkin; remove %s to turn the gate off",
-				bddCoverageConfigFile, specRequirementsFile, bddCoverageConfigFile))
+			fmt.Sprintf("Check %s and resolve relative feature paths from the project directory. Make %s readable and provide valid Gherkin in the listed feature files.",
+				bddCoverageConfigFile, specRequirementsFile))
 	}
 	if !report.Passed() {
 		return NewValidationError(op,
@@ -43,7 +42,11 @@ func validateBDDCoverage(projectDir string) error {
 			formatCoverageFix(report))
 	}
 
-	fmt.Fprintf(os.Stderr, "✓ BDD coverage check passed (%d requirements, %d feature file(s))\n",
+	if err := report.VerifyRunner(projectDir); err != nil {
+		return NewValidationError(op, fmt.Sprintf("BDD runner evidence: %v", err),
+			"Run the project's strict Godog suite from the project directory with events:.bddcoverage.ndjson. Include every credited case and bind its steps. Assertions may still fail before implementation.")
+	}
+	fmt.Fprintf(os.Stderr, "✓ BDD tags, discovery and step bindings verified (%d requirements, %d configured feature file(s))\n",
 		report.Requirements, len(features))
 	return nil
 }

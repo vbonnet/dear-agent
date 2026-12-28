@@ -8,13 +8,26 @@
 ## Overview
 
 `reqcoverage` is the coverage stage of the SPEC → BDD → BUILD pipeline.
-`internal/earslint` proves a SPEC is well formed and `internal/earsbdd` drafts
-tagged scenarios from it; this package proves that every requirement is named
-by at least one real scenario before implementation starts. It reads files
-only and never executes steps; the strict BDD runner owns step execution.
+`CheckProject` checks static tags and scenario bodies. Generated scaffolds
+can meet that condition before any step definitions exist. Before BUILD,
+`Report.VerifyRunner` also checks the project's own discovery and step bindings.
+Both checks only read files.
 
 A scenario covers a requirement when the scenario, or one of its `Examples`
 blocks, carries the tag `@<ID>` and the scenario has at least one step.
+An outline needs an example row. Tags on an `Examples` block apply only to its own rows.
+
+Run the project's strict Godog suite from the project directory with
+`Format: "pretty,events:.bddcoverage.ndjson"` and its normal discovery paths.
+Ignore `.bddcoverage.ndjson` in the project's `.gitignore` so the run leaves
+a clean working tree. Keep this file local because it contains feature text
+and may include failure details.
+Provide one complete run within the 1 MiB file limit. The static check parses
+all configured files. A runner filter may omit a file with no credited cases
+if it retains every credited scenario and example row. Regenerate
+the events whenever features or step definitions change. The stream records
+the feature bytes and observed bindings at run time. It cannot detect later
+changes to step definition code. A bound assertion may fail before implementation.
 
 ## EARS Requirements
 
@@ -24,7 +37,7 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-03** When two EARS requirements share an identifier, the system shall report a duplicate-ID finding at the later requirement.
 
-**RQC-04** When a scenario or one of its Examples blocks is tagged with a requirement identifier and the scenario has at least one step, the system shall record that scenario as covering the requirement.
+**RQC-04** When a scenario or one of its Examples blocks is tagged with a requirement identifier and the scenario has a step and any required example row, the system shall record that scenario as covering the requirement.
 
 **RQC-05** When a requirement identifier appears only as a Feature or Rule tag, the system shall not count that tag as coverage.
 
@@ -32,7 +45,7 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-07** When an identified requirement has no covering scenario, the system shall report an uncovered-requirement finding naming the identifier.
 
-**RQC-08** When a scenario tag names an identifier that shares a SPEC requirement's stem (the identifier without its final number, including any hyphen) but that the SPEC does not define, the system shall report an unknown-requirement-tag finding.
+**RQC-08** When a scenario or Examples tag names an identifier that shares a SPEC requirement's stem (the identifier without its final number, including any hyphen) but that the SPEC does not define, the system shall report an unknown-requirement-tag finding even when the outline has no example rows.
 
 **RQC-09** When a feature file is not valid Gherkin or a SPEC, feature, coverage configuration, or `.earslint.yml` file exceeds the read limit, the system shall return an error instead of a coverage result.
 
@@ -54,8 +67,10 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 
 **RQC-17** When a project directory has a `.earslint.yml` that sets a requirement keyword, the system shall detect SPEC requirements by that keyword instead of "shall".
 
+**RQC-19** When verifying runner evidence, the system shall require one complete run matching the paths and contents of the features that contribute coverage, with a discovered case for each credited scenario or example row and a resolved definition for every step, even when a bound assertion fails.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/requirement_coverage_gate.feature`
-- Unit tests: `internal/reqcoverage/reqcoverage_test.go`
+- Unit tests: `internal/reqcoverage/reqcoverage_test.go`, `internal/reqcoverage/runner_test.go`
 - Consumer: Wayfinder BUILD-start gate, [`wayfinder/SPEC.md`](../../wayfinder/SPEC.md) WAY-20

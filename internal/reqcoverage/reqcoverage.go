@@ -1,15 +1,11 @@
-// Package reqcoverage checks that every EARS requirement in a SPEC is covered
-// by at least one executable BDD scenario that names the requirement's ID as a
-// Gherkin tag.
-//
-// It is the per-requirement stage of the SPEC -> BDD -> BUILD pipeline:
-// internal/earslint proves the SPEC is well formed, internal/earsbdd drafts
-// tagged scenarios from it, and this package proves the scenarios exist before
-// implementation starts. The check reads files only; it never runs steps.
+// Package reqcoverage checks static links between EARS requirements and
+// Gherkin scenarios. Report.VerifyRunner checks discovery and step bindings
+// separately using the runner's event stream. Neither check executes project code.
 package reqcoverage
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -62,7 +58,7 @@ func (f Finding) String() string {
 	return fmt.Sprintf("%s: %s", loc, f.Message)
 }
 
-// Report is the result of a coverage check.
+// Report is the result of a static tag check.
 type Report struct {
 	// Requirements is the number of EARS requirements found in the SPEC.
 	Requirements int
@@ -71,9 +67,12 @@ type Report struct {
 	Covered map[string][]string
 	// Findings lists every violation, sorted by file then line.
 	Findings []Finding
+
+	sources map[string][sha256.Size]byte
+	cases   map[string][]string
 }
 
-// Passed reports whether the check found no violations.
+// Passed reports whether the static check found no violations.
 func (r Report) Passed() bool { return len(r.Findings) == 0 }
 
 // tagID matches a Gherkin tag that names a requirement ID, e.g. @WAY-20 or
@@ -99,7 +98,11 @@ func Check(specPath string, featurePaths []string) (Report, error) {
 // CheckKeyword is Check for a SPEC whose requirements use keyword (for
 // example "must") instead of "shall". An empty keyword means "shall".
 func CheckKeyword(specPath, keyword string, featurePaths []string) (Report, error) {
-	report := Report{Covered: map[string][]string{}}
+	report := Report{
+		Covered: map[string][]string{},
+		sources: map[string][sha256.Size]byte{},
+		cases:   map[string][]string{},
+	}
 
 	specData, err := readBounded(specPath)
 	if err != nil {
@@ -115,7 +118,6 @@ func CheckKeyword(specPath, keyword string, featurePaths []string) (Report, erro
 			Kind: KindNoRequirements, File: specPath,
 			Message: "SPEC contains no EARS requirements to cover",
 		})
-		return report, nil
 	}
 
 	known := map[string]earsbdd.Requirement{}
@@ -168,6 +170,12 @@ func CheckKeyword(specPath, keyword string, featurePaths []string) (Report, erro
 // file. Only scenario tags and Examples tags count: a Feature or Rule tag would
 // let one blanket tag cover every requirement without a scenario of its own.
 func scanFeature(path string, known map[string]earsbdd.Requirement, prefixes map[string]bool, report *Report) error {
+	// Check and CheckProject can both supply relative feature names. Anchor
+	// their locations where the files are read, before comparing runner URIs.
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve feature path: %w", err)
+	}
 	data, err := readBounded(path)
 	if err != nil {
 		return err
@@ -183,6 +191,7 @@ func scanFeature(path string, known map[string]earsbdd.Requirement, prefixes map
 	if doc.Feature == nil {
 		return nil
 	}
+	before := len(report.cases)
 	outlines := outlineKeywords(doc.Feature.Language)
 	for _, child := range doc.Feature.Children {
 		if child.Scenario != nil {
@@ -195,6 +204,10 @@ func scanFeature(path string, known map[string]earsbdd.Requirement, prefixes map
 				}
 			}
 		}
+	}
+	// A focused suite can omit a configured file with no credited cases.
+	if len(report.cases) > before {
+		report.sources[fmt.Sprintf("%s:%d", path, doc.Feature.Location.Line)] = sha256.Sum256(data)
 	}
 	return nil
 }
@@ -239,6 +252,7 @@ func scanScenario(path string, sc *messages.Scenario, outlines map[string]bool, 
 		return
 	}
 	loc := fmt.Sprintf("%s:%d", path, line)
+	report.requireCases(path, sc, runnable)
 	for _, id := range runnable {
 		if !slices.Contains(report.Covered[id], loc) {
 			report.Covered[id] = append(report.Covered[id], loc)
@@ -361,12 +375,23 @@ func readBounded(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("read %s: expected a regular file", path)
+	}
 	if info.Size() > maxFileBytes {
 		return nil, fmt.Errorf("read %s: file is %d bytes, over the %d byte read limit", path, info.Size(), maxFileBytes)
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > maxFileBytes {
+		return nil, fmt.Errorf("read %s: over the %d byte read limit", path, maxFileBytes)
 	}
 	return data, nil
 }

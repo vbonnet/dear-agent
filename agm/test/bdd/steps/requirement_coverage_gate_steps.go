@@ -12,6 +12,7 @@ import (
 
 	"github.com/cucumber/godog"
 
+	"github.com/vbonnet/dear-agent/internal/earsbdd"
 	"github.com/vbonnet/dear-agent/internal/reqcoverage"
 )
 
@@ -53,6 +54,12 @@ func RegisterRequirementCoverageGateSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^the coverage project has file "([^"]*)":$`, writeRequirementCoverageFeature)
 	ctx.Step(`^the coverage config lists "([^"]*)"$`, writeRequirementCoverageConfigEntry)
 	ctx.Step(`^the coverage config is:$`, writeRequirementCoverageConfig)
+	ctx.Step(`^the demo feature is generated from the coverage SPEC$`, generateCoverageDemo)
+	ctx.Step(`^the strict demo suite records (its events|a failure)$`, recordCoverageDemoRun)
+	ctx.Step(`^the demo runner evidence is accepted$`, func(ctx context.Context) error { return checkDemoEvidence(ctx, "") })
+	ctx.Step(`^the demo runner evidence is rejected for "([^"]*)"$`, checkDemoEvidence)
+	ctx.Step(`^with SPEC (required|skipped) the BUILD transition (starts|reports missing DEMO-02|reports missing runner evidence)$`, checkCoverageBuild)
+	ctx.Step(`^the coverage config is a dangling link$`, brokenCoverageLink)
 	ctx.Step(`^requirement coverage is checked$`, checkRequirementCoverage)
 	ctx.Step(`^requirement coverage passes$`, requirementCoveragePasses)
 	ctx.Step(`^requirement coverage is not configured$`, requirementCoverageNotConfigured)
@@ -114,6 +121,165 @@ func writeRequirementCoverageConfigEntry(ctx context.Context, entry string) erro
 
 func writeRequirementCoverageConfig(ctx context.Context, body *godog.DocString) error {
 	return writeRequirementCoverageFile(ctx, reqcoverage.ConfigFile, body.Content)
+}
+
+func brokenCoverageLink(ctx context.Context) error {
+	state, err := requirementCoverage(ctx)
+	if err != nil {
+		return err
+	}
+	return os.Symlink("missing.yml", filepath.Join(state.dir, reqcoverage.ConfigFile))
+}
+
+func generateCoverageDemo(ctx context.Context) error {
+	state, err := requirementCoverage(ctx)
+	if err != nil {
+		return err
+	}
+	spec := filepath.Join(state.dir, requirementCoverageSpecFile)
+	reqs, err := earsbdd.ExtractFile(spec)
+	if err != nil {
+		return err
+	}
+	return writeRequirementCoverageFile(ctx, "bdd/demo.feature", earsbdd.Generate(spec, reqs).Content)
+}
+
+func checkDemoEvidence(ctx context.Context, want string) error {
+	state, err := requirementCoverage(ctx)
+	if err != nil {
+		return err
+	}
+	report, _, err := reqcoverage.CheckProject(state.dir, requirementCoverageSpecFile)
+	if err != nil {
+		return err
+	}
+	if !report.Passed() {
+		return fmt.Errorf("expected a complete static trace, got %v", report.Findings)
+	}
+	err = report.VerifyRunner(state.dir)
+	if want == "" {
+		return err
+	}
+	if err == nil {
+		return fmt.Errorf("expected runner rejection for %q, but verification passed", want)
+	}
+	if !strings.Contains(err.Error(), want) {
+		return fmt.Errorf("expected runner rejection for %q: %w", want, err)
+	}
+	return nil
+}
+
+func recordCoverageDemoRun(ctx context.Context, outcome string) error {
+	state, err := requirementCoverage(ctx)
+	if err != nil {
+		return err
+	}
+	suite := godog.TestSuite{
+		Options: &godog.Options{
+			Strict: true,
+			Paths:  []string{filepath.Join(state.dir, "bdd")},
+			Format: "events:" + filepath.Join(state.dir, ".bddcoverage.ndjson"),
+		},
+		ScenarioInitializer: func(sc *godog.ScenarioContext) {
+			records := map[int]bool{1: true}
+			sc.When(`^a user saves$`, func() { records[2] = true })
+			sc.Then(`^the record is persisted$`, func() error {
+				if !records[2] {
+					return errors.New("record was not saved")
+				}
+				return nil
+			})
+			sc.When(`^a user deletes (\d+)$`, func(id int) { delete(records, id) })
+			sc.Then(`^the record is removed$`, func() error {
+				if records[1] {
+					return errors.New("record was not removed")
+				}
+				return nil
+			})
+		},
+	}
+	want := 0
+	if outcome == "a failure" {
+		want = 1
+	}
+	if code := suite.Run(); code != want {
+		return fmt.Errorf("demo suite exited with %d, expected %d", code, want)
+	}
+	return nil
+}
+
+// The Wayfinder validator is internal to the session command. Exercise the
+// public CLI in this same fixture and verify the resulting session state.
+func checkCoverageBuild(ctx context.Context, profile, expected string) error {
+	state, err := requirementCoverage(ctx)
+	if err != nil {
+		return err
+	}
+	var status strings.Builder
+	status.WriteString(`---
+schema_version: "2.0"
+project_name: coverage-bdd
+project_type: feature
+risk_level: M
+current_waypoint: SETUP
+status: in-progress
+created_at: 2026-01-01T00:00:00Z
+updated_at: 2026-01-01T00:10:00Z
+waypoint_history:
+`)
+	phases := []string{"CHARTER", "PROBLEM", "RESEARCH"}
+	if profile == "required" {
+		phases = append(phases, "DESIGN", "SPEC", "PLAN")
+	}
+	for i, phase := range append(phases, "SETUP") {
+		fmt.Fprintf(&status, `  - name: %s
+    status: completed
+    started_at: 2026-01-01T00:%02d:00Z
+    completed_at: 2026-01-01T00:%02d:00Z
+`, phase, i, i+1)
+	}
+	if profile == "skipped" {
+		status.WriteString("skip_phases: [DESIGN, SPEC, PLAN]\n")
+	}
+	const marker = "WAYFINDER-STATUS.md"
+	status.WriteString("---")
+	if err := writeRequirementCoverageFile(ctx, marker, status.String()); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	bin := filepath.Join(state.dir, "wayfinder")
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./wayfinder/cmd/wayfinder")
+	build.Dir = packageSpecBDDRepoRoot()
+	if output, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("build wayfinder: %w: %s", err, output)
+	}
+	cmd := exec.CommandContext(ctx, bin, "session", "start-phase", "BUILD", "--allow-dirty")
+	cmd.Dir = state.dir
+	cmd.Env = []string{"HOME=" + state.dir, "PATH=" + state.dir, "ENGRAM_TEST_MODE=1", "ENGRAM_TEST_WORKSPACE=test"}
+	output, runErr := cmd.CombinedOutput()
+	got, err := os.ReadFile(filepath.Join(state.dir, marker))
+	if err != nil {
+		return err
+	}
+	if expected == "starts" {
+		if runErr != nil {
+			return fmt.Errorf("start BUILD: %w: %s", runErr, output)
+		}
+		if !strings.Contains(string(got), "current_waypoint: BUILD") {
+			return fmt.Errorf("BUILD start did not advance the saved waypoint: %s", got)
+		}
+	} else {
+		reason := "DEMO-02"
+		if expected == "reports missing runner evidence" {
+			reason = ".bddcoverage.ndjson"
+		}
+		if runErr == nil || !strings.Contains(string(output), reason) || !strings.Contains(string(got), "current_waypoint: SETUP") {
+			return fmt.Errorf("expected a rejection naming %s with SETUP unchanged, got %s and status %s", reason, output, got)
+		}
+	}
+	return nil
 }
 
 func checkRequirementCoverage(ctx context.Context) error {

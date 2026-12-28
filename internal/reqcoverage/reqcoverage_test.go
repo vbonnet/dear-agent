@@ -146,6 +146,41 @@ func TestCheckReportsUnknownTagWithKnownPrefixOnly(t *testing.T) {
 	}
 }
 
+func TestRowlessOutlinesStillReportStaleAndEmptyDeclarations(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feature := write(t, dir, "demo.feature", `Feature: Demo
+  @DEMO-01 @DEMO-02
+  Scenario: Both
+    Then the record changes
+
+  @DEMO-09 @OTHER-03
+  Scenario Outline: Missing rows
+    Then save <record>
+    @DEMO-10
+    Examples:
+      | record |
+
+  @DEMO-01
+  Scenario Outline: Empty
+`)
+	report, err := Check(spec, []string{feature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]FindingKind{}
+	for _, f := range report.Findings {
+		got[f.ID] = f.Kind
+	}
+	if report.Passed() || len(report.Findings) != 3 || got["DEMO-09"] != KindUnknownTag ||
+		got["DEMO-10"] != KindUnknownTag || got["DEMO-01"] != KindEmptyScenario {
+		t.Fatalf("runnable coverage must not hide invalid declarations: %v", report.Findings)
+	}
+	if len(report.Covered["DEMO-01"]) != 1 || len(report.Covered["DEMO-02"]) != 1 {
+		t.Fatalf("only the runnable scenario covers these requirements: %v", report.Covered)
+	}
+}
+
 func TestCheckRejectsEmptyScenario(t *testing.T) {
 	dir := t.TempDir()
 	spec := write(t, dir, "SPEC.md", "**DEMO-01** When a user saves, the system shall persist the record.\n")
@@ -157,6 +192,82 @@ func TestCheckRejectsEmptyScenario(t *testing.T) {
 	k := kinds(r)
 	if k[KindEmptyScenario] != 1 || k[KindUncovered] != 1 {
 		t.Fatalf("an empty scenario must not cover, got %v", r.Findings)
+	}
+}
+
+func TestCoverageRejectsUnreadableInputsEvenWithoutRequirements(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", "# No requirements yet\n")
+	oversized := strings.Repeat(" ", maxFileBytes+1)
+	for _, content := range []string{"Scenario: outside any feature\n", oversized} {
+		feature := write(t, dir, "demo.feature", content)
+		if _, err := Check(spec, []string{feature}); err == nil {
+			t.Errorf("invalid feature (%d bytes) masked by empty SPEC", len(content))
+		}
+	}
+	for _, name := range []string{ConfigFile, "SPEC.md", "demo.feature"} {
+		write(t, dir, ConfigFile, "features: [demo.feature]\n")
+		write(t, dir, "SPEC.md", twoReqSpec)
+		write(t, dir, "demo.feature", "Feature: Demo\n")
+		write(t, dir, name, oversized)
+		if _, _, err := CheckProject(dir, "SPEC.md"); err == nil || !strings.Contains(err.Error(), "read limit") {
+			t.Errorf("expected a size error for %s, got %v", name, err)
+		}
+	}
+}
+
+func TestOutlineTagsNeedAnExecutableExample(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feature := write(t, dir, "demo.feature", `Feature: Demo
+  @DEMO-01
+  Scenario Outline: Save
+    Then save <record>
+    Examples:
+      | record |
+  @DEMO-02
+  Scenario Outline: Delete
+    Then delete <record>
+`)
+	report, err := Check(spec, []string{feature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Covered) != 0 || kinds(report)[KindUncovered] != 2 {
+		t.Fatalf("no example row can run, got coverage %v and findings %v", report.Covered, report.Findings)
+	}
+}
+
+func TestEmptyExamplesDoNotCoverRequirements(t *testing.T) {
+	dir := t.TempDir()
+	spec := write(t, dir, "SPEC.md", twoReqSpec)
+	feature := write(t, dir, "demo.feature", `Feature: Demo
+  Scenario Outline: Save or delete
+    Then <operation> succeeds
+    @DEMO-01
+    Examples:
+      | operation |
+      | save      |
+    @DEMO-02
+    Examples:
+      | operation |
+`)
+	report, err := Check(spec, []string{feature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Covered["DEMO-01"]) != 1 || len(report.Covered["DEMO-02"]) != 0 || kinds(report)[KindUncovered] != 1 {
+		t.Fatalf("only the row with a value can run, got coverage %v and findings %v", report.Covered, report.Findings)
+	}
+}
+
+func TestCheckProjectReportsBrokenConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("missing.yml", filepath.Join(dir, ConfigFile)); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	if _, _, err := CheckProject(dir, "SPEC.md"); err == nil || errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("a broken opt-in must fail the gate, got %v", err)
 	}
 }
 
@@ -210,8 +321,9 @@ func TestResolveFeaturesRejectsPatternWithNoMatch(t *testing.T) {
 func TestLoadConfigRejectsUnknownFieldsAndEmptyList(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
-		"unknown.yml": "feature: x\n",
-		"empty.yml":   "features: []\n",
+		"unknown.yml":  "feature: x\n",
+		"empty.yml":    "features: []\n",
+		"multiple.yml": "features: [a.feature]\n---\nunknown: ignored\n",
 	} {
 		if _, err := LoadConfig(write(t, dir, name, body)); err == nil {
 			t.Errorf("%s: expected an error", name)

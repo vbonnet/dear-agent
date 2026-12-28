@@ -1,10 +1,11 @@
 # SPEC: internal/reqcoverage/SPEC.md
 # RELATED-SPEC: wayfinder/SPEC.md
 # SOURCE: internal/reqcoverage/reqcoverage.go
+# SOURCE: internal/reqcoverage/runner.go
 # SOURCE: wayfinder/cmd/wayfinder-session/internal/validator/bdd_coverage_gate.go
 Feature: Requirement coverage gate
-  Every EARS requirement must be named by a real BDD scenario before BUILD
-  starts, so implementation never begins against untested requirements.
+  BUILD requires tagged scenarios that the project's runner discovers
+  and binds. The implementation may still fail a bound assertion.
   Each scenario below is tagged with the requirement IDs it covers, which is
   the convention this gate enforces.
 
@@ -16,8 +17,8 @@ Feature: Requirement coverage gate
       **DEMO-02** When a user deletes, the system shall remove the record.
       """
 
-  @WAY-20 @RQC-04 @RQC-13
-  Scenario: Full coverage lets BUILD start
+  @WAY-20 @RQC-04 @RQC-13 @RQC-19
+  Scenario: Full coverage lets BUILD start only after the runner has bound the steps
     Given the coverage project has feature "bdd/demo.feature":
       """
       Feature: Demo
@@ -38,6 +39,56 @@ Feature: Requirement coverage gate
     And the coverage config lists "bdd/*.feature"
     When requirement coverage is checked
     Then requirement coverage passes
+    And with SPEC required the BUILD transition reports missing runner evidence
+    When the strict demo suite records its events
+    Then with SPEC required the BUILD transition starts
+
+  @RQC-19
+  Scenario: The generated scaffolds have tags but no step bindings
+    Given the demo feature is generated from the coverage SPEC
+    And the coverage config lists "bdd/*.feature"
+    When the strict demo suite records a failure
+    Then the demo runner evidence is rejected for "unbound"
+
+  @RQC-19
+  Scenario: A failing bound assertion is usable before implementation
+    Given the coverage project has feature "bdd/demo.feature":
+      """
+      Feature: Demo
+        @DEMO-01 @DEMO-02
+        Scenario: Unsaved record
+          Then the record is persisted
+      """
+    And the coverage config lists "bdd/*.feature"
+    When the strict demo suite records a failure
+    Then the demo runner evidence is accepted
+
+  @RQC-19
+  Scenario Outline: A passing run proves only the file and revision it saw
+    Given the coverage project has feature "bdd/demo.feature":
+      """
+      Feature: Demo
+        @DEMO-01 @DEMO-02
+        Scenario: Save
+          When a user saves
+          Then the record is persisted
+      """
+    When the strict demo suite records its events
+    And the coverage project has feature "<path>":
+      """
+      Feature: Demo
+        @DEMO-01 @DEMO-02
+        Scenario: Save
+          When a user saves
+          Then the record is <state>
+      """
+    And the coverage config lists "<path>"
+    Then the demo runner evidence is rejected for "<reason>"
+
+    Examples:
+      | path               | state     | reason                   |
+      | bdd/demo.feature   | removed   | changed since            |
+      | other/demo.feature | persisted | did not discover feature |
 
   @WAY-20 @RQC-07
   Scenario: An uncovered requirement blocks BUILD
@@ -51,16 +102,30 @@ Feature: Requirement coverage gate
     And the coverage config lists "demo.feature"
     When requirement coverage is checked
     Then requirement coverage reports a "uncovered-requirement" finding for "DEMO-02"
+    And with SPEC required the BUILD transition reports missing DEMO-02
 
   @WAY-20 @RQC-12
   Scenario: A project without a coverage config is not gated
     When requirement coverage is checked
     Then requirement coverage is not configured
+    And with SPEC required the BUILD transition starts
+
+  @WAY-20
+  Scenario: A profile that skips SPEC can start BUILD without coverage
+    Given the coverage config lists "missing/*.feature"
+    Then with SPEC skipped the BUILD transition starts
+
+  @RQC-16
+  Scenario: A broken configuration link is not an opt-out
+    Given the coverage config is a dangling link
+    When requirement coverage is checked
+    Then the requirement coverage check fails with ".bddcoverage.yml"
 
   @WAY-20
   Scenario: The start-phase command applies the gate to real BUILD transitions
     When Wayfinder's start-phase command runs the BUILD coverage gate cases
     Then the start-phase case "full coverage" passes
+    And the start-phase case "tags without runner evidence" passes
     And the start-phase case "uncovered requirement" passes
     And the start-phase case "invalid YAML" passes
     And the start-phase case "no config" passes
@@ -190,11 +255,19 @@ Feature: Requirement coverage gate
         @DEMO-01 @DEMO-02 @DEMO-09 @DEMO9 @OTHER-03
         Scenario: Both
           Then the records change
+        @DEMO-10
+        Scenario Outline: Missing rows
+          Then the <record> changes
+          @DEMO-11
+          Examples:
+            | record |
       """
     And the coverage config lists "demo.feature"
     When requirement coverage is checked
     Then requirement coverage reports a "unknown-requirement-tag" finding for "DEMO-09"
-    And requirement coverage reports 1 finding
+    And requirement coverage reports a "unknown-requirement-tag" finding for "DEMO-10"
+    And requirement coverage reports a "unknown-requirement-tag" finding for "DEMO-11"
+    And requirement coverage reports 3 findings
 
   @RQC-11
   Scenario: A config with a second YAML document stops the check
