@@ -110,6 +110,7 @@ func priorLessonSections(data []byte) [][]string {
 // a code span can answer a field, but must not introduce one.
 func lessonProse(block ast.Node, source []byte) string {
 	var out strings.Builder
+	var placeholders map[*ast.RawHTML]bool
 	_ = ast.Walk(block, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if _, ok := n.(*ast.CodeSpan); ok {
 			out.WriteByte('`')
@@ -132,17 +133,11 @@ func lessonProse(block ast.Node, source []byte) string {
 				out.WriteByte('\n')
 			}
 		case *ast.RawHTML:
-			// A template token can also be a real tag, like <source> or
-			// <link>. Only inline formatting can safely disappear.
-			tags := html.NewTokenizer(bytes.NewReader(inline.Segments.Value(source)))
-			kind := tags.Next()
-			if kind == html.StartTagToken || kind == html.SelfClosingTagToken {
-				switch tags.Token().Data {
-				case "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "ins", "kbd", "mark",
-					"q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr":
-				default:
-					out.WriteString("<placeholder>")
-				}
+			if placeholders == nil {
+				placeholders = lessonTemplateTags(block, source)
+			}
+			if placeholders[inline] {
+				out.WriteString("<placeholder>")
 			}
 		case *ast.AutoLink:
 			out.Write(inline.Label(source))
@@ -152,6 +147,54 @@ func lessonProse(block ast.Node, source []byte) string {
 		return ast.WalkContinue, nil
 	})
 	return out.String()
+}
+
+// Goldmark parses template fields like <data> as HTML. Only a matching
+// end tag distinguishes them from formatting such as <data>one</data>.
+// Pair tags within this block, ignoring markup in image descriptions.
+func lessonTemplateTags(block ast.Node, source []byte) map[*ast.RawHTML]bool {
+	unfilled := make(map[*ast.RawHTML]bool)
+	open := make(map[string][]*ast.RawHTML)
+	_ = ast.Walk(block, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if _, image := n.(*ast.Image); image && entering {
+			return ast.WalkSkipChildren, nil
+		}
+		raw, ok := n.(*ast.RawHTML)
+		if !ok || !entering {
+			return ast.WalkContinue, nil
+		}
+		tags := html.NewTokenizer(bytes.NewReader(raw.Segments.Value(source)))
+		kind := tags.Next()
+		name := tags.Token().Data
+		switch kind {
+		case html.ErrorToken, html.TextToken, html.CommentToken, html.DoctypeToken:
+			return ast.WalkContinue, nil
+		case html.StartTagToken, html.SelfClosingTagToken:
+			switch name {
+			case "br", "wbr":
+				return ast.WalkContinue, nil
+			case "rp", "rt":
+				// Ruby annotations can omit end tags inside a ruby element.
+				if kind == html.StartTagToken && len(open["ruby"]) > 0 {
+					return ast.WalkContinue, nil
+				}
+			case "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn",
+				"em", "i", "ins", "kbd", "mark", "q", "ruby", "s", "samp", "small",
+				"span", "strong", "sub", "sup", "time", "u", "var":
+				if kind == html.StartTagToken {
+					open[name] = append(open[name], raw)
+				}
+			}
+			unfilled[raw] = true
+		case html.EndTagToken:
+			if stack := open[name]; len(stack) > 0 {
+				delete(unfilled, stack[len(stack)-1])
+				open[name] = stack[:len(stack)-1]
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return unfilled
 }
 
 // lessonInlineText decodes Markdown escapes and character references in
