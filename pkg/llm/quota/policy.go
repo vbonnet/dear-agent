@@ -176,6 +176,13 @@ func Evaluate(snapshot *Snapshot, family string, now time.Time, policy Policy) D
 func evaluateSource(quota ProviderQuota, now time.Time, policy Policy) Decision {
 	family, maxAge := quota.Family, policy.maxAge()
 	decision := Decision{Family: family, Class: ClassUnknown, Availability: AvailabilityUnavailable}
+	// An opt-out or sign-in failure describes the current source. The
+	// timestamp on its last cached sample only matters for usable readings.
+	if !quota.Availability.Known() {
+		decision.Availability = quota.Availability
+		decision.Reason = availabilityReason(quota)
+		return decision
+	}
 	if maxAge > 0 && !quota.UpdatedAt.IsZero() {
 		// The dashboard as a whole can be freshly generated while one
 		// provider's own refresh failed and its windows were carried over
@@ -195,10 +202,6 @@ func evaluateSource(quota ProviderQuota, now time.Time, policy Policy) Decision 
 		}
 	}
 	decision.Availability = quota.Availability
-	if !quota.Availability.Known() {
-		decision.Reason = availabilityReason(quota)
-		return decision
-	}
 
 	worst, ok := quota.MostConstrainedActive(now)
 	if !ok {

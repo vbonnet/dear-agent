@@ -162,6 +162,46 @@ func TestDisabledSourceCannotExhaustEitherBudget(t *testing.T) {
 	}
 }
 
+func TestSourceStatusOutranksCachedSampleAge(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, offset := range []time.Duration{-time.Hour, time.Hour} {
+		t.Run(offset.String(), func(t *testing.T) {
+			data := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%[1]q,"providers":[
+				{"id":"antigravity","enabled":false,"updatedAt":%[2]q,"windows":[
+					{"kind":"session","label":"Gemini","remainingPercent":0},
+					{"kind":"weekly","label":"Claude/GPT","remainingPercent":0}]},
+				{"id":"claude","updatedAt":%[2]q,"error":{"message":"Not logged in"}},
+				{"id":"codex","updatedAt":%[2]q,"windows":[{"kind":"session","remainingPercent":0}]}]}`,
+				now.Format(time.RFC3339), now.Add(offset).Format(time.RFC3339))
+			s, err := quota.ParseCodexBarDashboard([]byte(data), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meter := quota.New(quota.Options{Reader: quota.CodexBarReader{}, Now: func() time.Time { return now }})
+			state := quota.BuildState(s, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+			for _, tc := range []struct {
+				family string
+				want   quota.Availability
+				reason string
+			}{
+				{"gemini", quota.AvailabilityDisabled, "disabled"},
+				{quota.PartnerFamily, quota.AvailabilityDisabled, "disabled"},
+				{"anthropic", quota.AvailabilityAuthRequired, "credentials"},
+				{"openai", quota.AvailabilityUnavailable, ""},
+			} {
+				d := quota.Evaluate(s, tc.family, now, quota.Policy{})
+				if d.Known() || d.Availability != tc.want || !strings.Contains(d.Reason, tc.reason) {
+					t.Errorf("decision for %s: got %s (%s), want %s and no routing advice", tc.family, d.Availability, d.Reason, tc.want)
+				}
+				p, ok := state.Provider(tc.family)
+				if !ok || p.Readable || p.Availability != string(tc.want) || !strings.Contains(p.Reason, tc.reason) {
+					t.Errorf("published %s: got %s (%s), want %s and no usable reading", tc.family, p.Availability, p.Reason, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // Antigravity's Claude and GPT models draw on a budget of their own, so it is a
 // plan of its own. Either one can be empty while the other has room.
 func TestParseCodexBarDashboardKeepsThePartnerBudgetApart(t *testing.T) {
