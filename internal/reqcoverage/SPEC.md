@@ -18,7 +18,10 @@ blocks, carries the tag `@<ID>` and the scenario has at least one step.
 An outline needs an example row. Tags on an `Examples` block apply only to its own rows.
 
 Run the project's strict Godog suite from the project directory with
-`Format: "pretty,events:.bddcoverage.ndjson"` and its normal discovery paths.
+`Format: "pretty,events:.bddcoverage.ndjson"` and absolute feature paths in `godog.Options.Paths`.
+A relative event path has no working directory. The same event could
+come from a different checkout with identical files. The feature patterns
+in `.bddcoverage.yml` remain relative to the project.
 Ignore `.bddcoverage.ndjson` in the project's `.gitignore` so the run leaves
 a clean working tree. Keep this file local because it contains feature text
 and may include failure details.
@@ -67,7 +70,7 @@ changes to step definition code. A bound assertion may fail before implementatio
 
 **RQC-17** When a project directory has a `.earslint.yml` that sets a requirement keyword, the system shall detect SPEC requirements by that keyword instead of "shall".
 
-**RQC-19** When verifying runner evidence, the system shall require one complete run matching the paths and contents of the features that contribute coverage, with a discovered case for each credited scenario or example row and a resolved definition for every step, even when a bound assertion fails.
+**RQC-19** When verifying runner evidence, the system shall require one complete run matching the absolute locations and contents of the features that contribute coverage, with a discovered case for each credited scenario or example row and a resolved definition for every step, even when a bound assertion fails.
 
 **RQC-20** When the gate and the runner name the same feature file by different paths through a symbolic link, the system shall resolve both paths before comparing them.
 

@@ -187,7 +187,7 @@ func TestBuildStartChecksCreditedExampleRows(t *testing.T) {
 `)
 	run := func(tags string) error {
 		t.Helper()
-		code := coverageEvents(dir, "features", tags, func(sc *godog.ScenarioContext) {
+		code := coverageEvents(dir, filepath.Join(dir, "features"), tags, func(sc *godog.ScenarioContext) {
 			sc.When(`^a user deletes (\d+)$`, func(int) error { return errors.New("deletion not implemented") })
 			sc.Then(`^the record is gone$`, func() { t.Error("assertion should be skipped after failure") })
 		})

@@ -44,7 +44,7 @@ func validateBDDCoverage(projectDir string) error {
 
 	if err := report.VerifyRunner(projectDir); err != nil {
 		return NewValidationError(op, fmt.Sprintf("BDD runner evidence: %v", err),
-			"Run the project's strict Godog suite from the project directory with events:.bddcoverage.ndjson. Include every credited case and bind its steps. Assertions may still fail before implementation.")
+			"Run the project's strict Godog suite from the project directory with absolute feature paths in godog.Options.Paths and events:.bddcoverage.ndjson. Include every credited case and bind its steps. Assertions may still fail before implementation.")
 	}
 	fmt.Fprintf(os.Stderr, "✓ BDD tags, discovery and step bindings verified (%d requirements, %d configured feature file(s))\n",
 		report.Requirements, len(features))

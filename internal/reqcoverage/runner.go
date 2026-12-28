@@ -70,7 +70,7 @@ func (r Report) VerifyRunner(projectDir string) error {
 	if err := dec.Decode(&first); err != nil || first.Event != "TestRunStarted" {
 		return errors.New("expected a Godog TestRunStarted event")
 	}
-	if err := r.verifyRun(dec, projectDir); err != nil {
+	if err := r.verifyRun(dec); err != nil {
 		return err
 	}
 	if err := dec.Decode(new(runnerEvent)); !errors.Is(err, io.EOF) {
@@ -85,13 +85,13 @@ func (r Report) VerifyRunner(projectDir string) error {
 	return nil
 }
 
-func (r Report) verifyRun(dec *json.Decoder, projectDir string) error {
+func (r Report) verifyRun(dec *json.Decoder) error {
 	for {
 		var e runnerEvent
 		if err := dec.Decode(&e); err != nil {
 			return fmt.Errorf("incomplete Godog run: %w", err)
 		}
-		loc := runnerLocation(projectDir, e.Location)
+		loc := canonicalLocation(e.Location)
 		switch e.Event {
 		case "TestRunStarted":
 			return errors.New("multiple Godog runs")
@@ -104,7 +104,7 @@ func (r Report) verifyRun(dec *json.Decoder, projectDir string) error {
 			}
 		case "TestCaseStarted":
 			if steps, ok := r.cases[loc]; ok {
-				if err := verifyCase(dec, projectDir, loc, steps); err != nil {
+				if err := verifyCase(dec, loc, steps); err != nil {
 					return err
 				}
 				delete(r.cases, loc)
@@ -115,17 +115,15 @@ func (r Report) verifyRun(dec *json.Decoder, projectDir string) error {
 	}
 }
 
-func runnerLocation(dir, loc string) string {
-	if !filepath.IsAbs(loc) {
-		loc = filepath.Join(dir, loc)
-	}
-	return canonicalLocation(loc)
-}
-
 // canonicalLocation resolves symlinks in the file part of "path" or
 // "path:line", so the gate and the runner agree on a file they reach by
 // different names (on macOS, /var is a link to /private/var).
 func canonicalLocation(loc string) string {
+	// Godog does not record its working directory. Keep relative events
+	// distinct from the absolute paths captured when scanning features.
+	if !filepath.IsAbs(loc) {
+		return loc
+	}
 	path, line := loc, ""
 	if i := strings.LastIndex(loc, ":"); i > 0 && isDigits(loc[i+1:]) {
 		path, line = loc[:i], loc[i:]
@@ -160,7 +158,7 @@ func canonicalCases(in map[string][]string) map[string][]string {
 	return out
 }
 
-func verifyCase(dec *json.Decoder, dir, scenario string, steps []string) error {
+func verifyCase(dec *json.Decoder, scenario string, steps []string) error {
 	// A prior failure can skip a later step. Godog still resolves it and
 	// emits StepDefinitionFound, including for Background steps.
 	var bound string
@@ -169,7 +167,7 @@ func verifyCase(dec *json.Decoder, dir, scenario string, steps []string) error {
 		if err := dec.Decode(&e); err != nil {
 			return fmt.Errorf("incomplete case %s: %w", scenario, err)
 		}
-		loc := runnerLocation(dir, e.Location)
+		loc := canonicalLocation(e.Location)
 		switch e.Event {
 		case "StepDefinitionFound":
 			if e.Definition != "" {

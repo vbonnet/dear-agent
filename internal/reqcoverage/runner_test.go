@@ -60,7 +60,7 @@ func runFilteredSuite(t *testing.T, path, tags string) string {
 
 func TestVerifyRunnerResolvesProjectAndFeaturePaths(t *testing.T) {
 	dir := runnerProject(t)
-	for _, suitePath := range []string{"bdd", filepath.Join(dir, "bdd")} {
+	for _, suitePath := range []string{filepath.Join(dir, "bdd"), filepath.Join(dir, "bdd", "save.feature")} {
 		events := runFilteredSuite(t, suitePath, "@DEMO-01")
 		if strings.Contains(events, "other.feature") || !strings.Contains(events, "save.feature") {
 			t.Fatal("filter should select only the file that contributes coverage")
@@ -92,8 +92,8 @@ func TestVerifyRunnerRequiresOneCompleteRun(t *testing.T) {
 	if err != nil || !report.Passed() {
 		t.Fatalf("static trace: %v %v", report.Findings, err)
 	}
-	empty := runFilteredSuite(t, "bdd", "@NO-MATCH")
-	valid := runFilteredSuite(t, "bdd", "@DEMO-01")
+	empty := runFilteredSuite(t, filepath.Join(dir, "bdd"), "@NO-MATCH")
+	valid := runFilteredSuite(t, filepath.Join(dir, "bdd"), "@DEMO-01")
 	if strings.Contains(empty, "TestCaseStarted") || !strings.Contains(empty, "TestRunFinished") {
 		t.Fatal("expected a complete run with zero scenarios")
 	}
@@ -142,5 +142,22 @@ func TestVerifyRunnerMatchesPathsThroughSymlinks(t *testing.T) {
 				t.Errorf("project %s, evidence %s: %v", projectDir, evidenceDir, err)
 			}
 		}
+	}
+}
+
+func TestVerifyRunnerRejectsRelativeLocationsFromAnotherProject(t *testing.T) {
+	original := runnerProject(t)
+	report, _, err := CheckProject(original, "SPEC.md")
+	if err != nil || !report.Passed() {
+		t.Fatalf("static trace: %v %v", report.Findings, err)
+	}
+
+	// Run from a different project with identical contents and layout.
+	// Godog records no working directory for a relative discovery path.
+	runnerProject(t)
+	events := runFilteredSuite(t, "bdd", "@DEMO-01")
+	write(t, original, ".bddcoverage.ndjson", events)
+	if err := report.VerifyRunner(original); err == nil {
+		t.Fatal("credited another project's relative event stream")
 	}
 }

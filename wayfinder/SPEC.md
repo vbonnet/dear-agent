@@ -8,7 +8,8 @@
 ## Before BUILD
 
 For projects with `.bddcoverage.yml` that include SPEC, run the project's
-strict Godog suite from the project directory with
+strict Godog suite from the project directory. Use absolute feature paths
+in `godog.Options.Paths` and set
 `Format: "pretty,events:.bddcoverage.ndjson"`. Add `.bddcoverage.ndjson`
 to the project's `.gitignore`. Rerun after changing features, step definitions
 or runner filters. For test-driven development, an assertion may fail before
