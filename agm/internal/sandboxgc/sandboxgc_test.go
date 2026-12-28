@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -606,12 +607,17 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 }
 
 func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
 	bin := t.TempDir()
+	t.Setenv("PROBE_SLEEP", sleep)
 	t.Setenv("PATH", bin)
 	t.Setenv("EMITTED", filepath.Join(bin, "emitted"))
 	// Confirm the command actually emitted a usable but unrelated path
 	// before the deadline. Replace the shell so cancellation stops the wait.
-	const script = "#!/bin/sh\nprintf 'p1\\nn/bin/sh\\n'\n: > \"$EMITTED\"\nexec /bin/sleep 15\n"
+	const script = "#!/bin/sh\nprintf 'p1\\nn/bin/sh\\n'\n: > \"$EMITTED\"\nexec \"$PROBE_SLEEP\" 15\n"
 	if err := os.WriteFile(filepath.Join(bin, "lsof"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +627,7 @@ func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
 	c.ListProcPaths = NewChecker(base, nil).ListProcPaths
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := c.ReapContext(ctx, filepath.Join(base, "worker"))
+	err = c.ReapContext(ctx, filepath.Join(base, "worker"))
 	if _, statErr := os.Stat(os.Getenv("EMITTED")); statErr != nil {
 		t.Fatalf("probe never emitted its partial result: %v", statErr)
 	}
