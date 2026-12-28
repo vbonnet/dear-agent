@@ -68,5 +68,7 @@ is configured:
   `v2.19.0` by default. It checks the extracted `jaeger` executable against
   the platform's `jaeger-<version>-<goos>-<goarch>.sha256sum.txt` manifest
   before replacing the cached executable under `dear-agent/jaeger/` in the
-  user cache directory. The archive and manifest come from the release over
-  TLS. This detects corrupt downloads. It does not verify a GPG signature.
+  user cache directory. For example, tag `v2.19.0` on Apple silicon uses
+  `jaeger-2.19.0-darwin-arm64.sha256sum.txt`. The archive and manifest come
+  from the release over TLS. This detects corrupt downloads. It does not
+  verify a GPG signature.
