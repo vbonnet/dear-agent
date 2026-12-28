@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -14,15 +15,55 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/lock"
 )
 
-// TestMain cleans up stale lock files from previous crashed test runs
-// before any tests execute. Without this, a killed test process leaves
-// a lock file that causes all subsequent lock tests to fail.
+// Every test binary owns its state, including tests that take the server
+// lock indirectly. Never unlink a lock that a running AGM session may hold.
 func TestMain(m *testing.M) {
-	ReleaseTmuxLock()
-	uid := os.Getuid()
-	lockPath := fmt.Sprintf("/tmp/agm-%d/tmux-server.lock", uid)
-	os.Remove(lockPath)
-	os.Exit(m.Run())
+	state, err := os.MkdirTemp("", "agm-tmux-test-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(state)
+	if err := os.Setenv("AGM_STATE_DIR", state); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
+
+// A test binary launched from another AGM session must neither take over
+// that session's lock nor unlink it during startup or cleanup.
+func TestTmuxLock_LeavesCallerStateAlone(t *testing.T) {
+	const child = "AGM_TEST_TMUX_LOCK_CHILD"
+	if os.Getenv(child) == "1" {
+		if err := AcquireTmuxLock(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReleaseTmuxLock(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	parent := t.TempDir()
+	path := filepath.Join(parent, "tmux-server.lock")
+	const owner = "caller\n"
+	if err := os.WriteFile(path, []byte(owner), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "AGM_STATE_DIR="+parent, child+"=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child lock test: %v\n%s", err, out)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !os.SameFile(before, after) || string(got) != owner {
+		t.Fatalf("child changed caller lock: contents=%q err=%v", got, err)
+	}
 }
 
 // TestTmuxLock_AcquireRelease tests basic lock acquisition and release
@@ -299,8 +340,9 @@ func TestTmuxLock_Performance_Throughput(t *testing.T) {
 
 // TestTmuxLock_LockPath tests that lock path is correctly scoped to tmux operations
 func TestTmuxLock_LockPath(t *testing.T) {
-	uid := os.Getuid()
-	expectedPath := fmt.Sprintf("/tmp/agm-%d/tmux-server.lock", uid)
+	state := t.TempDir()
+	t.Setenv("AGM_STATE_DIR", state)
+	expectedPath := filepath.Join(state, "tmux-server.lock")
 
 	// Acquire lock and verify file exists
 	if err := AcquireTmuxLock(); err != nil {
@@ -309,8 +351,16 @@ func TestTmuxLock_LockPath(t *testing.T) {
 	defer ReleaseTmuxLock()
 
 	// Verify lock file exists at expected path
-	if _, err := os.Stat(expectedPath); os.IsNotExist(err) {
-		t.Errorf("Lock file not found at %s", expectedPath)
+	if _, err := os.Stat(expectedPath); err != nil {
+		t.Errorf("expected a lock at %s: %v", expectedPath, err)
+	}
+}
+
+func TestTmuxLock_DefaultStateDir(t *testing.T) {
+	// Verify the production default without opening or removing anything there.
+	t.Setenv("AGM_STATE_DIR", "")
+	if got, want := getStateDir(), fmt.Sprintf("/tmp/agm-%d", os.Getuid()); got != want {
+		t.Errorf("default state directory = %q, want %q", got, want)
 	}
 }
 
@@ -434,20 +484,11 @@ func TestTmuxLock_StressTest_Concurrent(t *testing.T) {
 		successCount.Load(), lockContentionCount.Load())
 }
 
-// TestTmuxLock_CrossProcess tests lock behavior across processes (if possible)
+// TestTmuxLock_CrossProcess checks contention on an independent file handle.
 func TestTmuxLock_CrossProcess(t *testing.T) {
-	// This is a placeholder for cross-process testing
-	// In a real scenario, you'd use exec.Command to spawn child processes
-	// For now, we verify the lock file mechanism works at the syscall level
-
-	uid := os.Getuid()
-	lockPath := fmt.Sprintf("/tmp/agm-%d/tmux-server.lock", uid)
-
-	// Clean up
-	defer func() {
-		os.Remove(lockPath)
-		ReleaseTmuxLock()
-	}()
+	state := t.TempDir()
+	t.Setenv("AGM_STATE_DIR", state)
+	lockPath := filepath.Join(state, "tmux-server.lock")
 
 	// Acquire lock
 	if err := AcquireTmuxLock(); err != nil {
@@ -463,9 +504,9 @@ func TestTmuxLock_CrossProcess(t *testing.T) {
 	defer otherLock.Unlock()
 
 	// This should fail because we already hold the lock
-	err = otherLock.TryLock()
-	if err == nil {
-		t.Error("Second process should not be able to acquire lock")
+	var contention *lock.LockError
+	if err := otherLock.TryLock(); !errors.As(err, &contention) {
+		t.Errorf("independent handle should report contention, got %v", err)
 	}
 }
 
@@ -701,11 +742,7 @@ func TestWithTmuxLock_ConcurrentAccess(t *testing.T) {
 func cleanupTmuxLock(t *testing.T) {
 	t.Helper()
 
-	// Release any held lock
-	ReleaseTmuxLock()
-
-	// Remove lock file
-	uid := os.Getuid()
-	lockPath := fmt.Sprintf("/tmp/agm-%d/tmux-server.lock", uid)
-	os.Remove(lockPath)
+	if err := ReleaseTmuxLock(); err != nil {
+		t.Errorf("release test lock: %v", err)
+	}
 }
