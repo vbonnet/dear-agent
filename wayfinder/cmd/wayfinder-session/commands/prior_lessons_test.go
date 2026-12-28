@@ -22,13 +22,22 @@ func TestPriorLessonsCLI(t *testing.T) {
 	fixture, err := os.ReadFile("../internal/validator/testdata/research-valid-100.md")
 	require.NoError(t, err)
 	research := strings.Replace(string(fixture), "---\n", "---\nwayfinder_session_id: lessons\ncreated_at: 2026-01-01T00:00:00Z\n", 1)
-	const search = "\n## Prior lessons\n\nSearched: archive for validation\nFound: "
+	const section = "\n## Prior lessons\n\nSearched: "
+	const search = section + "archive for validation\nFound: "
 	for _, tc := range []struct {
 		name, lessons  string
 		legacy, refuse bool
 	}{
 		{name: "missing", refuse: true},
 		{name: "placeholder", lessons: search + "<lesson>", refuse: true},
+		{name: "unfilled source", lessons: section + "archive for <source>\nFound: none", refuse: true},
+		{name: "unfilled link", lessons: search + "see <link>", refuse: true},
+		{name: "unfilled summary", lessons: search + "<summary> - none", refuse: true},
+		{name: "self-closing placeholder", lessons: search + "see <source/>", refuse: true},
+		{name: "bare search marker", lessons: section + "+\nFound: none", refuse: true},
+		{name: "bare finding marker", lessons: search + "-", refuse: true},
+		{name: "formatted answer", lessons: search + `<a href="RETRO-1.md"><strong>RETRO-1</strong></a><br/>Check <code>--help</code>`},
+		{name: "signed search term", lessons: section + "archive for C++\nFound: -1 means unlimited"},
 		{name: "nothing found", lessons: search + "none"},
 		{name: "completed before the requirement", legacy: true},
 	} {

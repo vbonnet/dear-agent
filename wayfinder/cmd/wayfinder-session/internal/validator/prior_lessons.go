@@ -132,13 +132,17 @@ func lessonProse(block ast.Node, source []byte) string {
 				out.WriteByte('\n')
 			}
 		case *ast.RawHTML:
-			// Goldmark also parses <lesson> and <where> as HTML. Hide
-			// formatting and comments, but keep template tokens so the
-			// rest of a sentence cannot make an unfilled field pass.
+			// A template token can also be a real tag, like <source> or
+			// <link>. Only inline formatting can safely disappear.
 			tags := html.NewTokenizer(bytes.NewReader(inline.Segments.Value(source)))
 			kind := tags.Next()
-			if (kind == html.StartTagToken || kind == html.SelfClosingTagToken) && tags.Token().DataAtom == 0 {
-				out.WriteString("<placeholder>")
+			if kind == html.StartTagToken || kind == html.SelfClosingTagToken {
+				switch tags.Token().Data {
+				case "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "ins", "kbd", "mark",
+					"q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr":
+				default:
+					out.WriteString("<placeholder>")
+				}
 			}
 		case *ast.AutoLink:
 			out.Write(inline.Label(source))
@@ -179,7 +183,7 @@ func lessonFieldAnswered(value string, following []string) bool {
 		answer.WriteString(strings.TrimLeft(line, " \t-*+"))
 	}
 	text := strings.TrimFunc(answer.String(), func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || strings.ContainsRune("*_`", r)
+		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || strings.ContainsRune("*_`-+", r)
 	})
 	return text != "" && !lessonPlaceholderRe.MatchString(text)
 }
