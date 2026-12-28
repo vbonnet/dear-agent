@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ func TestMain(m *testing.M) {
 // that session's lock nor unlink it during startup or cleanup.
 func TestTmuxLock_LeavesCallerStateAlone(t *testing.T) {
 	const child = "AGM_TEST_TMUX_LOCK_CHILD"
+	const witness = "child acquired and released the tmux lock"
 	if os.Getenv(child) == "1" {
 		if err := AcquireTmuxLock(); err != nil {
 			t.Fatal(err)
@@ -40,6 +42,7 @@ func TestTmuxLock_LeavesCallerStateAlone(t *testing.T) {
 		if err := ReleaseTmuxLock(); err != nil {
 			t.Fatal(err)
 		}
+		fmt.Println(witness)
 		return
 	}
 	parent := t.TempDir()
@@ -54,8 +57,8 @@ func TestTmuxLock_LeavesCallerStateAlone(t *testing.T) {
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
 	cmd.Env = append(os.Environ(), "AGM_STATE_DIR="+parent, child+"=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("child lock test: %v\n%s", err, out)
+	if out, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(out, []byte(witness)) {
+		t.Fatalf("child did not confirm a lock cycle: %v\n%s", err, out)
 	}
 	after, err := os.Stat(path)
 	if err != nil {
