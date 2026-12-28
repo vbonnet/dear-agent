@@ -530,10 +530,8 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	for _, tool := range []string{"mount", "lsof"} {
-		script := "#!/bin/sh\nprintf '%s' \"$" + strings.ToUpper(tool) + "_OUTPUT\"\n"
-		if tool == "lsof" {
-			script += "exit \"${LSOF_EXIT:-0}\"\n"
-		}
+		prefix := strings.ToUpper(tool)
+		script := "#!/bin/sh\nprintf '%s' \"$" + prefix + "_OUTPUT\"\nexit \"${" + prefix + "_EXIT:-0}\"\n"
 		if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -545,8 +543,8 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 	const mounts = "rootfs on / type ext4 (rw)\n"
 	liveProc := "p42\nn" + dir + "/upper/file\n"
 	for _, tc := range []struct {
-		name, lsof, lsofExit, mount string
-		reason, failure             string
+		name, lsof, lsofExit, mount, mountExit string
+		reason, failure                        string
 	}{
 		{name: "clear", lsof: procs, mount: mounts},
 		{name: "live process", lsof: liveProc, mount: mounts, reason: ReasonLiveProcess},
@@ -555,8 +553,11 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 		{name: "empty lsof", mount: mounts, reason: ReasonLiveProcess, failure: "no usable process paths"},
 		{name: "malformed lsof", lsof: malformed, mount: mounts, reason: ReasonLiveProcess, failure: "no usable process paths"},
 		{name: "nonzero unusable lsof", lsof: malformed, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess, failure: "exit status 7"},
-		{name: "nonzero clear lsof", lsof: procs, lsofExit: "7", mount: mounts},
+		{name: "partial lsof", lsof: procs, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess, failure: "exit status 7"},
+		{name: "incomplete lsof", lsof: procs, lsofExit: "1", mount: mounts, reason: ReasonLiveProcess, failure: "exit status 1"},
 		{name: "nonzero live lsof", lsof: liveProc, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess},
+		{name: "failed mount", lsof: procs, mountExit: "1", reason: ReasonMountInside, failure: "running mount"},
+		{name: "partial mount", lsof: procs, mount: mounts, mountExit: "7", reason: ReasonMountInside, failure: "running mount"},
 		{name: "empty mount", lsof: procs, reason: ReasonMountInside, failure: "no usable mount points"},
 		{name: "malformed mount", lsof: procs, mount: "no records\n", reason: ReasonMountInside, failure: "no usable mount points"},
 	} {
@@ -564,6 +565,7 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 			t.Setenv("LSOF_OUTPUT", tc.lsof)
 			t.Setenv("LSOF_EXIT", tc.lsofExit)
 			t.Setenv("MOUNT_OUTPUT", tc.mount)
+			t.Setenv("MOUNT_EXIT", tc.mountExit)
 			// Exercise both command probes through Reap. Only the fake host
 			// receives unmount and removal requests.
 			var host fakeHost
@@ -596,6 +598,37 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 			if !errors.As(err, &refusal) || refusal.Reason != tc.reason || refusal.ProbeFailure != (tc.failure != "") || !strings.Contains(refusal.Detail, tc.failure) {
 				t.Fatalf("expected %s refusal (probe failure %q), got %v", tc.reason, tc.failure, err)
 			}
+			if tc.lsof == liveProc && refusal.ProcessID != 42 {
+				t.Errorf("lost positive evidence of process 42: %v", refusal)
+			}
 		})
+	}
+}
+
+func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("EMITTED", filepath.Join(bin, "emitted"))
+	// Confirm the command actually emitted a usable but unrelated path
+	// before the deadline. Replace the shell so cancellation stops the wait.
+	const script = "#!/bin/sh\nprintf 'p1\\nn/bin/sh\\n'\n: > \"$EMITTED\"\nexec /bin/sleep 15\n"
+	if err := os.WriteFile(filepath.Join(bin, "lsof"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(t.TempDir(), ".agm", "sandboxes")
+	var host fakeHost
+	c := host.checker(base, false)
+	c.ListProcPaths = NewChecker(base, nil).ListProcPaths
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := c.ReapContext(ctx, filepath.Join(base, "worker"))
+	if _, statErr := os.Stat(os.Getenv("EMITTED")); statErr != nil {
+		t.Fatalf("probe never emitted its partial result: %v", statErr)
+	}
+	var refusal *RefusalError
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) || !errors.As(err, &refusal) ||
+		!refusal.ProbeFailure || refusal.Reason != ReasonLiveProcess || refusal.ProcessID != 0 ||
+		len(host.unmounted) != 0 || len(host.removed) != 0 {
+		t.Fatalf("partial probe: err=%v unmounted=%v removed=%v", err, host.unmounted, host.removed)
 	}
 }

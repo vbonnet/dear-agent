@@ -91,7 +91,8 @@ type Checker struct {
 	// ListMounts returns the mount points currently in the mount table.
 	ListMounts func(context.Context) ([]string, error)
 	// ListProcPaths returns every (pid, path) the process table currently
-	// holds open (cwd + open fds).
+	// holds open (cwd + open fds). Paths returned with an error can prove
+	// that a sandbox is in use, never that it is safe to remove.
 	ListProcPaths func(context.Context) ([]ProcPath, error)
 	// LiveSessionIDs returns the set of session IDs that are NOT archived.
 	// A nil function disables the live-session gate (only valid for the
@@ -222,21 +223,17 @@ func (c *Checker) CheckReapableContext(ctx context.Context, dir string) error {
 	}
 
 	procs, err := c.ListProcPaths(ctx)
+	if pp, found := ProcessInside(procs, dir); found {
+		return &RefusalError{Path: dir, Reason: ReasonLiveProcess,
+			Detail: fmt.Sprintf("pid %d holds %s", pp.PID, pp.Path), ProcessID: pp.PID}
+	}
 	if err != nil {
 		// Fail CLOSED: unknown process state means the dir may be in use.
 		return &RefusalError{Path: dir, Reason: ReasonLiveProcess,
 			Detail:       fmt.Sprintf("cannot enumerate process paths: %v", err),
 			ProbeFailure: true}
 	}
-	if err := contextRefusal(ctx, dir, "after process inspection"); err != nil {
-		return err
-	}
-	if pp, found := ProcessInside(procs, dir); found {
-		return &RefusalError{Path: dir, Reason: ReasonLiveProcess,
-			Detail: fmt.Sprintf("pid %d holds %s", pp.PID, pp.Path), ProcessID: pp.PID}
-	}
-
-	return nil
+	return contextRefusal(ctx, dir, "after process inspection")
 }
 
 // MountedInside reports whether the mount table currently shows a mount point
@@ -389,9 +386,8 @@ func ParseMountOutput(out string) []string {
 }
 
 // listProcPathsFromLsof shells out to lsof for every path any process holds
-// (cwd + open fds). lsof can exit non-zero when it cannot stat some files.
-// Accept that exit only with usable paths. A timeout always fails closed,
-// even if lsof produced partial output.
+// (cwd + open fds). An unsuccessful scan can still identify a live process,
+// but unrelated paths cannot establish that the scan was complete.
 func listProcPathsFromLsof(parent context.Context) ([]ProcPath, error) {
 	ctx, cancel := context.WithTimeout(parent, lsofCmdTimeout)
 	defer cancel()
@@ -400,10 +396,10 @@ func listProcPathsFromLsof(parent context.Context) ([]ProcPath, error) {
 		return nil, fmt.Errorf("running lsof: %w", ctxErr)
 	}
 	paths := ParseLsofOutput(string(out))
+	if err != nil {
+		return paths, fmt.Errorf("running lsof: %w", err)
+	}
 	if len(paths) == 0 {
-		if err != nil {
-			return nil, fmt.Errorf("running lsof: %w", err)
-		}
 		return nil, errors.New("lsof returned no usable process paths")
 	}
 	return paths, nil
