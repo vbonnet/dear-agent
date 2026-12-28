@@ -11,8 +11,9 @@ For projects with `.bddcoverage.yml` that include SPEC, run the project's
 strict Godog suite from the project directory with
 `Format: "pretty,events:.bddcoverage.ndjson"`. Add `.bddcoverage.ndjson`
 to the project's `.gitignore`. Rerun after changing features, step definitions
-or runner filters. [RQC-19](../internal/reqcoverage/SPEC.md) defines which
-cases need evidence and why a bound assertion may still fail.
+or runner filters. For test-driven development, an assertion may fail before
+implementation. The runner must still discover each credited case and bind
+every step, as [RQC-19](../internal/reqcoverage/SPEC.md) requires.
 
 ## EARS requirements
 
