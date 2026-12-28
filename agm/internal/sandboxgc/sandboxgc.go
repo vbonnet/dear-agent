@@ -27,6 +27,7 @@ package sandboxgc
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -340,7 +341,7 @@ func listMountsFromMountCmd(parent context.Context) ([]string, error) {
 	}
 	mounts := ParseMountOutput(string(out))
 	if len(mounts) == 0 {
-		return nil, fmt.Errorf("mount returned no usable mount points")
+		return nil, errors.New("mount returned no usable mount points")
 	}
 	return mounts, nil
 }
@@ -388,10 +389,9 @@ func ParseMountOutput(out string) []string {
 }
 
 // listProcPathsFromLsof shells out to lsof for every path any process holds
-// (cwd + open fds). lsof exits non-zero when it cannot stat some files, so a
-// non-zero exit with usable output is tolerated; no output at all is an error
-// (fail closed at the caller). Timeout-bounded so a hung filesystem cannot
-// wedge GC; a timeout also fails closed — partial output is never trusted.
+// (cwd + open fds). lsof can exit non-zero when it cannot stat some files.
+// Accept that exit only with usable paths. A timeout always fails closed,
+// even if lsof produced partial output.
 func listProcPathsFromLsof(parent context.Context) ([]ProcPath, error) {
 	ctx, cancel := context.WithTimeout(parent, lsofCmdTimeout)
 	defer cancel()
@@ -399,12 +399,12 @@ func listProcPathsFromLsof(parent context.Context) ([]ProcPath, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, fmt.Errorf("running lsof: %w", ctxErr)
 	}
-	if len(out) == 0 && err != nil {
-		return nil, fmt.Errorf("running lsof: %w", err)
-	}
 	paths := ParseLsofOutput(string(out))
 	if len(paths) == 0 {
-		return nil, fmt.Errorf("lsof returned no usable process paths")
+		if err != nil {
+			return nil, fmt.Errorf("running lsof: %w", err)
+		}
+		return nil, errors.New("lsof returned no usable process paths")
 	}
 	return paths, nil
 }

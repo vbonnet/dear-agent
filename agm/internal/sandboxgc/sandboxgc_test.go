@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -530,6 +531,9 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 	t.Setenv("PATH", bin)
 	for _, tool := range []string{"mount", "lsof"} {
 		script := "#!/bin/sh\nprintf '%s' \"$" + strings.ToUpper(tool) + "_OUTPUT\"\n"
+		if tool == "lsof" {
+			script += "exit \"${LSOF_EXIT:-0}\"\n"
+		}
 		if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -537,29 +541,48 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 	base := filepath.Join(t.TempDir(), ".agm", "sandboxes")
 	dir := filepath.Join(base, "worker")
 	const procs = "p1\nn/bin/sh\n"
+	const malformed = "p42\nnpipe:[123]\n"
 	const mounts = "rootfs on / type ext4 (rw)\n"
+	liveProc := "p42\nn" + dir + "/upper/file\n"
 	for _, tc := range []struct {
-		name, lsof, mount string
-		reason, failure   string
+		name, lsof, lsofExit, mount string
+		reason, failure             string
 	}{
-		{"clear", procs, mounts, "", ""},
-		{"live process", "p42\nn" + dir + "/upper/file\n", mounts, ReasonLiveProcess, ""},
-		{"live mount", procs, "overlay on " + dir + "/merged (fuse, local)\n", ReasonMountInside, ""},
-		{"empty lsof", "", mounts, ReasonLiveProcess, "no usable process paths"},
-		{"malformed lsof", "p42\nnpipe:[123]\n", mounts, ReasonLiveProcess, "no usable process paths"},
-		{"empty mount", procs, "", ReasonMountInside, "no usable mount points"},
-		{"malformed mount", procs, "no records\n", ReasonMountInside, "no usable mount points"},
+		{name: "clear", lsof: procs, mount: mounts},
+		{name: "live process", lsof: liveProc, mount: mounts, reason: ReasonLiveProcess},
+		{name: "BSD live mount", lsof: procs, mount: "overlay on " + dir + "/merged (fuse, local)\n", reason: ReasonMountInside},
+		{name: "Linux live mount", lsof: procs, mount: "overlay on " + dir + " type overlay (rw)\n", reason: ReasonMountInside},
+		{name: "empty lsof", mount: mounts, reason: ReasonLiveProcess, failure: "no usable process paths"},
+		{name: "malformed lsof", lsof: malformed, mount: mounts, reason: ReasonLiveProcess, failure: "no usable process paths"},
+		{name: "nonzero unusable lsof", lsof: malformed, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess, failure: "exit status 7"},
+		{name: "nonzero clear lsof", lsof: procs, lsofExit: "7", mount: mounts},
+		{name: "nonzero live lsof", lsof: liveProc, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess},
+		{name: "empty mount", lsof: procs, reason: ReasonMountInside, failure: "no usable mount points"},
+		{name: "malformed mount", lsof: procs, mount: "no records\n", reason: ReasonMountInside, failure: "no usable mount points"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("LSOF_OUTPUT", tc.lsof)
+			t.Setenv("LSOF_EXIT", tc.lsofExit)
 			t.Setenv("MOUNT_OUTPUT", tc.mount)
 			// Exercise both command probes through Reap. Only the fake host
 			// receives unmount and removal requests.
 			var host fakeHost
 			c := host.checker(base, false)
 			probes := NewChecker(base, nil)
-			c.ListProcPaths, c.ListMounts = probes.ListProcPaths, probes.ListMounts
+			c.ListProcPaths = probes.ListProcPaths
+			mountRead := false
+			c.ListMounts = func(ctx context.Context) ([]string, error) {
+				// SGC-08 requires an overlay unmount attempt before the re-read.
+				if !slices.Contains(host.unmounted, filepath.Join(dir, "merged")) || len(host.removed) != 0 {
+					t.Errorf("out-of-order mount read: unmounted = %v, removed = %v", host.unmounted, host.removed)
+				}
+				mountRead = true
+				return probes.ListMounts(ctx)
+			}
 			err := c.Reap(dir)
+			if mountRead != (tc.reason != ReasonLiveProcess) {
+				t.Errorf("mount read = %v for expected refusal %q", mountRead, tc.reason)
+			}
 			if tc.reason == "" {
 				if err != nil || len(host.removed) != 1 || host.removed[0] != dir {
 					t.Fatalf("clear inventory: Reap = %v, removed = %v", err, host.removed)
