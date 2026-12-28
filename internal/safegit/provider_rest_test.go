@@ -1,0 +1,263 @@
+package safegit
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	cloudHead = "1111111111111111111111111111111111111111"
+	cloudBase = "2222222222222222222222222222222222222222"
+)
+
+// cloudGH puts a gh on PATH that behaves like one in a cloud session: it
+// answers the REST endpoints in replies and refuses everything else, `gh pr`
+// and GraphQL included. It returns the path of its call log.
+func cloudGH(t *testing.T, replies map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + dir + "/log\ncase \"$*\" in\n")
+	i := 0
+	for call, reply := range replies {
+		file := filepath.Join(dir, fmt.Sprintf("reply-%d", i))
+		if err := os.WriteFile(file, []byte(reply), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&script, "  %q) cat %s ;;\n", call, file)
+		i++
+	}
+	script.WriteString("  *) echo \"HTTP 403: refused: $*\" >&2; exit 1 ;;\nesac\n")
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(cloudSessionEnv, "true")
+	return filepath.Join(dir, "log")
+}
+
+const (
+	callPull     = "api repos/o/r/pulls/7"
+	callCommits  = "api --paginate --slurp repos/o/r/pulls/7/commits?per_page=100"
+	callReviews  = "api --paginate --slurp repos/o/r/pulls/7/reviews?per_page=100"
+	callComments = "api --paginate --slurp repos/o/r/pulls/7/comments?per_page=100"
+	callThreads  = "api repos/o/r/pulls/7/ccr/review_threads"
+	callRules    = "api --paginate --slurp repos/o/r/rules/branches/main?per_page=100"
+	callBranch   = "api repos/o/r/branches/main"
+	callRuns     = "api --paginate --slurp repos/o/r/commits/" + cloudHead + "/check-runs?filter=latest&per_page=100"
+	callActions  = "api --paginate --slurp repos/o/r/actions/runs?head_sha=" + cloudHead + "&per_page=100"
+	callStatuses = "api --paginate --slurp repos/o/r/commits/" + cloudHead + "/status?per_page=100"
+	callBaseRef  = "api repos/o/r/git/ref/heads%2Fmain"
+	callCompare  = "api repos/o/r/compare/" + cloudBase + "..." + cloudHead
+	callMerge    = "api -X PUT repos/o/r/pulls/7/merge -f merge_method=squash -f sha=" + cloudHead
+)
+
+func cloudPull(state, mergeState string, merged bool) string {
+	return fmt.Sprintf(`{"number":7,"title":"T","html_url":"https://github.com/o/r/pull/7","state":%q,"merged":%t,
+		"draft":false,"mergeable":true,"mergeable_state":%q,"base":{"ref":"main"},
+		"head":{"ref":"no-such-local-branch","sha":%q,"repo":{"name":"r","owner":{"login":"o"}}}}`,
+		state, merged, mergeState, cloudHead)
+}
+
+// cloudReplies is a pull request that passes every gate.
+func cloudReplies() map[string]string {
+	return map[string]string{
+		callPull:     cloudPull("open", "clean", false),
+		callCommits:  `[[{"sha":"` + cloudHead + `","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}]]`,
+		callReviews:  `[[]]`,
+		callComments: `[[{"id":1,"body":"fix this","user":{"login":"reviewer"}},{"id":2,"body":"done","in_reply_to_id":1,"user":{"login":"author"}}]]`,
+		callThreads:  `[{"resolved":true,"outdated":false,"path":"a.go","comment_ids":[1,2]}]`,
+		callRules:    `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Build","integration_id":15368}]}}]]`,
+		callBranch:   `{"name":"main","protected":true,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}`,
+		callRuns:     cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":1}}`),
+		callActions:  `[{"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":2},{"workflow_id":8,"event":"pull_request","check_suite_id":3}]}]`,
+		callStatuses: `[{"total_count":0,"statuses":[]}]`,
+		callBaseRef:  `{"ref":"refs/heads/main","object":{"sha":"` + cloudBase + `","type":"commit"}}`,
+		callCompare:  `{"status":"ahead","base_commit":{"sha":"` + cloudBase + `"},"merge_base_commit":{"sha":"` + cloudBase + `"}}`,
+	}
+}
+
+func cloudRuns(total int, runs ...string) string {
+	return fmt.Sprintf(`[{"total_count":%d,"check_runs":[%s]}]`, total, strings.Join(runs, ","))
+}
+
+func cloudDryRun(t *testing.T, change func(map[string]string)) error {
+	t.Helper()
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	replies := cloudReplies()
+	if change != nil {
+		change(replies)
+	}
+	cloudGH(t, replies)
+	return SafeMergeContext(context.Background(), MergeConfig{PRNumber: 7, Repo: "o/r", DryRun: true})
+}
+
+// Every gate has to hold in a cloud session, and has to block when its answer
+// is missing or incomplete rather than read an omission as a pass.
+func TestCloudGates(t *testing.T) {
+	build := func(suite int, conclusion, started string) string {
+		return fmt.Sprintf(`{"name":"Build","status":"completed","conclusion":%q,"started_at":%q,"app":{"id":15368},"check_suite":{"id":%d}}`,
+			conclusion, started, suite)
+	}
+	const early, late = "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"
+	set := func(call, reply string) func(map[string]string) {
+		return func(r map[string]string) { r[call] = reply }
+	}
+	classic := func(protection string) func(map[string]string) {
+		return set(callBranch, `{"name":"main","protection":`+protection+`}`)
+	}
+	tests := []struct {
+		name   string
+		change func(map[string]string)
+		want   string // empty when every gate passes
+	}{
+		{"everything passes", nil, ""},
+		{"only an informational check fails", set(callPull, cloudPull("open", "unstable", false)), ""},
+
+		{"merged", set(callPull, cloudPull("closed", "unknown", true)), "is MERGED"},
+		{"closed", set(callPull, cloudPull("closed", "clean", false)), "is CLOSED"},
+		{"conflicts", set(callPull, cloudPull("open", "dirty", false)), "CONFLICTS"},
+		{"draft", set(callPull, strings.Replace(cloudPull("open", "draft", false), `"draft":false`, `"draft":true`, 1)), "DRAFT"},
+		{"reply for another pull request", set(callPull, strings.Replace(cloudPull("open", "clean", false), `"number":7`, `"number":8`, 1)), "not that pull request"},
+		{"GitHub blocks for a reason of its own", set(callPull, cloudPull("open", "blocked", false)), "provider-agreement gate"},
+		{"GitHub has not decided", set(callPull, cloudPull("open", "unknown", false)), "provider-agreement gate"},
+
+		{"required check failed", set(callRuns, cloudRuns(1, build(1, "failure", early))), "checks failed: Build"},
+		{"required check cancelled", set(callRuns, cloudRuns(1, build(1, "cancelled", early))), "checks failed: Build"},
+		{"required check missing", set(callRuns, cloudRuns(0)), "checks still pending: Build"},
+		{"required check running", set(callRuns, cloudRuns(1, `{"name":"Build","status":"in_progress","conclusion":null,"app":{"id":15368},"check_suite":{"id":1}}`)), "checks still pending: Build"},
+		{"another app's check of the same name", set(callRuns, cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"success","app":{"id":1},"check_suite":{"id":1}}`)), "checks still pending: Build"},
+		{"a status does not answer for an app", func(r map[string]string) {
+			r[callRuns] = cloudRuns(0)
+			r[callStatuses] = `[{"total_count":1,"statuses":[{"context":"Build","state":"success"}]}]`
+		}, "checks still pending: Build"},
+		{"a rerun replaces the failure", set(callRuns, cloudRuns(2, build(1, "failure", early), build(2, "success", late))), ""},
+		{"a rerun that fails replaces the pass", set(callRuns, cloudRuns(2, build(2, "failure", late), build(1, "success", early))), "checks failed: Build"},
+		{"a rerun still going", set(callRuns, cloudRuns(2, build(1, "success", late), `{"name":"Build","status":"queued","conclusion":null,"app":{"id":15368},"check_suite":{"id":2}}`)), "checks still pending: Build"},
+		{"another workflow's failure is not a rerun", set(callRuns, cloudRuns(2, build(3, "failure", early), build(1, "success", late))), "checks failed: Build"},
+		{"an unlisted suite's failure is not a rerun", set(callRuns, cloudRuns(2, build(99, "failure", early), build(1, "success", late))), "checks failed: Build"},
+		{"check runs cut short", set(callRuns, cloudRuns(2, build(1, "success", early))), "got 1 of 2"},
+		{"statuses cut short", set(callStatuses, `[{"total_count":3,"statuses":[]}]`), "got 0 of 3"},
+
+		{"classic protection adds a check", classic(`{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["Lint"],"checks":[{"context":"Lint","app_id":null}]}}`), "checks still pending: Lint"},
+		{"classic protection without checks", classic(`{"enabled":true,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}`), ""},
+		{"classic protection not stated", set(callBranch, `{"name":"main"}`), "does not say whether"},
+		{"classic protection without its checks", classic(`{"enabled":true}`), "required checks are missing"},
+
+		{"open thread", set(callThreads, `[{"resolved":false,"outdated":true,"path":"a.go","comment_ids":[1,2]}]`), `@reviewer (outdated): "fix this" [comment 1]`},
+		{"thread left out", set(callThreads, `[]`), "comment 1 opens a thread the list leaves out"},
+		{"thread that does not say", set(callThreads, `[{"path":"a.go","comment_ids":[1,2]}]`), "does not say whether it is resolved"},
+
+		{"new commit", set(callCommits, `[[{"sha":"`+cloudHead+`","commit":{"committer":{"date":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}]]`), "soak gate"},
+		{"head not among the commits", set(callCommits, `[[{"sha":"`+cloudBase+`","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}]]`), "no dated entry for head"},
+		{"base moved on", set(callCompare, `{"status":"diverged","base_commit":{"sha":"`+cloudBase+`"},"merge_base_commit":{"sha":"`+cloudHead+`"}}`), "does not contain live base"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := cloudDryRun(t, tc.change)
+			if tc.want == "" && err != nil {
+				t.Fatalf("err = %v, want every gate to pass", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	for _, call := range []string{callPull, callCommits, callComments, callThreads, callRules, callBranch, callRuns, callActions, callStatuses, callBaseRef, callCompare} {
+		t.Run("refused "+call, func(t *testing.T) {
+			if err := cloudDryRun(t, func(r map[string]string) { delete(r, call) }); err == nil {
+				t.Fatal("the gates passed without this answer")
+			}
+		})
+	}
+}
+
+// The merge has to be the REST one, pinned to the head the gates saw.
+func TestCloudMergeUsesPinnedREST(t *testing.T) {
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	replies := cloudReplies()
+	log := cloudGH(t, replies)
+	// The pull request reads as merged once the merge has been requested.
+	gh := filepath.Join(filepath.Dir(log), "gh")
+	script, err := os.ReadFile(gh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := filepath.Join(filepath.Dir(log), "merged")
+	if err := os.WriteFile(merged, []byte(cloudPull("closed", "unknown", true)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	patched := strings.Replace(string(script), "case \"$*\" in\n", fmt.Sprintf(
+		"if [ \"$*\" = %q ]; then touch %[2]s.done; exit 0; fi\nif [ -e %[2]s.done ] && [ \"$*\" = %q ]; then cat %[2]s; exit 0; fi\ncase \"$*\" in\n",
+		callMerge, merged, callPull), 1)
+	if err := os.WriteFile(gh, []byte(patched), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SafeMergeContext(context.Background(), MergeConfig{
+		PRNumber: 7, Repo: "o/r", WatchTimeout: 10 * time.Second, WatchInterval: time.Millisecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(calls), callMerge+"\n"); got != 1 {
+		t.Fatalf("requested the merge %d times, want once:\n%s", got, calls)
+	}
+}
+
+func TestBuildRESTMergeArgsNeedsHead(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("built a merge that is not pinned to a head")
+		}
+	}()
+	BuildRESTMergeArgs(7, "o/r", "")
+}
+
+func TestCloudPRViewRefusesUnknownField(t *testing.T) {
+	cloudGH(t, cloudReplies())
+	if out, err := prViewJSON(context.Background(), 7, "o/r", "state,autoMergeRequest"); err == nil {
+		t.Fatalf("prViewJSON() = %s, want an error for a field REST does not answer", out)
+	}
+}
+
+// The expected-reviewer gate and the flake valve are off in this repository
+// but on elsewhere, so their inputs are checked too.
+func TestCloudReviewerAndFlakeInputs(t *testing.T) {
+	replies := cloudReplies()
+	replies[callReviews] = `[[{"user":{"login":"bot[bot]"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"},{"user":{"login":"late"},"state":"PENDING"}]]`
+	replies[callRuns] = cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"failure","details_url":"https://github.com/o/r/actions/runs/42/job/1","app":{"id":15368},"check_suite":{"id":1}}`)
+	cloudGH(t, replies)
+	if err := checkExpectedReviewers(7, "o/r", []ExpectedReviewer{{Login: "bot", RequireNewerThanPush: true}}, time.Now()); err != nil {
+		t.Fatalf("a submitted review did not count: %v", err)
+	}
+	view, err := prViewJSON(context.Background(), 7, "o/r", "reviews")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got reviewerView
+	if err := json.Unmarshal(view, &got); err != nil || len(got.Reviews) != 1 {
+		t.Fatalf("reviews = %+v, err = %v, want only the submitted one", got.Reviews, err)
+	}
+	out, err := flakeChecksJSON(7, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing, err := parseFailingChecks(out)
+	if err != nil || len(failing) != 1 || failing[0].RunID != "42" {
+		t.Fatalf("failing = %+v, err = %v, want the run to rerun", failing, err)
+	}
+	want := []string{"gh", "api", "-X", "POST", "repos/o/r/actions/runs/42/rerun-failed-jobs"}
+	if got := buildRESTRerunArgs("42", "o/r"); !slices.Equal(got, want) {
+		t.Fatalf("rerun = %q, want %q", got, want)
+	}
+}

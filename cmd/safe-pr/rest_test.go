@@ -1,0 +1,181 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vbonnet/dear-agent/internal/safepr"
+)
+
+const testHead = "0123456789012345678901234567890123456789"
+
+// fakeReader answers the read-only commands restCreateCalls makes.
+func fakeReader(pushed string) lineReader {
+	return func(name string, args ...string) (string, error) {
+		switch call := name + " " + strings.Join(args, " "); call {
+		case "git remote get-url origin":
+			return "https://github.com/vbonnet/dear-agent.git", nil
+		case "git branch --show-current":
+			return "feat/x", nil
+		case "git rev-parse HEAD":
+			return testHead, nil
+		case "gh api repos/vbonnet/dear-agent --jq .default_branch":
+			return "main", nil
+		case "gh api repos/vbonnet/dear-agent/commits/heads/feat/x --jq .sha":
+			if pushed == "" {
+				return "", fmt.Errorf("HTTP 422")
+			}
+			return pushed, nil
+		default:
+			return "", fmt.Errorf("unexpected command %q", call)
+		}
+	}
+}
+
+func TestRESTCreateCalls(t *testing.T) {
+	want := func(title, base, head string) []string {
+		return []string{"api", "-X", "POST", "repos/vbonnet/dear-agent/pulls",
+			"-f", "title=" + title, "-f", "body=- text\n\ntrace", "-f", "base=" + base, "-f", "head=" + head,
+			"-F", "draft=true", "--jq", ".html_url"}
+	}
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"defaults", []string{"--title", "T", "--body", "- text\n\ntrace", "--draft"}, want("T", "main", "feat/x")},
+		{"inline values", []string{"--draft=true", "--title=T", "--body=- text\n\ntrace"}, want("T", "main", "feat/x")},
+		{"named branches", []string{"-d", "-t", "a=b", "-b", "- text\n\ntrace", "-B", "release/v1", "-H", "fork:x"}, want("a=b", "release/v1", "fork:x")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := restCreateCalls(tc.args, fakeReader(testHead))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || !slices.Equal(got[0], tc.want) {
+				t.Fatalf("calls = %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRESTCreateCallsRefuse(t *testing.T) {
+	tests := []struct {
+		name, pushed, want string
+		args               []string
+	}{
+		{"a flag REST would drop", testHead, "--reviewer is not supported", []string{"--title", "T", "--reviewer", "x"}},
+		{"a shorthand cluster", testHead, "-dt is not supported", []string{"-dt", "T"}},
+		{"a stray argument", testHead, "unexpected argument", []string{"--title", "T", "stray"}},
+		{"a branch GitHub does not have", "", "publish it with safe-push", []string{"--title", "T", "--draft"}},
+		{"a branch GitHub has at an older commit", "abc", "publish it with safe-push", []string{"--title", "T", "--draft"}},
+		{"a pull request that is not a draft", testHead, "add --draft", []string{"--title", "T"}},
+		{"a draft that is taken back", testHead, "add --draft", []string{"--draft", "--title", "T", "--draft=false"}},
+		{"a repository that is not owner/name", testHead, "not owner/name", []string{"--title", "T", "--draft", "--repo", "a/b/../c"}},
+		{"a flag without its value", testHead, "needs a value", []string{"--title"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, err := restCreateCalls(tc.args, fakeReader(tc.pushed))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("calls = %q, err = %v, want %q", calls, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRESTStateCalls(t *testing.T) {
+	for verb, state := range map[string]string{"close": "closed", "reopen": "open"} {
+		for _, target := range []string{"7", "#7", "https://github.com/vbonnet/dear-agent/pull/7"} {
+			got, err := restStateCalls(verb, []string{target, "--comment", "why"}, fakeReader(testHead))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := [][]string{
+				{"api", "-X", "POST", "repos/vbonnet/dear-agent/issues/7/comments", "-f", "body=why", "--silent"},
+				{"api", "-X", "PATCH", "repos/vbonnet/dear-agent/pulls/7", "-f", "state=" + state, "--jq", ".html_url"},
+			}
+			if !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+				t.Fatalf("%s %s = %q\nwant %q", verb, target, got, want)
+			}
+		}
+	}
+	for _, args := range [][]string{{"--comment", "why"}, {"my-branch", "--comment", "why"}, {"7", "8", "--comment", "why"}} {
+		if calls, err := restStateCalls("close", args, fakeReader(testHead)); err == nil {
+			t.Fatalf("restStateCalls(%q) = %q, want an error", args, calls)
+		}
+	}
+}
+
+// A cloud session must carry the same trace as any other, and must stop at the
+// first call that fails.
+func TestExecGhInCloudSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, wantErr string
+		wantCalls             int
+	}{
+		{"closes after commenting", `case "$3" in PATCH) echo https://github.com/vbonnet/dear-agent/pull/7;; esac`, "", 2},
+		{"does not close when the comment fails", `exit 1`, "gh pr close failed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			log := filepath.Join(dir, "log")
+			script := "#!/bin/sh\necho \"call $*\" >> " + log + "\n" + tc.script + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("CLAUDE_CODE_REMOTE", "true")
+			req := &safepr.Request{
+				Verb:    "close",
+				Session: &safepr.Session{ID: "the-session", ProjectPath: "/p/the-project"},
+				GhArgs:  []string{"https://github.com/vbonnet/dear-agent/pull/7", "--comment", "why"},
+			}
+			outcome, err := execGh(context.Background(), req, 30*time.Second, false, nil)
+			if tc.wantErr == "" && (err != nil || outcome.prURL == "") {
+				t.Fatalf("outcome = %#v, err = %v", outcome, err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(data), "call "); got != tc.wantCalls {
+				t.Fatalf("made %d calls, want %d:\n%s", got, tc.wantCalls, data)
+			}
+			if !strings.Contains(string(data), "Wayfinder-Session: the-session") {
+				t.Fatalf("comment carries no Wayfinder trace:\n%s", data)
+			}
+		})
+	}
+}
+
+// Each session has to run its own gate, in order, and nothing else.
+func TestPreflightTargetsBySession(t *testing.T) {
+	for remote, want := range map[string]string{"": "preflight-full\n", "true": "preflight\ntest-affected\n"} {
+		dir := t.TempDir()
+		makefile := "preflight preflight-full test-affected:\n\t@echo $@ >> ran\n"
+		if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CLAUDE_CODE_REMOTE", remote)
+		args := append([]string{"-C", dir}, preflightTargets()...)
+		if out, err := exec.Command("make", args...).CombinedOutput(); err != nil {
+			t.Fatalf("make %q: %v\n%s", args, err, out)
+		}
+		ran, err := os.ReadFile(filepath.Join(dir, "ran"))
+		if err != nil || string(ran) != want {
+			t.Fatalf("CLAUDE_CODE_REMOTE=%q ran %q (%v), want %q", remote, ran, err, want)
+		}
+	}
+}

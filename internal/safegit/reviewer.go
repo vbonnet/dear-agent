@@ -14,9 +14,9 @@
 package safegit
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -26,11 +26,7 @@ import (
 // passing review still passes when its status comment shows that it finished
 // reviewing the head commit; the comments are only read when one is needed.
 func checkExpectedReviewers(prNum int, repo string, reviewers []ExpectedReviewer, now time.Time) error {
-	out, err := runCommand(exec.Command("gh", "pr", "view",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "headRefOid,commits,reviews",
-	))
+	out, err := prViewJSON(context.Background(), prNum, repo, "headRefOid,commits,reviews")
 	if err != nil {
 		return fmt.Errorf("gh pr view failed: %w", err)
 	}

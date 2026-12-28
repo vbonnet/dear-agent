@@ -47,11 +47,7 @@ type rerunFunc func(runID, repo string) error
 // state maps check name → reruns already spent; it is mutated in place so watch
 // mode honours max_retries across attempts.
 func checkFlakeValve(prNum int, repo string, cfg *Config, state map[string]int) error {
-	out, err := runCommand(exec.Command("gh", "pr", "checks",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "name,state,link",
-	))
+	out, err := flakeChecksJSON(prNum, repo)
 	if err != nil {
 		// gh pr checks exits non-zero when checks are failing; runCommand still
 		// returns the captured stdout on some shells, but to be safe we surface
@@ -163,6 +159,9 @@ func matchFlaky(cfg *Config, checkName string) *FlakyCheck {
 // rerunFunc; tests inject their own.
 func RerunFailed(runID, repo string) error {
 	args := BuildRerunArgs(runID, repo)
+	if RESTOnlySession() {
+		args = buildRESTRerunArgs(runID, repo)
+	}
 	if _, err := runCommand(exec.Command(args[0], args[1:]...)); err != nil {
 		return fmt.Errorf("gh run rerun --failed %s: %w", runID, err)
 	}

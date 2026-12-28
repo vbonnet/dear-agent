@@ -1,0 +1,529 @@
+package safegit
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Everything here answers a question the gates otherwise ask through GraphQL.
+// Each reader fails when its answer could be incomplete, because an omission
+// would read as "nothing is wrong".
+
+// restGet runs `gh api <args>` and decodes the reply into out.
+func restGet(ctx context.Context, out any, args ...string) error {
+	cmd := promptDisabledGHCommandContext(ctx, append([]string{"api"}, args...)...)
+	cmd.WaitDelay = mergeConfirmationCommandWaitDelay
+	data, err := runCommand(cmd)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("parsing reply: %w", err)
+	}
+	return nil
+}
+
+// restList reads every page of an endpoint whose reply is an array.
+func restList[T any](ctx context.Context, endpoint string) ([]T, error) {
+	var pages [][]T
+	if err := restGet(ctx, &pages, "--paginate", "--slurp", endpoint); err != nil {
+		return nil, err
+	}
+	var all []T
+	for _, page := range pages {
+		all = append(all, page...)
+	}
+	return all, nil
+}
+
+type restPull struct {
+	Number         int    `json:"number"`
+	Title          string `json:"title"`
+	URL            string `json:"html_url"`
+	State          string `json:"state"`
+	Merged         bool   `json:"merged"`
+	Draft          bool   `json:"draft"`
+	Mergeable      *bool  `json:"mergeable"`
+	MergeableState string `json:"mergeable_state"`
+	Commits        int    `json:"commits"`
+	Base           struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+	Head struct {
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			Name  string `json:"name"`
+			Owner struct {
+				Login string `json:"login"`
+			} `json:"owner"`
+		} `json:"repo"`
+	} `json:"head"`
+}
+
+func restReadPull(ctx context.Context, prNum int, repo string) (restPull, error) {
+	repoPath, err := escapedRepoPath(repo)
+	if err != nil {
+		return restPull{}, err
+	}
+	var pr restPull
+	if err := restGet(ctx, &pr, fmt.Sprintf("repos/%s/pulls/%d", repoPath, prNum)); err != nil {
+		return restPull{}, fmt.Errorf("reading PR #%d: %w", prNum, err)
+	}
+	if pr.Number != prNum || !validGitOID(pr.Head.SHA) {
+		return restPull{}, fmt.Errorf("reading PR #%d: reply is not that pull request", prNum)
+	}
+	return pr, nil
+}
+
+// restPRView builds the object `gh pr view --json fields` would print. A field
+// it has no answer for is an error, so a new gate cannot read a silent zero.
+func restPRView(ctx context.Context, prNum int, repo, fields string) ([]byte, error) {
+	pr, err := restReadPull(ctx, prNum, repo)
+	if err != nil {
+		return nil, err
+	}
+	answers := restPRFields(pr)
+	view := make(map[string]any)
+	for field := range strings.SplitSeq(fields, ",") {
+		value, ok := answers[field]
+		switch {
+		case ok:
+		case field == "commits":
+			value, err = restPRCommits(ctx, pr, repo)
+		case field == "reviews":
+			value, err = restPRReviews(ctx, prNum, repo)
+		default:
+			err = fmt.Errorf("field %q cannot be read over REST", field)
+		}
+		if err != nil {
+			return nil, err
+		}
+		view[field] = value
+	}
+	return json.Marshal(view)
+}
+
+// restPRFields answers the fields that come with the pull request itself.
+func restPRFields(pr restPull) map[string]any {
+	var headName, headOwner string
+	if pr.Head.Repo != nil {
+		headName, headOwner = pr.Head.Repo.Name, pr.Head.Repo.Owner.Login
+	}
+	return map[string]any{
+		"number":           pr.Number,
+		"title":            pr.Title,
+		"url":              pr.URL,
+		"state":            restPRState(pr),
+		"isDraft":          pr.Draft,
+		"mergeable":        restMergeable(pr.Mergeable),
+		"mergeStateStatus": strings.ToUpper(pr.MergeableState),
+		// REST has no review decision. Only pr-blockers reads it, to name the
+		// cause of a block it then reports as unknown.
+		"reviewDecision":      "",
+		"baseRefName":         pr.Base.Ref,
+		"headRefName":         pr.Head.Ref,
+		"headRefOid":          pr.Head.SHA,
+		"headRepository":      map[string]string{"name": headName},
+		"headRepositoryOwner": map[string]string{"login": headOwner},
+	}
+}
+
+func restPRState(pr restPull) string {
+	if pr.Merged {
+		return "MERGED"
+	}
+	return strings.ToUpper(pr.State)
+}
+
+func restMergeable(mergeable *bool) string {
+	switch {
+	case mergeable == nil:
+		return "UNKNOWN"
+	case *mergeable:
+		return "MERGEABLE"
+	default:
+		return "CONFLICTING"
+	}
+}
+
+// restPRCommits lists the commits the soak gate dates. GitHub lists at most 250
+// of them, so the head has to be among them for its age to count.
+func restPRCommits(ctx context.Context, pr restPull, repo string) (any, error) {
+	type commit struct {
+		SHA    string `json:"sha"`
+		Commit struct {
+			Committer struct {
+				Date time.Time `json:"date"`
+			} `json:"committer"`
+		} `json:"commit"`
+	}
+	commits, err := restList[commit](ctx, fmt.Sprintf("repos/%s/pulls/%d/commits?per_page=100", repo, pr.Number))
+	if err != nil {
+		return nil, fmt.Errorf("listing commits: %w", err)
+	}
+	dates := make([]map[string]time.Time, 0, len(commits))
+	headDated := false
+	for _, c := range commits {
+		dates = append(dates, map[string]time.Time{"committedDate": c.Commit.Committer.Date})
+		headDated = headDated || (c.SHA == pr.Head.SHA && !c.Commit.Committer.Date.IsZero())
+	}
+	if !headDated {
+		return nil, fmt.Errorf("listing commits: no dated entry for head %s among %d commits", pr.Head.SHA, len(commits))
+	}
+	return dates, nil
+}
+
+func restPRReviews(ctx context.Context, prNum int, repo string) (any, error) {
+	type review struct {
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		State       string     `json:"state"`
+		SubmittedAt *time.Time `json:"submitted_at"`
+	}
+	reviews, err := restList[review](ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, prNum))
+	if err != nil {
+		return nil, fmt.Errorf("listing reviews: %w", err)
+	}
+	out := make([]map[string]any, 0, len(reviews))
+	for _, r := range reviews {
+		if r.SubmittedAt == nil {
+			continue // a pending review has not been submitted
+		}
+		out = append(out, map[string]any{
+			"author":      map[string]string{"login": r.User.Login},
+			"state":       r.State,
+			"submittedAt": r.SubmittedAt,
+		})
+	}
+	return out, nil
+}
+
+// restCheck is one check run or commit status on the head commit.
+type restCheck struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Link  string `json:"link"`
+
+	appID     int64
+	isStatus  bool
+	completed bool
+	started   time.Time
+	source    string // workflow and event, or the suite when it has neither
+}
+
+// satisfies reports whether the check answers a required identity. A commit
+// status does not say which app posted it, so it never answers a scoped one.
+func (c restCheck) satisfies(want requiredCheckIdentity) bool {
+	if c.Name != want.Context {
+		return false
+	}
+	return !want.Scoped || (!c.isStatus && c.appID == want.IntegrationID)
+}
+
+// restChecksJSON returns the checks on the pull request's head commit, limited
+// to the ones policy requires when it is given.
+func restChecksJSON(ctx context.Context, prNum int, repo string, policy *requiredCheckPolicy) ([]byte, error) {
+	pr, err := restReadPull(ctx, prNum, repo)
+	if err != nil {
+		return nil, err
+	}
+	checks, err := restHeadChecks(ctx, repo, pr.Head.SHA)
+	if err != nil {
+		return nil, fmt.Errorf("reading checks on %s: %w", pr.Head.SHA, err)
+	}
+	selected := make([]restCheck, 0, len(checks))
+	for _, check := range checks {
+		if policy == nil || policy.requires(check) {
+			selected = append(selected, check)
+		}
+	}
+	return json.Marshal(selected)
+}
+
+func (p requiredCheckPolicy) requires(check restCheck) bool {
+	for identity := range p.Identities {
+		if check.satisfies(identity) {
+			return true
+		}
+	}
+	return false
+}
+
+func restHeadChecks(ctx context.Context, repo, sha string) ([]restCheck, error) {
+	runs, err := restCheckRuns(ctx, repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := restStatuses(ctx, repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	return append(latestChecks(runs), statuses...), nil
+}
+
+func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
+	type run struct {
+		Name       string     `json:"name"`
+		Status     string     `json:"status"`
+		Conclusion *string    `json:"conclusion"`
+		DetailsURL string     `json:"details_url"`
+		StartedAt  *time.Time `json:"started_at"`
+		App        struct {
+			ID int64 `json:"id"`
+		} `json:"app"`
+		CheckSuite struct {
+			ID int64 `json:"id"`
+		} `json:"check_suite"`
+	}
+	var pages []struct {
+		TotalCount int   `json:"total_count"`
+		CheckRuns  []run `json:"check_runs"`
+	}
+	if err := restGet(ctx, &pages, "--paginate", "--slurp",
+		fmt.Sprintf("repos/%s/commits/%s/check-runs?filter=latest&per_page=100", repo, sha)); err != nil {
+		return nil, fmt.Errorf("listing check runs: %w", err)
+	}
+	sources, err := restSuiteSources(ctx, repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	var checks []restCheck
+	total := 0
+	for _, page := range pages {
+		total = max(total, page.TotalCount)
+		for _, r := range page.CheckRuns {
+			check := restCheck{Name: r.Name, State: strings.ToUpper(r.Status), Link: r.DetailsURL, appID: r.App.ID}
+			if r.Status == "completed" && r.Conclusion != nil {
+				check.completed = true
+				check.State = strings.ToUpper(*r.Conclusion)
+			}
+			if r.StartedAt != nil {
+				check.started = *r.StartedAt
+			}
+			check.source = sources[r.CheckSuite.ID]
+			if check.source == "" {
+				check.source = "suite " + strconv.FormatInt(r.CheckSuite.ID, 10)
+			}
+			checks = append(checks, check)
+		}
+	}
+	if len(pages) == 0 || len(checks) < total {
+		return nil, fmt.Errorf("listing check runs: got %d of %d", len(checks), total)
+	}
+	return checks, nil
+}
+
+// restSuiteSources names the workflow and event behind each check suite, which
+// is what tells a rerun of a check from a different check of the same name.
+func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, error) {
+	var pages []struct {
+		WorkflowRuns []struct {
+			WorkflowID   int64  `json:"workflow_id"`
+			Event        string `json:"event"`
+			CheckSuiteID int64  `json:"check_suite_id"`
+		} `json:"workflow_runs"`
+	}
+	if err := restGet(ctx, &pages, "--paginate", "--slurp",
+		fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", repo, sha)); err != nil {
+		return nil, fmt.Errorf("listing workflow runs: %w", err)
+	}
+	sources := make(map[int64]string)
+	for _, page := range pages {
+		for _, r := range page.WorkflowRuns {
+			sources[r.CheckSuiteID] = fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
+		}
+	}
+	return sources, nil
+}
+
+// latestChecks keeps one entry per app, name and source, as `gh pr checks`
+// does, so a check that failed and was run again counts by its new result. An
+// unfinished run always wins: it is either the newest or not yet decided.
+func latestChecks(checks []restCheck) []restCheck {
+	index := make(map[string]int)
+	var kept []restCheck
+	for _, check := range checks {
+		key := fmt.Sprintf("%d\x00%s\x00%s", check.appID, check.Name, check.source)
+		at, seen := index[key]
+		switch {
+		case !seen:
+			index[key] = len(kept)
+			kept = append(kept, check)
+		case !kept[at].completed:
+		case !check.completed, check.started.After(kept[at].started):
+			kept[at] = check
+		}
+	}
+	return kept
+}
+
+func restStatuses(ctx context.Context, repo, sha string) ([]restCheck, error) {
+	var pages []struct {
+		TotalCount int `json:"total_count"`
+		Statuses   []struct {
+			Context   string `json:"context"`
+			State     string `json:"state"`
+			TargetURL string `json:"target_url"`
+		} `json:"statuses"`
+	}
+	if err := restGet(ctx, &pages, "--paginate", "--slurp",
+		fmt.Sprintf("repos/%s/commits/%s/status?per_page=100", repo, sha)); err != nil {
+		return nil, fmt.Errorf("listing commit statuses: %w", err)
+	}
+	var checks []restCheck
+	total := 0
+	for _, page := range pages {
+		total = max(total, page.TotalCount)
+		for _, s := range page.Statuses {
+			checks = append(checks, restCheck{
+				Name: s.Context, State: strings.ToUpper(s.State), Link: s.TargetURL, isStatus: true,
+			})
+		}
+	}
+	if len(pages) == 0 || len(checks) < total {
+		return nil, fmt.Errorf("listing commit statuses: got %d of %d", len(checks), total)
+	}
+	return checks, nil
+}
+
+// restClassicRequiredChecks reads classic branch protection from the branch
+// itself. The protection endpoint wants an administrator's token, which a cloud
+// session does not hold; the branch carries the same contexts for any reader.
+func restClassicRequiredChecks(ctx context.Context, repo, branch string) (requiredCheckPolicy, error) {
+	var reply struct {
+		Name       string `json:"name"`
+		Protection *struct {
+			Enabled              *bool           `json:"enabled"`
+			RequiredStatusChecks json.RawMessage `json:"required_status_checks"`
+		} `json:"protection"`
+	}
+	if err := restGet(ctx, &reply, fmt.Sprintf("repos/%s/branches/%s", repo, url.PathEscape(branch))); err != nil {
+		return requiredCheckPolicy{}, fmt.Errorf("reading branch %s: %w", branch, err)
+	}
+	if reply.Name != branch || reply.Protection == nil || reply.Protection.Enabled == nil {
+		return requiredCheckPolicy{}, fmt.Errorf("reading branch %s: reply does not say whether it has classic protection", branch)
+	}
+	if !*reply.Protection.Enabled {
+		return newRequiredCheckPolicy(), nil
+	}
+	var level struct {
+		EnforcementLevel string `json:"enforcement_level"`
+	}
+	if err := json.Unmarshal(reply.Protection.RequiredStatusChecks, &level); err != nil || level.EnforcementLevel == "" {
+		return requiredCheckPolicy{}, fmt.Errorf("reading branch %s: classic protection is on but its required checks are missing", branch)
+	}
+	if level.EnforcementLevel == "off" {
+		return newRequiredCheckPolicy(), nil
+	}
+	return parseClassicRequiredChecks(reply.Protection.RequiredStatusChecks)
+}
+
+// restReviewThreads lists review threads through the cloud session's own route,
+// the only one that says which are resolved. The route names comments by number,
+// so their authors and text come from the pull request's comments; every comment
+// that opens a thread must turn up in one, or the list is incomplete.
+func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThread, error) {
+	var listed []struct {
+		Resolved   *bool   `json:"resolved"`
+		Outdated   bool    `json:"outdated"`
+		Path       string  `json:"path"`
+		CommentIDs []int64 `json:"comment_ids"`
+	}
+	if err := restGet(ctx, &listed, fmt.Sprintf("repos/%s/pulls/%d/ccr/review_threads", repo, prNum)); err != nil {
+		return nil, fmt.Errorf("listing review threads: %w", err)
+	}
+	type comment struct {
+		ID        int64  `json:"id"`
+		Body      string `json:"body"`
+		InReplyTo *int64 `json:"in_reply_to_id"`
+		User      struct {
+			Login string `json:"login"`
+		} `json:"user"`
+	}
+	comments, err := restList[comment](ctx, fmt.Sprintf("repos/%s/pulls/%d/comments?per_page=100", repo, prNum))
+	if err != nil {
+		return nil, fmt.Errorf("listing review comments: %w", err)
+	}
+	byID := make(map[int64]comment, len(comments))
+	for _, c := range comments {
+		byID[c.ID] = c
+	}
+	inThread := make(map[int64]bool)
+	threads := make([]ReviewThread, 0, len(listed))
+	for i, l := range listed {
+		if l.Resolved == nil || len(l.CommentIDs) == 0 {
+			return nil, fmt.Errorf("listing review threads: thread #%d does not say whether it is resolved", i+1)
+		}
+		first := byID[l.CommentIDs[0]]
+		threads = append(threads, ReviewThread{
+			ID: fmt.Sprintf("comment %d", l.CommentIDs[0]), IsResolved: *l.Resolved, IsOutdated: l.Outdated,
+			Path: l.Path, Author: first.User.Login, Body: first.Body,
+		})
+		for _, id := range l.CommentIDs {
+			inThread[id] = true
+		}
+	}
+	for _, c := range comments {
+		if c.InReplyTo == nil && !inThread[c.ID] {
+			return nil, fmt.Errorf("listing review threads: comment %d opens a thread the list leaves out", c.ID)
+		}
+	}
+	return threads, nil
+}
+
+func restThreadGuidance(repo string, pr int) string {
+	return fmt.Sprintf(
+		"safe-merge: guidance: address each thread, reply on it with what changed, then resolve it with:\n"+
+			"  gh api -X POST repos/%s/pulls/%d/ccr/comments/<comment number above>/resolve\n"+
+			"Then re-run safe-merge. (resolve-review-threads needs GraphQL, which this cloud session refuses.)\n",
+		repo, pr)
+}
+
+// checkProviderAgreement asks GitHub whether it would merge the pull request
+// now. Over GraphQL the required checks carry GitHub's own verdict; over REST
+// safegit works them out from the branch policy, so a rule it did not
+// understand would show only here. BEHIND passes: the freshness gate owns it.
+func checkProviderAgreement(ctx context.Context, prNum int, repo string) error {
+	if !RESTOnlySession() {
+		return nil
+	}
+	state, err := prMergeStateStatus(ctx, prNum, repo)
+	if err != nil {
+		return err
+	}
+	switch state {
+	case mergeStateClean, mergeStateUnstable, mergeStateBehind, "HAS_HOOKS":
+		return nil
+	default:
+		return fmt.Errorf("every gate passed but GitHub reports merge state %s; run `pr-blockers %d --repo %s`", state, prNum, repo)
+	}
+}
+
+// BuildRESTMergeArgs returns the argv for the ordinary REST merge. `sha` is the
+// REST form of --match-head-commit: GitHub refuses the merge when the head has
+// moved. It merges at once or not at all, where `gh pr merge --auto` may queue.
+// Panics if headSHA is empty, as BuildMergeArgs does.
+func BuildRESTMergeArgs(prNum int, repo, headSHA string) []string {
+	if headSHA == "" {
+		panic("BuildRESTMergeArgs: headSHA must not be empty — TOCTOU anchor requires a resolved SHA")
+	}
+	return []string{
+		"gh", "api",
+		"-X", "PUT",
+		fmt.Sprintf("repos/%s/pulls/%d/merge", repo, prNum),
+		"-f", "merge_method=squash",
+		"-f", "sha=" + headSHA,
+	}
+}
+
+func buildRESTRerunArgs(runID, repo string) []string {
+	return []string{"gh", "api", "-X", "POST",
+		fmt.Sprintf("repos/%s/actions/runs/%s/rerun-failed-jobs", repo, runID)}
+}

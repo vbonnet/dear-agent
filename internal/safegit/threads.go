@@ -87,6 +87,9 @@ func ListReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 	if len(parts) != 2 {
 		return nil, fmt.Errorf("invalid repo %q", repo)
 	}
+	if RESTOnlySession() {
+		return restReviewThreads(ctx, prNum, repo)
+	}
 	owner, name := parts[0], parts[1]
 
 	var threads []ReviewThread
@@ -209,6 +212,9 @@ func threadRemediationGuidance(repo string, pr int) string {
 	owner, name := repo, repo
 	if parts := strings.SplitN(repo, "/", 2); len(parts) == 2 {
 		owner, name = parts[0], parts[1]
+	}
+	if RESTOnlySession() {
+		return restThreadGuidance(repo, pr)
 	}
 	return fmt.Sprintf(
 		"safe-merge: guidance: address each thread, then close it with its reason.\n"+
