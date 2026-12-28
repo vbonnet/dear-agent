@@ -63,7 +63,7 @@ func runStartPhase(cmd *cobra.Command, args []string) (retErr error) {
 		gitIntegrator := git.New(projectDir)
 		uncommittedFiles, err := gitIntegrator.GetUncommittedFilesInProjectDir()
 		if err != nil {
-			return fmt.Errorf("failed to check git status: %w", err)
+			return fmt.Errorf("failed to check git status: %w\n\nFix the Git problem, or use --allow-dirty to skip this check", err)
 		}
 		if len(uncommittedFiles) > 0 {
 			return fmt.Errorf("uncommitted files detected in project directory:\n  %s\n\nCommit your changes before transitioning phases, or use --allow-dirty to override",

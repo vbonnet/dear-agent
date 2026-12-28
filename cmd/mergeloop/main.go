@@ -2,7 +2,7 @@
 // drives every open PR toward MERGED with zero human mechanics — rebasing
 // behind branches, spawning agents to fix CI failures and resolve conflicts,
 // and delegating the squash-merge to the vetted safe-merge wrapper. The human
-// is escalated to only for genuine policy blocks (security / product / money).
+// is escalated to only for genuine policy blocks (docs/policies/autonomous-merge.ai.md).
 //
 // Modes:
 //

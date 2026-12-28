@@ -45,6 +45,13 @@ var table = []ModelPrice{
 	{Model: "gpt-6-astra", InputPerMillion: 10.00, OutputPerMillion: 50.00, Source: "https://developers.openai.com/api/docs/pricing", AsOf: "2026-09-09"},
 	{Model: "astra", InputPerMillion: 10.00, OutputPerMillion: 50.00, Source: "https://developers.openai.com/api/docs/pricing", AsOf: "2026-09-09"},
 
+	// OpenAI — GPT-6.2 Sol and GPT-6 Luna, AGM's Codex defaults. Standard
+	// service tier, for requests of up to 272,000 input tokens. Larger requests
+	// reprice whole; docs/model-registry.md has that band. A ChatGPT sign-in
+	// draws on the plan instead, so there these rates are an API equivalent.
+	{Model: "gpt-6.2-sol", InputPerMillion: 2.00, OutputPerMillion: 10.00, Source: "https://developers.openai.com/api/docs/pricing", AsOf: "2026-12-26"},
+	{Model: "gpt-6-luna", InputPerMillion: 0.10, OutputPerMillion: 0.50, Source: "https://developers.openai.com/api/docs/pricing", AsOf: "2026-12-26"},
+
 	// Anthropic — Claude 4.x
 	{Model: "opus", InputPerMillion: 15.00, OutputPerMillion: 75.00},
 	{Model: "sonnet", InputPerMillion: 3.00, OutputPerMillion: 15.00},
@@ -76,6 +83,14 @@ var table = []ModelPrice{
 	{Model: "qwen/qwen3.6-max-preview", InputPerMillion: 1.04, OutputPerMillion: 6.24, Source: "https://openrouter.ai/qwen/qwen3.6-max-preview/pricing", AsOf: "2026-07-11"},
 }
 
+// aliases names rows whose short spelling can't be a row of its own. Lookup
+// also matches rows as substrings, and "6-luna" is part of "gpt-5.6-luna",
+// which costs more and must not take Luna 6's rate.
+var aliases = map[string]string{
+	"6.2-sol": "gpt-6.2-sol",
+	"6-luna":  "gpt-6-luna",
+}
+
 // Lookup returns a ModelPrice for model, matching on either the short alias or
 // a prefix of the canonical full name. A model of "" returns UnknownModel.
 //
@@ -88,6 +103,9 @@ func Lookup(model string) ModelPrice {
 		return UnknownModel
 	}
 	q := strings.ToLower(model)
+	if full, ok := aliases[q]; ok {
+		q = full
+	}
 	for _, p := range table {
 		if strings.EqualFold(p.Model, q) {
 			return p

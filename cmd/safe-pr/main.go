@@ -728,7 +728,7 @@ On create, safe-pr stops after provider-visible PR creation. Once checks and
 review are ready, use safe-merge for routine agent-authored merge admission.
 A PR created with --draft is left for its owner to advance. For an ordinary
 PR that is the authoring agent; for the autonomous-merge carve-out categories
-(security, product behavior, money, agent governance, agent control surfaces)
+(security, money, agent governance, agent control surfaces)
 it is a human.
 Refused for create: --web, --fill*, --body-file/-F, --editor (interactive or
 unstampable); --title is required. Every run appends a JSONL audit record to

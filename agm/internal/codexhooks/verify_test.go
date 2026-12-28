@@ -746,6 +746,16 @@ func TestAttestRejectsUncommittedOrUnsupportedProjectReferences(t *testing.T) {
 			want:    "unsupported mutable runtime path",
 		},
 		{
+			name:    "another command as the project fallback",
+			command: "${AGM_CODEX_HOOK_ROOT:-${CLAUDE_PROJECT_DIR:-$(./helper)}}/.codex/hooks/guard",
+			want:    "unsupported mutable runtime path",
+		},
+		{
+			name:    "another command after the git lookup",
+			command: "${AGM_CODEX_HOOK_ROOT:-${CLAUDE_PROJECT_DIR:-./$(git rev-parse --show-cdup 2>/dev/null; ./helper)}}/.codex/hooks/guard",
+			want:    "unsupported mutable runtime path",
+		},
+		{
 			name:    "dot relative executable",
 			command: "./helper",
 			want:    "unsupported mutable runtime path",
