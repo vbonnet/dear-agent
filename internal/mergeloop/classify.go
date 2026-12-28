@@ -102,6 +102,11 @@ var DefaultSensitiveGlobs = []string{
 	// Hooks that agents and git run on a person's machine, and the code that
 	// installs them. REVIEW.md §3 sends these to a person, but the check that
 	// says so on a PR is not required, so it cannot hold a merge.
+	//
+	// §3 lets Go tests in these folders and in cmd/ai-review through, and the
+	// hooks' SPEC.md files. This list holds them, as it does for every other
+	// guard: a weakened test is how a guard stops guarding, and a PR with
+	// nothing else in it is rare.
 	"scripts/git-hooks/**",
 	"agm/.githooks/**",
 	"agm/hooks/**",

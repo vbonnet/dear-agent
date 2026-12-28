@@ -47,6 +47,7 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"governance — agm tool hook", "agm/hooks/cmd/stop-session-guard/main.go"},
 		{"governance — installed agm hook", "agm/cmd/agm/hooks/sessionend-closeout"},
 		{"governance — agm exit gate", "agm/internal/hooks/exit_gate.go"},
+		{"governance — agm exit gate test", "agm/internal/hooks/exit_gate_test.go"},
 		{"governance — codex hook installer", "agm/internal/codexhooks/materialize.go"},
 
 		{"control surface — merge classification", "internal/mergeloop/classify.go"},
@@ -64,6 +65,7 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"control surface — safe-merge approval policy", ".safe-merge.yml"},
 		{"control surface — review protocol", "REVIEW.md"},
 		{"control surface — review gate", "cmd/ai-review/escalation.go"},
+		{"control surface — review gate test", "cmd/ai-review/escalation_test.go"},
 		{"control surface — local action", ".github/actions/setup/run.sh"},
 		{"control surface — local action at the root, .yml", "action.yml"},
 		{"control surface — local action at the root, .yaml", "action.yaml"},
