@@ -234,9 +234,20 @@ func TestBuildRolesReadsTheShippedTable(t *testing.T) {
 	if len(reports) != len(shipped.Roles) {
 		t.Fatalf("got %d roles, want %d: %+v", len(reports), len(shipped.Roles), reports)
 	}
+	seen := make(map[string]bool)
 	for _, got := range reports {
-		role := shipped.Roles[got.Role]
-		want := []string{role.Primary.Model, role.Secondary.Model, role.Tertiary.Model}
+		role, ok := shipped.Lookup(got.Role)
+		if !ok || seen[got.Role] {
+			t.Errorf("unexpected or repeated role %q", got.Role)
+			continue
+		}
+		seen[got.Role] = true
+		var want []string
+		for _, tier := range []*roles.Tier{role.Primary, role.Secondary, role.Tertiary} {
+			if tier != nil {
+				want = append(want, tier.Model)
+			}
+		}
 		if !slices.Equal(got.Configured, want) {
 			t.Errorf("%s: configured order = %v, want %v", got.Role, got.Configured, want)
 		}
