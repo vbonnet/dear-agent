@@ -14,7 +14,6 @@ func TestTestEnvironmentCreateListDestroySharesOwnedRoot(t *testing.T) {
 	name := "cli-" + testcontext.New().RunID
 	tc, err := testcontext.NewNamed(name)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = tc.Cleanup() })
 
 	originalName, err := testEnvCreateCmd.Flags().GetString("name")
 	require.NoError(t, err)
@@ -30,9 +29,15 @@ func TestTestEnvironmentCreateListDestroySharesOwnedRoot(t *testing.T) {
 	createOutput := captureStdout(t, func() {
 		require.NoError(t, testEnvCreateCmd.RunE(testEnvCreateCmd, nil))
 	})
+	t.Cleanup(func() { require.NoError(t, tc.Cleanup()) })
 	require.Contains(t, createOutput, "AGM_TEST_ENV="+name)
 	require.Contains(t, createOutput, tc.BaseDir)
+	const saved = "database from the first creation"
+	require.NoError(t, os.WriteFile(tc.DBPath, []byte(saved), 0600))
 	require.Error(t, testEnvCreateCmd.RunE(testEnvCreateCmd, nil))
+	got, err := os.ReadFile(tc.DBPath)
+	require.NoError(t, err)
+	require.Equal(t, saved, string(got))
 
 	listOutput := captureStdout(t, func() {
 		require.NoError(t, testEnvListCmd.RunE(testEnvListCmd, nil))
@@ -112,4 +117,14 @@ func TestTestModeStopsBeforeActivation(t *testing.T) {
 	t.Setenv(testcontext.EnvTestEnv, "")
 	require.Error(t, setupTestEnvironment())
 	require.Empty(t, os.Getenv(testcontext.EnvTestRunID))
+	require.Empty(t, os.Getenv(testcontext.EnvTestEnv))
+	require.Empty(t, os.Getenv("HOME"))
+}
+
+func TestMissingHomeDoesNotPublishTestEnvironment(t *testing.T) {
+	t.Setenv("HOME", "")
+	tc := testcontext.New()
+	require.Error(t, startTestEnvironment(tc))
+	_, err := os.Lstat(tc.BaseDir)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

@@ -493,16 +493,7 @@ func setupTestEnvironment() error {
 		return nil
 	}
 	if testMode {
-		tc := testcontext.New()
-		if err := tc.Create(testcontext.AuthModeInherit); err != nil {
-			return fmt.Errorf("create test environment: %w", err)
-		}
-		if err := tc.SetEnv(); err != nil {
-			return fmt.Errorf("failed to set test environment env: %w", err)
-		}
-		debug.Log("Test environment created: RunID=%s BaseDir=%s HomeDir=%s", tc.RunID, tc.BaseDir, tc.HomeDir)
-		ui.PrintSuccess(fmt.Sprintf("Test environment: %s", tc.BaseDir))
-		return nil
+		return startTestEnvironment(testcontext.New())
 	}
 	if os.Getenv("AGM_TEST_SANDBOX") == "1" {
 		tc := testcontext.New()
@@ -515,6 +506,18 @@ func setupTestEnvironment() error {
 		debug.Log("Test sandbox created (legacy): RunID=%s BaseDir=%s", tc.RunID, tc.BaseDir)
 		ui.PrintSuccess(fmt.Sprintf("Test sandbox: %s", tc.BaseDir))
 	}
+	return nil
+}
+
+func startTestEnvironment(tc *testcontext.TestContext) error {
+	if err := tc.Create(testcontext.AuthModeInherit); err != nil {
+		return fmt.Errorf("create test environment: %w", err)
+	}
+	if err := tc.SetEnv(); err != nil {
+		return fmt.Errorf("failed to set test environment env: %w", err)
+	}
+	debug.Log("Test environment created: RunID=%s BaseDir=%s HomeDir=%s", tc.RunID, tc.BaseDir, tc.HomeDir)
+	ui.PrintSuccess(fmt.Sprintf("Test environment: %s", tc.BaseDir))
 	return nil
 }
 

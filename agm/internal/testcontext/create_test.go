@@ -42,12 +42,21 @@ func TestCreateOnce(t *testing.T) {
 	checkRoot(tc.BaseDir)
 	require.NoError(t, os.Remove(tc.BaseDir))
 
+	ready := make(chan struct{}, 2)
+	start := make(chan struct{})
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { results <- create(AuthModeNone) }()
+		go func() {
+			ready <- struct{}{}
+			<-start
+			results <- create(AuthModeNone)
+		}()
 	}
+	<-ready
+	<-ready
+	close(start)
 	first, second := <-results, <-results
-	require.NotEqual(t, first == nil, second == nil)
+	requireOneWinner(t, first, second)
 	checkRoot(tc.BaseDir)
 	require.DirExists(t, tc.HomeDir)
 	require.DirExists(t, tc.StateDir)
@@ -56,6 +65,43 @@ func TestCreateOnce(t *testing.T) {
 	require.Error(t, create(AuthModeEnv))
 	require.FileExists(t, tc.LockPath)
 	checkRoot(tc.BaseDir)
+}
+
+func requireOneWinner(t *testing.T, first, second error) {
+	t.Helper()
+	if first != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first)
+	require.ErrorIs(t, second, os.ErrExist)
+}
+
+func TestPublishCannotReplaceConcurrentDirectory(t *testing.T) {
+	for range 64 {
+		root := t.TempDir()
+		stage := filepath.Join(root, "ready")
+		require.NoError(t, os.Mkdir(stage, 0700))
+		require.NoError(t, os.Mkdir(filepath.Join(stage, "home"), 0700))
+		name := filepath.Join(root, "claimed")
+		start := make(chan struct{})
+		ready := make(chan struct{})
+		made := make(chan error, 1)
+		go func() {
+			close(ready)
+			<-start
+			made <- os.Mkdir(name, 0700)
+		}()
+		<-ready
+		close(start)
+		published := publishEnvironment(stage, name)
+		requireOneWinner(t, published, <-made)
+		if published == nil {
+			require.DirExists(t, filepath.Join(name, "home"))
+		} else {
+			require.NoDirExists(t, filepath.Join(name, "home"))
+			require.DirExists(t, filepath.Join(stage, "home"))
+		}
+	}
 }
 
 func TestCreatePublishesTheConfiguredHome(t *testing.T) {

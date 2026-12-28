@@ -50,7 +50,9 @@ func (tc *TestContext) createIn(root string, mode AuthMode) (err error) {
 	if err := tmp.ForwardAuth(host, mode); err != nil {
 		return err
 	}
-	// os.Rename refuses existing directories. Even concurrent publishers
-	// cannot replace the winner because the published tree is nonempty.
-	return os.Rename(stage, tc.BaseDir)
+	// A separate existence check leaves time for mkdir to claim the name.
+	if err := publishEnvironment(stage, tc.BaseDir); err != nil {
+		return &os.LinkError{Op: "publish", Old: stage, New: tc.BaseDir, Err: err}
+	}
+	return nil
 }
