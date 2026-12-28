@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -521,5 +524,117 @@ func TestRefusalErrorMessage(t *testing.T) {
 	want := fmt.Sprintf("refusing to reap %s: %s (%s)", "/p", ReasonMountInside, "d")
 	if e.Error() != want {
 		t.Errorf("Error() = %q, want %q", e.Error(), want)
+	}
+}
+
+func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, tool := range []string{"mount", "lsof"} {
+		prefix := strings.ToUpper(tool)
+		script := "#!/bin/sh\nprintf '%s' \"$" + prefix + "_OUTPUT\"\nexit \"${" + prefix + "_EXIT:-0}\"\n"
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := filepath.Join(t.TempDir(), ".agm", "sandboxes")
+	dir := filepath.Join(base, "worker")
+	const procs = "p1\nn/bin/sh\n"
+	const malformed = "p42\nnpipe:[123]\n"
+	const mounts = "rootfs on / type ext4 (rw)\n"
+	liveProc := "p42\nn" + dir + "/upper/file\n"
+	for _, tc := range []struct {
+		name, lsof, lsofExit, mount, mountExit string
+		reason, failure                        string
+	}{
+		{name: "clear", lsof: procs, mount: mounts},
+		{name: "live process", lsof: liveProc, mount: mounts, reason: ReasonLiveProcess},
+		{name: "BSD live mount", lsof: procs, mount: "overlay on " + dir + "/merged (fuse, local)\n", reason: ReasonMountInside},
+		{name: "Linux live mount", lsof: procs, mount: "overlay on " + dir + " type overlay (rw)\n", reason: ReasonMountInside},
+		{name: "empty lsof", mount: mounts, reason: ReasonLiveProcess, failure: "no usable process paths"},
+		{name: "malformed lsof", lsof: malformed, mount: mounts, reason: ReasonLiveProcess, failure: "no usable process paths"},
+		{name: "nonzero unusable lsof", lsof: malformed, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess, failure: "exit status 7"},
+		{name: "partial lsof", lsof: procs, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess, failure: "exit status 7"},
+		{name: "incomplete lsof", lsof: procs, lsofExit: "1", mount: mounts, reason: ReasonLiveProcess, failure: "exit status 1"},
+		{name: "nonzero live lsof", lsof: liveProc, lsofExit: "7", mount: mounts, reason: ReasonLiveProcess},
+		{name: "failed mount", lsof: procs, mountExit: "1", reason: ReasonMountInside, failure: "running mount"},
+		{name: "partial mount", lsof: procs, mount: mounts, mountExit: "7", reason: ReasonMountInside, failure: "running mount"},
+		{name: "empty mount", lsof: procs, reason: ReasonMountInside, failure: "no usable mount points"},
+		{name: "malformed mount", lsof: procs, mount: "no records\n", reason: ReasonMountInside, failure: "no usable mount points"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LSOF_OUTPUT", tc.lsof)
+			t.Setenv("LSOF_EXIT", tc.lsofExit)
+			t.Setenv("MOUNT_OUTPUT", tc.mount)
+			t.Setenv("MOUNT_EXIT", tc.mountExit)
+			// Exercise both command probes through Reap. Only the fake host
+			// receives unmount and removal requests.
+			var host fakeHost
+			c := host.checker(base, false)
+			probes := NewChecker(base, nil)
+			c.ListProcPaths = probes.ListProcPaths
+			mountRead := false
+			c.ListMounts = func(ctx context.Context) ([]string, error) {
+				// SGC-08 requires an overlay unmount attempt before the re-read.
+				if !slices.Contains(host.unmounted, filepath.Join(dir, "merged")) || len(host.removed) != 0 {
+					t.Errorf("out-of-order mount read: unmounted = %v, removed = %v", host.unmounted, host.removed)
+				}
+				mountRead = true
+				return probes.ListMounts(ctx)
+			}
+			err := c.Reap(dir)
+			if mountRead != (tc.reason != ReasonLiveProcess) {
+				t.Errorf("mount read = %v for expected refusal %q", mountRead, tc.reason)
+			}
+			if tc.reason == "" {
+				if err != nil || len(host.removed) != 1 || host.removed[0] != dir {
+					t.Fatalf("clear inventory: Reap = %v, removed = %v", err, host.removed)
+				}
+				return
+			}
+			if len(host.removed) != 0 || (tc.reason == ReasonLiveProcess && len(host.unmounted) != 0) {
+				t.Errorf("unsafe cleanup: unmounted = %v, removed = %v", host.unmounted, host.removed)
+			}
+			var refusal *RefusalError
+			if !errors.As(err, &refusal) || refusal.Reason != tc.reason || refusal.ProbeFailure != (tc.failure != "") || !strings.Contains(refusal.Detail, tc.failure) {
+				t.Fatalf("expected %s refusal (probe failure %q), got %v", tc.reason, tc.failure, err)
+			}
+			if tc.lsof == liveProc && refusal.ProcessID != 42 {
+				t.Errorf("lost positive evidence of process 42: %v", refusal)
+			}
+		})
+	}
+}
+
+func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PROBE_SLEEP", sleep)
+	t.Setenv("PATH", bin)
+	t.Setenv("EMITTED", filepath.Join(bin, "emitted"))
+	// Confirm the command actually emitted a usable but unrelated path
+	// before the deadline. Replace the shell so cancellation stops the wait.
+	const script = "#!/bin/sh\nprintf 'p1\\nn/bin/sh\\n'\n: > \"$EMITTED\"\nexec \"$PROBE_SLEEP\" 15\n"
+	if err := os.WriteFile(filepath.Join(bin, "lsof"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(t.TempDir(), ".agm", "sandboxes")
+	var host fakeHost
+	c := host.checker(base, false)
+	c.ListProcPaths = NewChecker(base, nil).ListProcPaths
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err = c.ReapContext(ctx, filepath.Join(base, "worker"))
+	if _, statErr := os.Stat(os.Getenv("EMITTED")); statErr != nil {
+		t.Fatalf("probe never emitted its partial result: %v", statErr)
+	}
+	var refusal *RefusalError
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) || !errors.As(err, &refusal) ||
+		!refusal.ProbeFailure || refusal.Reason != ReasonLiveProcess || refusal.ProcessID != 0 ||
+		len(host.unmounted) != 0 || len(host.removed) != 0 {
+		t.Fatalf("partial probe: err=%v unmounted=%v removed=%v", err, host.unmounted, host.removed)
 	}
 }
