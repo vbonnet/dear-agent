@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/pkg/cihealth"
 )
 
 // AnalyzeRetroRequest defines the input for multi-lens retrospective analysis.
@@ -292,20 +294,35 @@ func (d retroDoc) usesCurrentHeadings() bool {
 	return false
 }
 
-// auditFixItems returns the entries of an Audit section that record a fix. The
-// section also holds verification results, so only an entry that links a pull
-// request or a bead counts.
-func auditFixItems(body []string) []string {
-	linked := func(s string) bool { return firstPR(s) != "" || beadRe.MatchString(s) }
-	var out []string
-	for _, item := range listItems(body) {
-		if linked(item) {
-			out = append(out, item)
+// newAction builds an action. Its references are read from source, which for a
+// table is the whole row: the link often sits in a column of its own.
+func newAction(desc, source string) RemediationAction {
+	return RemediationAction{Bead: firstMatch(beadRe, source), PR: firstPR(source), Description: desc}
+}
+
+// tableActions returns one action per table row, with the row's references.
+func tableActions(body []string) []RemediationAction {
+	var out []RemediationAction
+	for _, line := range body {
+		for _, desc := range tableActionRows([]string{line}) {
+			out = append(out, newAction(desc, line))
 		}
 	}
-	for _, line := range body {
-		if linked(line) {
-			out = append(out, tableActionRows([]string{line})...)
+	return out
+}
+
+// auditFixes returns the entries of an Audit section that record a fix. The
+// section also holds verification results, so only an entry that links a pull
+// request or a bead counts.
+func auditFixes(body []string) []RemediationAction {
+	entries := tableActions(body)
+	for _, item := range listItems(body) {
+		entries = append(entries, newAction(item, item))
+	}
+	var out []RemediationAction
+	for _, a := range entries {
+		if a.PR != "" || a.Bead != "" {
+			out = append(out, a)
 		}
 	}
 	return out
@@ -328,24 +345,35 @@ func (d retroDoc) labelledRootCauses() []string {
 	return out
 }
 
-// findRootCauseSection returns the section that holds the causal chain: an
-// explicit root-cause heading or the older Enforce heading, otherwise the
-// Definitions section, where current retros list what broke. The Enforcement
-// part is skipped on purpose: it names the checks that now hold the rule, not
-// causes, and a plain "enforce" substring match would read it as the chain.
-func (d retroDoc) findRootCauseSection() *retroSection {
-	current := d.usesCurrentHeadings()
+// findCauseSection is findSection limited to sections that can hold a cause. In a
+// current retro, Enforcement, Audit and Retro name checks, fixes and prevention
+// even when their heading also mentions a cause or a failure.
+func (d retroDoc) findCauseSection(keywords ...string) *retroSection {
+	if !d.usesCurrentHeadings() {
+		return d.findSection(keywords...)
+	}
 	for i := range d.sections {
-		h := strings.ToLower(d.sections[i].heading)
-		// "Retro — root cause analysis for next time" is still the Retro part.
-		if current && (headingNames(h, "audit") || headingNames(h, "retro")) {
+		h := d.sections[i].heading
+		if isEnforcementHeading(h) || headingNames(h, "audit") || headingNames(h, "retro") {
 			continue
 		}
-		if strings.Contains(h, "root cause") || strings.Contains(h, "root-cause") ||
-			strings.Contains(h, "why this happened") ||
-			(strings.Contains(h, "enforce") && !isEnforcementHeading(h)) {
+		if headingMatchesAny(h, keywords) {
 			return &d.sections[i]
 		}
+	}
+	return nil
+}
+
+// findRootCauseSection returns the section that holds the causal chain: an
+// explicit root-cause heading, otherwise the Definitions section, where current
+// retros list what broke. An older retro names the chain Enforce.
+func (d retroDoc) findRootCauseSection() *retroSection {
+	explicit := []string{"root cause", "root-cause", "why this happened"}
+	if !d.usesCurrentHeadings() {
+		return d.findSection(append(explicit, "enforce")...)
+	}
+	if s := d.findCauseSection(explicit...); s != nil {
+		return s
 	}
 	for i := range d.sections {
 		if headingNames(d.sections[i].heading, "definitions") {
@@ -385,7 +413,7 @@ func analyzeRootCause(doc retroDoc) *RootCauseLens {
 	}
 	if len(lens.Chain) == 0 {
 		// Last resort: any section mentioning "cause" contributes its list items.
-		if s := doc.findSection("cause", "failure", "gap"); s != nil {
+		if s := doc.findCauseSection("cause", "failure", "gap"); s != nil {
 			lens.Chain = listItems(s.body)
 		}
 	}
@@ -408,6 +436,9 @@ func subHeadingsAfter(doc retroDoc, parent *retroSection) []string {
 		}
 		if s.level <= parent.level {
 			break
+		}
+		if s.heading == cihealth.HeadingEscapePath || s.heading == cihealth.HeadingFilterSelection {
+			continue // an incident brief's own analysis headings
 		}
 		out = append(out, strings.TrimSpace(s.heading))
 	}
@@ -584,22 +615,19 @@ func analyzeRemediation(doc retroDoc) *RemediationLens {
 	lens := &RemediationLens{Actions: []RemediationAction{}}
 	seen := map[string]bool{}
 
-	add := func(desc string) {
-		desc = strings.TrimSpace(stripMarkdownEmphasis(desc))
-		if desc == "" {
+	addAction := func(a RemediationAction) {
+		a.Description = strings.TrimSpace(stripMarkdownEmphasis(a.Description))
+		if a.Description == "" {
 			return
 		}
-		key := strings.ToLower(desc)
+		key := strings.ToLower(a.Description) + "|" + a.PR + "|" + a.Bead
 		if seen[key] {
 			return
 		}
 		seen[key] = true
-		lens.Actions = append(lens.Actions, RemediationAction{
-			Bead:        firstMatch(beadRe, desc),
-			PR:          firstPR(desc),
-			Description: desc,
-		})
+		lens.Actions = append(lens.Actions, a)
 	}
+	add := func(desc string) { addAction(newAction(desc, stripMarkdownEmphasis(desc))) }
 
 	current := doc.usesCurrentHeadings()
 	for i := range doc.sections {
@@ -607,8 +635,8 @@ func analyzeRemediation(doc retroDoc) *RemediationLens {
 		// Current retros record what was fixed under Audit; older ones used
 		// Execute, which remediationHeadings covers.
 		if current && headingNames(s.heading, "audit") {
-			for _, item := range auditFixItems(s.body) {
-				add(item)
+			for _, a := range auditFixes(s.body) {
+				addAction(a)
 			}
 		}
 		// Whole-section scan when the heading itself is remediation-flavored
@@ -617,8 +645,14 @@ func analyzeRemediation(doc retroDoc) *RemediationLens {
 			for _, item := range listItems(s.body) {
 				add(item)
 			}
-			for _, row := range tableActionRows(s.body) {
-				add(row)
+			if current {
+				for _, a := range tableActions(s.body) {
+					addAction(a)
+				}
+			} else {
+				for _, row := range tableActionRows(s.body) {
+					add(row)
+				}
 			}
 		} else {
 			// Otherwise look for a remediation-flavored bold lead-in inside the

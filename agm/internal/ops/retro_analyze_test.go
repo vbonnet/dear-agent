@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/pkg/cihealth"
 )
 
 const sampleRetro = `# DEAR Retro: 14-Day CI Red Streak on main
@@ -162,9 +164,9 @@ func TestAnalyzeRetro_MarkedHeadings(t *testing.T) {
 	}
 }
 
-// A Retro or Audit heading that mentions causes or enforcing is not the cause.
+// A heading that only mentions causes, failures or enforcing is not the cause.
 func TestAnalyzeRetro_OtherPartsAreNotTheRootCause(t *testing.T) {
-	for _, heading := range []string{"Retro — root cause analysis for next time", "Audit — does it enforce the rule?"} {
+	for _, heading := range []string{"Retro — root cause analysis for next time", "Audit — does it enforce the rule?", "Notes on enforcement", "Enforcement — catch a failure"} {
 		t.Run(heading, func(t *testing.T) {
 			p := writeTemp(t, "# R\n\n## Definitions\n\n- Merges were not gated\n\n## "+heading+"\n\n- Something else\n")
 			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "root-cause"})
@@ -175,6 +177,36 @@ func TestAnalyzeRetro_OtherPartsAreNotTheRootCause(t *testing.T) {
 				t.Errorf("chain = %q, want the Definitions item", got)
 			}
 		})
+	}
+}
+
+// With nothing listed under Definitions, no other part stands in for the cause.
+func TestAnalyzeRetro_NoCauseFromOtherParts(t *testing.T) {
+	for _, tc := range []struct{ name, retro string }{
+		{"check that catches a failure", "# R\n\n## Definitions\n\nMain broke.\n\n## Enforcement — catch a failure\n\n- A check\n"},
+		{"incident brief", cihealth.Retro{FailingCheck: "Build", Finding: cihealth.Finding{Class: cihealth.ClassSelectionGap, Summary: "Skipped."}}.Body()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, tc.retro), Lens: "root-cause"})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			if got := res.Lenses.RootCause.Chain; len(got) != 0 {
+				t.Errorf("chain = %q, want none", got)
+			}
+		})
+	}
+}
+
+// The synthesis keeps a fix's pull request when it sits in its own column.
+func TestAnalyzeRetro_AuditTableReferenceReachesSynthesis(t *testing.T) {
+	p := writeTemp(t, "# R\n\n## Definitions\n\nMain broke.\n\n## Audit\n\n| Pin the toolchain | #123 |\n")
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, AllLenses: true})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	if got := strings.Join(res.Synthesis.KeyActions, "|"); got != "[#123] Pin the toolchain" {
+		t.Errorf("key actions = %q, want the fix with its pull request", got)
 	}
 }
 
@@ -196,9 +228,9 @@ func TestAnalyzeRetro_LabelledCauseBeatsDefinitionsItems(t *testing.T) {
 // Audit section, which held findings, is not read for them.
 func TestAnalyzeRetro_AuditFixes(t *testing.T) {
 	audit := "## Audit\n\n- Pin the toolchain (PR #123)\n- Main went green\n\n" +
-		"| Change | PR |\n| --- | --- |\n| Gate merges on checks | #124 |\n"
+		"| Change | PR | Bead |\n| --- | --- | --- |\n| Gate merges on checks | #124 | ce-gate1 |\n"
 	for _, tc := range []struct{ name, first, want string }{
-		{"current", "## Definitions\n\nMain broke.\n\n## Enforcement\n\nNone yet.\n\n", "Pin the toolchain (PR #123)|Gate merges on checks"},
+		{"current", "## Definitions\n\nMain broke.\n\n## Enforcement\n\nNone yet.\n\n", "Gate merges on checks [#124 ce-gate1]|Pin the toolchain (PR #123) [#123 ]"},
 		{"older", "## Define\n\nMain broke.\n\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -209,7 +241,7 @@ func TestAnalyzeRetro_AuditFixes(t *testing.T) {
 			}
 			var got []string
 			for _, a := range res.Lenses.Remediation.Actions {
-				got = append(got, a.Description)
+				got = append(got, a.Description+" ["+a.PR+" "+a.Bead+"]")
 			}
 			if strings.Join(got, "|") != tc.want {
 				t.Errorf("actions = %q, want %q", got, tc.want)

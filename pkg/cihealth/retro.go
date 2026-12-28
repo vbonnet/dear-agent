@@ -47,6 +47,13 @@ func (r Retro) Title() string {
 	return fmt.Sprintf("main red — %s / %s", r.WorkflowName, r.FailingCheck)
 }
 
+// The analysis headings Body writes under Definitions. They ask questions about
+// the escape and name no cause.
+const (
+	HeadingEscapePath      = "How it got past pre-merge"
+	HeadingFilterSelection = "Can filter selection be refined?"
+)
+
 // Body renders the brief. It leads with how the failure got past pre-merge,
 // because that is the question the brief exists to answer; the fix for the
 // individual failure is secondary and usually obvious.
@@ -63,11 +70,11 @@ func (r Retro) Body() string {
 		fmt.Fprintf(&b, "Workflow: **%s**\n\n", r.WorkflowName)
 	}
 
-	fmt.Fprintf(&b, "### How it got past pre-merge\n\n")
+	fmt.Fprintf(&b, "### %s\n\n", HeadingEscapePath)
 	fmt.Fprintf(&b, "**Classification: `%s`**\n\n", r.Finding.Class)
 	fmt.Fprintf(&b, "%s\n\n", r.Finding.Summary)
 
-	fmt.Fprintf(&b, "### Can filter selection be refined?\n\n")
+	fmt.Fprintf(&b, "### %s\n\n", HeadingFilterSelection)
 	if r.Finding.FilterRefinable {
 		fmt.Fprintf(&b, "**Yes.** This failure reached main because the pre-merge selection did not run a check that was relevant to the change. That is a filter bug, and it is fixable in the producing workflow's own `on.pull_request.paths` block or job-level `if:` condition.\n\n")
 	} else {
