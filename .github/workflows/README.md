@@ -40,10 +40,11 @@ hash-verified inside Build & Test is a build input too. See
 
 Required-status workflow. Core test jobs:
 
-- **Build & Test** — runs `go test -race -count=1 ./...` on Ubuntu and
-  macOS. The job always runs so both required contexts are reported; its
-  *steps* run on every PR that touches a build input, and skip on a pure
-  documentation PR, which cannot change what it produces.
+- **Build & Test** — runs the full Go suite with a 20-minute timeout per
+  package. Only Ubuntu runs the race detector. The job limit is 30 minutes on
+  Ubuntu and 40 on macOS, including cache cleanup. Both required contexts
+  always appear. Their steps run on every PR that touches a build input and
+  skip on documentation-only changes that leave all build inputs untouched.
 - **CI Gateway** — aggregate summary of the path-scoped jobs, and a **required
   status check** (`.github/rulesets/main.json`). Fails if any upstream job
   failed or was cancelled, and *also* fails if a job was skipped when the

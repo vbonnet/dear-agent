@@ -68,7 +68,9 @@ jobs:
     # matrix.os stays the label in the job name, because the required context
     # is "Build & Test (ubuntu-latest)". matrix.runner is the machine.
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # The job clock includes setup-go saving its cache after lint. On macOS
+    # the checks alone can take 30 minutes. Keep the Go package limit at 20m.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
@@ -92,9 +94,11 @@ jobs:
           - os: ubuntu-latest
             runner: ubuntu-24.04
             race: "-race"
+            timeout: 30
           - os: macos-latest
             runner: macos-latest
             race: ""
+            timeout: 40
 
     steps:
       - name: Checkout

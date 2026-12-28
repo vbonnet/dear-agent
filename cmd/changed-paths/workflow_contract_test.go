@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,7 @@ type workflowJob struct {
 	If       string    `yaml:"if"`
 	Needs    yaml.Node `yaml:"needs"`
 	Uses     string    `yaml:"uses"`
+	Timeout  string    `yaml:"timeout-minutes"`
 	Strategy struct {
 		Matrix map[string]yaml.Node `yaml:"matrix"`
 	} `yaml:"strategy"`
@@ -211,6 +213,29 @@ func TestCIGatewayIsRequired(t *testing.T) {
 	}
 	t.Fatal("`CI Gateway` must be a required status check in .github/rulesets/main.json, " +
 		"otherwise its skip audit cannot block a merge")
+}
+
+// A required build can time out saving Go's cache even after every check
+// passed. Resolve the deadline for each leg, including the post-job steps.
+func TestBuildAndTestJobBudgets(t *testing.T) {
+	job := loadWorkflows(t)["ci.yml"].Jobs["ci"]
+	include := job.Strategy.Matrix["include"]
+	var legs []map[string]string
+	if err := include.Decode(&legs); err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string)
+	for _, leg := range legs {
+		minutes := strings.Join(strings.Fields(job.Timeout), "")
+		for key, value := range leg {
+			minutes = strings.ReplaceAll(minutes, "${{matrix."+key+"}}", value)
+		}
+		got[leg["os"]] = minutes
+	}
+	want := map[string]string{"ubuntu-latest": "30", "macos-latest": "40"}
+	if !maps.Equal(got, want) {
+		t.Errorf("Build & Test timeouts in minutes = %v, want %v", got, want)
+	}
 }
 
 // TestRequiredMatrixJobsAreScopedAtStepLevel is the regression test for the
