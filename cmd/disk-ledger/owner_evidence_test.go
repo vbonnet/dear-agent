@@ -277,3 +277,44 @@ func TestHeartbeatCannotCreateTheLedger(t *testing.T) {
 		})
 	}
 }
+
+// On first use, publishing the heartbeat must leave the ledger usable as a file.
+func TestFirstRunLedgerAndHeartbeatPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Chdir(home)
+	if err := os.Symlink(home, "alias"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, ledger, heartbeat string
+		conflict                bool
+	}{
+		{"ledger as parent", "runs", "runs/status", true},
+		{"heartbeat as parent", "logs/runs", "logs", true},
+		{"aliased parent", "history", "alias/history/reports/status", true},
+		{"similar names", "run", "run-state/status", false},
+		{"siblings", "state/runs", "state/status", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			code, err := run([]string{"--ledger", tc.ledger, "--heartbeat", tc.heartbeat}, &out, &stderr)
+			if tc.conflict {
+				if code != 3 || err == nil || out.Len() != 0 {
+					t.Errorf("exit=%d error=%v report length=%d", code, err, out.Len())
+				}
+				for _, path := range []string{tc.ledger, tc.heartbeat} {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Errorf("%s should remain absent, stat error=%v", path, err)
+					}
+				}
+				return
+			}
+			data, readErr := os.ReadFile(tc.heartbeat)
+			if code != 0 || err != nil || readErr != nil || !json.Valid(data) {
+				t.Errorf("exit=%d error=%v heartbeat=%v stderr=%s", code, err, readErr, stderr.String())
+			}
+		})
+	}
+}

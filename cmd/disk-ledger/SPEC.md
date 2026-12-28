@@ -48,7 +48,7 @@ the shared roots were never scanned and reclaiming nothing read as healthy.
 
 **CMD-DISK-LEDGER-15** If an older run has unexplained growth and its owner cannot be verified, then the system shall count that owner in `unverified_owners`, exclude that run from both `leaks` and `unverified_growth`, and exit at least 1.
 
-**CMD-DISK-LEDGER-16** If arguments include a positional value, a negative grace period, a nonpositive window, a reclaim value below the default sentinel of -1, or a heartbeat path that leads to the ledger, then the system shall exit 3 before writing a report or heartbeat.
+**CMD-DISK-LEDGER-16** If arguments include a positional value, a negative grace period, a nonpositive window, a reclaim value below the default sentinel of -1, or heartbeat and ledger paths that name the same file or require either missing file to be a directory for the other, then the system shall exit 3 before writing a report or heartbeat.
 
 **CMD-DISK-LEDGER-17** When the heartbeat is evaluated by the absence alarm, a missing, unhealthy or more than one hour old report shall produce a missing or undetermined health signal.
 

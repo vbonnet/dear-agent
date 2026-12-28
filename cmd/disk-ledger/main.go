@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -102,8 +103,8 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 			return exitUsage, err
 		}
 	}
-	if *heartbeat != "" && sameFile(*heartbeat, ledgerPath) {
-		return exitUsage, fmt.Errorf("--heartbeat names the ledger %s and would replace it", ledgerPath)
+	if err := validateHeartbeatPath(*heartbeat, ledgerPath); err != nil {
+		return exitUsage, err
 	}
 	recs, err := diskledger.ReadRecords(ledgerPath)
 	if err != nil {
@@ -153,12 +154,25 @@ func buildReport(roots []diskledger.RootVerdict, health diskledger.ReclaimHealth
 	return rep
 }
 
-// sameFile also compares paths before the first run creates the ledger.
-// Missing names must match all the way back to the same existing directory.
-func sameFile(a, b string) bool {
-	ai, aname := existingAncestor(a)
-	bi, bname := existingAncestor(b)
-	return aname == bname && os.SameFile(ai, bi)
+// Before the first run, publishing a heartbeat must not turn the future
+// ledger into a directory or occupy a directory the ledger will need.
+func validateHeartbeatPath(heartbeat, ledger string) error {
+	if heartbeat == "" {
+		return nil
+	}
+	hi, hname := existingAncestor(heartbeat)
+	li, lname := existingAncestor(ledger)
+	if !os.SameFile(hi, li) {
+		return nil
+	}
+	if hname == lname {
+		return fmt.Errorf("--heartbeat names the ledger %s and would replace it", ledger)
+	}
+	sep := string(filepath.Separator)
+	if strings.HasPrefix(hname, lname+sep) || strings.HasPrefix(lname, hname+sep) {
+		return fmt.Errorf("--heartbeat %s and --ledger %s cannot be nested file paths", heartbeat, ledger)
+	}
+	return nil
 }
 
 // Use the same physical parent resolution as the writer, including when
