@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -528,18 +529,50 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	for _, tool := range []string{"mount", "lsof"} {
-		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\necho 'no records'\n"), 0o700); err != nil {
+		script := "#!/bin/sh\nprintf '%s' \"$" + strings.ToUpper(tool) + "_OUTPUT\"\n"
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	base := filepath.Join(t.TempDir(), ".agm", "sandboxes")
 	dir := filepath.Join(base, "worker")
-	c := NewChecker(base, nil)
-	var refusal *RefusalError
-	if err := c.CheckReapable(dir); !errors.As(err, &refusal) || refusal.Reason != ReasonLiveProcess || !refusal.ProbeFailure {
-		t.Errorf("unusable process list allowed reap: %v", err)
-	}
-	if _, mounted, failed := c.MountedInside(dir); !mounted || !failed {
-		t.Errorf("unusable mount table: mounted=%v probe failure=%v", mounted, failed)
+	const procs = "p1\nn/bin/sh\n"
+	const mounts = "rootfs on / type ext4 (rw)\n"
+	for _, tc := range []struct {
+		name, lsof, mount string
+		reason, failure   string
+	}{
+		{"clear", procs, mounts, "", ""},
+		{"live process", "p42\nn" + dir + "/upper/file\n", mounts, ReasonLiveProcess, ""},
+		{"live mount", procs, "overlay on " + dir + "/merged (fuse, local)\n", ReasonMountInside, ""},
+		{"empty lsof", "", mounts, ReasonLiveProcess, "no usable process paths"},
+		{"malformed lsof", "p42\nnpipe:[123]\n", mounts, ReasonLiveProcess, "no usable process paths"},
+		{"empty mount", procs, "", ReasonMountInside, "no usable mount points"},
+		{"malformed mount", procs, "no records\n", ReasonMountInside, "no usable mount points"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LSOF_OUTPUT", tc.lsof)
+			t.Setenv("MOUNT_OUTPUT", tc.mount)
+			// Exercise both command probes through Reap. Only the fake host
+			// receives unmount and removal requests.
+			var host fakeHost
+			c := host.checker(base, false)
+			probes := NewChecker(base, nil)
+			c.ListProcPaths, c.ListMounts = probes.ListProcPaths, probes.ListMounts
+			err := c.Reap(dir)
+			if tc.reason == "" {
+				if err != nil || len(host.removed) != 1 || host.removed[0] != dir {
+					t.Fatalf("clear inventory: Reap = %v, removed = %v", err, host.removed)
+				}
+				return
+			}
+			if len(host.removed) != 0 || (tc.reason == ReasonLiveProcess && len(host.unmounted) != 0) {
+				t.Errorf("unsafe cleanup: unmounted = %v, removed = %v", host.unmounted, host.removed)
+			}
+			var refusal *RefusalError
+			if !errors.As(err, &refusal) || refusal.Reason != tc.reason || refusal.ProbeFailure != (tc.failure != "") || !strings.Contains(refusal.Detail, tc.failure) {
+				t.Fatalf("expected %s refusal (probe failure %q), got %v", tc.reason, tc.failure, err)
+			}
+		})
 	}
 }
