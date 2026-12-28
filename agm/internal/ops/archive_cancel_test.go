@@ -133,45 +133,59 @@ exec "$REAL_TMUX" "$@"
 	}
 }
 
-// Exercise a real target after a successful liveness check. The client can
-// lose its reply while stopping the session, or fail before it sends a stop.
+// The liveness and pane queries share a deadline. Either can exhaust it.
+// Exercise the pane query separately when the stop is refused or loses its reply.
 func TestArchiveStopWhenServerChanges(t *testing.T) {
 	for _, tc := range []struct {
 		scenario string
 		wantLive bool
-	}{{"pane-timeout", true}, {"refused", true}, {"lost-reply", false}} {
+	}{{"probe-timeout", true}, {"refused", true}, {"lost-reply", false}} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			agm, _ := tmuxServers(t)
 			startSession(t, agm, "work")
 			t.Setenv("SCENARIO", tc.scenario)
 			dir := t.TempDir()
-			witness := filepath.Join(dir, "reached")
-			t.Setenv("WITNESS", witness)
+			pane := filepath.Join(dir, "pane")
+			stop := filepath.Join(dir, "stop")
+			t.Setenv("PANE_QUERY", pane)
+			t.Setenv("STOP_REQUEST", stop)
 			script := `#!/bin/sh
 case " $* " in
  *" display-message "*)
-    if [ "$SCENARIO" = pane-timeout ]; then
-      : > "$WITNESS"
-      exec sleep 30
-    fi
+    : > "$PANE_QUERY"
+    if [ "$SCENARIO" = probe-timeout ]; then exec sleep 30; fi
     exit 1 ;;
  *" kill-session "*)
-    case "$SCENARIO" in
-     refused) : > "$WITNESS"; exit 1 ;;
-     lost-reply) "$REAL_TMUX" "$@" || exit 2; : > "$WITNESS"; exit 1 ;;
-    esac ;;
+    : > "$STOP_REQUEST"
+    if [ "$SCENARIO" = lost-reply ]; then "$REAL_TMUX" "$@" || exit 2; fi
+    exit 1 ;;
 esac
 exec "$REAL_TMUX" "$@"
 `
 			installArchiveClient(t, script)
-			if tc.scenario == "pane-timeout" {
+			if tc.scenario == "probe-timeout" {
 				old := tmux.GetTimeout()
 				tmux.SetTimeout(500 * time.Millisecond)
 				t.Cleanup(func() { tmux.SetTimeout(old) })
 			}
 			stopErr := killTmuxAndProcessGroup(t.Context(), workSession())
-			if _, err := os.Stat(witness); err != nil {
-				t.Fatalf("server condition not reached: %v", err)
+			_, requestErr := os.Stat(stop)
+			if tc.scenario == "probe-timeout" {
+				if !errors.Is(stopErr, context.DeadlineExceeded) {
+					t.Errorf("want the shared deadline error, got %v", stopErr)
+				}
+				if requestErr == nil {
+					t.Error("sent kill-session after the probe timed out")
+				} else if !errors.Is(requestErr, os.ErrNotExist) {
+					t.Fatal(requestErr)
+				}
+			} else {
+				if _, err := os.Stat(pane); err != nil {
+					t.Errorf("missing pane query: %v", err)
+				}
+				if requestErr != nil {
+					t.Errorf("missing stop request: %v", requestErr)
+				}
 			}
 			if live := slices.Contains(sessionsOf(agm), "work"); live != tc.wantLive || (stopErr != nil) != tc.wantLive {
 				t.Fatalf("session live = %v, error = %v, want both %v", live, stopErr, tc.wantLive)
