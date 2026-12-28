@@ -24,7 +24,7 @@
 
 **BENCHMARKS-10** When a run asks for several samples, the system shall attempt every task once before it attempts any task again.
 
-**BENCHMARKS-11** When a results directory is configured, the system shall write the results after each attempt, so that an interrupted run keeps what it finished, and shall never leave a partly written file or replace another run's results.
+**BENCHMARKS-11** When a results directory is configured, the system shall write the results before the first attempt and after each one, so that an interrupted run keeps what it finished, and shall never leave a partly written file or replace another run's results.
 
 **BENCHMARKS-12** When runs of several samples are compared, the system shall treat a task as solved only when more than half of its attempts solved it, counting an attempt that ended in an error as one that did not, and one that was not started as none.
 
@@ -33,6 +33,8 @@
 **BENCHMARKS-14** If the cost of an attempt is unknown, then the system shall start no further attempt under a budget, and shall report no cost per solved attempt and no cost difference for the runs it is part of.
 
 **BENCHMARKS-15** When two runs are compared, the system shall compare the tasks that both tried, giving each the same weight in the solve rate, and shall name the tasks that only one of them tried.
+
+**BENCHMARKS-16** If a run cannot write its results, then the system shall start no further attempt, shall report the attempts it finished, and shall end with an error.
 
 ## BDD Traceability
 

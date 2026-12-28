@@ -81,6 +81,40 @@ func TestSamplesGoRoundTheListAndSurviveAnInterruption(t *testing.T) {
 	}
 }
 
+// An attempt costs money, so a run stops when it can't keep the results. It
+// finds that out before the first attempt where it can, and what it did finish
+// it still returns.
+func TestRunThatCannotKeepItsResultsStops(t *testing.T) {
+	for name, breaksAt := range map[string]int{"from the start": 0, "after one attempt": 1, "after two attempts": 2} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "results")
+			breakIt := func() {
+				if err := errors.Join(os.RemoveAll(dir), os.WriteFile(dir, nil, 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if breaksAt == 0 {
+				breakIt()
+			}
+			attempts := 0
+			executor := FuncExecutor(func(context.Context, TaskSpec, Mode, string) (TaskResult, error) {
+				if attempts++; attempts == breaksAt {
+					breakIt()
+				}
+				return TaskResult{Solved: true, CostUSD: 0.5}, nil
+			})
+			results, err := NewOwnJobs(fakeLoader{tasks: []TaskSpec{{ID: "one"}, {ID: "two"}, {ID: "three"}}}, executor).
+				Run(t.Context(), RunConfig{Mode: ModeRaw, Model: "m", ResultsDir: dir})
+			if err == nil || results == nil {
+				t.Fatalf("results = %v, error = %v; want both", results, err)
+			}
+			if attempts != breaksAt || len(results.Tasks) != breaksAt || results.Summary.TotalCostUSD != 0.5*float64(breaksAt) {
+				t.Errorf("%d attempts, results %+v; want %d", attempts, results, breaksAt)
+			}
+		})
+	}
+}
+
 func TestRunsNeverOverwriteEachOther(t *testing.T) {
 	dir := t.TempDir()
 	for range 2 {

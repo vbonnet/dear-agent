@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -187,6 +189,41 @@ func TestRunAndComparePrintWhatIsKnownOfACost(t *testing.T) {
 	for _, row := range []string{`Delta \(neutral on the tasks that both tried\)`, `not compared: +\[skipped\], which only the baseline tried`, `not compared: +\[partial\], which only the test tried`} {
 		if !regexp.MustCompile(row).MatchString(printed) {
 			t.Errorf("compare printed\n%s\nwant a line like %s", printed, row)
+		}
+	}
+}
+
+func TestRunPrintsWhatItCouldNotKeep(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "results")
+	breaks := benchmarks.FuncExecutor(func(context.Context, benchmarks.TaskSpec, benchmarks.Mode, string) (benchmarks.TaskResult, error) {
+		err := errors.Join(os.RemoveAll(dir), os.WriteFile(dir, nil, 0o600))
+		return benchmarks.TaskResult{Solved: true, CostUSD: 0.5, Metadata: map[string]any{"patch": "kept.diff"}}, err
+	})
+	registry, command := benchmarks.DefaultRegistry, benchmarkRunCmd.Context()
+	format, suite, mode, results := outputFormat, benchRunSuiteFlag, benchRunModeFlag, benchRunResultsDirFlag
+	t.Cleanup(func() {
+		benchmarks.DefaultRegistry = registry
+		benchmarkRunCmd.SetContext(command)
+		outputFormat, benchRunSuiteFlag, benchRunModeFlag, benchRunResultsDirFlag = format, suite, mode, results
+	})
+	benchmarks.DefaultRegistry = benchmarks.NewRegistry()
+	if err := benchmarks.DefaultRegistry.Register(billedSuite{benchmarks.NewOwnJobs(billedTasks{{ID: "one"}, {ID: "two"}}, breaks)}); err != nil {
+		t.Fatal(err)
+	}
+	benchmarkRunCmd.SetContext(t.Context())
+	benchRunSuiteFlag, benchRunModeFlag, benchRunResultsDirFlag = "billed", "raw", dir
+	for format, want := range map[string]string{"text": `one +PASS +\$0\.5000 `, "json": `"patch": "kept.diff"`} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		outputFormat = format
+		var err error
+		printed := captureStdout(t, func() { err = benchmarkRunCmd.RunE(benchmarkRunCmd, nil) })
+		if err == nil || !strings.Contains(err.Error(), "results") {
+			t.Errorf("%s: error = %v, want one about the results", format, err)
+		}
+		if !regexp.MustCompile(want).MatchString(printed) || strings.Contains(printed, "two") {
+			t.Errorf("%s: run printed\n%s\nwant the first attempt alone, like %s", format, printed, want)
 		}
 	}
 }

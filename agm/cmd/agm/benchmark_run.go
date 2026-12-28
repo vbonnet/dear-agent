@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -104,7 +105,12 @@ func runBenchmarkRun(cmd *cobra.Command, _ []string) error {
 
 	results, err := bench.Run(cmd.Context(), cfg)
 	if err != nil {
-		return fmt.Errorf("run %s: %w", suite, err)
+		err = fmt.Errorf("run %s: %w", suite, err)
+		if results == nil || len(results.Tasks) == 0 {
+			return err
+		}
+		// These attempts were paid for, and this may be the only account of them.
+		return errors.Join(err, printResult(results, func() { printBenchmarkResults(results) }))
 	}
 
 	if benchRunResultsDirFlag != "" {

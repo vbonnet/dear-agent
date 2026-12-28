@@ -22,7 +22,8 @@ func pickLoader(override, defaultLoader TaskLoader) TaskLoader {
 // runTasks loads tasks, runs them serially through the executor, and stops
 // early when the budget is exhausted or the context is cancelled. With
 // cfg.Samples it goes through the whole list that many times, so a run cut
-// short still has every task tried about equally often. Concurrency
+// short still has every task tried about equally often. An error from the run
+// itself comes with the results so far, or nil when it never began. Concurrency
 // is intentionally serial in this scaffold — adding concurrency means adding
 // per-task locking around the cost accumulator and a worker pool, which we
 // defer until a suite needs it.
@@ -54,6 +55,11 @@ func runTasks(ctx context.Context, suite Suite, loader TaskLoader, executor Task
 		Tasks:     make([]TaskResult, 0, len(tasks)*max(1, cfg.Samples)),
 	}
 
+	// Attempts cost money. A place that can't be written to shows before the
+	// first one, and a run that can no longer keep its results ends there.
+	if err := keepResults(results, cfg.ResultsDir); err != nil {
+		return results, err
+	}
 	for sample := range max(1, cfg.Samples) {
 		for _, task := range tasks {
 			tr := runTask(ctx, executor, task, cfg, results.Summary)
@@ -64,10 +70,8 @@ func runTasks(ctx context.Context, suite Suite, loader TaskLoader, executor Task
 			results.Tasks = append(results.Tasks, tr)
 			results.FinishedAt = time.Now().UTC()
 			results.Summary = ComputeSummary(results.Tasks)
-			if cfg.ResultsDir != "" {
-				if _, err := WriteResults(results, cfg.ResultsDir); err != nil {
-					return results, err
-				}
+			if err := keepResults(results, cfg.ResultsDir); err != nil {
+				return results, err
 			}
 			if ctx.Err() != nil {
 				return results, nil //nolint:nilerr // a cancelled run still reports what it finished
@@ -77,6 +81,14 @@ func runTasks(ctx context.Context, suite Suite, loader TaskLoader, executor Task
 	results.FinishedAt = time.Now().UTC()
 	results.Summary = ComputeSummary(results.Tasks)
 	return results, nil
+}
+
+func keepResults(results *Results, dir string) error {
+	if dir == "" {
+		return nil
+	}
+	_, err := WriteResults(results, dir)
+	return err
 }
 
 func runTask(ctx context.Context, executor TaskExecutor, task TaskSpec, cfg RunConfig, soFar Summary) TaskResult {
