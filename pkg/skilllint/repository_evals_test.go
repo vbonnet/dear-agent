@@ -2,6 +2,9 @@ package skilllint_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -84,7 +88,9 @@ func TestEvalCasesAreComplete(t *testing.T) {
 			if body == "" {
 				t.Fatal("prompt.md gives the agent no task")
 			}
-			checkInputFiles(t, dir, body, c.Context.ScaffoldScript)
+			if err := checkInputFiles(t, dir, body, c.Context.ScaffoldScript); err != nil {
+				t.Error(err)
+			}
 			checkGraders(t, dir)
 		})
 	}
@@ -92,44 +98,56 @@ func TestEvalCasesAreComplete(t *testing.T) {
 
 // checkInputFiles runs the script that fills the agent's folder, and checks that
 // it puts every file there that the prompt names.
-func checkInputFiles(t *testing.T, dir, prompt, script string) {
+func checkInputFiles(t *testing.T, dir, prompt, script string) error {
 	t.Helper()
 	matches := inputFilesRe.FindAllStringSubmatch(prompt, -1)
 	if len(matches) == 0 {
-		return
+		return nil
+	}
+	if !filepath.IsLocal(script) {
+		return fmt.Errorf("case.yaml needs a local scaffold script, got %q", script)
 	}
 	path, err := filepath.Abs(filepath.Join(dir, script))
-	if !filepath.IsLocal(script) || err != nil {
-		t.Fatalf("case.yaml names no script that places the input files (%v)", err)
+	if err != nil {
+		return fmt.Errorf("resolve scaffold script %q: %w", script, err)
 	}
 	work := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), path)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = work
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", script, err, out)
+		return fmt.Errorf("%s: %w\n%s", script, err, out)
 	}
 	var files []string
 	for _, m := range matches {
 		files = append(files, strings.Split(m[1], ",")...)
 	}
+	var problems []error
 	for _, file := range files {
 		file = strings.TrimSpace(file)
 		if !filepath.IsLocal(file) {
-			t.Errorf("input %q must be inside the case workspace", file)
+			problems = append(problems, fmt.Errorf("input %q must be inside the case workspace", file))
 			continue
 		}
 		input := filepath.Join(work, file)
 		if strings.HasSuffix(file, "/") {
 			entries, err := os.ReadDir(input)
-			if err != nil || len(entries) == 0 {
-				t.Errorf("%s must populate input directory %s (%v)", script, file, err)
+			if err != nil {
+				problems = append(problems, fmt.Errorf("%s must create input directory %s: %w", script, file, err))
+			} else if len(entries) == 0 {
+				problems = append(problems, fmt.Errorf("%s left input directory %s empty", script, file))
 			}
 			continue
 		}
-		if info, err := os.Stat(input); err != nil || !info.Mode().IsRegular() {
-			t.Errorf("%s must place input file %s (%v)", script, file, err)
+		if info, err := os.Stat(input); err != nil {
+			problems = append(problems, fmt.Errorf("%s must place input file %s: %w", script, file, err))
+		} else if !info.Mode().IsRegular() {
+			problems = append(problems, fmt.Errorf("%s must place a regular file at %s", script, file))
 		}
 	}
+	return errors.Join(problems...)
 }
 
 func checkGraders(t *testing.T, dir string) {

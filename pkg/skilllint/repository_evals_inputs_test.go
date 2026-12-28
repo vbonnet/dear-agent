@@ -1,20 +1,16 @@
 package skilllint_test
 
 import (
-	"os"
-	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestCheckEveryInputList(t *testing.T) {
-	if os.Getenv("EVAL_PROBE_CHILD") == "1" {
-		checkInputFiles(t, skillsDir+"/hill-climb-judgment/evals/drops-merges-that-were-not-the-owners", "Input files: prs.jsonl\nInput files: missing.json\n", "place-files.sh")
-		return
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestCheckEveryInputList$")
-	cmd.Env = append(os.Environ(), "EVAL_PROBE_CHILD=1")
-	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "missing.json") {
-		t.Fatalf("missing input undetected: %s", out)
+	dir := filepath.Join(skillsDir, "hill-climb-judgment", "evals", "drops-merges-that-were-not-the-owners")
+	const prompt = "Input files: prs.jsonl, absent.txt\nInput files: missing.json\n"
+	err := checkInputFiles(t, dir, prompt, "place-files.sh")
+	if err == nil || !strings.Contains(err.Error(), "absent.txt") || !strings.Contains(err.Error(), "missing.json") || strings.Contains(err.Error(), "prs.jsonl") {
+		t.Fatalf("want only the missing files from both input lists, got %v", err)
 	}
 }
