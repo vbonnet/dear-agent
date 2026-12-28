@@ -84,10 +84,14 @@ var (
 	causeHeadingRe = regexp.MustCompile(`(?i)^(?:(?:the|our|main|primary|actual|likely|underlying)\s+)*root[ -]causes?\b|^why this happened\b`)
 	// causeFixRe matches a heading or label about acting on a root cause.
 	causeFixRe = regexp.MustCompile(`(?i)root[ -]causes?\s+(?:fix|remed|follow|prevent|mitigat|eliminat|resol|correct|action|address)`)
+	// actionRe matches a heading about acting on a cause or a failure.
+	actionRe = regexp.MustCompile(`(?i)\b(?:fix|remed|follow|prevent|mitigat|eliminat|resol|correct|action|address|clos)`)
 	// causeInHeadingRe captures a cause that its heading states after a colon, or
 	// after a dash.
 	causeInHeadingRe = regexp.MustCompile(`(?i)root[ -]causes?[^:—–]*?(?::\s*(.+)|\s[—–-]\s*(.+))$`)
-	causeLabelRe     = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root[ -]causes?[^*]*\*\*:?\s*(.*)$`)
+	// causeLabelRe matches a line that opens with the label, in bold or plain:
+	// "Root cause: ...". A mention further on in a sentence is no label.
+	causeLabelRe = regexp.MustCompile(`(?i)^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*root[ -]causes?[^*]*\*\*:?|[*_]?root[ -]causes?(?:\s*\([^)]*\)|\s+(?:of|for)\s[^:]*)?(?::[*_]?|[*_]:))\s*(.*)$`)
 
 	criteriaRe = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
 	brokenRe   = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
@@ -305,7 +309,7 @@ func otherCauses(sections []Section) []string {
 	for _, s := range sections {
 		h := strings.ToLower(s.Heading)
 		mentions := strings.Contains(h, "cause") || strings.Contains(h, "failure") || strings.Contains(h, "gap")
-		if s.Part == PartNone && mentions && !statesCriteria(h) {
+		if s.Part == PartNone && mentions && s.role != roleCriteria && s.role != roleEvidence && !actionRe.MatchString(h) {
 			return decided(items(s.Body, false))
 		}
 	}
