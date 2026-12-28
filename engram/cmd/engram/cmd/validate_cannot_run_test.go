@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,11 +33,11 @@ func TestIntegration_ValidatorCannotRun(t *testing.T) {
 		t.Fatalf("plain YAML: want exit 0 with two warnings, got %v\n%s", err, output)
 	}
 
-	checkUnreadableFile(t, env.bin, dir, "gone.yaml", ValidatorYAMLTokenCounter)
+	checkUnreadableFile(t, env.bin, dir, "gone.yaml", ValidatorYAMLTokenCounter, "plain.yaml", "marker.yaml")
 	checkUnreadableFile(t, env.bin, t.TempDir(), "gone.ai.md", ValidatorLinkChecker)
 }
 
-func checkUnreadableFile(t *testing.T, bin, dir, name string, kind ValidatorType) {
+func checkUnreadableFile(t *testing.T, bin, dir, name string, kind ValidatorType, warnings ...string) {
 	t.Helper()
 	unreadable := filepath.Join(dir, name)
 	if err := os.Symlink(filepath.Join(dir, "missing"), unreadable); err != nil {
@@ -49,7 +50,8 @@ func checkUnreadableFile(t *testing.T, bin, dir, name string, kind ValidatorType
 		t.Fatalf("expected a broken link, got %v", err)
 	}
 	cause := readErr.Err.Error()
-	for _, flags := range [][]string{nil, {"--json"}} {
+	run := func(t *testing.T, flags ...string) string {
+		t.Helper()
 		// The CLI writes its version banner to stderr. A JSON consumer
 		// must be able to decode stdout without stripping any prefix.
 		args := append([]string{"validate"}, flags...)
@@ -62,33 +64,34 @@ func checkUnreadableFile(t *testing.T, bin, dir, name string, kind ValidatorType
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 			t.Errorf("%v: want exit 1 for an unreadable file, got %v\n%s", flags, err, output)
 		}
-		if len(flags) == 0 {
-			wants := []string{unreadable + " (" + string(kind) + ")", "validator_failed", cause, "Errors: 1\n"}
-			if kind == ValidatorYAMLTokenCounter {
-				wants = append(wants, "plain.yaml", "marker.yaml", "[no_frontmatter]", "Warnings: 2\n")
-			}
-			for _, want := range wants {
-				if !strings.Contains(output, want) {
-					t.Errorf("text output lacks %q\n%s", want, output)
-				}
-			}
-			continue
-		}
-		checkValidationReport(t, output, unreadable, cause, kind)
+		return output
 	}
+	t.Run(string(kind)+"/text", func(t *testing.T) {
+		output := run(t)
+		wants := []string{unreadable + " (" + string(kind) + ")", "validator_failed", cause, "Errors: 1\n",
+			fmt.Sprintf("Warnings: %d\n", len(warnings))}
+		for _, want := range append(wants, warnings...) {
+			if !strings.Contains(output, want) {
+				t.Errorf("text output lacks %q\n%s", want, output)
+			}
+		}
+		if strings.Count(output, "[no_frontmatter]") != len(warnings) {
+			t.Errorf("wrong number of frontmatter warnings\n%s", output)
+		}
+	})
+	t.Run(string(kind)+"/json", func(t *testing.T) {
+		checkValidationReport(t, run(t, "--json"), unreadable, cause, kind, warnings)
+	})
 }
 
-func checkValidationReport(t *testing.T, output, unreadable, cause string, kind ValidatorType) {
+func checkValidationReport(t *testing.T, output, unreadable, cause string, kind ValidatorType, warnings []string) {
 	t.Helper()
 	var report ValidationSummary
 	if err := json.Unmarshal([]byte(output), &report); err != nil {
 		t.Fatalf("invalid validation JSON: %v\n%s", err, output)
 	}
-	expected := []string{filepath.Base(unreadable)}
-	if kind == ValidatorYAMLTokenCounter {
-		expected = append(expected, "marker.yaml", "plain.yaml")
-	}
-	if report.TotalFiles != len(expected) || report.FilesValidated != len(expected)-1 || report.ErrorCount != 1 || report.WarningCount != len(expected)-1 || len(report.Results) != len(expected) {
+	expected := append([]string{filepath.Base(unreadable)}, warnings...)
+	if report.TotalFiles != len(expected) || report.FilesValidated != len(warnings) || report.ErrorCount != 1 || report.WarningCount != len(warnings) || len(report.Results) != len(expected) {
 		t.Errorf("unexpected validation totals: %+v", report)
 	}
 	seen := make(map[string]bool)
