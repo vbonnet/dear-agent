@@ -69,6 +69,8 @@ changes to step definition code. A bound assertion may fail before implementatio
 
 **RQC-19** When verifying runner evidence, the system shall require one complete run matching the paths and contents of the features that contribute coverage, with a discovered case for each credited scenario or example row and a resolved definition for every step, even when a bound assertion fails.
 
+**RQC-20** When the gate and the runner name the same feature file by different paths through a symbolic link, the system shall resolve both paths before comparing them.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/requirement_coverage_gate.feature`

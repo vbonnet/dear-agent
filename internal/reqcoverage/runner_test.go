@@ -122,3 +122,25 @@ func TestVerifyRunnerRequiresOneCompleteRun(t *testing.T) {
 		t.Fatalf("a complete run must still verify against the same report: %v", err)
 	}
 }
+
+// macOS temp directories live under /var, a link to /private/var, so the
+// runner and the gate can name the same file by different paths.
+func TestVerifyRunnerMatchesPathsThroughSymlinks(t *testing.T) {
+	dir := runnerProject(t)
+	link := filepath.Join(t.TempDir(), "project-link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	runFilteredSuite(t, filepath.Join(link, "bdd"), "@DEMO-01")
+	for _, projectDir := range []string{dir, link} {
+		report, _, err := CheckProject(projectDir, "SPEC.md")
+		if err != nil || !report.Passed() {
+			t.Fatalf("static trace via %s: %v %v", projectDir, report.Findings, err)
+		}
+		for _, evidenceDir := range []string{dir, link} {
+			if err := report.VerifyRunner(evidenceDir); err != nil {
+				t.Errorf("project %s, evidence %s: %v", projectDir, evidenceDir, err)
+			}
+		}
+	}
+}

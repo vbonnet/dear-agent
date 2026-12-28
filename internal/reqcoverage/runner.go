@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,7 +64,7 @@ func (r Report) VerifyRunner(projectDir string) error {
 	if err != nil {
 		return err
 	}
-	r.sources, r.cases = maps.Clone(r.sources), maps.Clone(r.cases)
+	r.sources, r.cases = canonicalSources(r.sources), canonicalCases(r.cases)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	var first runnerEvent
 	if err := dec.Decode(&first); err != nil || first.Event != "TestRunStarted" {
@@ -117,10 +116,48 @@ func (r Report) verifyRun(dec *json.Decoder, projectDir string) error {
 }
 
 func runnerLocation(dir, loc string) string {
-	if filepath.IsAbs(loc) {
-		return filepath.Clean(loc)
+	if !filepath.IsAbs(loc) {
+		loc = filepath.Join(dir, loc)
 	}
-	return filepath.Join(dir, loc)
+	return canonicalLocation(loc)
+}
+
+// canonicalLocation resolves symlinks in the file part of "path" or
+// "path:line", so the gate and the runner agree on a file they reach by
+// different names (on macOS, /var is a link to /private/var).
+func canonicalLocation(loc string) string {
+	path, line := loc, ""
+	if i := strings.LastIndex(loc, ":"); i > 0 && isDigits(loc[i+1:]) {
+		path, line = loc[:i], loc[i:]
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	return filepath.Clean(path) + line
+}
+
+func isDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+func canonicalSources(in map[string][sha256.Size]byte) map[string][sha256.Size]byte {
+	out := make(map[string][sha256.Size]byte, len(in))
+	for loc, digest := range in {
+		out[canonicalLocation(loc)] = digest
+	}
+	return out
+}
+
+func canonicalCases(in map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(in))
+	for loc, steps := range in {
+		canon := make([]string, len(steps))
+		for i, step := range steps {
+			canon[i] = canonicalLocation(step)
+		}
+		out[canonicalLocation(loc)] = canon
+	}
+	return out
 }
 
 func verifyCase(dec *json.Decoder, dir, scenario string, steps []string) error {
