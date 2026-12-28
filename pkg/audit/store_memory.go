@@ -230,6 +230,9 @@ func (m *MemoryStore) ListProposals(_ context.Context, filter ProposalFilter) ([
 	defer m.mu.Unlock()
 	out := make([]Proposal, 0, len(m.proposals))
 	for _, p := range m.proposals {
+		if filter.Repo != "" && m.runs[p.AuditRunID].Repo != filter.Repo {
+			continue
+		}
 		if filter.AuditRunID != "" && p.AuditRunID != filter.AuditRunID {
 			continue
 		}
