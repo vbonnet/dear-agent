@@ -60,12 +60,17 @@ type ghPost struct {
 	} `json:"user"`
 }
 
+type ghEvent struct {
+	Event     string    `json:"event"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // ownerHold names what is missing after the owner requested changes.
 const ownerHold = "the owner, who requested changes"
 
 // MissingReviews implements mergeloop.ReviewGate.
 func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloop.PR) ([]string, error) {
-	reviews, err := ghPosts(ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr.Number))
+	reviews, err := ghPages[ghPost](ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr.Number))
 	if err != nil {
 		return nil, fmt.Errorf("listing reviews: %w", err)
 	}
@@ -79,17 +84,28 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	if pr.BaseRefName == "" {
 		return nil, errors.New("the pull request was listed without the branch it merges into")
 	}
-	comments, err := ghPosts(ctx, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", repo, pr.Number))
+	comments, err := ghPages[ghPost](ctx, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", repo, pr.Number))
 	if err != nil {
 		return nil, fmt.Errorf("listing comments: %w", err)
+	}
+	moved, err := baseMoved(ctx, repo, pr.Number)
+	if err != nil {
+		return nil, err
 	}
 
 	same := sameChange{repo: repo, base: pr.BaseRefName, head: pr.HeadSHA}
 	var missing []string
-	for _, r := range []struct{ name, commit string }{
-		{"Codex", newestClean(codexResults(comments, reviews, pr.HeadSHA))},
-		{"Gemini", newestClean(geminiResults(reviews, owner))},
+	for _, r := range []struct {
+		name string
+		reviewResult
+	}{
+		{"Codex", newestResult(codexResults(comments, reviews, pr.HeadSHA, moved))},
+		{"Gemini", newestResult(geminiResults(reviews, owner))},
 	} {
+		if !r.at.After(moved) {
+			missing = append(missing, r.name)
+			continue
+		}
 		covered, err := same.as(ctx, r.commit)
 		if err != nil {
 			return nil, fmt.Errorf("comparing the code %s reviewed with the current code: %w", r.name, err)
@@ -108,17 +124,17 @@ type reviewResult struct {
 	commit string
 }
 
-// newestClean returns the commit the newest result found clean, or "".
+// newestResult returns the reviewer's newest result.
 //
-// GitHub's times have whole seconds, so two results can share one. They count
-// only if they agree. A result without a time could be the newest, so it
+// GitHub's times have whole seconds, so two results can share one. They name
+// a clean commit only if they agree. A result without a time could be the newest, so it
 // leaves nothing to rely on.
-func newestClean(results []reviewResult) string {
+func newestResult(results []reviewResult) reviewResult {
 	var newest reviewResult
 	for _, r := range results {
 		switch {
 		case r.at.IsZero():
-			return ""
+			return reviewResult{}
 		case r.at.After(newest.at):
 			newest = r
 		case r.at.Equal(newest.at):
@@ -133,13 +149,38 @@ func newestClean(results []reviewResult) string {
 			}
 		}
 	}
-	return newest.commit
+	return newest
+}
+
+// baseMoved returns when the pull request was last pointed at another branch,
+// or its branch's history was rewritten; the zero time if neither happened.
+// The same head can then bring in commits that nobody was shown, and a result
+// doesn't say which branch it compared with. So only a later result counts.
+func baseMoved(ctx context.Context, repo string, number int) (time.Time, error) {
+	events, err := ghPages[ghEvent](ctx, fmt.Sprintf("repos/%s/issues/%d/events?per_page=100", repo, number))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("listing events: %w", err)
+	}
+	var moved time.Time
+	for _, e := range events {
+		switch e.Event {
+		case "base_ref_changed", "automatic_base_change_succeeded", "base_ref_force_pushed":
+			if e.CreatedAt.IsZero() {
+				return time.Time{}, fmt.Errorf("GitHub gave no time for the event %s", e.Event)
+			}
+			if e.CreatedAt.After(moved) {
+				moved = e.CreatedAt
+			}
+		}
+	}
+	return moved, nil
 }
 
 // Codex edits the status in place. An edit cannot clear a finding on the
 // same commit. A separately posted clean receipt can, subject to the driver's
-// independent check of the actual discussion threads.
-func codexResults(comments, reviews []ghPost, head string) []reviewResult {
+// independent check of the actual discussion threads. Nor does an edit show
+// that Codex looked again after the base moved, so then only a receipt counts.
+func codexResults(comments, reviews []ghPost, head string, moved time.Time) []reviewResult {
 	results, summary, ready := codexComments(comments)
 	if !ready {
 		return nil
@@ -153,7 +194,7 @@ func codexResults(comments, reviews []ghPost, head string) []reviewResult {
 			summary.commit = ""
 		}
 	}
-	if summary.commit != "" {
+	if summary.commit != "" && moved.IsZero() {
 		results = append(results, summary)
 	}
 	return results
@@ -283,18 +324,19 @@ func (s *sameChange) changeOf(ctx context.Context, commit string) (string, error
 	return string(out), err
 }
 
-func ghPosts(ctx context.Context, path string) ([]ghPost, error) {
+// ghPages reads every page of a list.
+func ghPages[T any](ctx context.Context, path string) ([]T, error) {
 	out, err := ghJSON(ctx, 60*time.Second, []string{"api", "--paginate", "--slurp", path})
 	if err != nil {
 		return nil, err
 	}
-	var pages [][]ghPost
+	var pages [][]T
 	if err := json.Unmarshal(out, &pages); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
-	var posts []ghPost
+	var items []T
 	for _, p := range pages {
-		posts = append(posts, p...)
+		items = append(items, p...)
 	}
-	return posts, nil
+	return items, nil
 }

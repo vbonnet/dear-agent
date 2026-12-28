@@ -112,6 +112,7 @@ func serveCodexEvidence(t *testing.T, summary, finding string, minute int, answe
 	installMergeLoopFakeGH(t, `
 case "$*" in
   *repos/owner/repo/issues/7/comments*) printf '%s\n' "$COMMENTS" ;;
+  *repos/owner/repo/issues/7/events*) echo '[]' ;;
   *repos/owner/repo/pulls/7/reviews*) printf '%s\n' "$REVIEWS" ;;
   "api graphql "*"reviewThreads"*) printf '%s\n' "$THREADS" ;;
   *) exit 2 ;;

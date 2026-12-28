@@ -295,6 +295,65 @@ func TestMissingReviewsComparesWithTheTargetBranch(t *testing.T) {
 	}
 }
 
+// The head alone doesn't say what a pull request brings in: pointed at another
+// branch, the same commit can also carry commits that nobody reviewed.
+func TestMissingReviewsAfterTheBaseMoved(t *testing.T) {
+	codex := codexSays(reviewedSHA)
+	gemini := geminiSays("owner", reviewedSHA, geminiCleanLine)
+	both := []string{"Codex", "Gemini"}
+	moved := func(name string, minute int) ghEvent {
+		return ghEvent{Event: name, CreatedAt: reviewTime.Add(time.Duration(minute) * time.Minute)}
+	}
+	// Codex's status says clean and was last edited after the base moved.
+	edited := post(codexLogin, fmt.Sprintf(`<!-- codex-pull-request-review-summary -->
+<!-- codex-review-state:v1 {"code_review":{"commit_sha":%q,"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},"security_review":null} -->`, reviewedSHA))
+	edited.UpdatedAt = reviewTime.Add(5 * time.Minute)
+
+	for name, tc := range map[string]struct {
+		events            []ghEvent
+		comments, reviews []ghPost
+		want              []string
+	}{
+		"never":                    {[]ghEvent{moved("ready_for_review", 1)}, []ghPost{codex}, []ghPost{gemini}, nil},
+		"to another branch":        {[]ghEvent{moved("base_ref_changed", 1)}, []ghPost{codex}, []ghPost{gemini}, both},
+		"when its parent merged":   {[]ghEvent{moved("automatic_base_change_succeeded", 1)}, []ghPost{codex}, []ghPost{gemini}, both},
+		"when the base was forced": {[]ghEvent{moved("base_ref_force_pushed", 1)}, []ghPost{codex}, []ghPost{gemini}, both},
+		"in the same second":       {[]ghEvent{moved("base_ref_changed", 0)}, []ghPost{codex}, []ghPost{gemini}, both},
+		"before both reviews":      {[]ghEvent{moved("base_ref_changed", -1)}, []ghPost{codex}, []ghPost{gemini}, nil},
+		"twice, listed backwards":  {[]ghEvent{moved("base_ref_changed", 1), moved("base_ref_changed", -1)}, []ghPost{codex}, []ghPost{gemini}, both},
+		"and Codex looked again":   {[]ghEvent{moved("base_ref_changed", 1)}, []ghPost{codex, later(2, codex)}, []ghPost{gemini}, []string{"Gemini"}},
+		"and both looked again":    {[]ghEvent{moved("base_ref_changed", 1)}, []ghPost{edited, later(2, codex)}, []ghPost{later(2, gemini)}, nil},
+		"and only Codex's status was edited since": {[]ghEvent{moved("base_ref_changed", 1)}, []ghPost{edited, codex}, []ghPost{later(2, gemini)},
+			[]string{"Codex"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeReviewAPI(t, tc.comments, tc.reviews)
+			serveEvents(t, tc.events)
+			got, err := ghReviewGate{}.MissingReviews(t.Context(), "owner/repo", mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main"})
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("missing %v (error %v), want %v", got, err, tc.want)
+			}
+		})
+	}
+
+	fakeReviewAPI(t, []ghPost{codex}, []ghPost{gemini})
+	serveEvents(t, []ghEvent{{Event: "base_ref_changed"}})
+	if _, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main"}); err == nil {
+		t.Error("a move without a time must not look reviewed")
+	}
+}
+
+// serveEvents makes fakeReviewAPI list these events, the last on a page of its own.
+func serveEvents(t *testing.T, events []ghEvent) {
+	t.Helper()
+	last := len(events) - 1
+	data, err := json.Marshal([][]ghEvent{events[:last], events[last:]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EVENTS", string(data))
+}
+
 // The gate depends on what the lister asks GitHub for.
 func TestListOpenCarriesWhatTheReviewGateNeeds(t *testing.T) {
 	installMergeLoopFakeGH(t, `
@@ -344,6 +403,7 @@ func fakeReviewAPI(t *testing.T, comments, reviews []ghPost) {
 for last; do :; done
 case "$last" in
   repos/owner/repo/issues/7/comments*) cat %[1]s/comments ;;
+  repos/owner/repo/issues/7/events*) printf '%%s\n' "${EVENTS:-[]}" ;;
   repos/owner/repo/pulls/7/reviews*) cat %[1]s/reviews ;;
   repos/owner/repo/compare/main...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
   repos/owner/repo/compare/feat%%2Fparent...*) echo "against its parent: $last" ;;

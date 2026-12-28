@@ -67,6 +67,7 @@ for last; do :; done
 case "$*" in
   "pr list"*) printf '%s\n' "$PULLS" ;;
   *repos/owner/repo/issues/7/comments*) printf '%s\n' "$COMMENTS" ;;
+  *repos/owner/repo/issues/7/events*) echo '[]' ;;
   *repos/owner/repo/pulls/7/reviews*) printf '%s\n' "$REVIEWS" ;;
   *repos/owner/repo/compare/*) git -C "$FIXTURE" diff "${last##*/compare/}" ;;
   *) exit 2 ;;

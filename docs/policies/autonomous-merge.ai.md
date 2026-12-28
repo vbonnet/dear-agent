@@ -55,6 +55,8 @@ and does nothing at all while its kill switch is on: the file
   it ready and merge it with `safe-merge --pr <number>`, via the normal gate.
   Any agent may do this for any routine PR, not only its author. An update from
   the target branch that leaves the PR's own diff unchanged keeps its reviews.
+  A PR pointed at another branch, or whose target branch was force-pushed,
+  needs both reviews again.
   After a Codex finding on the same commit, resolve the discussion and get a
   fresh clean receipt. Editing the summary alone cannot clear the finding.
 - Get both reviews while the PR is still a draft: comment `@codex review`, and
