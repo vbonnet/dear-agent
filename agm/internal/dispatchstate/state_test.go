@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -372,6 +373,26 @@ func writeQuota(t *testing.T, payload string) string {
 
 // The refresh job writes only families, windows and times. Dispatch asks for
 // "codex" and paces on the plan's total, so both have to come back out.
+func TestReadQuotaStatusExplainsScheduledOptOut(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	now := time.Now().UTC()
+	if err := quota.WriteScheduledState(QuotaPath(home), &quota.State{
+		GeneratedAt: now,
+		Providers: []quota.ProviderState{{
+			Family: "openai", SourceID: "codex", Availability: string(quota.AvailabilityDisabled),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"codex", "openai"} {
+		got := ReadQuotaStatus(home, name, now)
+		if got.Available || got.Warning || !strings.Contains(strings.ToLower(got.Reason), "disabled") {
+			t.Errorf("%s: want unavailable with the opt-out reason, got %+v", name, got)
+		}
+	}
+}
+
 func TestReadQuotaStatusReadsTheRefreshJobsFormat(t *testing.T) {
 	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
 	reset := now.Add(24 * time.Hour)

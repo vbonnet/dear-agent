@@ -222,6 +222,7 @@ func (r scheduledReading) state() (*State, error) {
 			s.Providers = append(s.Providers, ProviderState{
 				Family: p.Family, SourceID: key[1], Availability: string(AvailabilityDisabled),
 				RoutingClass: string(ClassUnknown), BreakerState: string(BreakerClosed),
+				Reason: fmt.Sprintf("%s is disabled in CodexBar", key[1]),
 			})
 			continue
 		}
