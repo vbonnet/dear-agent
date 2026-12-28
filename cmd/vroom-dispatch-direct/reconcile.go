@@ -136,6 +136,7 @@ func (l *dispatchLedger) recordDispatch(beadID, sessionName string) {
 func (l *dispatchLedger) recordProgress(beadID string) {
 	if e, ok := l.Beads[beadID]; ok {
 		e.NoProgressStrikes = 0
+		e.ExitCounted = false // a PR closed unmerged earns a strike of its own
 	}
 }
 

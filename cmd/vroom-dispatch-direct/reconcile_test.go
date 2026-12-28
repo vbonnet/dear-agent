@@ -378,14 +378,15 @@ func TestReconcile_SilentExitStrikesThenBlocks(t *testing.T) {
 // real progress: it must not be reconciled away, and it must reset any
 // accumulated no-progress strikes.
 func TestReconcile_OpenPRResetsStrikesAndSkips(t *testing.T) {
-	origClose := closeBead
-	defer func() { closeBead = origClose }()
+	origClose, origNotes := closeBead, queryBeadNotes
+	defer func() { closeBead, queryBeadNotes = origClose, origNotes }()
+	queryBeadNotes = func(ctx context.Context, db, id string) (string, error) { return "", nil }
 	closeBead = func(ctx context.Context, db, id, reason string) error {
 		t.Fatal("closeBead must not be called while a PR is still open")
 		return nil
 	}
 
-	ledger := &dispatchLedger{Beads: map[string]*ledgerEntry{"ce-inflight": {NoProgressStrikes: 1}}}
+	ledger := &dispatchLedger{Beads: map[string]*ledgerEntry{"ce-inflight": {NoProgressStrikes: 1, ExitCounted: true}}}
 	beads := []bead{{ID: "ce-inflight", Title: "still cooking"}}
 	open := []pullRequest{{Number: 5, HeadRefName: "feat/ce-inflight-thing", Title: "wip"}}
 
@@ -396,6 +397,14 @@ func TestReconcile_OpenPRResetsStrikesAndSkips(t *testing.T) {
 	}
 	if ledger.Beads["ce-inflight"].NoProgressStrikes != 0 {
 		t.Error("an open PR must reset the strike counter")
+	}
+
+	// The PR is closed without a merge, which counts as one new strike.
+	for range 2 {
+		reconcile(context.Background(), "db", beads, nil, nil, nil, ledger, false, &out, &errOut)
+	}
+	if got := ledger.Beads["ce-inflight"].NoProgressStrikes; got != 1 {
+		t.Errorf("after the PR closed unmerged: got %d strikes, want 1", got)
 	}
 }
 
