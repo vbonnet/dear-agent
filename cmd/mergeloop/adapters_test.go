@@ -15,7 +15,7 @@ import (
 func TestMergeLoopUsesSharedRequiredProjection(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":42,"title":"test","headRefName":"feature","headRefOid":"abc","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"","labels":[],"files":[],"author":{"login":"owner"},"isCrossRepository":false}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":42,"baseRefName":"main","title":"test","headRefName":"feature","headRefOid":"abc","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"","labels":[],"files":[],"author":{"login":"owner"},"isCrossRepository":false}]' ;;
   "pr checks 42 --repo owner/repo --json name,state") printf '%s\n' '[{"name":"Required","state":"SUCCESS"},{"name":"Advisory","state":"FAILURE"}]'; exit 1 ;;
   "pr view 42 --repo owner/repo --json baseRefName") printf '%s\n' '{"baseRefName":"main"}' ;;
   "api --paginate --slurp repos/owner/repo/pulls/42/files?per_page=100") printf '%s\n' '[[{"filename":"README.md"}]]' ;;
@@ -44,7 +44,7 @@ esac
 func TestMergeLoopPreservesAuthoritativeEmptyFallback(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":42,"title":"test","headRefName":"feature","headRefOid":"abc","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"","labels":[],"files":[],"author":{"login":"owner"},"isCrossRepository":false}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":42,"baseRefName":"main","title":"test","headRefName":"feature","headRefOid":"abc","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"","labels":[],"files":[],"author":{"login":"owner"},"isCrossRepository":false}]' ;;
   "pr view 42 --repo owner/repo --json baseRefName") printf '%s\n' '{"baseRefName":"main"}' ;;
   "api --paginate --slurp repos/owner/repo/pulls/42/files?per_page=100") printf '%s\n' '[[{"filename":"README.md"}]]' ;;
   "api --paginate --slurp repos/owner/repo/rules/branches/main?per_page=100") printf '%s\n' '[[]]' ;;
@@ -94,7 +94,7 @@ func TestMergeLoopDefersOnlyUnavailableProjection(t *testing.T) {
 	sentinel := errors.New("required projection unavailable")
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":41,"title":"blocked","author":{"login":"owner"}},{"number":42,"title":"ready","author":{"login":"owner"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":41,"baseRefName":"main","title":"blocked","author":{"login":"owner"}},{"number":42,"baseRefName":"main","title":"ready","author":{"login":"owner"}}]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
@@ -129,7 +129,7 @@ esac
 func TestMergeLoopDefersOnlyUnknownProjectedStatus(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":41,"title":"unknown","author":{"login":"owner"}},{"number":42,"title":"ready","author":{"login":"owner"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":41,"baseRefName":"main","title":"unknown","author":{"login":"owner"}},{"number":42,"baseRefName":"main","title":"ready","author":{"login":"owner"}}]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
@@ -151,7 +151,7 @@ esac
 func TestMergeLoopAbortsWhenParentContextCanceled(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":41,"title":"canceled","author":{"login":"owner"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":41,"baseRefName":"main","title":"canceled","author":{"login":"owner"}}]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
@@ -169,7 +169,7 @@ esac
 func TestMergeLoopSkipsProjectionWhenOpenPRsExceedCap(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":41,"title":"one","author":{"login":"owner"}},{"number":42,"title":"two","author":{"login":"owner"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":41,"baseRefName":"main","title":"one","author":{"login":"owner"}},{"number":42,"baseRefName":"main","title":"two","author":{"login":"owner"}}]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
@@ -194,7 +194,9 @@ func installMergeLoopFakeGH(t *testing.T, body string) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gh")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body), 0o700); err != nil {
+	defaultBranch := `if [ "$*" = "api repos/owner/repo --jq .default_branch" ]; then echo "${DEFAULT_BRANCH:-main}"; exit; fi
+`
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+defaultBranch+body), 0o700); err != nil {
 		t.Fatalf("write fake gh: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -203,7 +205,7 @@ func installMergeLoopFakeGH(t *testing.T, body string) {
 func TestMergeLoopIgnoresUntrustedAuthors(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":41,"title":"stranger","author":{"login":"someone"}},{"number":42,"title":"fork","author":{"login":"owner"},"isCrossRepository":true},{"number":43,"title":"no author"},{"number":44,"title":"deps","author":{"login":"app/dependabot"}},{"number":45,"title":"mine","author":{"login":"Owner"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":41,"baseRefName":"main","title":"stranger","author":{"login":"someone"}},{"number":42,"baseRefName":"main","title":"fork","author":{"login":"owner"},"isCrossRepository":true},{"number":43,"baseRefName":"main","title":"no author"},{"number":44,"baseRefName":"main","title":"deps","author":{"login":"app/dependabot"}},{"number":45,"baseRefName":"main","title":"mine","author":{"login":"Owner"}}]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
@@ -223,13 +225,37 @@ esac
 	}
 }
 
+// A PR stacked on another one targets that one's branch, which has no required
+// checks. Merging it there would fold it into the other PR.
+func TestMergeLoopLeavesStackedPRsAlone(t *testing.T) {
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  "pr list"*) printf '%s\n' '[{"number":41,"baseRefName":"trunk","author":{"login":"owner"}},{"number":42,"baseRefName":"feat/parent","author":{"login":"owner"}},{"number":43,"baseRefName":"main","author":{"login":"app/dependabot"}},{"number":44,"author":{"login":"owner"}}]' ;;
+  *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
+esac
+`)
+	lister := &ghLister{files: noChangedFiles, project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+		return nil, nil
+	}}
+	t.Setenv("DEFAULT_BRANCH", "trunk")
+	prs, err := lister.ListOpen(t.Context(), "owner/repo", 50)
+	if err != nil || len(prs) != 1 || prs[0].Number != 41 {
+		t.Errorf("ListOpen() = %+v, error %v, want only PR 41", prs, err)
+	}
+
+	t.Setenv("DEFAULT_BRANCH", " ")
+	if prs, err := lister.ListOpen(t.Context(), "owner/repo", 50); err == nil {
+		t.Errorf("ListOpen() = %+v without a default branch, want an error", prs)
+	}
+}
+
 // Untrusted PRs still count toward the backpressure cap. Filtering them out
 // first would let one trusted PR plus a stranger's slip under a cap of 1 and
 // reach required-check projection and a merge.
 func TestMergeLoopBackpressureCountsUntrustedPRs(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":41,"title":"mine","author":{"login":"owner"}},{"number":42,"title":"stranger","author":{"login":"someone"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":41,"baseRefName":"main","title":"mine","author":{"login":"owner"}},{"number":42,"baseRefName":"main","title":"stranger","author":{"login":"someone"}}]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)
@@ -260,7 +286,7 @@ func noChangedFiles(context.Context, int, string) ([]string, bool, error) {
 func TestMergeLoopCountsBothSidesOfARename(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":42,"title":"move","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","author":{"login":"owner"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":42,"baseRefName":"main","title":"move","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","author":{"login":"owner"}}]' ;;
   "api --paginate --slurp repos/owner/repo/pulls/42/files?per_page=100") printf '%s\n' '[[{"filename":"cmd/relocated/main.go","previous_filename":"cmd/safe-merge/main.go","status":"renamed"}]]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
@@ -293,7 +319,7 @@ esac
 func TestMergeLoopUnreadableChangedFilesStaysPending(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list"*) printf '%s\n' '[{"number":42,"title":"x","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","author":{"login":"owner"}}]' ;;
+  "pr list"*) printf '%s\n' '[{"number":42,"baseRefName":"main","title":"x","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","author":{"login":"owner"}}]' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
 `)

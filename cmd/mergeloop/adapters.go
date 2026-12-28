@@ -101,9 +101,19 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 		}
 		return prs, nil
 	}
+	if len(listed) == 0 {
+		return nil, nil
+	}
+	target, err := defaultBranch(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
 	raw := make([]ghPR, 0, len(listed))
 	for _, r := range listed {
-		if trustedPRAuthor(r, repo) {
+		// A PR stacked on another one waits until it targets the default
+		// branch. The other PR's branch has no required checks, can be
+		// force-pushed at any moment, and would absorb the change.
+		if trustedPRAuthor(r, repo) && r.BaseRefName == target {
 			raw = append(raw, r)
 		}
 	}
@@ -148,6 +158,21 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 		prs = append(prs, pr)
 	}
 	return prs, nil
+}
+
+func defaultBranch(ctx context.Context, repo string) (string, error) {
+	if repo == "" {
+		repo = "{owner}/{repo}" // gh fills in the current directory's repository
+	}
+	out, err := ghJSON(ctx, 60*time.Second, []string{"api", "repos/" + repo, "--jq", ".default_branch"})
+	if err != nil {
+		return "", fmt.Errorf("reading the default branch: %w", err)
+	}
+	branch := strings.TrimSpace(string(out))
+	if branch == "" {
+		return "", errors.New("reading the default branch: GitHub returned none")
+	}
+	return branch, nil
 }
 
 func toPR(r ghPR, required []mergeloop.Check) mergeloop.PR {

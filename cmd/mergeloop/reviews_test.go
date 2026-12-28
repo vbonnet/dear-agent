@@ -373,7 +373,7 @@ func serveEvents(t *testing.T, events []ghEvent) {
 func TestListOpenCarriesWhatTheReviewGateNeeds(t *testing.T) {
 	installMergeLoopFakeGH(t, `
 case "$*" in
-  "pr list "*headRefOid*baseRefName*author*) printf '%s\n' '[{"number":7,"headRefOid":"abc","baseRefName":"feat/parent","author":{"login":"app/dependabot"}}]' ;;
+  "pr list "*headRefOid*baseRefName*author*) printf '%s\n' '[{"number":7,"headRefOid":"abc","baseRefName":"main","author":{"login":"app/dependabot"}}]' ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac`)
 	lister := &ghLister{files: noChangedFiles, project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
@@ -383,7 +383,7 @@ esac`)
 	if err != nil || len(prs) != 1 {
 		t.Fatalf("ListOpen() = %v, error %v, want one pull request", prs, err)
 	}
-	if pr := prs[0]; pr.HeadSHA != "abc" || pr.BaseRefName != "feat/parent" || !pr.FromDependabot {
+	if pr := prs[0]; pr.HeadSHA != "abc" || pr.BaseRefName != "main" || !pr.FromDependabot {
 		t.Errorf("listed head %q, base %q, from Dependabot %v", pr.HeadSHA, pr.BaseRefName, pr.FromDependabot)
 	}
 }

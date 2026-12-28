@@ -60,6 +60,7 @@ func TestReviewCoverageUsesPullRequestBase(t *testing.T) {
 				}
 				t.Setenv(name, string(data))
 			}
+			t.Setenv("DEFAULT_BRANCH", tc.name)
 			serve("PULLS", []any{map[string]any{"number": 7, "author": map[string]string{"login": "owner"}, "headRefOid": second,
 				"baseRefName": tc.name}})
 			serve("COMMENTS", [][]ghPost{{codexSays(first)}})
