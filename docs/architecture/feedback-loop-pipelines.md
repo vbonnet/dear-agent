@@ -19,9 +19,9 @@ one as the other defeats the point of naming it.
 
 ## Diagrams
 
-[feedback-loop-diagrams.md](feedback-loop-diagrams.md) has the System Context and
-Container diagrams (C4, Mermaid) and two sequence diagrams for the example flows below.
-Read this document first; the diagrams are the compressed version.
+[feedback-loop-diagrams.md](feedback-loop-diagrams.md) has two C4 diagrams
+(System Context and Container) and three sequence diagrams, one for Flow A
+and two for Flow B. The Mermaid diagrams summarize the design below.
 
 ## What makes a loop a feedback loop
 
@@ -152,7 +152,7 @@ itself an argument for anything new.
 
 ## Example Flow B: advanced, arXiv paper to a merge decision
 
-See the sequence diagram in [feedback-loop-diagrams.md, Flow
+See the two sequence diagrams in [feedback-loop-diagrams.md, Flow
 B](feedback-loop-diagrams.md#4-flow-b-advanced-arxiv-paper-to-a-merge-decision). Like
 Flow A, this is event-triggered choreography; see [§ What makes a loop a feedback
 loop](#what-makes-a-loop-a-feedback-loop) above for what it would take to close it.
@@ -186,10 +186,10 @@ loop](#what-makes-a-loop-a-feedback-loop) above for what it would take to close 
 
 ## Auto-merge illustration, not a decision
 
-Flow B's diagram shows where a merge decision would plug in, and every concrete path
-out of it in that diagram routes to human review. A decision table deciding when a
-benchmark-confirmed change auto-merges without a human is deliberately not included
-here. Real, concrete gaps make that the right call, not just caution for its own sake:
+In Flow B's second diagram, the router sends benchmark evidence to a human
+reviewer. Queued requests wait for another admission check. Rejected requests
+end with an audit record. A decision table for automatic merges would need
+separate review to address the following risks.
 
 - Any such table needs to exclude its own thresholds and safety constants from its own
   "auto-merge eligible" class. `internal/mergeloop/driver.go`'s cap, `cmd/vroom-dispatch`'s
