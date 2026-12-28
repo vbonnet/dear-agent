@@ -97,7 +97,7 @@ as a CONTEXT.md collision and a follow-up.
 CONTEXT.md is normative for vocabulary, MISSION.md for project purpose and
 ownership, and this ADR for the architecture decision and its trade-offs.
 Wayfinder plans → VROOM executes → AGM is the tool VROOM drives → DEAR
-(Define/Execute/Audit/Retro) is the per-task retrospective loop. See
+(Definitions/Enforcement/Audit/Retro) is the per-task retrospective loop. See
 [/CONTEXT.md § The Four Frameworks](../../CONTEXT.md#the-four-frameworks--and-how-they-relate).
 The "VROOM" backronym is formally retired; it is a proper name.
 

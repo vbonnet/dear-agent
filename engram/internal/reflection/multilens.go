@@ -49,7 +49,7 @@ const (
 )
 
 // RetroArtifact is a parsed DEAR retrospective document. The DEAR format
-// (Define -> Execute -> Audit -> Retro) maps cleanly onto the lenses: the Audit
+// (Definitions -> Enforcement -> Audit -> Retro) maps cleanly onto the lenses: the Audit
 // section yields root causes, the Retro section yields remediations.
 type RetroArtifact struct {
 	Path         string   // source file path

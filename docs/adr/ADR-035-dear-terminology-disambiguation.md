@@ -1,12 +1,12 @@
 # ADR-035: DEAR Terminology Disambiguation
 
-Status: Accepted (2026-07-01)
+Status: Accepted (2026-07-01; amended 2026-12-27)
 
 ## Context
 
 The repository historically used "DEAR" for two related but different loops:
 
-- **Process DEAR**: Define / Execute / Audit / Retro. This is the
+- **Process DEAR**: Definitions / Enforcement / Audit / Retro. This is the
   governance and retrospective loop used by `AGENTS.md`, VROOM process
   guidance, and the pending policy document
   `docs/policies/dear-retro.ai.md` from PR #800.
@@ -17,8 +17,11 @@ The repository historically used "DEAR" for two related but different loops:
 
 Using the same acronym for both made docs read as if a process retrospective
 and a workflow-engine callback lifecycle were the same control loop. They are
-not. They share the Define and Audit words, but the E and R phases have
-different meanings and different owners.
+not. Their names overlap, but they have different scopes and different owners.
+
+Until 2026-12-27 this ADR expanded Process DEAR as Define / Execute / Audit /
+Retro. There is no Execute step: a retrospective records which check holds the
+rule, and doing the work is not a part of it.
 
 ## Decision
 
@@ -26,8 +29,13 @@ Use a two-level model with explicit names:
 
 | Name | Expansion | Scope | Owner |
 |---|---|---|---|
-| **Process DEAR** | Define / Execute / Audit / Retro | Per-task governance and retrospectives | AGENTS.md, VROOM, policy docs |
+| **Process DEAR** | Definitions / Enforcement / Audit / Retro | Per-task governance and retrospectives | AGENTS.md, VROOM, policy docs |
 | **Workflow lifecycle hooks** | Define / Enforce / Audit / Resolve & Refine | Workflow-engine callback API | `pkg/workflow`, ADR-010, ADR-011 |
+
+The two E's are close in name and differ in kind. **Enforcement** in Process
+DEAR is what holds a rule across tasks: CI, linters, guardrails, permissions.
+**Enforce** in the workflow engine is one callback, `OnEnforce`, that runs before
+a node body and can refuse it.
 
 Rules:
 
@@ -43,6 +51,10 @@ Rules:
 5. The process-level policy source is `docs/policies/dear-retro.ai.md` once PR
    #800 lands. Until then, this ADR records that dependency and must not be
    copied into a competing policy file.
+6. Records written under the old expansion keep it. Finished retrospectives are
+   not rewritten, and stored keys (`define` and `execute` in
+   `supervisor.over.dear_retro` records) keep their names so existing records
+   stay readable.
 
 ## Consequences
 

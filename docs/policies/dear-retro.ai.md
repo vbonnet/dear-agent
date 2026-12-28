@@ -5,15 +5,22 @@ status: active
 created: 2026-07-01
 tokens: 250
 title: DEAR Retro Everything
-description: Every systemic defect and every seam gets a DEAR retrospective — Define, Execute, Audit, Retro — written to the knowledge base. A fix without a retro recurs.
+description: Every systemic defect and every seam gets a DEAR retrospective — Definitions, Enforcement, Audit, Retro — written to the knowledge base. A fix without a retro recurs.
 tags: [policy, process, retrospective, dear]
 ---
 
 # DEAR Retro Everything
 
-DEAR (process level) = **Define** the defect → **Execute** the fix → **Audit**
-the outcome → **Retro** the prevention. (Distinct from the code-level
-Define/Enforce/Audit/Resolve hooks; see the DEAR disambiguation in the ADRs.)
+DEAR (process level) has four parts and no Execute step:
+
+- **Definitions**: what should be true, and what broke.
+- **Enforcement**: the check that now holds it (CI, a linter, a guardrail, a
+  permission), or "none yet".
+- **Audit**: what was fixed, and how the outcome was checked.
+- **Retro**: the prevention.
+
+(Distinct from the code-level Define/Enforce/Audit/Resolve hooks; see the DEAR
+disambiguation in the ADRs.)
 
 ## NEVER
 
