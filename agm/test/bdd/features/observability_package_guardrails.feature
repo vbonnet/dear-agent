@@ -43,7 +43,7 @@ Feature: Observability package guardrails
       | pkg/otelsetup                 |
       | pkg/recoveryloop              |
 
-  Scenario Outline: Observability specifications define cancellation and timeout edges
+  Scenario Outline: Observability specifications define failure and lifecycle behavior
     Given observability package "<package>" is configured
     When AGM validates observability package coverage
     Then observability package SPEC should declare requirement "<requirement>" containing "<contract>"
@@ -56,6 +56,8 @@ Feature: Observability package guardrails
       | internal/telemetry/analysis | TEL-ANALYSIS-01 | context is canceled     |
       | pkg/otelsetup               | OTELSETUP-07   | revision is shorter     |
       | cmd/jaeger-health           | JAEGER-HEALTH-02 | times out              |
+      | cmd/otel-local              | OTEL-LOCAL-12  | discard the unverified download |
+      | cmd/otel-local              | OTEL-LOCAL-13  | staging path unique to that invocation |
       | pkg/gatehealth              | GH-05          | exclude that pull request |
       | cmd/gate-health             | GHC-03         | exit 2                  |
       | cmd/bead-health             | BH-05          | in the future           |

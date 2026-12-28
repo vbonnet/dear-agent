@@ -64,7 +64,9 @@ is configured:
   `otlptracehttp`/`otlpmetrichttp`.
 - Metrics live separately in `internal/telemetry` (`InitMeter`); this package is
   traces only. Don't add a second tracer — reuse `InitTracer`.
-- `otel-local --fetch` pins Jaeger `v2.19.0` and verifies the download against
-  the release's published `*.sha256sum.txt` over TLS. That integrity check
-  guards against corrupt/truncated downloads; it is not a substitute for
-  verifying the release itself (no GPG `.asc` check is performed).
+- If no local binary is available, `otel-local up --fetch` downloads Jaeger
+  `v2.19.0` by default. It checks the extracted `jaeger` executable against
+  the platform's `jaeger-<version>-<goos>-<goarch>.sha256sum.txt` manifest
+  before replacing the cached executable under `dear-agent/jaeger/` in the
+  user cache directory. The archive and manifest come from the release over
+  TLS. This detects corrupt downloads. It does not verify a GPG signature.
