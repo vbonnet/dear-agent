@@ -28,7 +28,11 @@ Common flags:
 ./scripts/install-claude-plugins.sh --help       # full help
 ```
 
-## Manual install (equivalent commands)
+## Manual install
+
+The bulk installer leaves optional plugins alone, including during updates
+and removal. To install one after registering its marketplace, run
+`claude plugin install <plugin>@<marketplace>` with the names from that catalog.
 
 If you prefer to run the underlying `claude` CLI yourself:
 
