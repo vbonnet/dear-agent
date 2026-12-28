@@ -53,6 +53,61 @@ func TestSemanticOwnerIndexFailsClosedAtCandidateAndShardBounds(t *testing.T) {
 	}
 }
 
+// Exercise the promised capacity in serialized bytes. Scaling the fixture
+// with the implementation limit would also pass if the limit shrank again.
+func TestSemanticOwnerReviewByteBudget(t *testing.T) {
+	const shardBytes = 288 * 1024
+	const indexBytes = 8 * shardBytes
+
+	// Fill eight actual shard documents, including their JSON envelopes.
+	// Together these exceed the prior 2 MiB index limit.
+	plan := reviewableSemanticPlan(t, 8)
+	for i := range plan.OwnerIndex {
+		doc := semanticOwnerShardDocumentFor(plan, i, plan.OwnerIndex[i:i+1])
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.OwnerIndex[i].VisibleContract += strings.Repeat("x", shardBytes-len(raw))
+	}
+	digest, shards, reasons, err := buildSemanticOwnerShards(plan)
+	if err != nil || digest == "" || len(shards) != 8 || len(reasons) != 0 {
+		t.Fatalf("eight full shards: got %d shards, reasons %v, error %v", len(shards), reasons, err)
+	}
+	for i, shard := range shards {
+		if len(shard.Candidates) != 1 || shard.Candidates[0].Ordinal != i {
+			t.Fatalf("shard %d lost or duplicated a candidate", i)
+		}
+	}
+
+	// Reject an oversized candidate even when the rest of the index is small.
+	checkHeld := func(p reviewPlan, want string) {
+		t.Helper()
+		digest, shards, reasons, err := buildSemanticOwnerShards(p)
+		if err != nil || digest != "" || len(shards) != 0 || len(reasons) != 1 || !strings.Contains(reasons[0], want) {
+			t.Fatalf("want hold for %q, got %d shards, reasons %v, error %v", want, len(shards), reasons, err)
+		}
+	}
+	plan.OwnerIndex = plan.OwnerIndex[:1]
+	plan.OwnerIndex[0].VisibleContract += "x"
+	checkHeld(plan, "candidate")
+
+	// The index envelope is smaller than eight individual shard envelopes.
+	// At the index limit this candidate still fails its own size check. One
+	// more byte must trigger the independent index check first.
+	raw, err := json.Marshal(semanticOwnerIndexDocument{
+		Version: plan.Version, BaseSHA: plan.BaseSHA, MergeBaseSHA: plan.MergeBaseSHA,
+		HeadSHA: plan.HeadSHA, Candidates: plan.OwnerIndex,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.OwnerIndex[0].VisibleContract += strings.Repeat("x", indexBytes-len(raw))
+	checkHeld(plan, "candidate")
+	plan.OwnerIndex[0].VisibleContract += "x"
+	checkHeld(plan, "index")
+}
+
 func TestParseSemanticOwnerShardVerdictRejectsIncompleteOrUnauthenticatedResults(t *testing.T) {
 	plan := reviewableSemanticPlan(t, 3)
 	shard := plan.OwnerShards[0]
