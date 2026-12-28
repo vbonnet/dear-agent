@@ -65,7 +65,12 @@ jobs:
 
       - name: Install dependencies (Debian)
         if: matrix.image == 'debian:bookworm-slim'
-        run: apt-get update && apt-get install -y git bash bats coreutils jq
+        run: |
+          apt-get update
+          apt-get install -y git bash bats coreutils jq gawk
+          # The PR guard invokes awk by name. Its read-only paths must stay
+          # silent under GNU Awk as well as the Alpine implementation.
+          awk --version | grep -F 'GNU Awk'
 
       - name: Install dependencies (Bash image)
         if: startsWith(matrix.image, 'bash:')
@@ -89,10 +94,10 @@ jobs:
       - name: Test summary
         if: always()
         run: |
-          echo "## Shell Matrix Test Results (${{ matrix.shell }})" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          if [ "${{ job.status }}" == "success" ]; then
-            echo "All Bats tests passed under ${{ matrix.shell }}" >> $GITHUB_STEP_SUMMARY
+          echo "## Shell Matrix Test Results (${{ matrix.shell }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ job.status }}" = "success" ]; then
+            echo "All Bats tests passed in the ${{ matrix.shell }} lane" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Some Bats tests failed under ${{ matrix.shell }}" >> $GITHUB_STEP_SUMMARY
+            echo "Some Bats tests failed in the ${{ matrix.shell }} lane" >> "$GITHUB_STEP_SUMMARY"
           fi
