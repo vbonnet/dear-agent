@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -420,6 +421,27 @@ func interruptOnce(interrupt func(), pattern string) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestWorkspaceThatCannotBeFilledLeavesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to any folder")
+	}
+	state := t.TempDir()
+	runs := filepath.Join(state, "runs")
+	if err := os.Mkdir(runs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The workspace itself can be made, but nothing in it.
+	usual := syscall.Umask(0o700)
+	_, err := newWorkspace(state)
+	syscall.Umask(usual)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("newWorkspace: %v, want no permission", err)
+	}
+	if left, err := os.ReadDir(runs); err != nil || len(left) != 0 {
+		t.Errorf("left %v, %v; want nothing", left, err)
 	}
 }
 

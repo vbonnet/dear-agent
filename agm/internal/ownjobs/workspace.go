@@ -41,6 +41,7 @@ func newWorkspace(stateDir string) (workspace, error) {
 	}
 	for _, dir := range []string{w.repo, w.home, w.temp, w.tool, w.bin} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
+			w.remove()
 			return w, err
 		}
 	}
