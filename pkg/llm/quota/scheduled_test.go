@@ -46,6 +46,46 @@ func TestScheduledReadings(t *testing.T) {
 	}
 }
 
+// A newer dashboard can't renew an earlier refusal. When it ends, the live
+// window still decides whether the provider has room for work.
+func TestScheduledRepublishKeepsTheOriginalRefusalDeadline(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "latest.json")
+	publish := func(s *quota.State) *quota.State {
+		t.Helper()
+		if err := quota.WriteScheduledState(path, s); err != nil {
+			t.Fatal(err)
+		}
+		got, err := quota.ReadStateFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for left, want := range map[float64]quota.BreakerState{18: quota.BreakerClosed, 0: quota.BreakerOpen} {
+		// No provider clock. Only the original dashboard dated this refusal.
+		first := publish(&quota.State{GeneratedAt: now, Providers: []quota.ProviderState{{
+			Family: "openai", Readable: true, BreakerState: string(quota.BreakerOpen),
+			Windows: []quota.WindowState{{RemainingPercent: left, ResetAt: &reset}},
+		}}})
+		p, _ := first.Provider("openai")
+		if p.RefusedUntil == nil || !p.RefusedUntil.Before(reset) {
+			t.Fatalf("missing refusal distinct from the window reset: %+v", p)
+		}
+		end := *p.RefusedUntil
+		next := publish(&quota.State{GeneratedAt: now.Add(quota.RefreshPeriod), Providers: first.Providers})
+		before, _ := next.At(end.Add(-time.Nanosecond), quota.DefaultMaxSnapshotAge).Provider("openai")
+		if !before.Readable || before.BreakerState != string(quota.BreakerOpen) {
+			t.Errorf("%.0f%% left: refusal ended early: %+v", left, before)
+		}
+		after, _ := next.At(end, quota.DefaultMaxSnapshotAge).Provider("openai")
+		if !after.Readable || after.RemainingPercent != left || after.RefusedUntil != nil || after.BreakerState != string(want) {
+			t.Errorf("%.0f%% left at %s: want %s without a carried refusal, got %+v", left, end, want, after)
+		}
+	}
+}
+
 // Two tools can feed one plan. Two rows from the same one leave no way to tell
 // which counts.
 func TestScheduledReadingRejectsARowListedTwice(t *testing.T) {
