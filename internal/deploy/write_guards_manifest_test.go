@@ -40,24 +40,35 @@ func TestEveryBuiltWriteGuardIsInTheManifest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifest(deploy/manifest.yaml): %v", err)
 	}
-	bySource := make(map[string]Artifact, len(m.Artifacts))
-	for _, a := range m.Artifacts {
-		bySource[a.Source] = a
+	// A single build output can serve multiple callers. Check each installed
+	// path independently so the order of the manifest cannot hide a bad entry.
+	home := t.TempDir()
+	checkDestination := func(source, dest string) {
+		t.Helper()
+		matches := 0
+		for _, a := range m.Artifacts {
+			if a.DeployedPath(home) != dest {
+				continue
+			}
+			matches++
+			if a.Source != source || a.IsBinary() {
+				t.Errorf("%s must install %s as a file, got source %q and kind %q", dest, source, a.Source, a.Kind)
+			}
+			if mode, err := a.FileMode(); err != nil || mode != 0o755 {
+				t.Errorf("%s has mode %q, want 0755", dest, a.Mode)
+			}
+		}
+		if matches != 1 {
+			t.Errorf("want one manifest entry installing %s at %s, got %d", source, dest, matches)
+		}
 	}
 
 	for _, match := range built {
 		source := match[1]
-		a, ok := bySource[source]
-		if !ok {
-			t.Errorf("%s is built by build-write-guards but not declared in deploy/manifest.yaml, so dear-deploy sync never installs it", source)
-			continue
-		}
-		wantDeployed := "~/.config/claude-code/hooks/" + filepath.Base(source)
-		if a.Deployed != wantDeployed {
-			t.Errorf("%s deploys to %q, want %q (where settings.json references the hooks)", source, a.Deployed, wantDeployed)
-		}
-		if a.Mode != "0755" {
-			t.Errorf("%s has mode %q, want 0755 for an executable hook", source, a.Mode)
+		name := filepath.Base(source)
+		checkDestination(source, filepath.Join(home, ".config", "claude-code", "hooks", name))
+		if name == "pretool-supervisor-guard" {
+			checkDestination(source, filepath.Join(home, "go", "bin", name))
 		}
 	}
 }
