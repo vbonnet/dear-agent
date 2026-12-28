@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -73,12 +75,15 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	if pr.FromDependabot {
 		return nil, nil // ADR-030 decides these
 	}
+	if pr.BaseRefName == "" {
+		return nil, errors.New("the pull request was listed without the branch it merges into")
+	}
 	comments, err := ghPosts(ctx, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", repo, pr.Number))
 	if err != nil {
 		return nil, fmt.Errorf("listing comments: %w", err)
 	}
 
-	same := sameChange{repo: repo, head: pr.HeadSHA}
+	same := sameChange{repo: repo, base: pr.BaseRefName, head: pr.HeadSHA}
 	var missing []string
 	for _, r := range []struct{ name, commit string }{
 		{"Codex", newestClean(codexResults(comments, reviews))},
@@ -207,8 +212,8 @@ func submitted(r ghPost) bool {
 
 // sameChange compares a reviewed commit's change with the current head's.
 type sameChange struct {
-	repo, head string
-	headDiff   *string
+	repo, base, head string
+	headDiff         *string
 }
 
 // as reports whether merging the head would land the change that was reviewed
@@ -224,24 +229,24 @@ func (s *sameChange) as(ctx context.Context, commit string) (bool, error) {
 		return true, nil
 	}
 	if s.headDiff == nil {
-		d, err := changeOf(ctx, s.repo, s.head)
+		d, err := s.changeOf(ctx, s.head)
 		if err != nil {
 			return false, err
 		}
 		s.headDiff = &d
 	}
-	reviewed, err := changeOf(ctx, s.repo, commit)
+	reviewed, err := s.changeOf(ctx, commit)
 	if err != nil {
 		return false, err
 	}
 	return reviewed != "" && reviewed == *s.headDiff, nil
 }
 
-// changeOf returns what commit changes against the default branch, as a diff.
-func changeOf(ctx context.Context, repo, commit string) (string, error) {
+// changeOf returns what merging commit into the base would change, as a diff.
+func (s *sameChange) changeOf(ctx context.Context, commit string) (string, error) {
 	out, err := ghJSON(ctx, 60*time.Second, []string{
 		"api", "-H", "Accept: application/vnd.github.diff",
-		fmt.Sprintf("repos/%s/compare/HEAD...%s", repo, commit),
+		fmt.Sprintf("repos/%s/compare/%s...%s", s.repo, url.PathEscape(s.base), commit),
 	})
 	return string(out), err
 }

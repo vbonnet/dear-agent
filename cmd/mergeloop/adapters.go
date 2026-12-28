@@ -38,6 +38,7 @@ type ghPR struct {
 	Title            string `json:"title"`
 	HeadRefName      string `json:"headRefName"`
 	HeadRefOid       string `json:"headRefOid"`
+	BaseRefName      string `json:"baseRefName"`
 	IsDraft          bool   `json:"isDraft"`
 	Mergeable        string `json:"mergeable"`
 	MergeStateStatus string `json:"mergeStateStatus"`
@@ -75,7 +76,7 @@ const restChangedFileCap = 3000
 func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
 	args := []string{
 		"pr", "list", "--state", "open",
-		"--json", "number,title,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
+		"--json", "number,title,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
 		"--limit", strconv.Itoa(maxOpen + 1),
 	}
 	if repo != "" {
@@ -155,6 +156,7 @@ func toPR(r ghPR, required []mergeloop.Check) mergeloop.PR {
 		Title:            r.Title,
 		HeadRefName:      r.HeadRefName,
 		HeadSHA:          r.HeadRefOid,
+		BaseRefName:      r.BaseRefName,
 		IsDraft:          r.IsDraft,
 		FromDependabot:   r.Author.Login == dependabotLogin,
 		Mergeable:        r.Mergeable,

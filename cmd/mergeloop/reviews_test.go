@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vbonnet/dear-agent/internal/mergeloop"
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 var (
@@ -156,7 +157,7 @@ func TestMissingReviews(t *testing.T) {
 				tc.head = reviewedSHA
 			}
 			got, err := ghReviewGate{}.MissingReviews(context.Background(), "owner/repo",
-				mergeloop.PR{Number: 7, HeadSHA: tc.head, FromDependabot: tc.dependabot})
+				mergeloop.PR{Number: 7, HeadSHA: tc.head, BaseRefName: "main", FromDependabot: tc.dependabot})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -241,7 +242,7 @@ func loopMerges(t *testing.T, comments, reviews []ghPost) int {
 	d := &mergeloop.Driver{
 		Repo: "owner/repo", Policy: mergeloop.NewPolicy(), Tracker: tracker,
 		Deps: mergeloop.Deps{
-			Lister: onePR{Number: 7, HeadSHA: reviewedSHA, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+			Lister: onePR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
 				Checks: []mergeloop.Check{{Name: "ci", Verdict: mergeloop.CheckPass, Required: true}}},
 			Merger: merger, Reviews: ghReviewGate{},
 			Clock: func() time.Time { return reviewTime.Add(time.Hour) },
@@ -269,12 +270,49 @@ func (m *recordingMerger) Merge(_ context.Context, _ string, pr mergeloop.PR) er
 
 func TestMissingReviewsReportsAnUnreadableAnswer(t *testing.T) {
 	installMergeLoopFakeGH(t, "echo offline >&2; exit 1")
-	if _, err := (ghReviewGate{}).MissingReviews(context.Background(), "owner/repo", mergeloop.PR{Number: 7, HeadSHA: reviewedSHA}); err == nil {
+	if _, err := (ghReviewGate{}).MissingReviews(context.Background(), "owner/repo", mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main"}); err == nil {
 		t.Fatal("an unreadable answer must not look like a reviewed pull request")
 	}
 }
 
-// fakeReviewAPI serves the posts, and each commit's change against main.
+// An update from main can bring commits into a stacked pull request that its
+// target branch lacks. Against main nothing changed, so only a comparison with
+// the target shows them.
+func TestMissingReviewsComparesWithTheTargetBranch(t *testing.T) {
+	fakeReviewAPI(t, []ghPost{codexSays(reviewedSHA)}, []ghPost{geminiSays("owner", reviewedSHA, geminiCleanLine)})
+	pr := mergeloop.PR{Number: 7, HeadSHA: updatedSHA, BaseRefName: "feat/parent"}
+	got, err := ghReviewGate{}.MissingReviews(context.Background(), "owner/repo", pr)
+	if want := []string{"Codex", "Gemini"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("missing %v (error %v), want %v", got, err, want)
+	}
+
+	pr.BaseRefName = ""
+	if _, err := (ghReviewGate{}).MissingReviews(context.Background(), "owner/repo", pr); err == nil {
+		t.Error("a pull request without a known target must not look reviewed")
+	}
+}
+
+// The gate depends on what the lister asks GitHub for.
+func TestListOpenCarriesWhatTheReviewGateNeeds(t *testing.T) {
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  "pr list "*headRefOid*baseRefName*author*) printf '%s\n' '[{"number":7,"headRefOid":"abc","baseRefName":"feat/parent","author":{"login":"app/dependabot"}}]' ;;
+  *) echo "unexpected: $*" >&2; exit 2 ;;
+esac`)
+	lister := &ghLister{files: noChangedFiles, project: func(context.Context, int, string) ([]safegit.RequiredCheck, error) {
+		return nil, nil
+	}}
+	prs, err := lister.ListOpen(context.Background(), "owner/repo", 50)
+	if err != nil || len(prs) != 1 {
+		t.Fatalf("ListOpen() = %v, error %v, want one pull request", prs, err)
+	}
+	if pr := prs[0]; pr.HeadSHA != "abc" || pr.BaseRefName != "feat/parent" || !pr.FromDependabot {
+		t.Errorf("listed head %q, base %q, from Dependabot %v", pr.HeadSHA, pr.BaseRefName, pr.FromDependabot)
+	}
+}
+
+// fakeReviewAPI serves the posts, and each commit's change against main. Against
+// feat/parent every commit changes something else.
 func fakeReviewAPI(t *testing.T, comments, reviews []ghPost) {
 	t.Helper()
 	dir := t.TempDir()
@@ -304,7 +342,8 @@ for last; do :; done
 case "$last" in
   repos/owner/repo/issues/7/comments*) cat %[1]s/comments ;;
   repos/owner/repo/pulls/7/reviews*) cat %[1]s/reviews ;;
-  repos/owner/repo/compare/HEAD...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
+  repos/owner/repo/compare/main...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
+  repos/owner/repo/compare/feat%%2Fparent...*) echo "against its parent: $last" ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac`, dir))
 }
