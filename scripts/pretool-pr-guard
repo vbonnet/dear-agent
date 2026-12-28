@@ -218,7 +218,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
           next_ch=substr(s,i+1,1); i++
           if (next_ch=="c") { parse_error=1; break }
           if (next_ch=="_") { word=word " "; active=1; continue }
-          if (next_ch !~ /^[fnrtv#\$\"\\]$/ && next_ch!=sq) { parse_error=1; break }
+          if (next_ch !~ /^[fnrtv#$"\\]$/ && next_ch!=sq) { parse_error=1; break }
           word=word env_escape(next_ch); active=1; continue
         }
         if (ch=="$" && substr(s,i+1,1)=="{") {
@@ -244,7 +244,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
           continue
         }
         if (next_ch=="c") { stop=1; break }
-        if (next_ch !~ /^[fnrtv#\$\"\\]$/ && next_ch!=sq) { parse_error=1; break }
+        if (next_ch !~ /^[fnrtv#$"\\]$/ && next_ch!=sq) { parse_error=1; break }
         word=word env_escape(next_ch); active=1; continue
       }
       if (ch=="$" && substr(s,i+1,1)=="{") {
@@ -408,7 +408,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
           if (next_ch=="a") word=word sprintf("%c",7)
           else if (next_ch=="b") word=word sprintf("%c",8)
           else if (next_ch=="e" || next_ch=="E") word=word sprintf("%c",27)
-          else if (next_ch ~ /^[fnrtv\\\"?]$/ || next_ch==sq) word=word env_escape(next_ch)
+          else if (next_ch ~ /^[fnrtv\\"?]$/ || next_ch==sq) word=word env_escape(next_ch)
           else word=word "\\" next_ch
           active=1; continue
         }
