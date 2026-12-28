@@ -81,4 +81,4 @@ every step, as [RQC-19](../internal/reqcoverage/SPEC.md) requires.
 - Stop behavior: `wayfinder/hooks/cmd/stop-wayfinder-guard`
 - Cross-surface contracts: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Strict-spec linkage: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
-- Requirement coverage gate: `agm/test/bdd/features/requirement_coverage_gate.feature`
+- Feature: `agm/test/bdd/features/requirement_coverage_gate.feature`
