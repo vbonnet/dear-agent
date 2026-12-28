@@ -37,7 +37,6 @@ Feature: Hook harness parity
       | claude-code  | pretool-bypass-guard       |
       | claude-code  | pretool-pr-guard           |
       | claude-code  | stop-guardrail-feedback    |
-      | claude-code  | spec-contract-hook         |
       | codex-cli    | pretool-spawn-routing      |
       | codex-cli    | pretool-bead-close-guard   |
       | codex-cli    | pretool-bypass-guard       |
@@ -58,6 +57,18 @@ Feature: Hook harness parity
       | pi-cli       | pretool-bypass-guard       |
       | pi-cli       | pretool-pr-guard           |
       | pi-cli       | stop-guardrail-feedback    |
+
+  @HHP-10
+  Scenario Outline: Staged SPEC feedback is connected to each prompt and stop event
+    Given hook harness "claude-code" is configured
+    When AGM validates hook parity for that harness
+    Then the harness should run "spec-contract-hook" on "<event>"
+
+    Examples:
+      | event            |
+      | UserPromptSubmit |
+      | Stop             |
+      | SubagentStop     |
 
   Scenario Outline: Non-Claude hook manifests expose Beads lifecycle hooks
     Given hook harness "<harness>" is configured
