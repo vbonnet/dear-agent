@@ -117,9 +117,9 @@ agm new [session-name] [flags]
 ```bash
 --harness string         Harness to use (claude-code|codex-cli|agy|opencode-cli|pi-cli) (default: claude-code)
                          deprecated compatibility: gemini-cli
---model string           Model to use (e.g., sonnet, 3.5-flash, 3.5-flash-low, 5.5). If omitted, uses harness default.
+--model string           Model to use (e.g., sonnet, 3.5-flash, 3.5-flash-low, 6.2-sol). If omitted, uses harness default.
                          claude-code: sonnet (default), opus, haiku, opusplan
-                         codex-cli: 5.5 (default), 5.6, 5.4, 5.4-mini, 5.3-codex
+                         codex-cli: 6.2-sol (default), 6-luna, astra
                          agy: 3.5-flash (default/Medium), 3.5-flash-high,
                               3.5-flash-low, 3.1-pro-low, 3.1-pro-high,
                               claude-sonnet-4.6-thinking,
@@ -150,7 +150,7 @@ agm new --harness agy --prompt "Start the research task" research-task
 # Specify harness and model
 agm new coding-session --harness claude-code --model opus
 agm new research --harness agy --model 3.1-pro-high --prompt "Research the requested topic"
-agm new design --harness codex-cli --model 5.4-mini
+agm new design --harness codex-cli --model 6-luna
 agm new pi-task --harness pi-cli --model sonnet
 
 # Full specification

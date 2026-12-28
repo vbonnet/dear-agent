@@ -123,7 +123,7 @@ func checkCleanInstallTriggers(t *testing.T, on map[string]yaml.Node) {
 			t.Errorf("missing PR target %s", branch)
 		}
 	}
-	for _, path := range []string{"engram/**", "pkg/benchmarks/**", ".github/workflows/cross-platform-test.yml"} {
+	for _, path := range []string{"engram/**", "pkg/benchmarks/**", "cmd/log-rotate/**", "internal/logrotate/**", ".github/workflows/cross-platform-test.yml"} {
 		if !slices.Contains(pr["paths"], path) {
 			t.Errorf("missing PR path %s", path)
 		}

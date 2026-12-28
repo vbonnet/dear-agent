@@ -7,7 +7,7 @@
 
 ## EARS requirements
 
-**WFCMD-01** When the session command tree is built, the system shall register start, status, next-phase, start-phase, complete-phase, rewind-to, end, lifecycle, task, coordination, sandbox, and archive-stats commands.
+**WFCMD-01** When the session command tree is built, the system shall register start, status, next-phase, start-phase, complete-phase, rewind-to, end, lifecycle, task, coordination, sandbox, archive-stats, and lessons commands.
 
 **WFCMD-02** When a command receives a phase, the system shall accept only a named canonical phase.
 
@@ -50,8 +50,10 @@
 
 **WFCMD-22** When `coord status` or `coord stop` is requested, the system shall return an error stating that the command is not implemented, so callers do not read it as success.
 
-## Traceability
+**WFCMD-23** When `session lessons` runs, the system shall search the retrospectives under the given root for the given terms without writing to it, and shall print how many it searched, the matches that mention the most terms first, and how many matches it left out.
+
+## BDD Traceability
 
 - Command tests: `wayfinder/cmd/wayfinder-session/commands/*_test.go`
 - Registration tests: `wayfinder/cmd/wayfinder/cmd/session_test.go`
-- BDD: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`

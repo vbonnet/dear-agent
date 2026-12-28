@@ -100,13 +100,19 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-42** When an expected reviewer has no passing review, the system shall accept that reviewer's own status comment showing a finished review of the pull request's head commit, and shall not accept one that a different account posted, that covers another commit while freshness is required, that is unfinished, that is not exactly one well-formed state marker in its own place, or that is not the only such status, since some review bots post a review only when they have findings and would otherwise never satisfy the gate on a clean pull request.
 
-**SAFEGIT-43** When `.safe-merge.yml` lists required personas, the system shall merge only after each of them has reviewed the diff between the exact base and head that the other gates checked and reported no CRITICAL or HIGH finding, whichever model backend answered, and shall refuse when either commit or the base branch changed by the final freshness proof, or when a review thread opened while the personas were reading, unless the review-thread gate is skipped.
+**SAFEGIT-43** When a merge attempt fails before the provider merge command runs, the system shall mark the error as not requested, keep its original message, and print one line naming the PR and why the attempt stopped; a failure from the merge command or its confirmation shall not carry that mark, since the provider may have accepted the request.
 
-**SAFEGIT-44** If a required persona's review cannot run for want of a sign-in or a usable backend, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again, and shall report a caller's own cancellation or deadline as such.
+**SAFEGIT-44** When the provider's reply is a pull request object for the requested pull request and its stack field is absent or null, the system shall treat the pull request as not part of a stack and use the ordinary merge interface; when the reply is not such an object, names another pull request, or carries a stack value that is neither an object nor null, the system shall block the merge as undetermined, since the provider sends the stack object only for pull requests in a stack.
 
-**SAFEGIT-45** When a persona has already reviewed the same diff in the same repository under the same instructions, the system shall reuse its newest recorded review, and shall ask for a new one when any of those changes when the record is not a complete review by that persona, or when a later part of the record log cannot be read.
+**SAFEGIT-45** When watch mode encounters a failed gate before issuing a merge request, the system shall retry eligible gates until cancelled or timed out. Once the provider merge command runs, the system shall return the transaction's confirmation result without issuing another merge request.
 
-**SAFEGIT-46** If a listed persona is unknown, is listed twice, or cannot block, then the system shall reject the configuration.
+**SAFEGIT-46** When `.safe-merge.yml` lists required personas, the system shall merge only after each of them has reviewed the diff between the exact base and head that the other gates checked and reported no CRITICAL or HIGH finding, whichever model backend answered, and shall refuse when either commit or the base branch changed by the final freshness proof, or when a review thread opened while the personas were reading, unless the review-thread gate is skipped.
+
+**SAFEGIT-47** If a required persona's review cannot run for want of a sign-in or a usable backend, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again, and shall report a caller's own cancellation or deadline as such.
+
+**SAFEGIT-48** When a persona has already reviewed the same diff in the same repository under the same instructions, the system shall reuse its newest recorded review, and shall ask for a new one when any of those changes when the record is not a complete review by that persona, or when a later part of the record log cannot be read.
+
+**SAFEGIT-49** If a listed persona is unknown, is listed twice, or cannot block, then the system shall reject the configuration.
 
 ## BDD Traceability
 

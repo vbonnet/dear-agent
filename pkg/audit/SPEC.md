@@ -62,3 +62,5 @@ persistence, and reconciliation semantics.
 **AUDIT-16** When a supplied severity policy omits a required severity, contains an unknown severity, or contains an unknown or unspecified default strategy, the system shall reject the plan before creating an audit run record.
 
 **AUDIT-17** When a check or verifier finding fails validation or persistence, the system shall record an outcome error and let that rejected finding contribute only a partial-run signal; cancellation or a separate persisted fail-run finding may still finish the run failed.
+
+**AUDIT-18** When proposals are listed for a repository, the system shall return only proposals from that repository's audit runs, from memory and from SQLite.

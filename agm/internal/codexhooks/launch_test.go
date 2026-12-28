@@ -287,7 +287,7 @@ func TestLaunchConfigOverridesEmbedsVerifiedHookBytes(t *testing.T) {
 	writeFile(t, filepath.Join(stage, ".codex", "hooks.json"), `{
 		"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{
 			"type":"command",
-			"command":"${AGM_CODEX_HOOK_ROOT:-${CLAUDE_PROJECT_DIR:-.}}/.codex/hooks/guard"
+			"command":"${AGM_CODEX_HOOK_ROOT:-${CLAUDE_PROJECT_DIR:-./$(git rev-parse --show-cdup 2>/dev/null)}}/.codex/hooks/guard"
 		}]}]}
 	}`, 0o444)
 	guardPath := filepath.Join(stage, ".codex", "hooks", "guard")

@@ -101,10 +101,29 @@ func TestClassifyMergeError(t *testing.T) {
 	if got := classifyMergeError(upd); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("branch update: got %v, want ErrMergeNotStarted only", got)
 	}
-	if got := classifyMergeError(errors.New("soak window not elapsed")); !errors.Is(got, mergeloop.ErrNotReady) {
-		t.Errorf("soft gate: got %v, want ErrNotReady", got)
+	// MLC-23: a failure safe-merge marks as not requested returns the allowance.
+	notRequested := fmt.Errorf("selecting merge transport: %w", safegit.ErrMergeNotRequested)
+	if got := classifyMergeError(notRequested); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("stopped before the merge request: got %v, want ErrMergeNotStarted only", got)
 	}
-	persona := fmt.Errorf("%w: qa-engineer, HIGH: drops data", safegit.ErrPersonaGate)
+	// safe-merge now marks soft gates as not requested too; the soft wait
+	// must still win, so the driver defers rather than counting an error.
+	softMarked := fmt.Errorf("soak gate: review bot has not posted: %w", safegit.ErrMergeNotRequested)
+	if got := classifyMergeError(softMarked); !errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("marked soft gate: got %v, want ErrNotReady", got)
+	}
+	// Without the mark, soft wording proves nothing about whether a merge was
+	// requested: a confirmation that timed out reads "merge is pending" after
+	// GitHub accepted the request, so it must keep the allowance spent.
+	for _, unmarked := range []error{
+		errors.New("soak window not elapsed"),
+		fmt.Errorf("merge completion: watch timeout after 1ms: last error: %w", errors.New("merge is pending")),
+	} {
+		if got := classifyMergeError(unmarked); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
+			t.Errorf("unmarked %q must keep the allowance: got %v", unmarked, got)
+		}
+	}
+	persona := fmt.Errorf("%w: qa-engineer, HIGH: drops data: %w", safegit.ErrPersonaGate, safegit.ErrMergeNotRequested)
 	if got := classifyMergeError(persona); !errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("persona block: got %v, want ErrNotReady so the stall clock keeps running", got)
 	}

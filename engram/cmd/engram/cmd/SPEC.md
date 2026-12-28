@@ -8,6 +8,10 @@
 
 **ECMDR-03** When `engram validate` selects a validator, the command package shall expose only maintained Engram, content, link, and YAML token contracts and shall not advertise retired Wayfinder schemas.
 
+**ECMDR-04** If a validator cannot run on a file during `engram validate`, then the command package shall report the file and the cause as an error, check the remaining files, and exit with status 1.
+
+**ECMDR-05** When a YAML file has no frontmatter, the command package shall report a warning and shall not count it as an error.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/engram_cli_support_guardrails.feature`

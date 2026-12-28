@@ -108,6 +108,7 @@ func init() {
 	sessionCmd.AddCommand(sessioncmd.GetLifecycleStateCmd())
 	sessionCmd.AddCommand(sessioncmd.GetCoordCmd())
 	sessionCmd.AddCommand(sessioncmd.ArchiveStatsCmd)
+	sessionCmd.AddCommand(sessioncmd.LessonsCmd)
 
 	// Add session to root
 	rootCmd.AddCommand(sessionCmd)
