@@ -45,6 +45,9 @@ type Section struct {
 	opens bool // the heading opens its part, rather than being a subsection of it
 	role  role
 	split bool // it has subsections
+
+	opener int  // index of the section that opens its part
+	intro  bool // it only introduces the root-cause headings nested in it
 }
 
 // Document is a retro in the current format: Definitions, Enforcement, Audit, Retro.
@@ -79,7 +82,8 @@ var (
 	retroRe = regexp.MustCompile(`(?i)^retro\b`)
 
 	causeHeadingRe = regexp.MustCompile(`(?i)^(?:(?:the|our|main|primary|actual|likely|underlying)\s+)*root[ -]causes?\b|^why this happened\b`)
-	causeFixRe     = regexp.MustCompile(`(?i)root[ -]causes?\s+(?:fix|remed|follow)`)
+	// causeFixRe matches a heading or label about acting on a root cause.
+	causeFixRe = regexp.MustCompile(`(?i)root[ -]causes?\s+(?:fix|remed|follow|prevent|mitigat|eliminat|resol|correct|action|address)`)
 	// causeInHeadingRe captures a cause that its heading states after a colon, or
 	// after a dash.
 	causeInHeadingRe = regexp.MustCompile(`(?i)root[ -]causes?[^:—–]*?(?::\s*(.+)|\s[—–-]\s*(.+))$`)
@@ -89,11 +93,14 @@ var (
 	brokenRe   = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
 	// topicRe matches a heading that introduces defects or causes without naming one.
 	topicRe = regexp.MustCompile(`(?i)^(?:what (?:broke|happened|failed|went wrong)\b.*|(?:the )?(?:defects?|failures?|problems?|issues?|findings?|seams?|causes?)\W*|.*\b(?:factors|causes|reasons)\W*)$`)
-	// asideRe matches a heading over evidence, background or a question.
-	asideRe = regexp.MustCompile(`(?i)^(?:evidence|timeline|background|context|details?|impact|detection|references?|links?|notes?|how)\b|\?$`)
+	// asideRe matches a heading over evidence, background or a question: "Evidence
+	// from CI" or "CI logs", but not "Detection gap".
+	asideRe = regexp.MustCompile(`(?i)^(?:evidence|timeline|background|context|details?|impact|detection|references?|links?|notes?)(?:\s*$|\s*[(:—–/,&]|\s+(?:of|from|for|and|on|in)\b)|\b(?:evidence|timeline|logs|references)$|^how\b|\?$`)
 
 	// undecidedRe matches a statement that is still open, such as "TBD".
 	undecidedRe = regexp.MustCompile(`(?i)^[^\p{L}\p{N}]*(?:(?:tbd|tba|todo|to be determined|none yet|not yet known|(?:still|under) investigat)\w*\b.*|(?:pending|unknown|n/?a|none)[^\p{L}\p{N}]*)?$`)
+	// emptyRe matches an action that is only a marker. "TODO: gate merges" is one.
+	emptyRe = regexp.MustCompile(`(?i)^[^\p{L}\p{N}]*(?:tbd|tba|todo|to be determined|none yet|none|pending|unknown|n/?a)?[^\p{L}\p{N}]*$`)
 	// templateRe matches a placeholder that a template left behind.
 	templateRe = regexp.MustCompile(`^(?:\[[^\[\]]*\]|<[^<>]*>)$`)
 )
@@ -109,19 +116,19 @@ func UsesCurrentFormat(content string) bool {
 // ReadDocument reads a retro in the current format.
 func ReadDocument(content string) *Document {
 	d := &Document{Sections: readSections(content)}
-	for i := 0; i < len(d.Sections); {
-		n := 1 // the root-cause section and its subsections are read as one
-		if s := d.Sections[i]; s.Part == PartRootCause {
-			for i+n < len(d.Sections) && d.Sections[i+n].Part == PartRootCause && !d.Sections[i+n].opens {
-				n++
-			}
-			// "Root causes" over one or more "Root cause: ..." only introduces them.
-			intro := i+n < len(d.Sections) && d.Sections[i+n].Part == PartRootCause && d.Sections[i+n].Level > s.Level
-			d.Causes = append(d.Causes, sectionCauses(d.Sections[i:i+n], !intro)...)
-		} else {
-			d.Causes = append(d.Causes, labelledCauses(s.Body)...)
+	stated := map[int]bool{} // by opener: a root-cause section that states a cause itself
+	for i, s := range d.Sections {
+		var causes []string
+		switch {
+		case s.Part != PartRootCause:
+			causes = labelledCauses(s.Body)
+		case s.opens:
+			causes = ownCauses(s)
+			stated[i] = len(causes) > 0
+		default:
+			causes = append(labelledCauses(s.Body), subsectionFindings(s, !stated[s.opener])...)
 		}
-		i += n
+		d.Causes = append(d.Causes, causes...)
 	}
 	d.Causes = distinct(d.Causes)
 	d.Defects = definitionDefects(d.Sections)
@@ -143,16 +150,10 @@ func readSections(content string) []Section {
 	fence := ""
 	titled := false
 	for line := range strings.SplitSeq(hiddenRe.ReplaceAllString(content, ""), "\n") {
-		cur := &sections[len(sections)-1]
+		fence = nextFence(fence, line)
 		m := headingRe.FindStringSubmatch(line)
-		if mark := fenceMark(line); mark != "" && (fence == "" || fence == mark) {
-			if fence == "" {
-				fence = mark
-			} else {
-				fence = ""
-			}
-		}
 		if m == nil || fence != "" {
+			cur := &sections[len(sections)-1]
 			cur.Body = append(cur.Body, line)
 			continue
 		}
@@ -164,24 +165,40 @@ func readSections(content string) []Section {
 		for len(open) > 0 && sections[open[len(open)-1]].Level >= s.Level {
 			open = open[:len(open)-1]
 		}
-		var parent Section
+		parent := Section{}
 		if len(open) > 0 {
 			parent = sections[open[len(open)-1]]
 			sections[open[len(open)-1]].split = true
 		}
 		s.Part, s.opens = partOf(parent.Part, s.Heading)
 		s.role = roleOf(parent, s)
+		s.opener = parent.opener
+		if s.opens {
+			s.opener = len(sections)
+			sections[parent.opener].intro = s.Part == PartRootCause && parent.Part == PartRootCause || sections[parent.opener].intro
+		}
+		open = append(open, len(sections))
 		sections = append(sections, s)
-		open = append(open, len(sections)-1)
 	}
 	return sections
+}
+
+// nextFence returns the mark of the code block that is open after a line, or "".
+func nextFence(fence, line string) string {
+	switch mark := fenceMark(line); {
+	case fence == "":
+		return mark
+	case mark == fence:
+		return ""
+	}
+	return fence
 }
 
 func fenceMark(line string) string {
 	line = strings.TrimSpace(line)
 	for _, mark := range []string{"```", "~~~"} {
-		if strings.HasPrefix(line, mark) {
-			return mark
+		if rest, ok := strings.CutPrefix(line, mark); ok && !strings.Contains(rest, mark) {
+			return mark // not "```inline```"
 		}
 	}
 	return ""
@@ -223,24 +240,17 @@ func roleOf(parent, s Section) role {
 // gate never ran". A shorter one, such as "In CI", is a topic over its findings.
 const statementWords = 4
 
-// sectionCauses returns what a root-cause section and its subsections state. Its own
-// first paragraph counts when prose is set, unless its heading or a list already
-// names the cause.
-func sectionCauses(sections []Section, prose bool) []string {
-	first := sections[0]
+// ownCauses returns what a root-cause section states before its subsections: in its
+// heading, on labelled lines or in a list, or else in its first paragraph.
+func ownCauses(s Section) []string {
 	var own []string
-	if m := causeInHeadingRe.FindStringSubmatch(first.Heading); m != nil && (m[1] != "" || len(strings.Fields(m[2])) >= statementWords) {
+	if m := causeInHeadingRe.FindStringSubmatch(s.Heading); m != nil && (m[1] != "" || len(strings.Fields(m[2])) >= statementWords) {
 		own = append(own, m[1]+m[2])
 	}
-	own = append(own, labelledCauses(first.Body)...)
-	own = decided(append(own, items(first.Body, false)...))
-	if len(own) == 0 && prose {
-		own = decided([]string{firstParagraph(first.Body)})
-	}
-	prose = len(own) == 0
-	for _, s := range sections[1:] {
-		own = append(own, labelledCauses(s.Body)...)
-		own = append(own, subsectionFindings(s, prose)...)
+	own = append(own, labelledCauses(s.Body)...)
+	own = decided(append(own, items(s.Body, false)...))
+	if len(own) == 0 && !s.intro {
+		own = decided([]string{firstParagraph(s.Body)})
 	}
 	return own
 }
@@ -335,68 +345,93 @@ func plain(s string) string {
 func labelledCauses(body []string) []string {
 	var out []string
 	for _, line := range visible(body) {
-		if m := causeLabelRe.FindStringSubmatch(line); m != nil {
-			out = append(out, m[1])
+		if text, ok := causeLabel(line); ok {
+			out = append(out, text)
 		}
 	}
 	return decided(out)
 }
 
-// Items returns the list items of a section, without code blocks and placeholders.
+// causeLabel returns the text of a line labelled as a root cause, which can be empty.
+func causeLabel(line string) (string, bool) {
+	m := causeLabelRe.FindStringSubmatch(line)
+	if m == nil || causeFixRe.MatchString(line[:len(line)-len(m[1])]) {
+		return "", false
+	}
+	return m[1], true
+}
+
+// Items returns the list items of a section, without code blocks, metadata and empty
+// placeholders.
 func (s Section) Items() []string {
 	var out []string
 	for _, line := range visible(s.Body) {
 		if m := itemRe.FindStringSubmatch(line); m != nil && !isMetadata(m[1]) {
-			out = append(out, m[1])
-		}
-	}
-	return decided(out)
-}
-
-// items returns the list items that can be causes. Those under a label such as
-// "**Acceptance criteria:**" are left out, and so is an item with such a label of
-// its own. criteria says how the section starts.
-func items(body []string, criteria bool) []string {
-	var out []string
-	for _, line := range visible(body) {
-		if causeLabelRe.MatchString(line) {
-			criteria = false // read by labelledCauses, items after it are causes
-			continue
-		}
-		m := itemRe.FindStringSubmatch(line)
-		if m == nil {
-			var finding string
-			if finding, criteria = readLabel(strings.TrimSpace(line), criteria); finding != "" {
-				out = append(out, finding)
+			if text := plain(m[1]); !emptyRe.MatchString(text) && !templateRe.MatchString(text) {
+				out = append(out, text)
 			}
-			continue
-		}
-		switch label := labelRe.FindStringSubmatch(m[1]); {
-		case label != nil && label[2] == "":
-			criteria = statesCriteria(label[1])
-		case label != nil && (statesCriteria(label[1]) || isMetadata(m[1])):
-			// its own label says it is not a finding
-		case !criteria:
-			out = append(out, m[1])
 		}
 	}
 	return out
 }
 
-// readLabel reads a line that is not a list item. It returns the finding of a line
-// such as "**What broke:** the gate never ran", and whether the items after the line
-// are criteria.
-func readLabel(text string, criteria bool) (finding string, after bool) {
-	if m := labelRe.FindStringSubmatch(text); m != nil {
-		if topicRe.MatchString(m[1]) {
-			finding = m[2]
+// items returns the list items that can be causes or defects. underCriteria says that
+// the heading introduces what should be true.
+func items(body []string, underCriteria bool) []string {
+	r := itemReader{underCriteria: underCriteria, criteria: underCriteria}
+	for _, line := range visible(body) {
+		if text, ok := causeLabel(line); ok {
+			if text == "" {
+				r.label("causes", "")
+			}
+			continue // its text is read by labelledCauses
 		}
-		return finding, statesCriteria(m[1])
+		text := strings.TrimSpace(line)
+		m := itemRe.FindStringSubmatch(line)
+		if m != nil {
+			text = m[1]
+		}
+		label := labelRe.FindStringSubmatch(text)
+		switch {
+		case label != nil && (m == nil || label[2] == ""):
+			r.label(label[1], label[2])
+		case m != nil:
+			r.item(text, label)
+		case strings.HasSuffix(text, ":"):
+			r.label(strings.TrimSuffix(text, ":"), "")
+		}
 	}
-	if strings.HasSuffix(text, ":") {
-		return "", statesCriteria(text)
+	return r.found
+}
+
+// itemReader follows the labels between the items of a section. A label such as
+// "**Acceptance criteria:**" covers the items up to the next label, or just the item
+// it opens.
+type itemReader struct {
+	underCriteria bool
+	criteria      bool
+	found         []string
+}
+
+func (r *itemReader) label(name, text string) {
+	if namesFindings(name) {
+		r.underCriteria = false
+		if text != "" {
+			r.found = append(r.found, text) // "**What broke:** the gate never ran"
+		}
 	}
-	return "", criteria
+	r.criteria = r.underCriteria || statesCriteria(name)
+}
+
+func (r *itemReader) item(text string, label []string) {
+	if r.criteria || label != nil && (statesCriteria(label[1]) || isMetadata(text) || causeFixRe.MatchString(label[1])) {
+		return
+	}
+	r.found = append(r.found, text)
+}
+
+func namesFindings(label string) bool {
+	return topicRe.MatchString(label) || (criteriaRe.MatchString(label) && brokenRe.MatchString(label))
 }
 
 func isMetadata(item string) bool {
@@ -434,13 +469,8 @@ func visible(body []string) []string {
 	var out []string
 	fence := ""
 	for _, line := range body {
-		mark := fenceMark(line)
-		switch {
-		case fence == "" && mark != "":
-			fence = mark
-		case fence != "" && mark == fence:
-			fence = ""
-		case fence == "":
+		before := fence
+		if fence = nextFence(fence, line); before == "" && fence == "" {
 			out = append(out, line)
 		}
 	}

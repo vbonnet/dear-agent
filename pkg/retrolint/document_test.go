@@ -30,6 +30,7 @@ func TestRLINT14_CausesComeFromWhatTheRetroStates(t *testing.T) {
 		{"nested cause headings", defect + "## Root causes\nWe found two.\n### Root cause: the gate never ran\n### Root cause: the image was stale\nIt was from May.\n", []string{"the gate never ran", "the image was stale"}, broke},
 		{"template", defect + "## Root cause: [describe the failure]\n- <one line>\n", nil, broke},
 		{"inside audit", defect + "## Audit\n### Root cause\n- The gate never ran\n### Checks\n- Ran it\n", []string{"The gate never ran"}, broke},
+		{"labelled fix of a root cause", defect + "## Retro\n- **Root cause remediation:** pin it\n**Root cause fix:** pinned\n", nil, broke},
 		{"fix of a root cause", defect + "## Audit\n### Root cause fixed\n- Ran it\n", nil, broke},
 		{"code and comments", defect + "```sh\n# Root cause: a comment\n- not an item\n```\n<!-- ## Root cause: a hint -->\n", nil, broke},
 	} {
@@ -57,6 +58,7 @@ func TestRLINT15_CriteriaAreNotDefects(t *testing.T) {
 		{"evidence below evidence", "## Definitions\n" + defect + "### Evidence\n#### CI logs\n- Run 12 finished\n", broke},
 		{"topic over a topic", "## Definitions\n### In CI\n#### Linux\n" + defect, broke},
 		{"label with text", "## Definitions\n**Invariant:** every change is tested\n\n**What broke:** A change was untested\n", broke},
+		{"inline code and a gap", "## Definitions\n```ls``` failed\n### Detection gap\n" + defect, broke},
 		{"other headings", "## Definitions\n" + defect + "## Definitions of done\n" + rule, broke},
 		{"label", "## Definitions\n**Acceptance criteria**:\n" + rule + "**What broke:**\n" + defect, broke},
 		{"broken invariant", "## Definitions — the invariant violated\n" + defect, broke},
@@ -91,6 +93,13 @@ func TestRLINT16_SubsectionsKeepTheirPart(t *testing.T) {
 	}
 }
 
+func TestSectionItems(t *testing.T) {
+	d := ReadDocument("## Enforcement\n- TODO\n- TODO: gate merges (ce-abc1)\n- **Owner:** me\n- None yet.\n- [name it]\n- Run preflight\n")
+	if got := d.Sections[1].Items(); !slices.Equal(got, []string{"TODO: gate merges (ce-abc1)", "Run preflight"}) {
+		t.Errorf("items = %q", got)
+	}
+}
+
 func partsOf(d *Document) []Part {
 	var out []Part
 	for _, s := range d.Sections {
@@ -120,14 +129,16 @@ func TestDocumentLayouts(t *testing.T) {
 	}
 	others := []string{
 		"", "### Evidence\n- E one\n#### Logs\n- E two\n", "### Timeline\n1. E one\n", "### Can it recur?\n- E no\n",
-		"### Acceptance criteria\n- C must hold\n#### For merges\n- C two\n", "### Enforcement\n- X check\n#### Runner\n- X two\n",
-		"### Audit\n- X fix (PR #12)\n", "### Retro — next time\n- X prevent\n", "```\n- X code\n## Root cause: X\n```\n",
+		"### Acceptance criteria\n- C must hold\n**CI:**\n- C ci\n\nLocally:\n- C local\n#### For merges\n- C two\n", "### Enforcement\n- X check\n#### Runner\n- X two\n",
+		"### Audit\n- **Root cause fix:** X (PR #12)\n- X fix (PR #12)\n", "### Retro — next time\n- X prevent\n", "```\n- X code\n## Root cause: X\n```\n",
 	}
 	causes := []struct{ text, want string }{
 		{"", ""}, {"## Root cause\nTBD\n", ""}, {"## Root cause: [describe it]\n", ""},
 		{"## Root cause: K one\n", "K one"}, {"## Root cause\n- K one\n", "K one"}, {"### Root cause\n1) K one\n", "K one"},
 		{"## Root cause\nK one is it.\n", "K one is it."}, {"## Root cause\n### In CI\n- K one\n", "K one"},
 		{"## Root causes\n### Root cause: K one\n", "K one"}, {"**Root cause:** K one\n", "K one"},
+		{"## Root causes\nTwo things.\n### Root cause: K one\n### Runner\nK two is it.\n", "K one|K two is it."},
+		{"## Root causes\n### Root cause: K one\n#### Logs\nE log.\n### Runner\n- K two\n", "K one|K two"},
 		{"## Root cause\n### K never ran on forks\n- E run\n#### Logs\n- E log\n", "K never ran on forks"},
 	}
 	for _, def := range definitions {
