@@ -97,6 +97,17 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	if paused, _, err := d.Pause.Paused(context.Background()); paused || err != nil {
 		t.Errorf("fresh state dir: paused=%v err=%v, want running", paused, err)
 	}
+
+	// Zero turns the update limit off, so it must reach the driver as zero.
+	if err := fs.Parse([]string{"--max-updates-in-flight", "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = newDriver("o/r", opts); err != nil {
+		t.Fatalf("newDriver: %v", err)
+	}
+	if d.MaxUpdatesInFlight != 0 {
+		t.Errorf("driver max updates in flight = %d, want 0", d.MaxUpdatesInFlight)
+	}
 }
 
 func TestClassifyMergeError(t *testing.T) {

@@ -294,7 +294,7 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 
 	now := d.now()
 	res.updatesInFlight = d.updatesInFlight(prs, now)
-	for _, pr := range d.orderForUpdates(prs, now) {
+	for _, pr := range d.orderForUpdates(prs) {
 		if ctx.Err() != nil {
 			break // Persist completed updates before returning the cancellation.
 		}

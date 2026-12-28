@@ -16,7 +16,7 @@ const DefaultMaxUpdatesInFlight = 2
 // given, then the ones behind it, least recently updated first and oldest
 // first among equals (MLP-28). Merging goes first because a merge moves the
 // base and would waste an update made in the same pass.
-func (d *Driver) orderForUpdates(prs []PR, now time.Time) []PR {
+func (d *Driver) orderForUpdates(prs []PR) []PR {
 	ordered := slices.Clone(prs)
 	slices.SortStableFunc(ordered, func(a, b PR) int {
 		aBehind, bBehind := a.MergeStateStatus == "BEHIND", b.MergeStateStatus == "BEHIND"
@@ -30,7 +30,7 @@ func (d *Driver) orderForUpdates(prs []PR, now time.Time) []PR {
 			return 1
 		}
 		return cmp.Or(
-			d.Tracker.Get(a.Number, now).LastRebaseAt.Compare(d.Tracker.Get(b.Number, now).LastRebaseAt),
+			d.Tracker.peek(a.Number).LastRebaseAt.Compare(d.Tracker.peek(b.Number).LastRebaseAt),
 			cmp.Compare(a.Number, b.Number),
 		)
 	})
@@ -43,7 +43,7 @@ func (d *Driver) orderForUpdates(prs []PR, now time.Time) []PR {
 func (d *Driver) updatesInFlight(prs []PR, now time.Time) int {
 	n := 0
 	for _, pr := range prs {
-		if d.rebaseCoolingDown(d.Tracker.Get(pr.Number, now), now) {
+		if rec := d.Tracker.peek(pr.Number); d.rebaseCoolingDown(&rec, now) {
 			n++
 		}
 	}

@@ -89,6 +89,17 @@ func (t *Tracker) Get(num int, now time.Time) *PRRecord {
 	return r
 }
 
+// peek returns a copy of a PR's record, or a zero record, without creating one.
+// Planning a pass must not leave records for PRs the pass never reaches.
+func (t *Tracker) peek(num int) PRRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r, ok := t.records[num]; ok {
+		return *r
+	}
+	return PRRecord{Number: num}
+}
+
 // Attempts returns the recorded agent-fix attempt count for a PR.
 func (t *Tracker) Attempts(num int) int {
 	t.mu.Lock()
