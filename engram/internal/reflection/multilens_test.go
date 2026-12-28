@@ -148,6 +148,26 @@ func TestParseRetroArtifactRootCauseMentionIsNotALabel(t *testing.T) {
 	}
 }
 
+// Criteria say what should be true, so they are never the cause.
+func TestParseRetroArtifactCriteriaAreNotCauses(t *testing.T) {
+	const rule, broke = "- every change must be tested\n", "- a change reached main untested\n"
+	for _, tc := range []struct{ name, definitions, want string }{
+		{"criteria heading", "## Definitions — acceptance criteria\n" + rule, ""},
+		{"invariants heading", "## Definitions — invariants\n" + rule, ""},
+		{"criteria label", "## Definitions\n**Acceptance criteria:**\n" + rule + "**What broke:**\n" + broke, "a change reached main untested"},
+		{"criteria subsection", "## Definitions\n" + broke + "### Acceptance criteria\n" + rule, "a change reached main untested"},
+		{"labelled cause", "## Definitions — invariants\n" + rule + "**Root cause:** the merge gate never ran\n", "the merge gate never ran"},
+		{"violated invariant", "## Definitions — the invariant violated\n" + broke, "a change reached main untested"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := ParseRetroArtifact("/tmp/criteria.md", "# R\n"+tc.definitions+"## Enforcement\nnone yet\n")
+			if got := strings.Join(a.RootCauses, "|"); got != tc.want {
+				t.Errorf("RootCauses = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // corpus builds a small set of artifacts where two share a recurring theme
 // (review-thread merge stalls) and one is a standalone one-off.
 func corpus() []*RetroArtifact {

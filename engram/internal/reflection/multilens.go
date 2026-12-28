@@ -555,6 +555,7 @@ var (
 	rcInlinePattern = regexp.MustCompile(`(?i)root cause`)
 	bulletLine      = regexp.MustCompile(`^\s*[-*]\s+(.+)$`)
 	numberedLine    = regexp.MustCompile(`^\s*\d+\.\s+(.+)$`)
+	boldLabel       = regexp.MustCompile(`^\s*\*\*[^*]+(?::\*\*|\*\*:)`)
 	// rcLabelPattern is a line labelled as a root cause: "- **Root cause:** ...".
 	rcLabelPattern = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root cause[^*]*\*\*`)
 	// headingMarker is a leading number or letter such as "2. " or "E — ".
@@ -590,6 +591,17 @@ func classifySection(heading string) section {
 	}
 }
 
+// criteriaRe matches a heading or label that introduces what should be true, and
+// brokenRe one that says it did not hold. Only the first kind is not a cause.
+var (
+	criteriaRe = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
+	brokenRe   = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
+)
+
+func statesCriteria(label string) bool {
+	return criteriaRe.MatchString(label) && !brokenRe.MatchString(label)
+}
+
 // ParseRetroArtifact parses a DEAR retro document into a RetroArtifact. Root
 // causes are drawn from the Definitions section (and any "root cause" lines
 // anywhere); remediations are drawn from bullet lines in the Retro section. An
@@ -597,11 +609,13 @@ func classifySection(heading string) section {
 // and how they were checked, so its bullets are not causes. Definitions can also
 // list what should be true, so a cause under its own label or heading wins over
 // its bullets. A passing mention of "root cause" in a current retro is neither.
+// Bullets under a heading or label that only introduces criteria are left out.
 func ParseRetroArtifact(path, content string) *RetroArtifact {
 	a := &RetroArtifact{Path: path, Title: strings.TrimSuffix(filepath.Base(path), ".md")}
 	cur := sectionNone
 	current := currentHeading.MatchString(content)
 	var definitions []string
+	criteria := false // inside a list of what should be true
 
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := h1Pattern.FindStringSubmatch(line); m != nil {
@@ -622,6 +636,7 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 				heading = headingMarker.ReplaceAllString(heading, "")
 			}
 			cur = classifySection(heading)
+			criteria = statesCriteria(heading)
 			// In an older retro a "### Root cause" style subheading is itself a
 			// root-cause signal. In a current one only the bullets under it are.
 			if !current && rcInlinePattern.MatchString(line) {
@@ -641,6 +656,9 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			}
 		}
 
+		if boldLabel.MatchString(line) {
+			criteria = statesCriteria(line)
+		}
 		m := bulletLine.FindStringSubmatch(line)
 		if m == nil && cur == sectionDefinitions {
 			m = numberedLine.FindStringSubmatch(line)
@@ -652,7 +670,9 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			}
 			switch cur {
 			case sectionDefinitions:
-				definitions = append(definitions, txt)
+				if !criteria {
+					definitions = append(definitions, txt)
+				}
 			case sectionRootCause:
 				if current {
 					a.RootCauses = append(a.RootCauses, txt)

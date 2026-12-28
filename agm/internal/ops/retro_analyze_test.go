@@ -180,6 +180,32 @@ func TestAnalyzeRetro_OtherPartsAreNotTheRootCause(t *testing.T) {
 	}
 }
 
+// Criteria say what should be true, so they are never the cause. A labelled cause
+// and ordinary defect items still are.
+func TestAnalyzeRetro_CriteriaAreNotCauses(t *testing.T) {
+	const rule = "- Every change must be tested\n"
+	for _, tc := range []struct{ name, definitions, want string }{
+		{"criteria heading", "## Definitions — acceptance criteria\n\n" + rule, ""},
+		{"invariants heading", "## Definitions — invariants\n\n" + rule, ""},
+		{"criteria label", "## Definitions\n\n**Acceptance criteria:**\n\n" + rule + "\n**What broke:**\n\n- A change was untested\n", "A change was untested"},
+		{"criteria subsection", "## Definitions\n\n- A change was untested\n\n### Acceptance criteria\n\n" + rule, "A change was untested"},
+		{"separate sections", "## Definitions — invariants\n\n" + rule + "\n## Definitions — what broke\n\n- A change was untested\n", "A change was untested"},
+		{"labelled cause", "## Definitions — invariants\n\n" + rule + "\n**Root cause:** the gate never ran\n", "the gate never ran"},
+		{"violated invariant", "## Definitions — the invariant violated\n\n- A change was untested\n", "A change was untested"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeTemp(t, "# R\n\n"+tc.definitions+"\n## Enforcement\n\nNone yet.\n")
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "root-cause"})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			if got := strings.Join(res.Lenses.RootCause.Chain, "|"); got != tc.want {
+				t.Errorf("chain = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // With nothing listed under Definitions, no other part stands in for the cause.
 func TestAnalyzeRetro_NoCauseFromOtherParts(t *testing.T) {
 	for _, tc := range []struct{ name, retro string }{
