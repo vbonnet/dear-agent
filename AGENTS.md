@@ -3,7 +3,7 @@
 This cross-harness router points to policy. Keep command details in `--help` and subsystem facts beside code.
 
 [Process DEAR](docs/adr/ADR-035-dear-terminology-disambiguation.md) means Definitions, Enforcement, Audit and Retro.
-For Enforcement, name the check that upholds the rule or record “none yet”.
+Enforcement names the standing check or “none yet”. A one-time verification belongs in Audit.
 The [orchestrator](agm/supervisors/README.md) delegates implementation to workers within their roles.
 [Verify receipts](.agents/skills/verify-receipts/SKILL.md) and check overdue events before accepting delivery.
 [Track prevention](.agents/skills/propose-process-improvement/SKILL.md) when the process fails.
