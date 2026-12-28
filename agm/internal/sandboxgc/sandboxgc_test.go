@@ -523,3 +523,23 @@ func TestRefusalErrorMessage(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", e.Error(), want)
 	}
 }
+
+func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, tool := range []string{"mount", "lsof"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\necho 'no records'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := filepath.Join(t.TempDir(), ".agm", "sandboxes")
+	dir := filepath.Join(base, "worker")
+	c := NewChecker(base, nil)
+	var refusal *RefusalError
+	if err := c.CheckReapable(dir); !errors.As(err, &refusal) || refusal.Reason != ReasonLiveProcess || !refusal.ProbeFailure {
+		t.Errorf("unusable process list allowed reap: %v", err)
+	}
+	if _, mounted, failed := c.MountedInside(dir); !mounted || !failed {
+		t.Errorf("unusable mount table: mounted=%v probe failure=%v", mounted, failed)
+	}
+}

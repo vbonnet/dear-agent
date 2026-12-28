@@ -338,7 +338,11 @@ func listMountsFromMountCmd(parent context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("running mount: %w", err)
 	}
-	return ParseMountOutput(string(out)), nil
+	mounts := ParseMountOutput(string(out))
+	if len(mounts) == 0 {
+		return nil, fmt.Errorf("mount returned no usable mount points")
+	}
+	return mounts, nil
 }
 
 // ParseMountOutput extracts mount points from BSD/macOS `mount` output.
@@ -398,7 +402,11 @@ func listProcPathsFromLsof(parent context.Context) ([]ProcPath, error) {
 	if len(out) == 0 && err != nil {
 		return nil, fmt.Errorf("running lsof: %w", err)
 	}
-	return ParseLsofOutput(string(out)), nil
+	paths := ParseLsofOutput(string(out))
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("lsof returned no usable process paths")
+	}
+	return paths, nil
 }
 
 // ParseLsofOutput parses `lsof -F pn` field output: lines starting with 'p'
