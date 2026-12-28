@@ -210,31 +210,10 @@ func recordCoverageDemoRunElsewhere(ctx context.Context, how string) error {
 		if err := os.Symlink(state.dir, root); err != nil {
 			return fmt.Errorf("link project: %w", err)
 		}
-	} else if err := copyDir(filepath.Join(state.dir, "bdd"), filepath.Join(root, "bdd")); err != nil {
-		return err
+	} else if err := os.CopyFS(filepath.Join(root, "bdd"), os.DirFS(filepath.Join(state.dir, "bdd"))); err != nil {
+		return fmt.Errorf("copy project features: %w", err)
 	}
 	return runCoverageDemoSuite(state, filepath.Join(root, "bdd"), 0)
-}
-
-func copyDir(from, to string) error {
-	return filepath.WalkDir(from, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(from, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(to, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0o600)
-	})
 }
 
 func runCoverageDemoSuite(state *requirementCoverageState, featureDir string, want int) error {
