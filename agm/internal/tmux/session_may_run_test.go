@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -73,8 +74,8 @@ func TestSessionMayRun_AsksAgainWhenTheServerEndsMeanwhile(t *testing.T) {
 	}
 }
 
-// Neither answer takes the entire timeout by itself. Together they do.
-// A late answer from a replacement server cannot authorize cleanup.
+// Two servers exit while answering. Only the next query can confirm shutdown.
+// The client always replies immediately so only the retry waits advance the test clock.
 func TestSessionMayRun_RejectsALateAnswerAfterServerExit(t *testing.T) {
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "agm.sock")
@@ -84,30 +85,40 @@ func TestSessionMayRun_RejectsALateAnswerAfterServerExit(t *testing.T) {
 	t.Setenv("AGM_TMUX_SOCKET", socket)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	client := `#!/bin/sh
+if [ -e "$AGM_TMUX_SOCKET.retried" ]; then
+    echo 'no server running' >&2
+    exit 1
+fi
 if [ -e "$AGM_TMUX_SOCKET.asked" ]; then
     : > "$AGM_TMUX_SOCKET.retried"
-    sleep 1.1 >/dev/null 2>&1
-    echo 'no server running' >&2
 else
     : > "$AGM_TMUX_SOCKET.asked"
-    sleep 0.5 >/dev/null 2>&1
-    echo 'server exited unexpectedly' >&2
 fi
+echo 'server exited unexpectedly' >&2
 exit 1
 `
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(client), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	old := GetTimeout()
-	SetTimeout(1400 * time.Millisecond)
+	// A single retry fits. Giving each attempt a fresh budget would also
+	// admit the next answer and incorrectly authorize cleanup.
+	const budget = serverEndingPause + serverEndingPause/2
+	SetTimeout(budget)
 	t.Cleanup(func() { SetTimeout(old) })
 
-	mayRun, err := SessionMayRun(t.Context(), "work")
-	if _, err := os.Stat(socket + ".retried"); err != nil {
-		t.Fatalf("the query never reached the replacement server: %v", err)
-	}
-	var timeout *TimeoutError
-	if !mayRun || !errors.As(err, &timeout) {
-		t.Fatalf("late reply authorized cleanup or lost the server timeout: mayRun=%v, err=%v", mayRun, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		mayRun, err := SessionMayRun(t.Context(), "work")
+		if _, err := os.Stat(socket + ".retried"); err != nil {
+			t.Fatalf("the query never reached the replacement server: %v", err)
+		}
+		var timeout *TimeoutError
+		if !mayRun || !errors.As(err, &timeout) || time.Since(start) != budget {
+			t.Fatalf("want a shared %v timeout, got mayRun=%v, err=%v after %v", budget, mayRun, err, time.Since(start))
+		}
+		if mayRun, err := SessionMayRun(t.Context(), "work"); mayRun || err != nil {
+			t.Fatalf("fresh query could not confirm shutdown: mayRun=%v, err=%v", mayRun, err)
+		}
+	})
 }
