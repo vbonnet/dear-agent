@@ -397,23 +397,47 @@ func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *t
 }
 
 // SAFEGIT-46: a push between the caller's checks and the merge brings in code
-// the caller never saw.
-func TestAttemptMergeRefusesAHeadTheCallerDidNotCheck(t *testing.T) {
-	callLog := installMergeProvider(t, mergeProviderScenario{})
-	var err error
-	_ = captureStderr(t, func() {
-		err = attemptMerge(t.Context(), MergeConfig{
-			PRNumber:        7,
-			Repo:            "owner/repo",
-			SkipReviewCheck: true,
-			ExpectedHead:    strings.Repeat("e", 40),
-			Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+// the caller never saw. The head it did check still reaches the merge command.
+func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
+	const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	moved := strings.Repeat("e", 40)
+	merge := func(t *testing.T, expected string) (string, error) {
+		callLog := installMergeProvider(t, mergeProviderScenario{stack: "null"})
+		var err error
+		_ = captureStderr(t, func() {
+			err = SafeMerge(MergeConfig{
+				PRNumber:        7,
+				Repo:            "owner/repo",
+				SkipReviewCheck: true,
+				ExpectedHead:    expected,
+				WatchTimeout:    50 * time.Millisecond,
+				WatchInterval:   5 * time.Millisecond,
+				Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+			})
 		})
+		calls, readErr := os.ReadFile(callLog)
+		if readErr != nil {
+			t.Fatalf("read provider call log: %v", readErr)
+		}
+		return string(calls), err
+	}
+
+	t.Run("the head moved", func(t *testing.T) {
+		calls, err := merge(t, moved)
+		if !errors.Is(err, ErrMergeNotRequested) || !strings.Contains(err.Error(), "head moved from "+moved) {
+			t.Errorf("SafeMerge error = %v, want a refusal that names the moved head", err)
+		}
+		if strings.Contains(calls, "pr merge ") {
+			t.Errorf("a moved head still reached the merge command:\n%s", calls)
+		}
 	})
-	if !errors.Is(err, ErrMergeNotRequested) || !strings.Contains(err.Error(), "head moved from "+strings.Repeat("e", 40)) {
-		t.Fatalf("attemptMerge error = %v, want a refusal that names the moved head", err)
-	}
-	if calls, readErr := os.ReadFile(callLog); readErr != nil || strings.Contains(string(calls), "pr merge ") {
-		t.Fatalf("a moved head still reached the merge command (read error %v):\n%s", readErr, calls)
-	}
+	t.Run("the head is the one checked", func(t *testing.T) {
+		calls, err := merge(t, currentHead)
+		if errors.Is(err, ErrMergeNotRequested) {
+			t.Errorf("SafeMerge refused the head the caller checked: %v", err)
+		}
+		if n := strings.Count(calls, "pr merge "); n != 1 {
+			t.Errorf("merge requests = %d, want 1:\n%s", n, calls)
+		}
+	})
 }

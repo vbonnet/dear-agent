@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbonnet/dear-agent/internal/mergeloop"
 )
@@ -30,58 +31,117 @@ index 1111111..2222222 100644
  }
 `
 
+const (
+	geminiCleanLine    = "Gemini verdict: clean\n"
+	geminiFindingsLine = "Gemini verdict: findings\n"
+)
+
+// reviewTime is when the first round of reviews is posted.
+var reviewTime = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
 func codexSays(sha string) ghPost {
-	return post(codexLogin, "Codex Review: Didn't find any major issues. Bravo.\n\n**Reviewed commit:** `"+sha[:10]+"`")
+	return post(codexLogin, "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. Bravo.\n\n**Reviewed commit:** `"+sha[:10]+"`")
+}
+
+// codexFinds is what Codex posts, as a review, when it has suggestions.
+func codexFinds(sha string) ghPost {
+	return inState(stateCommented, post(codexLogin, "<!-- codex-review-receipt:v1 -->\n\n\n### 💡 Codex Review\n\nHere are some automated review suggestions for this pull request.\n\n**Reviewed commit:** `"+sha[:10]+"`\n"))
+}
+
+// codexRunIs is the comment that Codex keeps up to date about its latest run.
+func codexRunIs(status string) ghPost {
+	return post(codexLogin, `<!-- codex-pull-request-review-summary -->
+<!-- codex-review-state:v1 {"code_review":{"commit_sha":"`+reviewedSHA+`","has_any_findings":null,"has_unresolved_findings":null,"status":"`+status+`"},"security_review":{"commit_sha":null,"has_any_findings":null,"has_unresolved_findings":null,"status":null}} -->
+
+<details>
+<summary><strong>Codex Review Summary</strong></summary>`)
 }
 
 func geminiSays(login, sha, verdict string) ghPost {
-	p := post(login, "Reviewed head: "+sha+"\n\nGemini review\n"+verdict)
-	p.State = "COMMENTED"
-	return p
+	return inState(stateCommented, post(login, "Reviewed head: "+sha+"\n\nGemini review\n"+verdict))
 }
 
 func post(login, body string) ghPost {
-	var p ghPost
-	p.User.Login, p.Body = login, body
+	p := ghPost{Body: body, CreatedAt: reviewTime}
+	p.User.Login = login
+	return p
+}
+
+// inState turns a post into a review.
+func inState(state string, p ghPost) ghPost {
+	p.State, p.SubmittedAt, p.CreatedAt = state, reviewTime, time.Time{}
+	return p
+}
+
+func untimed(p ghPost) ghPost {
+	p.CreatedAt, p.SubmittedAt = time.Time{}, time.Time{}
+	return p
+}
+
+// later moves a post to n minutes after the first round.
+func later(n int, p ghPost) ghPost {
+	at := reviewTime.Add(time.Duration(n) * time.Minute)
+	if p.State == "" {
+		p.CreatedAt = at
+	} else {
+		p.SubmittedAt = at
+	}
 	return p
 }
 
 func TestMissingReviews(t *testing.T) {
-	const clean = "Gemini verdict: clean\n"
-	inState := func(state string) []ghPost {
-		p := geminiSays("owner", reviewedSHA, clean)
-		p.State = state
-		return []ghPost{p}
-	}
-	both := func(sha string) ([]ghPost, []ghPost) {
-		return []ghPost{codexSays(sha)}, []ghPost{geminiSays("owner", sha, clean)}
-	}
-	codex, gemini := both(reviewedSHA)
+	codex := codexSays(reviewedSHA)
+	gemini := geminiSays("owner", reviewedSHA, geminiCleanLine)
+	holdsFor := func(names ...string) []string { return names }
 
 	for name, tc := range map[string]struct {
 		comments, reviews []ghPost
-		head              string
+		head              string // empty: the reviewed commit
 		dependabot        bool
 		want              []string
 	}{
-		"both reviewed the head":                {codex, gemini, reviewedSHA, false, nil},
-		"only main moved since":                 {codex, gemini, updatedSHA, false, nil},
-		"the same lines landed in other code":   {codex, gemini, movedSHA, false, []string{"Codex", "Gemini"}},
-		"new code was pushed after the reviews": {codex, gemini, changedSHA, false, []string{"Codex", "Gemini"}},
-		"nobody reviewed":                       {nil, nil, reviewedSHA, false, []string{"Codex", "Gemini"}},
-		"Dependabot has its own rule":           {nil, nil, reviewedSHA, true, nil},
-		"Gemini found problems":                 {codex, []ghPost{geminiSays("owner", reviewedSHA, "Gemini verdict: findings\n")}, reviewedSHA, false, []string{"Gemini"}},
-		"Gemini review has no verdict":          {codex, []ghPost{geminiSays("owner", reviewedSHA, "Changes needed.")}, reviewedSHA, false, []string{"Gemini"}},
-		"Gemini review has two verdicts":        {codex, []ghPost{geminiSays("owner", reviewedSHA, clean+"Gemini verdict: findings\n")}, reviewedSHA, false, []string{"Gemini"}},
-		"a later Gemini review found problems":  {codex, append(gemini[:1:1], geminiSays("owner", reviewedSHA, "Gemini verdict: findings\n")), reviewedSHA, false, []string{"Gemini"}},
-		"a later Gemini review has no verdict":  {codex, append(gemini[:1:1], geminiSays("owner", reviewedSHA, "Changes needed.")), reviewedSHA, false, []string{"Gemini"}},
-		"the Gemini review was dismissed":       {codex, inState("DISMISSED"), reviewedSHA, false, []string{"Gemini"}},
-		"the Gemini review is a draft":          {codex, inState("PENDING"), reviewedSHA, false, []string{"Gemini"}},
-		"a stranger posted the Gemini review":   {codex, []ghPost{geminiSays("stranger", reviewedSHA, clean)}, reviewedSHA, false, []string{"Gemini"}},
-		"a stranger posted as Codex":            {[]ghPost{post("codex-connector", codex[0].Body)}, gemini, reviewedSHA, false, []string{"Codex"}},
+		"both reviewed the head":                {[]ghPost{codex}, []ghPost{gemini}, "", false, nil},
+		"only main moved since":                 {[]ghPost{codex}, []ghPost{gemini}, updatedSHA, false, nil},
+		"the same lines landed in other code":   {[]ghPost{codex}, []ghPost{gemini}, movedSHA, false, holdsFor("Codex", "Gemini")},
+		"new code was pushed after the reviews": {[]ghPost{codex}, []ghPost{gemini}, changedSHA, false, holdsFor("Codex", "Gemini")},
+		"nobody reviewed":                       {nil, nil, "", false, holdsFor("Codex", "Gemini")},
+		"Dependabot has its own rule":           {nil, nil, "", true, nil},
+
+		"Codex only found problems":             {nil, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, holdsFor("Codex")},
+		"Codex found problems later":            {[]ghPost{codex}, []ghPost{gemini, later(1, codexFinds(reviewedSHA))}, "", false, holdsFor("Codex")},
+		"Codex was clean later":                 {[]ghPost{later(1, codex)}, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, nil},
+		"Codex gave both answers in one second": {[]ghPost{codex}, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, holdsFor("Codex")},
+		"Codex gave one answer twice":           {[]ghPost{codex, codex}, []ghPost{gemini}, "", false, nil},
+		"Codex's later answer names no commit":  {[]ghPost{codex, later(1, post(codexLogin, "Codex Review: Didn't find any major issues."))}, []ghPost{gemini}, "", false, holdsFor("Codex")},
+		"Codex's later answer has no time":      {[]ghPost{codex}, []ghPost{gemini, untimed(codexFinds(reviewedSHA))}, "", false, holdsFor("Codex")},
+		"Codex is looking again":                {[]ghPost{codexRunIs("running"), codex}, []ghPost{gemini}, "", false, holdsFor("Codex")},
+		"Codex's latest run completed":          {[]ghPost{codexRunIs("completed"), codex}, []ghPost{gemini}, "", false, nil},
+		"Codex's finding was dismissed":         {[]ghPost{codex}, []ghPost{gemini, later(1, inState("DISMISSED", codexFinds(reviewedSHA)))}, "", false, nil},
+		"Codex said something else later":       {[]ghPost{codex, later(1, post(codexLogin, "Starting coding tasks from PR comments is currently unavailable."))}, []ghPost{gemini}, "", false, nil},
+		"a stranger posted as Codex":            {[]ghPost{post("codex-connector", codex.Body)}, []ghPost{gemini}, "", false, holdsFor("Codex")},
+		"a stranger posted a finding as Codex":  {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateCommented, post("codex-connector", codexFinds(reviewedSHA).Body)))}, "", false, nil},
+
+		"Gemini found problems":                  {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiFindingsLine)}, "", false, holdsFor("Gemini")},
+		"Gemini's review has no verdict":         {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, "Changes needed.")}, "", false, holdsFor("Gemini")},
+		"Gemini's review has two verdicts":       {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiCleanLine+geminiFindingsLine)}, "", false, holdsFor("Gemini")},
+		"Gemini found problems later":            {[]ghPost{codex}, []ghPost{gemini, later(1, geminiSays("owner", reviewedSHA, geminiFindingsLine))}, "", false, holdsFor("Gemini")},
+		"Gemini's later review has no verdict":   {[]ghPost{codex}, []ghPost{gemini, later(1, geminiSays("owner", reviewedSHA, "Changes needed."))}, "", false, holdsFor("Gemini")},
+		"Gemini was clean later, listed first":   {[]ghPost{codex}, []ghPost{later(1, gemini), geminiSays("owner", reviewedSHA, geminiFindingsLine)}, "", false, nil},
+		"Gemini gave both answers in one second": {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiFindingsLine), gemini}, "", false, holdsFor("Gemini")},
+		"the Gemini review was dismissed":        {[]ghPost{codex}, []ghPost{inState("DISMISSED", gemini)}, "", false, holdsFor("Gemini")},
+		"the Gemini review is a draft":           {[]ghPost{codex}, []ghPost{inState("PENDING", gemini)}, "", false, holdsFor("Gemini")},
+		"a stranger posted the Gemini review":    {[]ghPost{codex}, []ghPost{geminiSays("stranger", reviewedSHA, geminiCleanLine)}, "", false, holdsFor("Gemini")},
+		"the workflow approved for Gemini":       {[]ghPost{codex}, []ghPost{inState(stateApproved, geminiSays(workflowLogin, reviewedSHA, geminiCleanLine))}, "", false, nil},
+		"the workflow later requested changes":   {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, geminiSays(workflowLogin, reviewedSHA, geminiFindingsLine)))}, "", false, holdsFor("Gemini")},
+		"changes requested in other words":       {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, post("owner", "Please wait.")))}, "", false, holdsFor("Gemini")},
+		"changes requested by a clean verdict":   {[]ghPost{codex}, []ghPost{inState(stateChangesRequested, gemini)}, "", false, holdsFor("Gemini")},
+		"a stranger requested changes":           {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, post("stranger", "No.")))}, "", false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakeReviewAPI(t, tc.comments, tc.reviews)
+			if tc.head == "" {
+				tc.head = reviewedSHA
+			}
 			got, err := ghReviewGate{}.MissingReviews(context.Background(), "owner/repo",
 				mergeloop.PR{Number: 7, HeadSHA: tc.head, FromDependabot: tc.dependabot})
 			if err != nil {
@@ -92,6 +152,86 @@ func TestMissingReviews(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One pull request goes through three passes of the loop: approved, held by a
+// newer answer, and approved again.
+func TestLoopFollowsTheNewestReview(t *testing.T) {
+	workflowApproves := inState(stateApproved, geminiSays(workflowLogin, reviewedSHA, geminiCleanLine))
+	codex := codexSays(reviewedSHA)
+
+	for name, tc := range map[string]struct {
+		hold, fresh  ghPost
+		freshIsCodex bool
+	}{
+		"the workflow requests changes": {
+			hold:  inState(stateChangesRequested, geminiSays(workflowLogin, reviewedSHA, geminiFindingsLine)),
+			fresh: workflowApproves,
+		},
+		"Gemini finds a problem": {
+			hold:  geminiSays("owner", reviewedSHA, geminiFindingsLine),
+			fresh: geminiSays("owner", reviewedSHA, geminiCleanLine),
+		},
+		"Codex finds a problem": {hold: codexFinds(reviewedSHA), fresh: codex, freshIsCodex: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			comments, reviews := []ghPost{codex}, []ghPost{workflowApproves}
+			if got := loopMerges(t, comments, reviews); got != 1 {
+				t.Fatalf("with clean reviews the loop merged %d times, want 1", got)
+			}
+			reviews = append(reviews, later(1, tc.hold))
+			if got := loopMerges(t, comments, reviews); got != 0 {
+				t.Fatalf("after the newer finding the loop merged %d times, want 0", got)
+			}
+			if tc.freshIsCodex {
+				comments = append(comments, later(2, tc.fresh))
+			} else {
+				reviews = append(reviews, later(2, tc.fresh))
+			}
+			if got := loopMerges(t, comments, reviews); got != 1 {
+				t.Fatalf("after a fresh clean review the loop merged %d times, want 1", got)
+			}
+		})
+	}
+}
+
+// loopMerges runs one pass over a green pull request with these reviews, and
+// returns how often it reached the merger.
+func loopMerges(t *testing.T, comments, reviews []ghPost) int {
+	t.Helper()
+	fakeReviewAPI(t, comments, reviews)
+	tracker, err := mergeloop.LoadTracker("owner/repo", filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	merger := &recordingMerger{}
+	d := &mergeloop.Driver{
+		Repo: "owner/repo", Policy: mergeloop.NewPolicy(), Tracker: tracker,
+		Deps: mergeloop.Deps{
+			Lister: onePR{Number: 7, HeadSHA: reviewedSHA, Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
+				Checks: []mergeloop.Check{{Name: "ci", Verdict: mergeloop.CheckPass, Required: true}}},
+			Merger: merger, Reviews: ghReviewGate{},
+			Clock: func() time.Time { return reviewTime.Add(time.Hour) },
+			Audit: func(mergeloop.AuditEvent) {},
+		},
+	}
+	if _, err := d.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return len(merger.heads)
+}
+
+type onePR mergeloop.PR
+
+func (p onePR) ListOpen(context.Context, string, int) ([]mergeloop.PR, error) {
+	return []mergeloop.PR{mergeloop.PR(p)}, nil
+}
+
+type recordingMerger struct{ heads []string }
+
+func (m *recordingMerger) Merge(_ context.Context, _ string, pr mergeloop.PR) error {
+	m.heads = append(m.heads, pr.HeadSHA)
+	return nil
 }
 
 func TestMissingReviewsReportsAnUnreadableAnswer(t *testing.T) {

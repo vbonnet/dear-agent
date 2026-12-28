@@ -14,19 +14,31 @@ import (
 // ghReviewGate checks the two reviews that docs/policies/autonomous-merge.ai.md
 // asks for before an agent may merge.
 //
-// Open findings are not its business: GitHub's thread rule and the driver's
-// finding gate already hold a merge for those. This gate closes the other hole,
-// where commits pushed after the reviews would merge unseen.
+// For each reviewer the newest result decides, so an older clean one never
+// outlives a later finding on the same code. GitHub's thread rule and the
+// driver's finding gate hold a merge while a finding is open; this gate also
+// holds it once the finding is answered, until the reviewer has looked again,
+// and it closes the hole where commits pushed after the reviews merge unseen.
 type ghReviewGate struct{}
 
-const codexLogin = "chatgpt-codex-connector[bot]"
+const (
+	codexLogin    = "chatgpt-codex-connector[bot]"
+	workflowLogin = "github-actions[bot]"
+
+	stateCommented        = "COMMENTED"
+	stateApproved         = "APPROVED"
+	stateChangesRequested = "CHANGES_REQUESTED"
+)
 
 var (
-	// Codex names the commit it reviewed by a short SHA in a comment when it
-	// found nothing. With findings it posts a review instead, and the fix is
-	// new code that needs a fresh look.
+	// Codex posts a comment when it found nothing and a review when it did.
+	// Both open with this line and name the commit by a short SHA.
+	codexResult   = regexp.MustCompile(`(?m)^(?:### \S+ )?Codex Review(?::|\s*$)`)
 	codexClean    = regexp.MustCompile(`Didn.t find any major issues`)
 	codexReviewed = regexp.MustCompile("\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,40})`")
+
+	// Codex also keeps one comment up to date with the state of its latest run.
+	codexRun = regexp.MustCompile(`<!-- codex-review-state:v1 \{"code_review":\{[^{}]*"status":"(\w+)"`)
 
 	// Gemini's result is posted by whoever ran it, as free text. Only the
 	// verdict line counts: text that merely mentions Gemini may well list
@@ -36,9 +48,11 @@ var (
 )
 
 type ghPost struct {
-	Body  string `json:"body"`
-	State string `json:"state"` // reviews only
-	User  struct {
+	Body        string    `json:"body"`
+	State       string    `json:"state"` // reviews only
+	CreatedAt   time.Time `json:"created_at"`
+	SubmittedAt time.Time `json:"submitted_at"` // reviews only, instead of CreatedAt
+	User        struct {
 		Login string `json:"login"`
 	} `json:"user"`
 }
@@ -61,8 +75,8 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	same := sameChange{repo: repo, head: pr.HeadSHA}
 	var missing []string
 	for _, r := range []struct{ name, commit string }{
-		{"Codex", lastCodexClean(comments)},
-		{"Gemini", lastGeminiClean(reviews, owner)},
+		{"Codex", newestClean(codexResults(comments, reviews))},
+		{"Gemini", newestClean(geminiResults(reviews, owner))},
 	} {
 		covered, err := same.as(ctx, r.commit)
 		if err != nil {
@@ -75,45 +89,92 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	return missing, nil
 }
 
-// lastCodexClean returns the commit of Codex's newest clean result, or "".
-func lastCodexClean(comments []ghPost) string {
-	commit := ""
-	for _, c := range comments {
-		if c.User.Login != codexLogin || !codexClean.MatchString(c.Body) {
-			continue
-		}
-		if m := codexReviewed.FindStringSubmatch(c.Body); m != nil {
-			commit = m[1]
-		}
-	}
-	return commit
+// reviewResult is one reviewer's answer: the commit it found clean, or "" when
+// it found something or its answer can't be read.
+type reviewResult struct {
+	at     time.Time
+	commit string
 }
 
-// lastGeminiClean returns the commit of the newest Gemini review if its verdict
-// was clean, or "". A newer review without a readable verdict cancels an older
-// clean one. A dismissed or unsubmitted review counts for nothing. Only the
-// repository owner's account or the repository's own workflow can post one:
-// anyone may review a public pull request.
-func lastGeminiClean(reviews []ghPost, owner string) string {
-	commit := ""
-	for _, r := range reviews {
-		if !strings.EqualFold(r.User.Login, owner) && r.User.Login != "github-actions[bot]" {
+// newestClean returns the commit the newest result found clean, or "".
+//
+// GitHub's times have whole seconds, so two results can share one. They count
+// only if they agree. A result without a time could be the newest, so it
+// leaves nothing to rely on.
+func newestClean(results []reviewResult) string {
+	var newest reviewResult
+	for _, r := range results {
+		switch {
+		case r.at.IsZero():
+			return ""
+		case r.at.After(newest.at):
+			newest = r
+		case r.at.Equal(newest.at) && r.commit != newest.commit:
+			newest.commit = ""
+		}
+	}
+	return newest.commit
+}
+
+// codexResults reads Codex's clean results from the comments and its findings
+// from the reviews. While a run has not completed, the newest result is not in
+// yet, so it returns none.
+func codexResults(comments, reviews []ghPost) []reviewResult {
+	var results []reviewResult
+	add := func(body string, at time.Time) {
+		if !codexResult.MatchString(body) {
+			return
+		}
+		r := reviewResult{at: at}
+		if m := codexReviewed.FindStringSubmatch(body); m != nil && codexClean.MatchString(body) {
+			r.commit = m[1]
+		}
+		results = append(results, r)
+	}
+	for _, c := range comments {
+		if c.User.Login != codexLogin {
 			continue
 		}
-		if r.State != "COMMENTED" && r.State != "APPROVED" {
+		if run := codexRun.FindStringSubmatch(c.Body); run != nil && run[1] != "completed" {
+			return nil
+		}
+		add(c.Body, c.CreatedAt)
+	}
+	for _, r := range reviews {
+		if r.User.Login == codexLogin && submitted(r) {
+			add(r.Body, r.SubmittedAt)
+		}
+	}
+	return results
+}
+
+// geminiResults reads the reviews posted for Gemini, and any request for
+// changes from the accounts that may post one. Only the repository owner's
+// account or the repository's own workflow may: anyone can review a public
+// pull request.
+func geminiResults(reviews []ghPost, owner string) []reviewResult {
+	var results []reviewResult
+	for _, r := range reviews {
+		if !submitted(r) || (!strings.EqualFold(r.User.Login, owner) && r.User.Login != workflowLogin) {
 			continue
 		}
 		head := geminiReviewed.FindStringSubmatch(r.Body)
-		if head == nil {
+		if head == nil && r.State != stateChangesRequested {
 			continue
 		}
-		commit = ""
+		result := reviewResult{at: r.SubmittedAt}
 		verdict := geminiVerdict.FindAllStringSubmatch(r.Body, -1)
-		if len(verdict) == 1 && verdict[0][1] == "clean" {
-			commit = head[1]
+		if r.State != stateChangesRequested && len(verdict) == 1 && verdict[0][1] == "clean" {
+			result.commit = head[1]
 		}
+		results = append(results, result)
 	}
-	return commit
+	return results
+}
+
+// submitted reports whether a review stands: not still a draft, not dismissed.
+func submitted(r ghPost) bool {
+	return r.State == stateCommented || r.State == stateApproved || r.State == stateChangesRequested
 }
 
 // sameChange compares a reviewed commit's change with the current head's.
