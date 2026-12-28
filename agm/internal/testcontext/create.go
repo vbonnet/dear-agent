@@ -9,7 +9,11 @@ import (
 
 // Create publishes a new environment only after setup succeeds.
 // Use LoadNamed to reuse one, never recreate it over live state.
-func (tc *TestContext) Create(mode AuthMode) (err error) {
+func (tc *TestContext) Create(mode AuthMode) error {
+	return tc.createIn(canonicalEnvironmentRoot(), mode)
+}
+
+func (tc *TestContext) createIn(root string, mode AuthMode) (err error) {
 	var host string
 	if mode == AuthModeInherit {
 		host, err = os.UserHomeDir()
@@ -17,7 +21,6 @@ func (tc *TestContext) Create(mode AuthMode) (err error) {
 			return err
 		}
 	}
-	root := canonicalEnvironmentRoot()
 	if filepath.Dir(tc.BaseDir) != root {
 		return errors.New("cannot create in a retired test root")
 	}
@@ -43,7 +46,7 @@ func (tc *TestContext) Create(mode AuthMode) (err error) {
 			return err
 		}
 	}
-	tmp := TestContext{HomeDir: filepath.Join(stage, "home")}
+	tmp := TestContext{HomeDir: filepath.Join(stage, filepath.Base(tc.HomeDir))}
 	if err := tmp.ForwardAuth(host, mode); err != nil {
 		return err
 	}
