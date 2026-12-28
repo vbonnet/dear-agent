@@ -57,8 +57,19 @@ type ghPost struct {
 	} `json:"user"`
 }
 
+// ownerHold names what is missing after the owner requested changes.
+const ownerHold = "the owner, who requested changes"
+
 // MissingReviews implements mergeloop.ReviewGate.
 func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloop.PR) ([]string, error) {
+	reviews, err := ghPosts(ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr.Number))
+	if err != nil {
+		return nil, fmt.Errorf("listing reviews: %w", err)
+	}
+	owner, _, _ := strings.Cut(repo, "/")
+	if ownerHolds(reviews, owner) {
+		return []string{ownerHold}, nil
+	}
 	if pr.FromDependabot {
 		return nil, nil // ADR-030 decides these
 	}
@@ -66,12 +77,7 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	if err != nil {
 		return nil, fmt.Errorf("listing comments: %w", err)
 	}
-	reviews, err := ghPosts(ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr.Number))
-	if err != nil {
-		return nil, fmt.Errorf("listing reviews: %w", err)
-	}
 
-	owner, _, _ := strings.Cut(repo, "/")
 	same := sameChange{repo: repo, head: pr.HeadSHA}
 	var missing []string
 	for _, r := range []struct{ name, commit string }{
@@ -149,27 +155,49 @@ func codexResults(comments, reviews []ghPost) []reviewResult {
 }
 
 // geminiResults reads the reviews posted for Gemini, and any request for
-// changes from the accounts that may post one. Only the repository owner's
-// account or the repository's own workflow may: anyone can review a public
-// pull request.
+// changes from the repository's own workflow. Only that workflow and the
+// repository owner's account may post one: anyone can review a public pull
+// request.
 func geminiResults(reviews []ghPost, owner string) []reviewResult {
 	var results []reviewResult
 	for _, r := range reviews {
-		if !submitted(r) || (!strings.EqualFold(r.User.Login, owner) && r.User.Login != workflowLogin) {
+		fromWorkflow := r.User.Login == workflowLogin
+		if !submitted(r) || (!fromWorkflow && !strings.EqualFold(r.User.Login, owner)) {
 			continue
 		}
+		asksForChanges := r.State == stateChangesRequested
 		head := geminiReviewed.FindStringSubmatch(r.Body)
-		if head == nil && r.State != stateChangesRequested {
+		if head == nil && (!fromWorkflow || !asksForChanges) {
 			continue
 		}
 		result := reviewResult{at: r.SubmittedAt}
 		verdict := geminiVerdict.FindAllStringSubmatch(r.Body, -1)
-		if r.State != stateChangesRequested && len(verdict) == 1 && verdict[0][1] == "clean" {
+		if !asksForChanges && len(verdict) == 1 && verdict[0][1] == "clean" {
 			result.commit = head[1]
 		}
 		results = append(results, result)
 	}
 	return results
+}
+
+// ownerHolds reports whether the owner requested changes and has not approved
+// since. That is a person's decision, so no reviewer's clean result ends it,
+// even one posted from the owner's account: only dismissing the request or a
+// later approval does. An approval in the same second is not later.
+func ownerHolds(reviews []ghPost, owner string) bool {
+	var approved time.Time
+	for _, r := range reviews {
+		if r.State == stateApproved && strings.EqualFold(r.User.Login, owner) && r.SubmittedAt.After(approved) {
+			approved = r.SubmittedAt
+		}
+	}
+	for _, r := range reviews {
+		if r.State == stateChangesRequested && strings.EqualFold(r.User.Login, owner) &&
+			(r.SubmittedAt.IsZero() || !approved.After(r.SubmittedAt)) {
+			return true
+		}
+	}
+	return false
 }
 
 // submitted reports whether a review stands: not still a draft, not dismissed.

@@ -92,6 +92,8 @@ func later(n int, p ghPost) ghPost {
 func TestMissingReviews(t *testing.T) {
 	codex := codexSays(reviewedSHA)
 	gemini := geminiSays("owner", reviewedSHA, geminiCleanLine)
+	ownerAsks := inState(stateChangesRequested, post("Owner", "Please wait."))
+	ownerApproves := inState(stateApproved, post("Owner", ""))
 	holdsFor := func(names ...string) []string { return names }
 
 	for name, tc := range map[string]struct {
@@ -121,21 +123,32 @@ func TestMissingReviews(t *testing.T) {
 		"a stranger posted as Codex":            {[]ghPost{post("codex-connector", codex.Body)}, []ghPost{gemini}, "", false, holdsFor("Codex")},
 		"a stranger posted a finding as Codex":  {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateCommented, post("codex-connector", codexFinds(reviewedSHA).Body)))}, "", false, nil},
 
-		"Gemini found problems":                  {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiFindingsLine)}, "", false, holdsFor("Gemini")},
-		"Gemini's review has no verdict":         {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, "Changes needed.")}, "", false, holdsFor("Gemini")},
-		"Gemini's review has two verdicts":       {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiCleanLine+geminiFindingsLine)}, "", false, holdsFor("Gemini")},
-		"Gemini found problems later":            {[]ghPost{codex}, []ghPost{gemini, later(1, geminiSays("owner", reviewedSHA, geminiFindingsLine))}, "", false, holdsFor("Gemini")},
-		"Gemini's later review has no verdict":   {[]ghPost{codex}, []ghPost{gemini, later(1, geminiSays("owner", reviewedSHA, "Changes needed."))}, "", false, holdsFor("Gemini")},
-		"Gemini was clean later, listed first":   {[]ghPost{codex}, []ghPost{later(1, gemini), geminiSays("owner", reviewedSHA, geminiFindingsLine)}, "", false, nil},
-		"Gemini gave both answers in one second": {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiFindingsLine), gemini}, "", false, holdsFor("Gemini")},
-		"the Gemini review was dismissed":        {[]ghPost{codex}, []ghPost{inState("DISMISSED", gemini)}, "", false, holdsFor("Gemini")},
-		"the Gemini review is a draft":           {[]ghPost{codex}, []ghPost{inState("PENDING", gemini)}, "", false, holdsFor("Gemini")},
-		"a stranger posted the Gemini review":    {[]ghPost{codex}, []ghPost{geminiSays("stranger", reviewedSHA, geminiCleanLine)}, "", false, holdsFor("Gemini")},
-		"the workflow approved for Gemini":       {[]ghPost{codex}, []ghPost{inState(stateApproved, geminiSays(workflowLogin, reviewedSHA, geminiCleanLine))}, "", false, nil},
-		"the workflow later requested changes":   {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, geminiSays(workflowLogin, reviewedSHA, geminiFindingsLine)))}, "", false, holdsFor("Gemini")},
-		"changes requested in other words":       {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, post("owner", "Please wait.")))}, "", false, holdsFor("Gemini")},
-		"changes requested by a clean verdict":   {[]ghPost{codex}, []ghPost{inState(stateChangesRequested, gemini)}, "", false, holdsFor("Gemini")},
-		"a stranger requested changes":           {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, post("stranger", "No.")))}, "", false, nil},
+		"Gemini found problems":                         {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiFindingsLine)}, "", false, holdsFor("Gemini")},
+		"Gemini's review has no verdict":                {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, "Changes needed.")}, "", false, holdsFor("Gemini")},
+		"Gemini's review has two verdicts":              {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiCleanLine+geminiFindingsLine)}, "", false, holdsFor("Gemini")},
+		"Gemini found problems later":                   {[]ghPost{codex}, []ghPost{gemini, later(1, geminiSays("owner", reviewedSHA, geminiFindingsLine))}, "", false, holdsFor("Gemini")},
+		"Gemini's later review has no verdict":          {[]ghPost{codex}, []ghPost{gemini, later(1, geminiSays("owner", reviewedSHA, "Changes needed."))}, "", false, holdsFor("Gemini")},
+		"Gemini was clean later, listed first":          {[]ghPost{codex}, []ghPost{later(1, gemini), geminiSays("owner", reviewedSHA, geminiFindingsLine)}, "", false, nil},
+		"Gemini gave both answers in one second":        {[]ghPost{codex}, []ghPost{geminiSays("owner", reviewedSHA, geminiFindingsLine), gemini}, "", false, holdsFor("Gemini")},
+		"the Gemini review was dismissed":               {[]ghPost{codex}, []ghPost{inState("DISMISSED", gemini)}, "", false, holdsFor("Gemini")},
+		"the Gemini review is a draft":                  {[]ghPost{codex}, []ghPost{inState("PENDING", gemini)}, "", false, holdsFor("Gemini")},
+		"a stranger posted the Gemini review":           {[]ghPost{codex}, []ghPost{geminiSays("stranger", reviewedSHA, geminiCleanLine)}, "", false, holdsFor("Gemini")},
+		"the workflow approved for Gemini":              {[]ghPost{codex}, []ghPost{inState(stateApproved, geminiSays(workflowLogin, reviewedSHA, geminiCleanLine))}, "", false, nil},
+		"the workflow later requested changes":          {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, geminiSays(workflowLogin, reviewedSHA, geminiFindingsLine)))}, "", false, holdsFor("Gemini")},
+		"the workflow requested changes and said clean": {[]ghPost{codex}, []ghPost{inState(stateChangesRequested, geminiSays(workflowLogin, reviewedSHA, geminiCleanLine))}, "", false, holdsFor("Gemini")},
+		"the workflow requested changes in other words": {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, post(workflowLogin, "Not yet.")))}, "", false, holdsFor("Gemini")},
+
+		"the owner requested changes":                 {[]ghPost{codex}, []ghPost{gemini, later(1, ownerAsks)}, "", false, holdsFor(ownerHold)},
+		"a clean workflow verdict after the owner's":  {[]ghPost{codex}, []ghPost{ownerAsks, later(1, inState(stateApproved, geminiSays(workflowLogin, reviewedSHA, geminiCleanLine)))}, "", false, holdsFor(ownerHold)},
+		"a clean Gemini run from the owner's account": {[]ghPost{codex}, []ghPost{ownerAsks, later(1, gemini)}, "", false, holdsFor(ownerHold)},
+		"the owner approved later":                    {[]ghPost{codex}, []ghPost{gemini, ownerAsks, later(1, ownerApproves)}, "", false, nil},
+		"the owner approved earlier":                  {[]ghPost{codex}, []ghPost{gemini, ownerApproves, later(1, ownerAsks)}, "", false, holdsFor(ownerHold)},
+		"the owner did both in one second":            {[]ghPost{codex}, []ghPost{gemini, ownerAsks, ownerApproves}, "", false, holdsFor(ownerHold)},
+		"the owner's request has no time":             {[]ghPost{codex}, []ghPost{gemini, untimed(ownerAsks), later(1, ownerApproves)}, "", false, holdsFor(ownerHold)},
+		"the owner's request was dismissed":           {[]ghPost{codex}, []ghPost{gemini, later(1, inState("DISMISSED", ownerAsks))}, "", false, nil},
+		"someone else approved after the owner's":     {[]ghPost{codex}, []ghPost{gemini, ownerAsks, later(1, inState(stateApproved, post("stranger", "")))}, "", false, holdsFor(ownerHold)},
+		"the owner held a Dependabot update":          {nil, []ghPost{ownerAsks}, "", true, holdsFor(ownerHold)},
+		"a stranger requested changes":                {[]ghPost{codex}, []ghPost{gemini, later(1, inState(stateChangesRequested, post("stranger", "No.")))}, "", false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakeReviewAPI(t, tc.comments, tc.reviews)
@@ -192,6 +205,26 @@ func TestLoopFollowsTheNewestReview(t *testing.T) {
 				t.Fatalf("after a fresh clean review the loop merged %d times, want 1", got)
 			}
 		})
+	}
+}
+
+// An automated clean review does not end a hold that a person placed.
+func TestLoopKeepsTheOwnersHold(t *testing.T) {
+	workflowApproves := inState(stateApproved, geminiSays(workflowLogin, reviewedSHA, geminiCleanLine))
+	comments, reviews := []ghPost{codexSays(reviewedSHA)}, []ghPost{workflowApproves}
+	for _, step := range []struct {
+		name   string
+		review ghPost
+		merges int
+	}{
+		{"the owner requests changes", inState(stateChangesRequested, post("owner", "Please wait.")), 0},
+		{"the workflow approves again", workflowApproves, 0},
+		{"the owner approves", inState(stateApproved, post("owner", "")), 1},
+	} {
+		reviews = append(reviews, later(len(reviews), step.review))
+		if got := loopMerges(t, comments, reviews); got != step.merges {
+			t.Fatalf("after %s the loop merged %d times, want %d", step.name, got, step.merges)
+		}
 	}
 }
 
