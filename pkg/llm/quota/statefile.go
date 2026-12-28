@@ -48,6 +48,9 @@ type State struct {
 
 // ProviderState is the published reading for one provider family.
 type ProviderState struct {
+	// UpdatedAt distinguishes a carried-over provider sample from a fresh dashboard.
+	UpdatedAt time.Time `json:"updatedAt,omitzero"`
+
 	// Family is the dear-agent provider family, the key callers join on.
 	Family string `json:"family"`
 
@@ -164,6 +167,7 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 		decision := meter.DecisionFor(p.Family)
 		verdict := breaker.Evaluate(p.Family)
 		entry := ProviderState{
+			UpdatedAt:         p.UpdatedAt,
 			Family:            p.Family,
 			SourceID:          p.SourceID,
 			Plan:              p.Plan,
