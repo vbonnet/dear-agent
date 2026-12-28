@@ -58,8 +58,8 @@ type ledgerEntry struct {
 	SessionName       string    `json:"session_name"`
 	DispatchedAt      time.Time `json:"dispatched_at"`
 	NoProgressStrikes int       `json:"no_progress_strikes"`
-	// ExitCounted is set once the latest dispatch has earned its strike.
-	ExitCounted bool `json:"exit_counted,omitempty"`
+	// Legacy ledgers cannot prove a new dispatch followed a recorded strike.
+	DispatchedAfterStrike bool `json:"dispatched_after_strike,omitempty"`
 }
 
 // dispatchLedger is the on-disk record of every bead this tool has dispatched
@@ -127,7 +127,7 @@ func (l *dispatchLedger) recordDispatch(beadID, sessionName string) {
 	}
 	e.SessionName = sessionName
 	e.DispatchedAt = time.Now().UTC()
-	e.ExitCounted = false
+	e.DispatchedAfterStrike = e.NoProgressStrikes > 0
 }
 
 // recordProgress clears a bead's strike count. Evidence of real progress (an
@@ -136,7 +136,7 @@ func (l *dispatchLedger) recordDispatch(beadID, sessionName string) {
 func (l *dispatchLedger) recordProgress(beadID string) {
 	if e, ok := l.Beads[beadID]; ok {
 		e.NoProgressStrikes = 0
-		e.ExitCounted = false // a PR closed unmerged earns a strike of its own
+		e.DispatchedAfterStrike = false
 	}
 }
 
@@ -149,7 +149,7 @@ func (l *dispatchLedger) recordStrike(beadID string) int {
 		l.Beads[beadID] = e
 	}
 	e.NoProgressStrikes++
-	e.ExitCounted = true
+	e.DispatchedAfterStrike = false
 	return e.NoProgressStrikes
 }
 
@@ -382,7 +382,7 @@ func reconcileOneBead(ctx context.Context, db, id string, entry *ledgerEntry, op
 		}
 		// A capped tick can leave the bead waiting for its next worker. Later
 		// ticks then see the same exit, which must not count as another one.
-		if entry.ExitCounted && lastTerminalToken(notes) == "" {
+		if entry.NoProgressStrikes > 0 && !entry.DispatchedAfterStrike && lastTerminalToken(notes) == "" {
 			return false
 		}
 	}

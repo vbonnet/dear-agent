@@ -320,65 +320,70 @@ func TestReconcile_FailedNoteBlocksNotCloses(t *testing.T) {
 	}
 }
 
-// TestReconcile_SilentExitStrikesThenBlocks proves the anti-re-dispatch
-// guard: a bead with no PR and no recognizable note strikes on early exits
-// and only blocks once it reaches the strike limit — this is what stops a
-// bead from cycling through workers indefinitely when nothing about its
-// outcome is ever legible.
+// A legacy ledger has no evidence of a redispatch after a recorded strike.
+// A capped worker must not be blocked merely because we upgraded the dispatcher.
 func TestReconcile_SilentExitStrikesThenBlocks(t *testing.T) {
-	origBlock, origNotes := blockBead, queryBeadNotes
-	defer func() { blockBead, queryBeadNotes = origBlock, origNotes }()
-
-	blockCalls := 0
-	blockBead = func(ctx context.Context, db, id, note string) error {
-		blockCalls++
+	origClose, origBlock, origNotes := closeBead, blockBead, queryBeadNotes
+	defer func() { closeBead, blockBead, queryBeadNotes = origClose, origBlock, origNotes }()
+	queryBeadNotes = func(ctx context.Context, db, id string) (string, error) { return "", nil }
+	closeBead = func(ctx context.Context, db, id, reason string) error {
+		t.Fatalf("unexpected close of %s: %s", id, reason)
 		return nil
 	}
-	queryBeadNotes = func(ctx context.Context, db, id string) (string, error) {
-		return "some prose with no terminal token", nil
+	var blocked []string
+	blockBead = func(ctx context.Context, db, id, note string) error {
+		blocked = append(blocked, id)
+		return nil
 	}
 
-	ledger := &dispatchLedger{Beads: map[string]*ledgerEntry{"ce-silent": {}}}
-	beads := []bead{{ID: "ce-silent", Title: "silent exit"}}
-
-	// First reconcile: below the strike limit, must NOT block yet.
-	var out1, errOut1 bytes.Buffer
-	resolved1 := reconcile(context.Background(), "db", beads, nil, nil, nil, ledger, false, &out1, &errOut1)
-	if len(resolved1) != 0 {
-		t.Fatalf("first strike should not resolve the bead yet, got %v", resolved1)
-	}
-	if blockCalls != 0 {
-		t.Fatalf("blockBead must not be called before the strike limit, called %d times", blockCalls)
-	}
-	if got := ledger.Beads["ce-silent"].NoProgressStrikes; got != 1 {
-		t.Fatalf("expected 1 strike recorded, got %d", got)
-	}
-
-	// The next tick is a new process. If the dispatch cap held the bead
-	// back, the saved ledger must still identify this as the same exit.
-	path := filepath.Join(t.TempDir(), "ledger.json")
-	if err := saveLedger(path, ledger); err != nil {
+	const legacy = `{"beads":{
+		"ce-silent":{"session_name":"worker-ce-silent","dispatched_at":"2026-07-03T00:00:00Z","no_progress_strikes":0},
+		"ce-capped":{"session_name":"worker-ce-capped","dispatched_at":"2026-07-03T00:00:00Z","no_progress_strikes":1}
+	}}`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ledger.json")
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := loadLedger(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var outSame, errOutSame bytes.Buffer
-	resolvedSame := reconcile(context.Background(), "db", beads, nil, nil, nil, ledger, false, &outSame, &errOutSame)
-	if len(resolvedSame) != 0 || blockCalls != 0 || ledger.Beads["ce-silent"].NoProgressStrikes != 1 {
-		t.Fatalf("one exit counted twice: resolved %v, %d block calls, ledger %+v", resolvedSame, blockCalls, ledger.Beads["ce-silent"])
+	beads := []bead{{ID: "ce-silent"}, {ID: "ce-capped"}}
+	tick := func() (*dispatchLedger, map[string]bool) {
+		t.Helper()
+		ledger, err := loadLedger(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		resolved := reconcile(context.Background(), filepath.Join(dir, "db"), beads, nil, nil, nil, ledger, false, &out, &errOut)
+		if errOut.Len() != 0 {
+			t.Fatal(errOut.String())
+		}
+		return ledger, resolved
 	}
 
-	// A redispatch and another silent exit hit the strike limit and block.
-	ledger.recordDispatch("ce-silent", "worker-ce-silent")
-	var out2, errOut2 bytes.Buffer
-	resolved2 := reconcile(context.Background(), "db", beads, nil, nil, nil, ledger, false, &out2, &errOut2)
-	if !resolved2["ce-silent"] {
-		t.Fatalf("expected ce-silent to be blocked at the strike limit, got %v", resolved2)
+	// The first exit earns one strike. Further ticks without a dispatch
+	// must leave both beads eligible, even across a save and reload.
+	for i := range 2 {
+		ledger, resolved := tick()
+		if len(resolved) != 0 || len(blocked) != 0 {
+			t.Fatalf("tick %d without redispatch: resolved %v, blocked %v", i+1, resolved, blocked)
+		}
+		for _, b := range beads {
+			if entry := ledger.Beads[b.ID]; entry == nil || entry.NoProgressStrikes != 1 {
+				t.Fatalf("tick %d: want one strike for %s, got %+v", i+1, b.ID, entry)
+			}
+		}
+		if i == 1 {
+			ledger.recordDispatch("ce-capped", "worker-ce-capped")
+		}
+		if err := saveLedger(path, ledger); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if blockCalls != 1 {
-		t.Errorf("expected exactly 1 blockBead call, got %d", blockCalls)
+
+	// The new worker's silent exit must block only the redispatched bead.
+	_, resolved := tick()
+	if len(resolved) != 1 || !resolved["ce-capped"] || len(blocked) != 1 || blocked[0] != "ce-capped" {
+		t.Fatalf("after redispatch: resolved %v, blocked %v", resolved, blocked)
 	}
 }
 
@@ -395,7 +400,7 @@ func TestReconcile_OpenPRResetsStrikesAndSkips(t *testing.T) {
 	}
 	closeBead, blockBead = unexpected, unexpected
 
-	ledger := &dispatchLedger{Beads: map[string]*ledgerEntry{"ce-inflight": {NoProgressStrikes: 1, ExitCounted: true}}}
+	ledger := &dispatchLedger{Beads: map[string]*ledgerEntry{"ce-inflight": {NoProgressStrikes: 1}}}
 	beads := []bead{{ID: "ce-inflight", Title: "still cooking"}}
 	open := []pullRequest{{Number: 5, HeadRefName: "feat/ce-inflight-thing", Title: "wip"}}
 
