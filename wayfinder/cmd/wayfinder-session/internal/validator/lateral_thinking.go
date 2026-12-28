@@ -1,9 +1,16 @@
 package validator
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+
+	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 )
 
 // Approach represents a design approach with required content
@@ -74,62 +81,111 @@ func validateLateralThinkingEnhanced(content string, phaseName string, deliverab
 	return nil
 }
 
-// extractApproaches parses markdown to extract approaches
-func extractApproaches(content string) []Approach {
-	matches := findApproachMatches(content)
-	if len(matches) == 0 {
-		return []Approach{}
-	}
+// approachHeadingRe matches the text of an approach heading, "Approach A: Name".
+// The name may be left to the text below it.
+var approachHeadingRe = regexp.MustCompile(`(?i)^Approach\s+([A-Z]|[0-9]+)(?::?\s+(.+)|:?)$`)
 
-	approaches := make([]Approach, 0, len(matches))
-	for i, match := range matches {
-		approach := buildApproach(content, match, i, matches)
+// extractApproaches returns the approaches a reader of the rendered document
+// sees: each level 2 or 3 heading named "Approach X", with the prose under it
+// up to the next approach or the next heading of the same or a higher level.
+// Sections after the last approach, such as the chosen design or the rollout,
+// therefore do not count toward its tradeoffs or its similarity to the others.
+//
+// Fenced and indented code, HTML blocks and comments are not prose, so an
+// approach inside a template or an example is not one of the alternatives.
+func extractApproaches(content string) []Approach {
+	source := []byte(content)
+	prose := visibleProse(source)
+	headings := documentHeadings(source)
+
+	approaches := []Approach{}
+	for i, heading := range headings {
+		name := approachName(prose, heading)
+		if name == "" {
+			continue
+		}
+		end := len(prose)
+		for _, next := range headings[i+1:] {
+			if next.level <= heading.level || approachName(prose, next) != "" {
+				end = next.start
+				break
+			}
+		}
+		approach := Approach{Name: name, Content: prose[heading.end:end]}
+		analyzeApproachContent(&approach)
 		approaches = append(approaches, approach)
 	}
-
 	return approaches
 }
 
-// findApproachMatches finds all approach headers in the content.
-func findApproachMatches(content string) [][]int {
-	approachPattern := regexp.MustCompile(`(?mi)^#{2,3}\s+Approach\s+([A-Z]|[0-9]+):?\s+(.+)$`)
-	return approachPattern.FindAllStringSubmatchIndex(content, -1)
-}
-
-// buildApproach constructs an Approach from a regex match.
-func buildApproach(content string, match []int, index int, allMatches [][]int) Approach {
-	approachName := extractApproachName(content, match)
-	approachContent := extractApproachContent(content, index, allMatches)
-
-	approach := Approach{
-		Name:         approachName,
-		Content:      approachContent,
-		HasPros:      false,
-		HasCons:      false,
-		HasTradeoffs: false,
+// approachName returns the name in an approach heading, its label when it has no
+// name, or "" for any other heading.
+func approachName(prose string, heading documentHeading) string {
+	if heading.level != 2 && heading.level != 3 {
+		return ""
 	}
-
-	analyzeApproachContent(&approach)
-	return approach
-}
-
-// extractApproachName extracts the approach name from a regex match.
-func extractApproachName(content string, match []int) string {
-	// match[4] = group 2 start (name), match[5] = group 2 end
-	return strings.TrimSpace(content[match[4]:match[5]])
-}
-
-// extractApproachContent extracts the content between approach headers.
-func extractApproachContent(content string, index int, allMatches [][]int) string {
-	match := allMatches[index]
-	startIdx := match[1]
-	endIdx := len(content)
-
-	if index+1 < len(allMatches) {
-		endIdx = allMatches[index+1][0]
+	// An underlined heading can wrap over several lines; it renders as one.
+	rendered := strings.Join(strings.Fields(prose[heading.textStart:heading.textEnd]), " ")
+	match := approachHeadingRe.FindStringSubmatch(rendered)
+	if match == nil {
+		return ""
 	}
+	if match[2] == "" {
+		return match[1]
+	}
+	return match[2]
+}
 
-	return content[startIdx:endIdx]
+// visibleProse returns source with everything that is not visible Markdown
+// prose blanked. It has the same length as source, so offsets into one hold in
+// the other.
+func visibleProse(source []byte) string {
+	lines := markdownvisible.Lines(source)
+	texts := make([]string, len(lines))
+	for i, line := range lines {
+		texts[i] = line.Text
+	}
+	return strings.Join(texts, "\n")
+}
+
+// documentHeading is one section heading, as byte offsets into its document.
+// The section's body starts at end.
+type documentHeading struct {
+	level              int
+	start, end         int
+	textStart, textEnd int
+}
+
+// documentHeadings returns the document's own headings in order, ATX ("## X",
+// indented by up to three spaces) and Setext (underlined). A heading inside a
+// list item or a quote belongs to that block and does not divide the document.
+func documentHeadings(source []byte) []documentHeading {
+	var headings []documentHeading
+	document := goldmark.DefaultParser().Parse(text.NewReader(source))
+	for node := document.FirstChild(); node != nil; node = node.NextSibling() {
+		node, ok := node.(*ast.Heading)
+		if !ok {
+			continue
+		}
+		heading := documentHeading{level: node.Level, start: node.Pos(), textStart: node.Pos(), textEnd: node.Pos()}
+		if lines := node.Lines(); lines.Len() > 0 {
+			heading.textStart, heading.textEnd = lines.At(0).Start, lines.At(lines.Len()-1).Stop
+		}
+		heading.end = nextLine(source, max(heading.start, heading.textEnd-1))
+		if source[heading.start] != '#' {
+			heading.end = nextLine(source, heading.end) // the Setext underline
+		}
+		headings = append(headings, heading)
+	}
+	return headings
+}
+
+// nextLine returns the offset just after the line that holds offset.
+func nextLine(source []byte, offset int) int {
+	if newline := bytes.IndexByte(source[offset:], '\n'); newline >= 0 {
+		return offset + newline + 1
+	}
+	return len(source)
 }
 
 // analyzeApproachContent checks for pros/cons/tradeoffs markers.
@@ -165,8 +221,8 @@ func hasTradeoffMarkers(lowerContent string, hasPros, hasCons bool) bool {
 		(hasPros && hasCons)
 }
 
-// calculateSimilarity computes similarity ratio between two approach contents
-// Returns value between 0.0 (completely different) and 1.0 (identical)
+// calculateSimilarity computes the Jaccard similarity of the distinct words in
+// two approach contents: 0.0 shares no word, 1.0 uses the same words.
 func calculateSimilarity(content1, content2 string) float64 {
 	// Normalize content (lowercase, remove punctuation, split into words)
 	words1 := normalizeAndSplit(content1)
@@ -179,26 +235,28 @@ func calculateSimilarity(content1, content2 string) float64 {
 		return 0.0 // One empty = completely different
 	}
 
-	// Count overlapping words (simple Jaccard similarity)
+	// Jaccard similarity over the distinct words: |A ∩ B| / |A ∪ B|. Repeating
+	// a word does not change either set, so the score is symmetric and in [0, 1].
+	set1 := wordSet(words1)
+	set2 := wordSet(words2)
 	overlap := 0
-	wordSet1 := make(map[string]bool)
-	for _, word := range words1 {
-		wordSet1[word] = true
-	}
-
-	for _, word := range words2 {
-		if wordSet1[word] {
+	for word := range set1 {
+		if set2[word] {
 			overlap++
 		}
 	}
-
-	// Jaccard similarity = |intersection| / |union|
-	union := len(words1) + len(words2) - overlap
-	if union == 0 {
-		return 1.0
-	}
+	union := len(set1) + len(set2) - overlap
 
 	return float64(overlap) / float64(union)
+}
+
+// wordSet returns the distinct words of a word list.
+func wordSet(words []string) map[string]bool {
+	set := make(map[string]bool, len(words))
+	for _, word := range words {
+		set[word] = true
+	}
+	return set
 }
 
 // normalizeAndSplit normalizes text and splits into words

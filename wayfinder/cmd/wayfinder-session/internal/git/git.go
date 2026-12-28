@@ -48,26 +48,84 @@ var ErrProbeTimedOut = errors.New("git probe timed out")
 var ErrProbeOutputTruncated = errors.New("git probe output exceeded the capture limit")
 
 // Probe runs a read-only Git command in dir under ProbeTimeout and returns its
-// combined output. A timeout is reported as ErrProbeTimedOut and output too
-// large to keep whole as ErrProbeOutputTruncated; any other failure keeps the
-// *exec.ExitError so callers can inspect the exit code.
+// standard output alone, because callers parse it: Git can warn on stderr and
+// still succeed, and a warning must not read as a path. A timeout is reported
+// as ErrProbeTimedOut and output too large to keep whole as
+// ErrProbeOutputTruncated, with no output; any other failure keeps the
+// *exec.ExitError so callers can inspect the exit code. Every failure also
+// carries what Git wrote to stderr, shortened to maxDiagnosticBytes.
 func Probe(dir string, args ...string) (string, error) {
+	output, diagnostic, err := runProbe(dir, args...)
+	return output, withDiagnostic(err, diagnostic)
+}
+
+// runProbe is Probe before the diagnostic is shortened into the error, for a
+// caller that has to recognize a message anywhere in it.
+//
+// Git runs in the C locale, because CheckGitRepo recognizes a missing
+// repository by Git's message, which is otherwise in the user's language.
+func runProbe(dir string, args ...string) (output, diagnostic string, err error) {
 	res := boundedexec.Command{
 		Dir:     dir,
 		Label:   "git " + strings.Join(args, " "),
 		Name:    "git",
 		Args:    args,
 		Timeout: ProbeTimeout,
+		Env:     []string{"LC_ALL=C"},
 		Quiet:   true,
+
+		SplitStderr: true,
 	}.Run()
-	if res.TimedOut {
-		return res.Output, fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
-	}
-	if res.Truncated {
-		return "", fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
+	output, err = res.Output, res.Err
+	switch {
+	case res.TimedOut:
+		err = fmt.Errorf("%w: git %s after %s", ErrProbeTimedOut, strings.Join(args, " "), ProbeTimeout)
+	case res.Truncated:
+		output = ""
+		err = fmt.Errorf("%w: git %s produced more than %d bytes; ignore or commit untracked files to shrink it",
 			ErrProbeOutputTruncated, strings.Join(args, " "), boundedexec.MaxOutputBytes)
 	}
-	return res.Output, res.Err
+	return output, res.Stderr, err
+}
+
+// withDiagnostic adds the readable part of what Git wrote to stderr to err.
+func withDiagnostic(err error, diagnostic string) error {
+	reason := shortenDiagnostic(diagnostic)
+	if err == nil || reason == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, reason)
+}
+
+// maxDiagnosticBytes bounds how much of Git's stderr an error message quotes.
+const maxDiagnosticBytes = 4 << 10
+
+// shortenDiagnostic trims text and, when it is still too long to read in an
+// error message, replaces its middle with a note that something was left out.
+// Git warns first and says why it gave up last, so both ends are worth keeping.
+func shortenDiagnostic(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= maxDiagnosticBytes {
+		return text
+	}
+	head, tail := text[:maxDiagnosticBytes/2], text[len(text)-maxDiagnosticBytes/2:]
+	return strings.ToValidUTF8(head, "") + "\n[diagnostic shortened]\n" + strings.ToValidUTF8(tail, "")
+}
+
+// confirmsNoRepository reports whether Git gave up because it found no
+// repository. It compares whole messages, because Git also quotes paths, and a
+// directory can be named after one. "not a git repository: <path>" does not
+// count: there Git followed a .git file or GIT_DIR to a repository that is gone.
+func confirmsNoRepository(diagnostic string) bool {
+	for line := range strings.Lines(strings.ToLower(diagnostic)) {
+		line = strings.TrimSpace(line)
+		if line == "fatal: not a git repository" ||
+			strings.HasPrefix(line, "fatal: not a git repository (or any ") ||
+			line == "fatal: this operation must be run in a work tree" {
+			return true
+		}
+	}
+	return false
 }
 
 // SetVerificationStamp sets the Wayfinder-Verified trailer for the next
@@ -81,18 +139,15 @@ func (g *GitIntegrator) SetVerificationStamp(stamp string) {
 // or (false, error) if git probe failed due to an error (e.g., missing git, unsafe repo, permissions,
 // or ErrProbeTimedOut).
 func (g *GitIntegrator) CheckGitRepo() (bool, error) {
-	output, err := Probe(g.projectDir, "rev-parse", "--git-dir")
+	_, diagnostic, err := runProbe(g.projectDir, "rev-parse", "--git-dir")
 	if err == nil {
 		return true, nil
 	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 {
-		outStr := strings.ToLower(string(output))
-		if strings.Contains(outStr, "not a git repository") || strings.Contains(outStr, "must be run in a work tree") {
-			return false, nil
-		}
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 && confirmsNoRepository(diagnostic) {
+		return false, nil
 	}
-	return false, fmt.Errorf("git repository check failed: %w (output: %s)", err, strings.TrimSpace(string(output)))
+	return false, fmt.Errorf("git repository check failed: %w", withDiagnostic(err, diagnostic))
 }
 
 // IsGitRepo checks if the project directory is within a git repository
@@ -415,57 +470,67 @@ func isInProjectDir(filePath, projectDir string) bool {
 	return strings.HasPrefix(absFilePath, absProjectDir+string(filepath.Separator))
 }
 
-// GetUncommittedFilesInProjectDir returns list of uncommitted/unstaged files
-// within the project directory, excluding .wayfinder/ internal metadata.
+// bookkeepingExclusions are the pathspecs, relative to the project root, of the
+// files Wayfinder writes for itself rather than user changes: the .wayfinder/
+// metadata directory, the .wayfinder-cache/ gate cache and the append-only
+// WAYFINDER-HISTORY.jsonl event log. A refused start-phase appends a
+// validation.failed event to the history log, so counting that log as a user
+// change would block the corrected retry. The same names below the root, such
+// as a nested project's history, are user changes.
 //
-// Algorithm:
-//  1. Run: git status --porcelain . (from projectDir context)
-//  2. Parse output for ANY modified/unstaged files
-//  3. Filter out .wayfinder/ directory paths
-//  4. Return remaining files
+// Git matches a plain path against everything under it too. The [l] makes the
+// history log a glob, which matches that one file and not the contents of a
+// user directory with the same name.
+var bookkeepingExclusions = []string{
+	":(exclude).wayfinder/",
+	":(exclude).wayfinder-cache/",
+	":(exclude,glob)" + strings.TrimSuffix(history.HistoryFilename, "l") + "[l]",
+}
+
+// GetUncommittedFilesInProjectDir returns list of uncommitted/unstaged files
+// within the project directory, excluding Wayfinder's own bookkeeping files
+// (see bookkeepingExclusions). Paths are relative to the repository root and
+// unquoted, and an untracked directory is one entry ending in "/".
+//
+// Everything the answer depends on is stated in the git status call:
+//   - The exclusions are pathspecs, so Git drops bookkeeping before it
+//     collapses an untracked directory. A new project holding only a history
+//     log is clean, where filtering its "?? project/" entry could not tell.
+//   - --untracked-files=normal, so a user's status.showUntrackedFiles=no
+//     cannot hide a new file.
+//   - --no-renames, so a user file renamed onto a bookkeeping name is still
+//     reported as removed.
+//   - -z, so names with spaces or non-ASCII characters arrive unquoted.
 //
 // Returns empty list if:
-//   - No git repo found (not an error)
+//   - The project is confirmed not to be in a git repo (not an error)
 //   - No uncommitted files in project directory
-//   - Only .wayfinder/ files are uncommitted
+//   - Only Wayfinder bookkeeping files are uncommitted
+//
+// A repository check that failed, by a stalled, missing or refusing Git, is an
+// error: an empty list would tell the caller that the tree is clean.
 func (g *GitIntegrator) GetUncommittedFilesInProjectDir() ([]string, error) {
-	// Check if git repo exists
-	if !g.IsGitRepo() {
+	isRepo, err := g.CheckGitRepo()
+	if err != nil {
+		return nil, err
+	}
+	if !isRepo {
 		return []string{}, nil // Not an error - return empty list
 	}
 
-	// Execute git status --porcelain . to check only project directory
-	cmd := exec.Command("git", "status", "--porcelain", ".")
-	cmd.Dir = g.projectDir
-	output, err := cmd.CombinedOutput()
+	args := []string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal", "--", "."}
+	output, err := Probe(g.projectDir, append(args, bookkeepingExclusions...)...)
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, string(output))
+		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 
-	// Parse output
-	lines := strings.Split(string(output), "\n")
 	var uncommittedFiles []string
-
-	for _, line := range lines {
-		if len(line) < 3 {
-			continue // Skip empty lines
+	for record := range strings.SplitSeq(output, "\x00") {
+		// Each record is a two-character status code, a space and a path; the
+		// field after the final NUL is empty.
+		if len(record) > 3 {
+			uncommittedFiles = append(uncommittedFiles, record[3:])
 		}
-
-		// All non-empty status lines indicate uncommitted/unstaged files
-		statusCode := line[0:2]
-		filePath := strings.TrimSpace(line[3:])
-
-		// Skip ignored files
-		if statusCode == "!!" {
-			continue
-		}
-
-		// Skip .wayfinder/ internal directory
-		if strings.HasPrefix(filePath, ".wayfinder/") || strings.Contains(filePath, "/.wayfinder/") {
-			continue
-		}
-
-		uncommittedFiles = append(uncommittedFiles, filePath)
 	}
 
 	return uncommittedFiles, nil
@@ -500,7 +565,7 @@ func (g *GitIntegrator) GetModifiedSourceFiles(projectDir string) ([]string, err
 	// Execute git status --porcelain
 	output, err := Probe(projectDir, "status", "--porcelain")
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w (output: %s)", err, output)
+		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 
 	// Parse output

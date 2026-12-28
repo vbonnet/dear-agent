@@ -51,6 +51,10 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-21** When `tick` or `run` is invoked without cap or kill-switch flags, the command shall cap merges at one per pass and ten per rolling 24 hours, and shall honour the pause file in the dear-agent state directory and the `MERGELOOP_PAUSED` repository variable.
 
+**MLC-22** When the rebase command exits unsuccessfully with a diagnostic on stderr, the command shall report its exit status and a bounded, single-line UTF-8 excerpt of the diagnostic.
+
+**MLC-23** When safe-merge reports that a merge attempt stopped before the merge request, the command shall treat the merge as not started and return its merge allowance, so a pull request that fails a late gate on every pass cannot use up the daily merge cap; any failure without that report, whatever its wording, shall keep the allowance spent, since the provider may have accepted the request.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
