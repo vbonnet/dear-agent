@@ -74,7 +74,7 @@ func (s *State) RefreshStatus(now time.Time) string {
 }
 
 // ScheduledStateVersion is a separate, minimal wire format. Keep only fixed family
-// and tool keys, freshness clocks, percentages, reset times and the end of a refusal. Never
+// and tool keys, opt-outs, freshness clocks, percentages, reset times and the end of a refusal. Never
 // marshal a raw State here: even window labels and breaker explanations can contain user data.
 const ScheduledStateVersion = 2
 
@@ -86,9 +86,10 @@ type scheduledReading struct {
 type scheduledProvider struct {
 	Family       string            `json:"family"`
 	Meter        string            `json:"meter,omitempty"` // the tool that answered, by CodexBar's name
+	Disabled     bool              `json:"disabled,omitempty"`
 	UpdatedAt    time.Time         `json:"updatedAt,omitzero"`
 	RefusedUntil *time.Time        `json:"refusedUntil,omitempty"`
-	Windows      []scheduledWindow `json:"windows"`
+	Windows      []scheduledWindow `json:"windows,omitempty"`
 }
 type scheduledWindow struct {
 	Remaining *float64   `json:"remainingPercent"`
@@ -108,7 +109,18 @@ func WriteScheduledState(path string, s *State) error {
 	for _, p := range s.Providers {
 		// CodexBar meters tools this package has no family for. Their names
 		// aren't fixed keys, and no launch is gated on them.
-		if !p.Readable || !known[p.Family] {
+		if !known[p.Family] {
+			continue
+		}
+		// Keep an explicit opt-out even when it was the last active source.
+		// Its cached diagnostic windows never belong in a scheduled file.
+		if p.Availability == string(AvailabilityDisabled) {
+			if meter := scheduledMeter(p.SourceID); meter != "" {
+				r.Providers = append(r.Providers, scheduledProvider{Family: p.Family, Meter: meter, Disabled: true})
+			}
+			continue
+		}
+		if !p.Readable {
 			continue
 		}
 		row := scheduledProvider{Family: p.Family, Meter: scheduledMeter(p.SourceID), UpdatedAt: p.UpdatedAt, RefusedUntil: s.refusalEnd(p)}
@@ -183,6 +195,14 @@ func readScheduledState(data []byte) (*State, error) {
 	return r.state()
 }
 
+// A source can report measurements or opt out. It cannot do both.
+func (p scheduledProvider) validEvidence() bool {
+	if p.Disabled {
+		return scheduledMeter(p.Meter) != "" && len(p.Windows) == 0 && p.RefusedUntil == nil
+	}
+	return len(p.Windows) > 0
+}
+
 // Rebuild the verdict with the existing percentage policy. Evaluate at the
 // source timestamp so an old blocked sample cannot become a newer recovery.
 func (r scheduledReading) state() (*State, error) {
@@ -194,10 +214,17 @@ func (r scheduledReading) state() (*State, error) {
 	for _, p := range r.Providers {
 		// One plan has one entry for each tool that feeds it.
 		key := [2]string{p.Family, scheduledMeter(p.Meter)}
-		if !known[p.Family] || len(p.Windows) == 0 || seen[key] {
+		if !known[p.Family] || seen[key] || !p.validEvidence() {
 			return nil, errors.New("invalid or duplicate scheduled quota provider")
 		}
 		seen[key] = true
+		if p.Disabled {
+			s.Providers = append(s.Providers, ProviderState{
+				Family: p.Family, SourceID: key[1], Availability: string(AvailabilityDisabled),
+				RoutingClass: string(ClassUnknown), BreakerState: string(BreakerClosed),
+			})
+			continue
+		}
 		q := ProviderQuota{Family: p.Family, Availability: AvailabilityOK}
 		row := ProviderState{Family: p.Family, SourceID: scheduledMeter(p.Meter), UpdatedAt: p.UpdatedAt, Readable: true, Availability: string(AvailabilityOK)}
 		for i, w := range p.Windows {

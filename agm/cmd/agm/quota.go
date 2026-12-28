@@ -62,7 +62,7 @@ func newQuotaMeterCommand() *cobra.Command {
 			return nil
 		},
 	})
-	cmd.Flags().BoolVar(&scheduled, "scheduled", false, "publish only tool names, percentages and times with --refresh")
+	cmd.Flags().BoolVar(&scheduled, "scheduled", false, "publish only tool names, opt-outs, percentages and times with --refresh")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the published quota state as JSON")
 	cmd.Flags().StringVar(&family, "family", "", "report one provider family")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "read CodexBar and publish the reading")

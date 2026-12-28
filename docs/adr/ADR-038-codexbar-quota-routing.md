@@ -160,8 +160,10 @@ The file is versioned. A manual `agm quota-meter --refresh` writes version 1,
 which carries the verdicts as well as the percentages and records `readable`
 separately from `remainingPercent`, so a consumer cannot mistake an unreadable
 provider for an exhausted one. The job writes version 2, which holds only
-provider families, the names of the CodexBar tools that feed them, percentages,
-reset times and sample times. No account, plan name or free text reaches it, and
+provider families, the names of the CodexBar tools that feed them, opt-outs,
+percentages, reset times and sample times. A disabled source keeps only its
+family, tool and disabled flag. This clears an earlier refusal even when the last
+source is turned off. No account, plan name or free text reaches the file, and
 a reader works the verdict out again from the percentages. It leaves out burn
 rate, so a scheduled reading trips the guardrail on headroom alone. A plan that
 is refused work also gets the time that this ends. A refusal that a manual

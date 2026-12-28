@@ -11,6 +11,24 @@ import (
 	"github.com/vbonnet/dear-agent/pkg/llm/quota"
 )
 
+func TestScheduledReadingRejectsAmbiguousOptOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "latest.json")
+	for _, row := range []string{
+		`{"family":"openai","disabled":true}`,
+		`{"family":"openai","meter":"codex","disabled":true,"windows":[{"remainingPercent":0}]}`,
+		`{"family":"openai","meter":"codex","disabled":true,"refusedUntil":"2026-10-01T00:02:00Z"}`,
+		`{"family":"openai","meter":"codex","disabled":false}`,
+	} {
+		data := fmt.Sprintf(`{"version":2,"generatedAt":"2026-10-01T00:00:00Z","providers":[%s]}`, row)
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := quota.ReadStateFile(path); err == nil {
+			t.Errorf("accepted ambiguous scheduled state %s", row)
+		}
+	}
+}
+
 func TestScheduledReadings(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	path := filepath.Join(t.TempDir(), "latest.json")

@@ -309,6 +309,49 @@ func TestQuotaScheduleActivationFailure(t *testing.T) {
 	}
 }
 
+func TestScheduledRefreshHonorsLastSourceOptOut(t *testing.T) {
+	dir := t.TempDir()
+	path, meter := filepath.Join(dir, "latest.json"), filepath.Join(dir, "codexbar")
+	now := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	refresh := func(at time.Time, enabled bool) *quota.State {
+		t.Helper()
+		data := fmt.Sprintf(`{"schemaVersion":1,"host":{"codexBarVersion":"0.49.2"},"generatedAt":%q,"providers":[
+			{"id":"antigravity","enabled":%t,"windows":[{"label":"Gemini","remainingPercent":0},
+			{"label":"Claude/GPT private-label","remainingPercent":0}]}]}`, at.Format(time.RFC3339), enabled)
+		if err := os.WriteFile(meter, []byte("#!/bin/sh\ncat <<'EOF'\n"+data+"\nEOF\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := newQuotaMeterCommand()
+		cmd.SetContext(t.Context())
+		if err := cmd.ParseFlags([]string{"--refresh", "--scheduled", "--state-file", path, "--command", meter}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.RunE(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err := quota.ReadStateFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	before := refresh(now.Add(-time.Minute), true)
+	after := refresh(now, false)
+	for _, family := range []string{"gemini", quota.PartnerFamily} {
+		if p, ok := before.Provider(family); !ok || p.BreakerState != "open" {
+			t.Fatalf("missing initial refusal for %s: %+v", family, p)
+		}
+		if p, ok := after.Provider(family); !ok || p.Availability != string(quota.AvailabilityDisabled) ||
+			p.Readable || p.BreakerState == "open" || p.RefusedUntil != nil {
+			t.Errorf("opt-out lost for %s: %+v", family, p)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(raw, []byte("private-label")) || bytes.Contains(raw, []byte("remainingPercent")) {
+		t.Errorf("disabled source retained diagnostic data: %s (%v)", raw, err)
+	}
+}
+
 // CodexBar meters many tools. One this package has no family for must cost the
 // schedule that one row, not the readings the guardrail runs on.
 func TestScheduledRefreshSkipsPlansItCannotName(t *testing.T) {
