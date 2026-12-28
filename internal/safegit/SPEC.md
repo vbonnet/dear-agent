@@ -106,7 +106,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-45** When watch mode encounters a failed gate before issuing a merge request, the system shall retry eligible gates until cancelled or timed out. Once the provider merge command runs, the system shall return the transaction's confirmation result without issuing another merge request.
 
-**SAFEGIT-46** When the caller names the head commit it checked, the system shall refuse before any provider merge command if the pull request's head is a different commit.
+**SAFEGIT-46** When the caller supplies an expected head commit or target branch, the system shall refuse before the provider merge command if the observed head or target differs from the corresponding expectation.
 
 ## BDD Traceability
 

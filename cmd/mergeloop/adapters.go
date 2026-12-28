@@ -296,11 +296,15 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr mergeloop.PR) erro
 	if pr.HeadSHA == "" {
 		return fmt.Errorf("%w: PR #%d was listed without its head commit", mergeloop.ErrMergeNotStarted, pr.Number)
 	}
+	if pr.BaseRefName == "" {
+		return fmt.Errorf("%w: PR #%d was listed without its target branch", mergeloop.ErrMergeNotStarted, pr.Number)
+	}
 	err := safegit.SafeMerge(safegit.MergeConfig{
 		PRNumber:     pr.Number,
 		Repo:         repo,
 		DryRun:       s.dryRun,
 		ExpectedHead: pr.HeadSHA,
+		ExpectedBase: pr.BaseRefName,
 	})
 	return classifyMergeError(err)
 }

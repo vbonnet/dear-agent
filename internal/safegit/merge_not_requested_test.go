@@ -401,7 +401,7 @@ func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *t
 func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
 	const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	moved := strings.Repeat("e", 40)
-	merge := func(t *testing.T, expected string) (string, error) {
+	merge := func(t *testing.T, expected, target string) (string, error) {
 		callLog := installMergeProvider(t, mergeProviderScenario{stack: "null"})
 		var err error
 		_ = captureStderr(t, func() {
@@ -410,6 +410,7 @@ func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
 				Repo:            "owner/repo",
 				SkipReviewCheck: true,
 				ExpectedHead:    expected,
+				ExpectedBase:    target,
 				WatchTimeout:    50 * time.Millisecond,
 				WatchInterval:   5 * time.Millisecond,
 				Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
@@ -423,7 +424,7 @@ func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
 	}
 
 	t.Run("the head moved", func(t *testing.T) {
-		calls, err := merge(t, moved)
+		calls, err := merge(t, moved, "main")
 		if !errors.Is(err, ErrMergeNotRequested) || !strings.Contains(err.Error(), "head moved from "+moved) {
 			t.Errorf("SafeMerge error = %v, want a refusal that names the moved head", err)
 		}
@@ -431,8 +432,14 @@ func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
 			t.Errorf("a moved head still reached the merge command:\n%s", calls)
 		}
 	})
+	t.Run("the target changed without a push", func(t *testing.T) {
+		calls, err := merge(t, currentHead, "release")
+		if !errors.Is(err, ErrMergeNotRequested) || strings.Contains(calls, "pr merge ") {
+			t.Fatalf("retargeted request should stop before merge: %v, calls %s", err, calls)
+		}
+	})
 	t.Run("the head is the one checked", func(t *testing.T) {
-		calls, err := merge(t, currentHead)
+		calls, err := merge(t, currentHead, "main")
 		if errors.Is(err, ErrMergeNotRequested) {
 			t.Errorf("SafeMerge refused the head the caller checked: %v", err)
 		}

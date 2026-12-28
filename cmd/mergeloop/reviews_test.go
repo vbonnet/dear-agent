@@ -343,6 +343,21 @@ func TestMissingReviewsAfterTheBaseMoved(t *testing.T) {
 	}
 }
 
+func TestReviewHistoryMustIncludeAnEventList(t *testing.T) {
+	fakeReviewAPI(t, []ghPost{codexSays(reviewedSHA)}, []ghPost{geminiSays("owner", reviewedSHA, geminiCleanLine)})
+	pr := mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main"}
+	for _, history := range []string{"null", "[]", "[null]", "[[{}]]", "[[],null]", "[[null]]"} {
+		t.Setenv("EVENTS", history)
+		if _, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", pr); err == nil {
+			t.Errorf("unreadable event history %s accepted", history)
+		}
+	}
+	t.Setenv("EVENTS", "[[]]")
+	if missing, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", pr); err != nil || len(missing) != 0 {
+		t.Fatalf("empty event list: missing %v, error %v", missing, err)
+	}
+}
+
 // serveEvents makes fakeReviewAPI list these events, the last on a page of its own.
 func serveEvents(t *testing.T, events []ghEvent) {
 	t.Helper()
@@ -385,7 +400,7 @@ func fakeReviewAPI(t *testing.T, comments, reviews []ghPost) {
 	}
 	for name, posts := range map[string][]ghPost{"comments": comments, "reviews": reviews} {
 		// Two pages, so the newest post is not on the first one.
-		pages := [][]ghPost{{}, posts}
+		pages := [][]ghPost{{}, append([]ghPost{}, posts...)}
 		if len(posts) > 1 {
 			pages = [][]ghPost{posts[:1], posts[1:]}
 		}
@@ -403,7 +418,7 @@ func fakeReviewAPI(t *testing.T, comments, reviews []ghPost) {
 for last; do :; done
 case "$last" in
   repos/owner/repo/issues/7/comments*) cat %[1]s/comments ;;
-  repos/owner/repo/issues/7/events*) printf '%%s\n' "${EVENTS:-[]}" ;;
+  repos/owner/repo/issues/7/events*) printf '%%s\n' "${EVENTS:-[[]]}" ;;
   repos/owner/repo/pulls/7/reviews*) cat %[1]s/reviews ;;
   repos/owner/repo/compare/main...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
   repos/owner/repo/compare/feat%%2Fparent...*) echo "against its parent: $last" ;;

@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/internal/gittest"
+	"github.com/vbonnet/dear-agent/internal/mergeloop"
 	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
@@ -67,7 +69,7 @@ for last; do :; done
 case "$*" in
   "pr list"*) printf '%s\n' "$PULLS" ;;
   *repos/owner/repo/issues/7/comments*) printf '%s\n' "$COMMENTS" ;;
-  *repos/owner/repo/issues/7/events*) echo '[]' ;;
+  *repos/owner/repo/issues/7/events*) echo '[[]]' ;;
   *repos/owner/repo/pulls/7/reviews*) printf '%s\n' "$REVIEWS" ;;
   *repos/owner/repo/compare/*) git -C "$FIXTURE" diff "${last##*/compare/}" ;;
   *) exit 2 ;;
@@ -85,5 +87,26 @@ esac`)
 				t.Fatalf("reviewers missing %v, want covered=%v", missing, tc.covered)
 			}
 		})
+	}
+}
+
+func TestMergeRefusesRetargetAfterReview(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	t.Setenv("LIVE_HEAD", reviewedSHA)
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  "pr view 7 "*) printf '{"number":7,"state":"OPEN","baseRefName":"release","headRefOid":"%s","headRefName":"topic","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}\n' "$LIVE_HEAD" ;;
+  *) exit 2 ;;
+esac`)
+	merger := &safeMerger{dryRun: true}
+	pr := mergeloop.PR{Number: 7, BaseRefName: "main", HeadSHA: reviewedSHA}
+	err := merger.Merge(t.Context(), "owner/repo", pr)
+	if !errors.Is(err, safegit.ErrMergeNotRequested) || !strings.Contains(err.Error(), "main to release") {
+		t.Fatalf("expected refusal for the change from main to release, got %v", err)
+	}
+	pr.BaseRefName = ""
+	if err := merger.Merge(t.Context(), "owner/repo", pr); !errors.Is(err, mergeloop.ErrMergeNotStarted) {
+		t.Fatalf("missing classified target: %v", err)
 	}
 }

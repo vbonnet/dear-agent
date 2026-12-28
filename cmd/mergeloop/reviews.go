@@ -164,6 +164,8 @@ func baseMoved(ctx context.Context, repo string, number int) (time.Time, error) 
 	var moved time.Time
 	for _, e := range events {
 		switch e.Event {
+		case "":
+			return time.Time{}, errors.New("GitHub returned an event without its type")
 		case "base_ref_changed", "automatic_base_change_succeeded", "base_ref_force_pushed":
 			if e.CreatedAt.IsZero() {
 				return time.Time{}, fmt.Errorf("GitHub gave no time for the event %s", e.Event)
@@ -334,8 +336,15 @@ func ghPages[T any](ctx context.Context, path string) ([]T, error) {
 	if err := json.Unmarshal(out, &pages); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
+	// --slurp wraps each response, even an empty list, in its own page.
+	if len(pages) == 0 {
+		return nil, fmt.Errorf("no response pages for %s", path)
+	}
 	var items []T
 	for _, p := range pages {
+		if p == nil {
+			return nil, fmt.Errorf("missing response page for %s", path)
+		}
 		items = append(items, p...)
 	}
 	return items, nil
