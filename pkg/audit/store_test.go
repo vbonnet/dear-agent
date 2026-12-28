@@ -192,6 +192,36 @@ func runStoreContract(t *testing.T, mk func(t *testing.T) Store) {
 			t.Errorf("sort: most severe first; got %s then %s", list[0].Severity, list[1].Severity)
 		}
 	})
+
+	t.Run("proposals-filter-by-repo", func(t *testing.T) {
+		s := mk(t)
+		ctx := context.Background()
+		start := time.Now()
+		for i, repo := range []string{"demo", "elsewhere"} {
+			runID := "run-" + repo
+			if err := s.BeginAuditRun(ctx, AuditRunRecord{
+				AuditRunID: runID, Repo: repo, Cadence: CadenceDaily, StartedAt: start,
+			}); err != nil {
+				t.Fatalf("BeginAuditRun %s: %v", repo, err)
+			}
+			if _, err := s.UpsertProposal(ctx, Proposal{
+				AuditRunID: runID, Layer: ProposalDefine, Title: "Add invariant",
+				Rationale: "Repeated drift", ProposedAt: start.Add(time.Duration(i) * time.Minute),
+			}); err != nil {
+				t.Fatalf("UpsertProposal %s: %v", repo, err)
+			}
+		}
+		// The other repository's proposal is newer, so a limit applied before
+		// the repository filter would return nothing.
+		got, err := s.ListProposals(ctx, ProposalFilter{Repo: "demo", Limit: 1})
+		if err != nil || len(got) != 1 || got[0].AuditRunID != "run-demo" {
+			t.Errorf("Repo filter: got %+v, %v; want only run-demo's proposal", got, err)
+		}
+		all, err := s.ListProposals(ctx, ProposalFilter{})
+		if err != nil || len(all) != 2 {
+			t.Errorf("no filter: got %d proposals, %v; want 2", len(all), err)
+		}
+	})
 }
 
 func TestSQLiteStoreRejectsUnknownRemediationStrategy(t *testing.T) {
