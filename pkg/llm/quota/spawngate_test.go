@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -318,46 +318,40 @@ func TestSpawnGateWarnsOnEveryFailOpen(t *testing.T) {
 // grow the dedup set forever. Two calls whose only difference is dynamic
 // detail must now print once, not twice (gemini review on #1325).
 func TestSpawnGateDedupesWarningsByCauseNotByMessage(t *testing.T) {
-	attempt := 0
-	gate := &quota.SpawnGate{
-		ReadState: func(string) (*quota.State, error) {
-			attempt++
-			// A distinct message on every call — e.g. a wrapped OS error
-			// whose text embeds a syscall detail that varies by run — but
-			// the same underlying cause each time.
-			return nil, errors.New(strings.Repeat("x", attempt) + " read failed")
-		},
-	}
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	original := os.Stderr
-	os.Stderr = w
-	t.Cleanup(func() { os.Stderr = original })
-
-	for range 3 {
-		gate.AllowSpawn("claude-opus-4-8")
-	}
-
-	if err := w.Close(); err != nil {
-		t.Fatalf("close writer: %v", err)
-	}
-	os.Stderr = original
-	var buf strings.Builder
-	if _, err := io.Copy(&buf, r); err != nil {
-		t.Fatalf("read captured stderr: %v", err)
-	}
-
-	lines := 0
-	for line := range strings.SplitSeq(strings.TrimRight(buf.String(), "\n"), "\n") {
-		if line != "" {
-			lines++
+	// Warning deduplication lasts for the process lifetime. Exercise the
+	// real default warning channel in a fresh process on every repetition.
+	const child = "QUOTA_TEST_WARNING_CHILD"
+	if os.Getenv(child) == "1" {
+		gate := &quota.SpawnGate{Path: filepath.Join(t.TempDir(), "quota.json")}
+		reasons := make(map[string]bool)
+		for _, malformed := range []string{"[", "!", "true"} {
+			if err := os.WriteFile(gate.Path, []byte(malformed), 0600); err != nil {
+				t.Fatal(err)
+			}
+			decision := gate.AllowSpawn("claude-opus-4-8")
+			if !decision.Allowed || decision.Evaluated {
+				t.Fatalf("invalid reading treated as measured: %+v", decision)
+			}
+			reasons[decision.Reason] = true
 		}
+		if len(reasons) != 3 {
+			t.Fatalf("fixture needs three different diagnostics, got %v", reasons)
+		}
+		gate.AllowSpawn("unmapped-local-model")
+		return
 	}
-	if lines != 1 {
-		t.Fatalf("printed %d warning line(s) for three fail-opens with the same cause, want 1:\n%s", lines, buf.String())
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	home := t.TempDir()
+	cmd.Env = []string{child + "=1", "HOME=" + home, "TMPDIR=" + home}
+	var warnings strings.Builder
+	cmd.Stderr = &warnings
+	if output, err := cmd.Output(); err != nil {
+		t.Fatalf("run warning checks: %v\n%s\n%s", err, output, warnings.String())
+	}
+	got := warnings.String()
+	if strings.Count(got, "quota guardrail:") != 2 || strings.Count(got, "unmapped-local-model") != 1 {
+		t.Fatalf("want one warning for all parse failures and one for an unmapped model, got:\n%s", got)
 	}
 }
 
