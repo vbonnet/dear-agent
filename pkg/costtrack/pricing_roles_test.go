@@ -12,13 +12,14 @@ import (
 func TestRoleModelsChargeCachedTokens(t *testing.T) {
 	call := Tokens{Input: 100_000, CacheRead: 120_000, CacheWrite: 52_000, Output: 2_000}
 	for model, dollars := range map[string]float64{
-		"claude-opus-5-6":   0.7240,
-		"claude-sonnet-5-6": 0.3620,
-		"gpt-6.3-astra":     1.4480,
-		"gpt-6.2-sol":       0.3620,
-		"gpt-6-luna":        0.0187,
-		"6-luna":            0.0187,
-		"openai/gpt-6-luna": 0.0187,
+		"claude-opus-5-6":      0.7240,
+		"claude-sonnet-5-6":    0.3620,
+		"gpt-6.3-astra":        1.4480,
+		"openai/gpt-6.3-astra": 1.4480,
+		"gpt-6.2-sol":          0.3620,
+		"gpt-6-luna":           0.0187,
+		"6-luna":               0.0187,
+		"openai/gpt-6-luna":    0.0187,
 		// Google bills these cache writes as plain input until 2027-01-12.
 		"gemini-4-carbon":   0.6720,
 		"gemini-4-neon":     0.5040,
