@@ -89,10 +89,25 @@ var DefaultSensitiveGlobs = []string{
 	"AGY.md",
 	"CODEX.md",
 	"GEMINI.md",
+	"OPENCODE.md",
 	"CONTEXT.md",
 	"docs/policies/**",
 	".claude/**",
 	".agents/**",
+	".codex/**",
+	".gemini/**",
+	".opencode/**",
+	".pi/**",
+
+	// Hooks that agents and git run on a person's machine, and the code that
+	// installs them. REVIEW.md §3 sends these to a person, but the check that
+	// says so on a PR is not required, so it cannot hold a merge.
+	"scripts/git-hooks/**",
+	"agm/.githooks/**",
+	"agm/hooks/**",
+	"agm/cmd/agm/hooks/**",
+	"agm/internal/hooks/**",
+	"agm/internal/codexhooks/**",
 
 	// Agent control surfaces: the machinery that decides what an agent may
 	// merge, push, or be told about.
@@ -119,9 +134,14 @@ var DefaultSensitiveGlobs = []string{
 	// change to a workflow, to who must review, or to the safe-merge approval
 	// taxonomy changes what every later autonomous merge is judged by.
 	".github/workflows/**",
+	".github/actions/**",
+	"**/action.yml",
+	"**/action.yaml",
 	"CODEOWNERS",
 	".github/CODEOWNERS",
 	".safe-merge.yml",
+	"REVIEW.md",
+	"cmd/ai-review/**",
 
 	// Guard, credential and merge-tooling commands not covered by the
 	// segment globs above.
@@ -134,6 +154,7 @@ var DefaultSensitiveGlobs = []string{
 
 	// Unattended-permission controls: what an agent may run without a prompt.
 	"**/permissionparity/**",
+	"**/rbac/**",
 	"**/cross_check*.go",
 	"**/safegit/**",
 	"**/fsguard/**",

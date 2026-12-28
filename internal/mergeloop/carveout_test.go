@@ -36,6 +36,18 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"governance — harness config", ".claude/settings.json"},
 		{"governance — agent hooks", ".agents/hooks.json"},
 		{"governance — policy documents", "docs/policies/autonomous-merge.ai.md"},
+		{"governance — opencode contract", "OPENCODE.md"},
+		{"governance — codex hook registration", ".codex/hooks.json"},
+		{"governance — codex hook", ".codex/hooks/pretool-pr-guard"},
+		{"governance — gemini review style", ".gemini/styleguide.md"},
+		{"governance — opencode hook", ".opencode/hooks/pretool-pr-guard"},
+		{"governance — pi permissions", ".pi/settings.json"},
+		{"governance — git hook run after a merge", "scripts/git-hooks/post-merge"},
+		{"governance — agm git hook", "agm/.githooks/pre-commit"},
+		{"governance — agm tool hook", "agm/hooks/cmd/stop-session-guard/main.go"},
+		{"governance — installed agm hook", "agm/cmd/agm/hooks/sessionend-closeout"},
+		{"governance — agm exit gate", "agm/internal/hooks/exit_gate.go"},
+		{"governance — codex hook installer", "agm/internal/codexhooks/materialize.go"},
 
 		{"control surface — merge classification", "internal/mergeloop/classify.go"},
 		{"governance — pinned proof statements", "verify/fsguard/Statements.lean"},
@@ -50,6 +62,11 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"control surface — CI workflow", ".github/workflows/ci.yml"},
 		{"control surface — code owners", "CODEOWNERS"},
 		{"control surface — safe-merge approval policy", ".safe-merge.yml"},
+		{"control surface — review protocol", "REVIEW.md"},
+		{"control surface — review gate", "cmd/ai-review/escalation.go"},
+		{"control surface — local action", ".github/actions/setup/run.sh"},
+		{"control surface — local action elsewhere", "tools/deploy/action.yml"},
+		{"control surface — agent permissions", "agm/internal/rbac/profiles.go"},
 		{"control surface — deploy manifest", "deploy/manifest.yaml"},
 		{"control surface — recovery-loop jobs", "deploy/recovery-loop/jobs.json"},
 		{"control surface — absence-alarm pulses", "deploy/absence-alarm/pulses.json"},
@@ -90,6 +107,10 @@ func TestClassify_RoutinePathsAreNotCarvedOut(t *testing.T) {
 		"cmd/cleanup-worktrees/main.go",
 		"agm/internal/tmux/tmux.go",
 		"pkg/cihealth/escape.go",
+		// Packages that are about hooks without being run as an agent's or
+		// git's own hook, which REVIEW.md §3 leaves to the ordinary review.
+		"engram/hooks/builtin/cleanup.go",
+		"agm/docs/hooks/test-hook.sh",
 	}
 
 	policy := NewPolicy()
