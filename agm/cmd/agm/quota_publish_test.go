@@ -83,6 +83,53 @@ func TestQuotaPublication(t *testing.T) {
 	run(false, "stale")
 }
 
+// ADR-038 trusts no CodexBar older than the version that was reviewed. A
+// refresh that meets one must fail and leave the last good reading alone.
+func TestRefreshRefusesAnUnreviewedCodexBar(t *testing.T) {
+	dir := t.TempDir()
+	path, bin, dashboard := filepath.Join(dir, "latest.json"), filepath.Join(dir, "codexbar"), filepath.Join(dir, "dashboard")
+	t.Setenv("QUOTA_FIXTURE", dashboard)
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nif [ \"$1\" = dashboard ]; then cat \"$QUOTA_FIXTURE\"; else echo '[]'; fi\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func(host string, remaining int) error {
+		t.Helper()
+		data := fmt.Sprintf(`{"schemaVersion":1,"host":%s,"generatedAt":%q,"providers":[{"id":"claude","windows":[{"label":"week","remainingPercent":%d}]}]}`,
+			host, time.Now().UTC().Format(time.RFC3339), remaining)
+		if err := os.WriteFile(dashboard, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := newQuotaMeterCommand()
+		cmd.SetContext(t.Context())
+		cmd.SetOut(io.Discard)
+		if err := cmd.ParseFlags([]string{"--refresh", "--state-file", path, "--command", bin}); err != nil {
+			t.Fatal(err)
+		}
+		return cmd.RunE(cmd, nil)
+	}
+	if err := refresh(fmt.Sprintf(`{"codexBarVersion":%q}`, quota.MinAuditedCodexBarVersion), 60); err != nil {
+		t.Fatalf("the reviewed version must publish: %v", err)
+	}
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, host := range map[string]string{
+		"below the floor": `{"codexBarVersion":"0.48.9"}`,
+		"not a version":   `{"codexBarVersion":"nightly"}`,
+		"no version":      `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := refresh(host, 90); err == nil || !strings.Contains(err.Error(), quota.MinAuditedCodexBarVersion) {
+				t.Errorf("want an error naming the floor, got %v", err)
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != string(good) {
+				t.Errorf("the last good reading changed (%v): %s", err, after)
+			}
+		})
+	}
+}
+
 func TestConcurrentQuotaPublication(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quota", "latest.json")
 	now := time.Now().UTC().Add(-time.Minute)

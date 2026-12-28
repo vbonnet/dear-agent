@@ -315,3 +315,31 @@ func TestBuildStateMarksACarriedOverReadingUnreadable(t *testing.T) {
 		t.Errorf("stale plan published as %q", p.Availability)
 	}
 }
+
+// A plan nobody could read has windows worth keeping for diagnosis, but no
+// verdict. A burn-rate warning or a reset time beside it would read as one.
+func TestBuildStatePublishesNoWarningForAnUnreadablePlan(t *testing.T) {
+	now := time.Now()
+	stale := readable("openai", quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 5, UsedPercent: 95, ResetAt: now.Add(time.Hour)})
+	stale.UpdatedAt = now.Add(-time.Hour)
+	stale.Pace = &quota.Pace{DeltaPercent: 40, Summary: "runs out in 10m", Window: "weekly"}
+	fresh := stale
+	fresh.Family, fresh.UpdatedAt = "anthropic", now
+	snap := snapshotAt(now, stale, fresh)
+	meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+	if _, err := meter.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state := quota.BuildState(snap, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+
+	p, _ := state.Provider("openai")
+	if p.Readable || p.Overspending || p.PaceSummary != "" || p.PaceWindow != "" || p.ResetsAt != nil {
+		t.Errorf("unreadable plan published a warning or a reset: %+v", p)
+	}
+	if len(p.Windows) != 1 {
+		t.Errorf("unreadable plan lost its windows: %+v", p)
+	}
+	if p, _ = state.Provider("anthropic"); !p.Readable || !p.Overspending || p.PaceSummary == "" || p.ResetsAt == nil {
+		t.Errorf("readable plan lost its warning or its reset: %+v", p)
+	}
+}

@@ -102,7 +102,9 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-43** When a new reading has no usable sample for a provider whose published guardrail is open, the system shall carry that provider's entry over with its original sample time and shall publish the other providers' new readings.
 
-**LLM-QUOTA-44** When a provider is judged again after its window has reset, the system shall keep its burn-rate evidence only while the window it was measured on is running.
+**LLM-QUOTA-45** When a provider is judged again after its window has reset, the system shall keep its burn-rate evidence only while the window it was measured on is running.
+
+**LLM-QUOTA-46** When a provider has no usable reading, the system shall publish its windows for diagnosis and no burn-rate warning or reset time for it.
 
 ## BDD Traceability
 

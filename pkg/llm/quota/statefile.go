@@ -270,7 +270,6 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			BreakerState:      string(verdict.State),
 			RemainingPercent:  decision.RemainingPercent,
 			ConstrainedWindow: decision.ConstrainedWindow,
-			Overspending:      p.Pace.Overspending(),
 			Reason:            verdict.Reason,
 		}
 		// An undated plan is as old as the dashboard that carried it.
@@ -283,10 +282,13 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 			// no usable reading, and a consumer must not see it as one.
 			entry.Availability = string(AvailabilityUnavailable)
 		}
-		if p.Pace != nil {
+		// A plan nobody could read keeps its windows for diagnosis, but a
+		// burn-rate warning or a reset time beside them would look current.
+		if entry.Readable && p.Pace != nil {
+			entry.Overspending = p.Pace.Overspending()
 			entry.PaceSummary, entry.PaceWindow = p.Pace.Summary, p.Pace.Window
 		}
-		if !verdict.ResetsAt.IsZero() {
+		if entry.Readable && !verdict.ResetsAt.IsZero() {
 			resets := verdict.ResetsAt
 			entry.ResetsAt = &resets
 		}
