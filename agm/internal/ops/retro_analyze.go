@@ -270,6 +270,37 @@ func isEnforcementHeading(heading string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(heading)), "enforcement")
 }
 
+// usesCurrentHeadings reports whether a retro follows the Definitions,
+// Enforcement, Audit, Retro format rather than an older one.
+func (d retroDoc) usesCurrentHeadings() bool {
+	for i := range d.sections {
+		h := strings.ToLower(strings.TrimSpace(d.sections[i].heading))
+		if strings.HasPrefix(h, "definitions") || isEnforcementHeading(h) {
+			return true
+		}
+	}
+	return false
+}
+
+// auditFixItems returns the entries of an Audit section that record a fix. The
+// section also holds verification results, so only an entry that links a pull
+// request or a bead counts.
+func auditFixItems(body []string) []string {
+	linked := func(s string) bool { return firstPR(s) != "" || beadRe.MatchString(s) }
+	var out []string
+	for _, item := range listItems(body) {
+		if linked(item) {
+			out = append(out, item)
+		}
+	}
+	for _, line := range body {
+		if linked(line) {
+			out = append(out, tableActionRows([]string{line})...)
+		}
+	}
+	return out
+}
+
 // findRootCauseSection returns the section that holds the causal chain: an
 // explicit root-cause heading or the older Enforce heading, otherwise the
 // Definitions section, where current retros list what broke. The Enforcement
@@ -528,8 +559,16 @@ func analyzeRemediation(doc retroDoc) *RemediationLens {
 		})
 	}
 
+	current := doc.usesCurrentHeadings()
 	for i := range doc.sections {
 		s := &doc.sections[i]
+		// Current retros record what was fixed under Audit; older ones used
+		// Execute, which remediationHeadings covers.
+		if current && strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.heading)), "audit") {
+			for _, item := range auditFixItems(s.body) {
+				add(item)
+			}
+		}
 		// Whole-section scan when the heading itself is remediation-flavored
 		// (e.g. "## Refine", "## Follow-ups").
 		if isEnforcementHeading(s.heading) || headingMatchesAny(s.heading, remediationHeadings) {
@@ -655,10 +694,15 @@ var oneOffKeywords = []string{
 	"typo", "manual error", "fat-finger", "fat finger", "transient", "fluke",
 }
 
+// enforcementLabelRe matches the word Enforcement where it names the DEAR part:
+// opening a heading, as a bold label, or quoted as code.
+var enforcementLabelRe = regexp.MustCompile("(?im)^(#{1,6}\\s+)enforcement\\b|\\*\\*enforcement:?\\*\\*|`enforcement`")
+
 // analyzeSystemic classifies the retro as systemic or one-off via weighted
-// keyword signals.
+// keyword signals. The Enforcement label is part of the format, so it is dropped
+// first: every current retro has it, and it would otherwise count as evidence.
 func analyzeSystemic(content string) *SystemicLens {
-	lower := strings.ToLower(content)
+	lower := strings.ToLower(enforcementLabelRe.ReplaceAllString(content, "$1"))
 	lens := &SystemicLens{}
 
 	var sysHits, oneHits []string

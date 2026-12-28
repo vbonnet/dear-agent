@@ -139,6 +139,55 @@ func TestAnalyzeRetro_CurrentHeadings(t *testing.T) {
 	}
 }
 
+// Current retros record fixes under Audit, next to verification results. Only
+// entries that link a pull request or a bead are fixes, and an older retro's
+// Audit section, which held findings, is not read for them.
+func TestAnalyzeRetro_AuditFixes(t *testing.T) {
+	audit := "## Audit\n\n- Pin the toolchain (PR #123)\n- Main went green\n\n" +
+		"| Change | PR |\n| --- | --- |\n| Gate merges on checks | #124 |\n"
+	for _, tc := range []struct{ name, first, want string }{
+		{"current", "## Definitions\n\nMain broke.\n\n## Enforcement\n\nNone yet.\n\n", "Pin the toolchain (PR #123)|Gate merges on checks"},
+		{"older", "## Define\n\nMain broke.\n\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeTemp(t, "# R\n\n"+tc.first+audit)
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "remediation"})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			var got []string
+			for _, a := range res.Lenses.Remediation.Actions {
+				got = append(got, a.Description)
+			}
+			if strings.Join(got, "|") != tc.want {
+				t.Errorf("actions = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The Enforcement label is in every current retro, so it says nothing about
+// whether a failure is systemic. Prose about enforcement still does.
+func TestAnalyzeRetro_EnforcementLabelIsNotSystemicEvidence(t *testing.T) {
+	for _, tc := range []struct{ name, enforcement, want string }{
+		{"heading", "## Enforcement\n\nNone yet.\n", "one-off"},
+		{"bold label", "- **Enforcement:** none yet\n", "one-off"},
+		{"quoted name", "`Enforcement` is empty.\n", "one-off"},
+		{"prose", "## Enforcement\n\nNothing enforces the rule.\n", "systemic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeTemp(t, "# R\n\n## Definitions\n\nA typo broke startup.\n\n"+tc.enforcement)
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "systemic"})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			if got := res.Lenses.Systemic.Classification; got != tc.want {
+				t.Errorf("classification = %q, want %q (%s)", got, tc.want, res.Lenses.Systemic.Reason)
+			}
+		})
+	}
+}
+
 // An explicit root-cause heading still wins over Definitions, wherever it sits.
 func TestAnalyzeRetro_RootCauseHeadingBeatsDefinitions(t *testing.T) {
 	retro := "# R\n\n## Definitions\n\n- what broke\n\n## Enforcement\n\n- a check\n\n## Root cause\n\n- the cause\n"

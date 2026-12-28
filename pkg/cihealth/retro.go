@@ -75,10 +75,10 @@ func (r Retro) Body() string {
 	}
 
 	fmt.Fprintf(&b, "## Enforcement — what holds this now\n\n")
-	fmt.Fprintf(&b, "_None yet. Name the check that now stops this (CI, a linter, a guardrail, a permission) and link it._\n\n")
+	fmt.Fprintf(&b, "_None yet. Name the check that now stops this and link it._\n\n")
 
 	fmt.Fprintf(&b, "## Audit — did the fix hold?\n\n")
-	fmt.Fprintf(&b, "_Nothing to audit yet. Record what was changed and link the PR, whether `main` went green, and whether the prevention below was actually landed._\n\n")
+	fmt.Fprintf(&b, "_Nothing to audit yet. List each change with its PR, then record whether `main` went green and whether the prevention below was actually landed._\n\n")
 	// The sweep reads the newest CONCLUSIVE run of the workflow. For one that
 	// only runs on a schedule, that is still the pre-fix failure until the next
 	// cron fires — so closing on the strength of a merged PR gets the incident

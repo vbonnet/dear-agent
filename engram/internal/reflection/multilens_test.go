@@ -71,6 +71,31 @@ func TestParseRetroArtifactInlineRootCause(t *testing.T) {
 	}
 }
 
+// Current retros name causes under Definitions and fixes under Audit. Reading
+// Audit for causes would cluster successful fixes as failure patterns.
+func TestParseRetroArtifactCurrentHeadings(t *testing.T) {
+	content := strings.Join([]string{
+		"# Current headings",
+		"## Definitions — what broke",
+		"- merges were not gated on required checks",
+		"1. the toolchain was behind its security release",
+		"## Enforcement",
+		"- required status checks now protect main",
+		"## Audit",
+		"- pinned the toolchain and saw main go green",
+		"## Retro",
+		"- gate every new repository from the start",
+	}, "\n")
+	a := ParseRetroArtifact("/tmp/current.md", content)
+	want := "merges were not gated on required checks|the toolchain was behind its security release"
+	if got := strings.Join(a.RootCauses, "|"); got != want {
+		t.Errorf("RootCauses = %q, want %q", got, want)
+	}
+	if got := strings.Join(a.Remediations, "|"); got != "gate every new repository from the start" {
+		t.Errorf("Remediations = %q, want the Retro bullet", got)
+	}
+}
+
 // corpus builds a small set of artifacts where two share a recurring theme
 // (review-thread merge stalls) and one is a standalone one-off.
 func corpus() []*RetroArtifact {

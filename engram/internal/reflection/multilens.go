@@ -49,14 +49,15 @@ const (
 )
 
 // RetroArtifact is a parsed DEAR retrospective document. The DEAR format
-// (Definitions -> Enforcement -> Audit -> Retro) maps cleanly onto the lenses: the Audit
-// section yields root causes, the Retro section yields remediations.
+// (Definitions -> Enforcement -> Audit -> Retro) maps cleanly onto the lenses:
+// Definitions yields root causes, Retro yields remediations. Older retros, with no
+// Definitions or Enforcement heading, keep their root causes in Audit.
 type RetroArtifact struct {
 	Path         string   // source file path
 	Title        string   // first H1 heading
 	Date         string   // value of the "Date:" metadata bullet, if present
 	Severity     string   // value of the "Severity:" metadata bullet (e.g. "P1")
-	RootCauses   []string // statements from the Audit section / "root cause" lines
+	RootCauses   []string // statements from Definitions (Audit in older retros) / "root cause" lines
 	Remediations []string // statements from the Retro "what do we change" section
 }
 
@@ -553,6 +554,8 @@ var (
 	metaSevPattern  = regexp.MustCompile(`(?i)^\s*[-*]\s*\*\*Severity:\*\*\s*(.+)$`)
 	rcInlinePattern = regexp.MustCompile(`(?i)root cause`)
 	bulletLine      = regexp.MustCompile(`^\s*[-*]\s+(.+)$`)
+	numberedLine    = regexp.MustCompile(`^\s*\d+\.\s+(.+)$`)
+	currentHeading  = regexp.MustCompile(`(?im)^#{2,3}\s+(?:definitions|enforcement)\b`)
 )
 
 // section classifies which DEAR section a heading introduces.
@@ -560,6 +563,7 @@ type section int
 
 const (
 	sectionNone section = iota
+	sectionDefinitions
 	sectionAudit
 	sectionRetro
 	sectionOther
@@ -568,6 +572,8 @@ const (
 func classifySection(heading string) section {
 	h := strings.ToLower(heading)
 	switch {
+	case strings.HasPrefix(h, "definitions"):
+		return sectionDefinitions
 	case strings.HasPrefix(h, "audit"):
 		return sectionAudit
 	case strings.HasPrefix(h, "retro"):
@@ -578,11 +584,14 @@ func classifySection(heading string) section {
 }
 
 // ParseRetroArtifact parses a DEAR retro document into a RetroArtifact. Root
-// causes are drawn from the Audit section (and any "root cause" lines anywhere);
-// remediations are drawn from bullet lines in the Retro section.
+// causes are drawn from the Definitions section (and any "root cause" lines
+// anywhere); remediations are drawn from bullet lines in the Retro section. An
+// older retro has its root causes in Audit. In a current one Audit records fixes
+// and how they were checked, so its bullets are not causes.
 func ParseRetroArtifact(path, content string) *RetroArtifact {
 	a := &RetroArtifact{Path: path, Title: strings.TrimSuffix(filepath.Base(path), ".md")}
 	cur := sectionNone
+	current := currentHeading.MatchString(content)
 
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := h1Pattern.FindStringSubmatch(line); m != nil {
@@ -616,18 +625,26 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			}
 		}
 
-		if m := bulletLine.FindStringSubmatch(line); m != nil {
+		m := bulletLine.FindStringSubmatch(line)
+		if m == nil && cur == sectionDefinitions {
+			m = numberedLine.FindStringSubmatch(line)
+		}
+		if m != nil {
 			txt := cleanStatement(m[1])
 			if txt == "" {
 				continue
 			}
 			switch cur {
-			case sectionAudit:
+			case sectionDefinitions:
 				a.RootCauses = append(a.RootCauses, txt)
+			case sectionAudit:
+				if !current {
+					a.RootCauses = append(a.RootCauses, txt)
+				}
 			case sectionRetro:
 				a.Remediations = append(a.Remediations, txt)
 			case sectionNone, sectionOther:
-				// bullets outside the Audit/Retro sections are not analyzed
+				// bullets outside these sections are not analyzed
 			}
 		}
 	}
