@@ -119,7 +119,7 @@ func StateBlockers(st PRState, repo string) []Blocker {
 		out = append(out, Blocker{
 			Code:   BlockDraft,
 			Detail: "the PR is a draft; GitHub will not merge drafts",
-			Fix: fmt.Sprintf("gh pr ready %d --repo %s  (security/product-behavior/money changes: a human flips and merges per the autonomous-merge policy)",
+			Fix: fmt.Sprintf("gh pr ready %d --repo %s  (security/money/agent-governance changes: a human flips and merges per the autonomous-merge policy)",
 				st.Number, repo),
 		})
 	}
