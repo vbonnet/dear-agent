@@ -3,11 +3,10 @@ package ops
 import (
 	"os"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 
-	"github.com/vbonnet/dear-agent/pkg/cihealth"
+	"github.com/vbonnet/dear-agent/pkg/retrolint"
 )
 
 // AnalyzeRetroRequest defines the input for multi-lens retrospective analysis.
@@ -103,8 +102,6 @@ type AnalyzeRetroResult struct {
 
 var (
 	beadRe    = regexp.MustCompile(`\bce-[a-z0-9]{3,}\b`)
-	prRe      = regexp.MustCompile(`(?i)\bPR[ -]?#?(\d{2,})\b|#(\d{2,})\b`)
-	prURLRe   = regexp.MustCompile(`/pull/(\d+)\b`)
 	headingRe = regexp.MustCompile(`^#{1,4}\s+(.*\S)\s*$`)
 	// numbered or bulleted list item: "1. foo", "- foo", "* foo"
 	listItemRe = regexp.MustCompile(`^\s*(?:\d+\.|[-*])\s+(.*\S)\s*$`)
@@ -193,15 +190,18 @@ type retroSection struct {
 
 // retroDoc is the parsed structure of a retrospective markdown file.
 type retroDoc struct {
+	current  *retrolint.Document // set for a retro in the current format
 	title    string
 	meta     map[string]string // **Key:** value lines near the top
-	preamble []string          // lines before the first section
 	sections []retroSection
 }
 
 // parseRetro splits a retro markdown file into title, metadata, and sections.
 func parseRetro(content string) retroDoc {
 	doc := retroDoc{meta: map[string]string{}}
+	if retrolint.UsesCurrentFormat(content) {
+		doc.current = retrolint.ReadDocument(content)
+	}
 	var cur *retroSection
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := headingRe.FindStringSubmatch(line); m != nil {
@@ -219,8 +219,6 @@ func parseRetro(content string) retroDoc {
 		}
 		if cur != nil {
 			cur.body = append(cur.body, line)
-		} else {
-			doc.preamble = append(doc.preamble, line)
 		}
 	}
 	return doc
@@ -270,304 +268,7 @@ func firstParagraph(body []string) string {
 	return strings.TrimSpace(strings.Join(para, " "))
 }
 
-// headingMarkerRe matches a leading number or letter such as "2. " or "E — ".
-var headingMarkerRe = regexp.MustCompile(`^(?:\d+[.)]|[A-Za-z]\s*[.):—–-])\s*`)
-
-func unmarkedHeading(heading string) string {
-	return headingMarkerRe.ReplaceAllString(strings.TrimSpace(heading), "")
-}
-
-// headingNames reports whether a heading opens with a DEAR part's name, after an
-// optional number or letter. name is lowercase.
-func headingNames(heading, name string) bool {
-	return strings.HasPrefix(strings.ToLower(unmarkedHeading(heading)), name)
-}
-
-// isEnforcementHeading reports whether a heading opens the Enforcement part of a
-// retro. Only a leading "Enforcement" counts, so a finding whose sentence merely
-// mentions enforcement is not mistaken for it.
-func isEnforcementHeading(heading string) bool {
-	return headingNames(heading, "enforcement")
-}
-
-// usesCurrentHeadings reports whether a retro follows the Definitions,
-// Enforcement, Audit, Retro format rather than an older one.
-func (d retroDoc) usesCurrentHeadings() bool {
-	for i := range d.sections {
-		h := d.sections[i].heading
-		if headingNames(h, "definitions") || isEnforcementHeading(h) {
-			return true
-		}
-	}
-	return false
-}
-
-// partHeadingRe matches a heading that is a DEAR part's name, with at most a
-// gloss: "Audit" or "Audit (what was fixed)", but not "Audit follow-ups".
-var partHeadingRe = regexp.MustCompile(`(?i)^(definitions|enforcement|audit|retro)(?:\s*$|\s*[(:—–]|\s+-)`)
-
-// parts returns the DEAR part each section of a current retro belongs to, or ""
-// for none. A subsection stays in its part, whatever it is called, unless it names
-// another part. A sibling or higher heading ends the part.
-func (d retroDoc) parts() []string {
-	parts := make([]string, len(d.sections))
-	var open []int // indexes of the enclosing sections
-	for i := range d.sections {
-		for len(open) > 0 && d.sections[open[len(open)-1]].level >= d.sections[i].level {
-			open = open[:len(open)-1]
-		}
-		if len(open) > 0 {
-			parts[i] = parts[open[len(open)-1]]
-		}
-		open = append(open, i)
-		heading := unmarkedHeading(d.sections[i].heading)
-		if m := partHeadingRe.FindStringSubmatch(heading); m != nil {
-			parts[i] = strings.ToLower(m[1])
-			continue
-		}
-		for _, name := range []string{"definitions", "enforcement", "audit", "retro"} {
-			if parts[i] == "" && headingNames(heading, name) {
-				parts[i] = name
-			}
-		}
-	}
-	return parts
-}
-
-// criteriaRe matches a heading or label that introduces what should be true, and
-// brokenRe one that says it did not hold. Only the first kind is not a cause.
-// defectHeadingRe matches a heading that introduces defects without naming one.
-var (
-	criteriaRe      = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
-	brokenRe        = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
-	defectHeadingRe = regexp.MustCompile(`(?i)^(?:what (?:broke|happened|failed|went wrong)\b.*|(?:the )?(?:defects?|failures?|problems?|issues?|findings?|seams?|causes?)\W*)$`)
-	// labelRe matches a bold label, with its colon inside or outside the bold.
-	labelRe = regexp.MustCompile(`^\*\*([^*]+)(?::\*\*|\*\*:)\s*(.*)$`)
-)
-
-func statesCriteria(label string) bool {
-	return criteriaRe.MatchString(label) && !brokenRe.MatchString(label)
-}
-
-// causeItems returns the list items of a Definitions section that can be causes.
-// Items under a label such as "**Acceptance criteria:**" are left out, and so is
-// an item with such a label of its own. criteria says how the section starts.
-func causeItems(body []string, criteria bool) []string {
-	var kept []string
-	for _, line := range body {
-		text, isItem := strings.TrimSpace(line), false
-		if m := listItemRe.FindStringSubmatch(line); m != nil {
-			text, isItem = m[1], true
-		}
-		if rootCauseLineRe.MatchString(line) {
-			continue // read by labelledRootCauses
-		}
-		m := labelRe.FindStringSubmatch(text)
-		switch {
-		case m != nil && isItem && m[2] != "":
-			if statesCriteria(m[1]) {
-				continue
-			}
-		case m != nil:
-			criteria = statesCriteria(m[1])
-			continue
-		case !isItem && strings.HasSuffix(text, ":"):
-			criteria = statesCriteria(text)
-		}
-		if !criteria || strings.HasPrefix(text, "```") {
-			kept = append(kept, line)
-		}
-	}
-	return listItems(kept)
-}
-
-// definitionCauses returns what the Definitions part says broke, in order: its
-// list items and the headings of its subsections. A subsection such as "What
-// broke" names no defect itself, so its items count instead. Acceptance criteria
-// and invariants say what should be true and are left out.
-func (d retroDoc) definitionCauses() []string {
-	var out []string
-	defLevel, criteriaLevel := 0, 0 // 0 is outside
-	parts := d.parts()
-	for i := range d.sections {
-		s := &d.sections[i]
-		heading := unmarkedHeading(s.heading)
-		if s.level <= criteriaLevel {
-			criteriaLevel = 0
-		}
-		suppressed := criteriaLevel > 0
-		switch inside := defLevel > 0 && s.level > defLevel; {
-		case !inside && parts[i] != "definitions":
-			defLevel = 0
-		case !inside:
-			defLevel = s.level
-			if statesCriteria(heading) {
-				criteriaLevel = s.level
-			}
-			out = append(out, causeItems(s.body, criteriaLevel > 0)...)
-		case defectHeadingRe.MatchString(heading):
-			out = append(out, causeItems(s.body, false)...)
-		case suppressed || heading == cihealth.HeadingEscapePath || heading == cihealth.HeadingFilterSelection:
-			// inside criteria, or an incident brief's own analysis heading
-		case statesCriteria(heading):
-			criteriaLevel = s.level
-		default:
-			out = append(out, strings.TrimSpace(s.heading))
-		}
-	}
-	return out
-}
-
-// newAction builds an action. Its references are read from source, which for a
-// table is the whole row: the link often sits in a column of its own.
-func newAction(desc, source string) RemediationAction {
-	return RemediationAction{Bead: firstMatch(beadRe, source), PR: firstPR(source), Description: desc}
-}
-
-// mdLinkRe and urlRe match a link's Markdown and a bare URL.
-var (
-	mdLinkRe = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
-	urlRe    = regexp.MustCompile(`https?://[^\s|)>]+`)
-)
-
-// tableActions returns one action per table row, with the row's references. The
-// description is chosen by the text a reader sees, so a long URL does not win.
-func tableActions(body []string) []RemediationAction {
-	var out []RemediationAction
-	for _, line := range body {
-		visible := urlRe.ReplaceAllString(mdLinkRe.ReplaceAllString(line, "$1"), "")
-		for _, desc := range tableActionRows([]string{visible}) {
-			out = append(out, newAction(desc, line))
-		}
-	}
-	return out
-}
-
-// auditFixes returns the entries of an Audit section that record a fix. The
-// section also holds verification results, so only an entry that links a pull
-// request or a bead counts.
-func auditFixes(body []string) []RemediationAction {
-	entries := tableActions(body)
-	for _, item := range listItems(body) {
-		entries = append(entries, newAction(item, item))
-	}
-	var out []RemediationAction
-	for _, a := range entries {
-		if a.PR != "" || a.Bead != "" {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// rootCauseLineRe matches a line labelled as a root cause, on its own or as a
-// list item: "**Root cause:** the gate never ran".
-var rootCauseLineRe = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root[ -]cause[^*]*\*\*:?\s*(.*\S)\s*$`)
-
-// labelledRootCauses returns the text of every line labelled as a root cause,
-// including one stated up front, before the first section.
-func (d retroDoc) labelledRootCauses() []string {
-	lines := slices.Clone(d.preamble)
-	for i := range d.sections {
-		lines = append(lines, d.sections[i].body...)
-	}
-	var out []string
-	for _, line := range lines {
-		if m := rootCauseLineRe.FindStringSubmatch(line); m != nil {
-			out = append(out, stripMarkdownEmphasis(m[1]))
-		}
-	}
-	return slices.DeleteFunc(out, undecidedRe.MatchString)
-}
-
-// causeHeadingRe is a root-cause heading that states the cause itself.
-var causeHeadingRe = regexp.MustCompile(`(?i)\broot[ -]causes?[^:]*:\s*(.+)$`)
-
-// undecidedRe matches a statement that says the cause is still open, such as "TBD".
-var undecidedRe = regexp.MustCompile(`(?i)^[^\p{L}\p{N}]*(?:(?:tbd|tba|todo|to be determined)\b.*|(?:pending|unknown|n/?a|none|none yet|not yet known)[^\p{L}\p{N}]*)?$`)
-
-// sectionCauses returns what one root-cause section of a current retro states: the
-// cause in its heading, then its subsection headings or its list items. When it has
-// none of these, its first paragraph is the cause.
-func (d retroDoc) sectionCauses(s *retroSection) []string {
-	causes := subHeadingsAfter(d, s)
-	if len(causes) == 0 {
-		causes = listItems(s.body)
-	}
-	if m := causeHeadingRe.FindStringSubmatch(s.heading); m != nil {
-		causes = append([]string{stripMarkdownEmphasis(m[1])}, causes...)
-	}
-	causes = slices.DeleteFunc(causes, undecidedRe.MatchString)
-	if len(causes) > 0 {
-		return causes
-	}
-	prose := firstParagraph(s.body)
-	if m := rootCauseLineRe.FindStringSubmatch(prose); m != nil {
-		prose = m[1]
-	}
-	if prose = stripMarkdownEmphasis(prose); undecidedRe.MatchString(prose) {
-		return nil
-	}
-	return []string{prose}
-}
-
-// rootCauseHeadings name a section that holds the causal chain.
-var rootCauseHeadings = []string{"root cause", "root-cause", "why this happened"}
-
-// causeSections returns the sections of a current retro whose heading contains one
-// of the keywords and that can hold a cause. Enforcement, Audit and Retro name
-// checks, fixes and prevention even when their heading also mentions a cause or a
-// failure. Of their subsections, only one headed as a root cause can hold one. A
-// section nested in another match is read as part of it.
-func (d retroDoc) causeSections(keywords ...string) []*retroSection {
-	var out []*retroSection
-	parts := d.parts()
-	within := 0 // level of the last match while inside it, 0 outside
-	for i := range d.sections {
-		s := &d.sections[i]
-		if within > 0 && s.level > within {
-			continue
-		}
-		within = 0
-		h := s.heading
-		if isEnforcementHeading(h) || headingNames(h, "audit") || headingNames(h, "retro") || statesCriteria(h) {
-			continue
-		}
-		if parts[i] != "" && parts[i] != "definitions" && !headingMatchesAny(h, rootCauseHeadings) {
-			continue
-		}
-		if headingMatchesAny(h, keywords) {
-			out = append(out, s)
-			within = s.level
-		}
-	}
-	return out
-}
-
-// currentCauses returns the causes of a current retro, in order of preference:
-// from its root-cause sections, from lines labelled as a root cause, or from what
-// Definitions says broke. Definitions can also list what should be true, so a
-// labelled cause wins over its items.
-func (d retroDoc) currentCauses() []string {
-	var chain []string
-	for _, s := range d.causeSections(rootCauseHeadings...) {
-		chain = append(chain, d.sectionCauses(s)...)
-	}
-	if len(chain) == 0 {
-		chain = d.labelledRootCauses()
-	}
-	if len(chain) == 0 {
-		chain = d.definitionCauses()
-	}
-	if len(chain) == 0 {
-		if s := d.causeSections("cause", "failure", "gap"); len(s) > 0 {
-			chain = listItems(s[0].body)
-		}
-	}
-	return chain
-}
-
-// analyzeRootCause mines the root-cause section for the failure chain.
+// analyzeRootCause mines the Enforce/root-cause section for the failure chain.
 func analyzeRootCause(doc retroDoc) *RootCauseLens {
 	lens := &RootCauseLens{Chain: []string{}}
 
@@ -580,15 +281,20 @@ func analyzeRootCause(doc retroDoc) *RootCauseLens {
 		lens.Summary = doc.title
 	}
 
-	if doc.usesCurrentHeadings() {
-		lens.Chain = append(lens.Chain, doc.currentCauses()...)
+	// A current retro states its root cause, or else lists what broke. Enforcement
+	// there names the check that now holds the rule, so it is never the cause.
+	if doc.current != nil {
+		lens.Chain = append(lens.Chain, doc.current.Causes...)
+		if len(lens.Chain) == 0 {
+			lens.Chain = append(lens.Chain, doc.current.Defects...)
+		}
 		return lens
 	}
 
 	// Chain: prefer the Enforce / root-cause section. Collect its sub-headings
 	// (### items) as the ordered chain of contributing factors; if there are
 	// none, fall back to top-level numbered/bulleted list items.
-	src := doc.findSection(append(slices.Clone(rootCauseHeadings), "enforce")...)
+	src := doc.findSection("enforce", "root cause", "root-cause", "why this happened")
 	if src != nil {
 		lens.Chain = append(lens.Chain, subHeadingsAfter(doc, src)...)
 		if len(lens.Chain) == 0 {
@@ -784,173 +490,6 @@ func recurrenceLabel(score int) string {
 	}
 }
 
-// remediationHeadings mark sections that hold follow-up actions.
-var remediationHeadings = []string{
-	"refine", "action item", "follow-up", "follow up", "followup", "next step",
-	"remediation", "recommended", "prevention", "resolve", "open follow",
-	"todo", "fixes", "execute",
-}
-
-// analyzeRemediation extracts concrete follow-up actions from the retro.
-func analyzeRemediation(doc retroDoc) *RemediationLens {
-	lens := &RemediationLens{Actions: []RemediationAction{}}
-	seen := map[string]bool{}
-
-	addAction := func(a RemediationAction) {
-		a.Description = strings.TrimSpace(stripMarkdownEmphasis(a.Description))
-		if a.Description == "" {
-			return
-		}
-		key := strings.ToLower(a.Description) + "|" + a.PR + "|" + a.Bead
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		lens.Actions = append(lens.Actions, a)
-	}
-	add := func(desc string) { addAction(newAction(desc, stripMarkdownEmphasis(desc))) }
-
-	current := doc.usesCurrentHeadings()
-	parts := make([]string, len(doc.sections))
-	if current {
-		parts = doc.parts()
-	}
-	followUp := -1 // the enclosing remediation-flavored section of a current retro
-	for i := range doc.sections {
-		s := &doc.sections[i]
-		flavored := headingMatchesAny(s.heading, remediationHeadings)
-		if followUp >= 0 && (s.level <= doc.sections[followUp].level || parts[i] != parts[followUp]) {
-			followUp = -1
-		}
-		if current && flavored && followUp < 0 {
-			followUp = i
-		}
-		// Current retros record what was fixed under Audit; older ones used
-		// Execute, which remediationHeadings covers.
-		if parts[i] == "audit" {
-			for _, a := range auditFixes(s.body) {
-				addAction(a)
-			}
-		}
-		// Whole-section scan when the heading itself is remediation-flavored
-		// (e.g. "## Refine", "## Follow-ups"). In a current retro that covers its
-		// subsections too, as it does for Enforcement.
-		if parts[i] == "enforcement" || flavored || followUp >= 0 {
-			for _, item := range listItems(s.body) {
-				add(item)
-			}
-			if current {
-				for _, a := range tableActions(s.body) {
-					addAction(a)
-				}
-			} else {
-				for _, row := range tableActionRows(s.body) {
-					add(row)
-				}
-			}
-		} else {
-			// Otherwise look for a remediation-flavored bold lead-in inside the
-			// body (e.g. "**Proposed fixes (prioritized):**" under "## Retro")
-			// and collect the list that follows it.
-			for _, item := range leadInActionItems(s.body) {
-				add(item)
-			}
-		}
-		// Checklist items ("- [ ] ...") are actionable regardless of section.
-		for _, item := range checklistItems(s.body) {
-			add(item)
-		}
-	}
-	return lens
-}
-
-// tableActionRows extracts a meaningful cell from markdown table rows. It skips
-// header/separator rows and returns the longest descriptive cell per row.
-func tableActionRows(body []string) []string {
-	var out []string
-	for _, line := range body {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "|") {
-			continue
-		}
-		if strings.Contains(t, "---") {
-			continue
-		}
-		cells := strings.Split(strings.Trim(t, "|"), "|")
-		var best string
-		headerish := false
-		for _, c := range cells {
-			c = strings.TrimSpace(c)
-			lc := strings.ToLower(c)
-			if lc == "action" || lc == "owner" || lc == "status" || lc == "#" {
-				headerish = true
-			}
-			if len(c) > len(best) {
-				best = c
-			}
-		}
-		if headerish {
-			continue
-		}
-		if best != "" {
-			out = append(out, best)
-		}
-	}
-	return out
-}
-
-// remediationLeadIns are bold lead-in phrases that introduce an action list
-// inside an otherwise non-remediation section.
-var remediationLeadIns = []string{
-	"proposed fix", "proposed change", "fix", "action item", "follow-up",
-	"follow up", "next step", "remediation", "recommended", "prevention",
-	"todo", "to do", "what to do", "mitigation",
-}
-
-// leadInActionItems collects list items that immediately follow a bold
-// remediation lead-in line within a section body. Collection stays active
-// across blank lines (numbered lists are often spaced out) and stops at the
-// next bold lead-in that is not remediation-flavored.
-func leadInActionItems(body []string) []string {
-	var out []string
-	active := false
-	inFence := false
-	for _, line := range body {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") {
-			inFence = !inFence
-			continue
-		}
-		if inFence {
-			continue
-		}
-		if boldKVRe.MatchString(t) {
-			active = headingMatchesAny(t, remediationLeadIns)
-			continue
-		}
-		if active {
-			if m := listItemRe.FindStringSubmatch(line); m != nil {
-				if item := strings.TrimSpace(stripMarkdownEmphasis(m[1])); item != "" {
-					out = append(out, item)
-				}
-			}
-		}
-	}
-	return out
-}
-
-// checklistItems returns the text of GitHub-style task list items.
-func checklistItems(body []string) []string {
-	var out []string
-	re := regexp.MustCompile(`^\s*[-*]\s+\[[ xX]\]\s+(.*\S)\s*$`)
-	for _, line := range body {
-		if m := re.FindStringSubmatch(line); m != nil {
-			out = append(out, strings.TrimSpace(m[1]))
-		}
-	}
-	return out
-}
-
 // systemicKeywords / oneOffKeywords drive the systemic-vs-one-off classifier.
 var systemicKeywords = []string{
 	"systemic", "structural", "will recur", "policy", "process gap", "process change",
@@ -1017,23 +556,6 @@ func headingMatchesAny(heading string, keywords []string) bool {
 
 func firstMatch(re *regexp.Regexp, s string) string {
 	return re.FindString(s)
-}
-
-// firstPR returns a normalized "PR #N" string for the first PR reference, or "".
-func firstPR(s string) string {
-	m := prRe.FindStringSubmatch(s)
-	if m == nil {
-		m = prURLRe.FindStringSubmatch(s) // a link whose text has no number
-	}
-	if m == nil {
-		return ""
-	}
-	for _, g := range m[1:] {
-		if g != "" {
-			return "#" + g
-		}
-	}
-	return ""
 }
 
 func uniqueSorted(in []string) []string {

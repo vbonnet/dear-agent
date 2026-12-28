@@ -1,0 +1,101 @@
+package retrolint
+
+import (
+	"slices"
+	"testing"
+)
+
+const defect = "- A change was untested\n"
+
+func TestRLINT14_CausesComeFromWhatTheRetroStates(t *testing.T) {
+	broke := []string{"A change was untested"}
+	for _, tc := range []struct {
+		name, body      string
+		causes, defects []string
+	}{
+		{"definitions only", defect, nil, broke},
+		{"heading", defect + "## Root cause: the gate never ran\n", []string{"the gate never ran"}, broke},
+		{"heading with a dash", defect + "## Root cause — the gate never ran\n", []string{"the gate never ran"}, broke},
+		{"gloss after a dash", defect + "## Root cause — analysis\n- The gate never ran\n", []string{"The gate never ran"}, broke},
+		{"statement heading over evidence", defect + "## Root cause\n### The gate never ran\n- Run 12 was skipped\n", []string{"The gate never ran"}, broke},
+		{"topic heading over a cause", defect + "## Root cause\n### In CI\n- The gate never ran\n### Runner\nThe image was stale.\n", []string{"The gate never ran", "The image was stale."}, broke},
+		{"short heading alone", defect + "## Root cause\n### Stale cache\n", []string{"Stale cache"}, broke},
+		{"own prose over evidence", defect + "## Root cause\nThe gate never ran.\n### Timeline\n- 10:00 merged\n", []string{"The gate never ran."}, broke},
+		{"introduction", defect + "## Root cause\nTwo things went wrong:\n- The gate never ran\n", []string{"The gate never ran"}, broke},
+		{"label and section agree", "**Root cause:** the gate never ran\n" + defect + "## Root cause\n- The gate never ran\n", []string{"the gate never ran"}, broke},
+		{"undecided", defect + "## Root cause: TBD\n### In CI\nUnder investigation.\n### Runner\n- TBD\n", nil, broke},
+		{"template", defect + "## Root cause: [describe the failure]\n- <one line>\n", nil, broke},
+		{"inside audit", defect + "## Audit\n### Root cause\n- The gate never ran\n### Checks\n- Ran it\n", []string{"The gate never ran"}, broke},
+		{"fix of a root cause", defect + "## Audit\n### Root cause fixed\n- Ran it\n", nil, broke},
+		{"code and comments", defect + "```sh\n# Root cause: a comment\n- not an item\n```\n<!-- ## Root cause: a hint -->\n", nil, broke},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ReadDocument("# Retro\n\n## Definitions\n" + tc.body)
+			if !slices.Equal(d.Causes, tc.causes) || !slices.Equal(d.Defects, tc.defects) {
+				t.Errorf("causes %q, defects %q; want %q, %q", d.Causes, d.Defects, tc.causes, tc.defects)
+			}
+		})
+	}
+}
+
+func TestRLINT15_CriteriaAreNotDefects(t *testing.T) {
+	const rule = "- Every change is tested\n"
+	broke := []string{"A change was untested"}
+	for _, tc := range []struct {
+		name, content string
+		want          []string
+	}{
+		{"criteria heading", "## Definitions — acceptance criteria\n" + rule, nil},
+		{"criteria subsection", "## Definitions\n" + defect + "### Acceptance criteria\n#### For merges\n" + rule, broke},
+		{"defects inside criteria", "## Definitions — invariants\n" + rule + "### What broke\n" + defect, broke},
+		{"label", "## Definitions\n**Acceptance criteria**:\n" + rule + "**What broke:**\n" + defect, broke},
+		{"broken invariant", "## Definitions — the invariant violated\n" + defect, broke},
+		{"question", "## Definitions\n" + defect + "### Can the filter be refined?\n- No\n", broke},
+		{"metadata", "## Definitions\n- **Severity:** P1\n" + defect, broke},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if d := ReadDocument(tc.content); len(d.Causes) != 0 || !slices.Equal(d.Defects, tc.want) {
+				t.Errorf("causes %q, defects %q; want none, %q", d.Causes, d.Defects, tc.want)
+			}
+		})
+	}
+}
+
+// Adding a subsection heading must not move its lines to another part, and neither
+// may a part nested under another one stay in it.
+func TestRLINT16_SubsectionsKeepTheirPart(t *testing.T) {
+	names := map[string]Part{"Definitions": PartDefinitions, "2. Enforcement": PartEnforcement, "A — Audit": PartAudit, "Retro (prevention)": PartRetro}
+	for outer, part := range names {
+		for _, sub := range []string{"Browser", "Audit follow-ups", "Enforcement gaps", "Retro of the rollout", "Fixes", "Failure modes"} {
+			d := ReadDocument("## " + outer + "\n### " + sub + "\n#### Linux\n- x\n## Notes\n- y\n")
+			if got := partsOf(d); !slices.Equal(got, []Part{PartNone, part, part, part, PartNone}) {
+				t.Errorf("%s / %s: parts = %v", outer, sub, got)
+			}
+		}
+		for inner, want := range names {
+			d := ReadDocument("## " + outer + "\n### " + inner + "\n- x\n### Browser\n- y\n")
+			if got := partsOf(d); !slices.Equal(got, []Part{PartNone, part, want, part}) {
+				t.Errorf("%s / %s: parts = %v", outer, inner, got)
+			}
+		}
+	}
+}
+
+func partsOf(d *Document) []Part {
+	var out []Part
+	for _, s := range d.Sections {
+		out = append(out, s.Part)
+	}
+	return out
+}
+
+func TestUsesCurrentFormat(t *testing.T) {
+	for content, want := range map[string]bool{
+		"## Definitions\n": true, "### E — Enforcement: none yet\n": true,
+		"## Define\n## Enforce\n## Audit\n": false, "# Definitions of done\n": false, "```\n## Enforcement\n```\n": false,
+	} {
+		if got := UsesCurrentFormat(content); got != want {
+			t.Errorf("UsesCurrentFormat(%q) = %v", content, got)
+		}
+	}
+}

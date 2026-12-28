@@ -194,7 +194,7 @@ func TestAnalyzeRetro_CriteriaAreNotCauses(t *testing.T) {
 		{"defect subsection last", "## Definitions\n\n### Acceptance criteria\n\n" + rule + "\n### What broke\n\n- A change was untested\n", "A change was untested"},
 		{"defect under a criteria heading", "## Definitions — invariants\n\n" + rule + "\n### What broke\n\n- A change was untested\n", "A change was untested"},
 		{"nested criteria", "## Definitions\n\n- A change was untested\n\n### Acceptance criteria\n\n#### For merges\n\n" + rule, "A change was untested"},
-		{"named findings", "## Definitions\n\n### 1. The gate never ran\n\n- evidence\n\n### Acceptance criteria\n\n" + rule, "1. The gate never ran"},
+		{"named findings", "## Definitions\n\n### 1. The gate never ran\n\n- evidence\n\n### Acceptance criteria\n\n" + rule, "The gate never ran"},
 		{"numbered root cause", "## Definitions — acceptance criteria\n\n" + rule + "\n## Root cause\n\n1. The gate never ran\n", "The gate never ran"},
 		{"root cause in prose", "## Definitions\n\n- A change was untested\n\n## Root cause\n\nThe gate never ran.\n", "The gate never ran."},
 		{"root cause in the heading", "## Definitions — invariants\n\n" + rule + "\n## Root cause: the gate never ran\n", "the gate never ran"},
@@ -206,6 +206,9 @@ func TestAnalyzeRetro_CriteriaAreNotCauses(t *testing.T) {
 		{"placeholder with a promise", "## Definitions\n\n- A change was untested\n\n## Root cause\n\n- TBD after the vendor replies\n", "A change was untested"},
 		{"two root causes in prose", "## Definitions\n\n- A change was untested\n\n## Root cause: CI\n\n## Root cause\n\nThe gate never ran.\n\n## Root cause 2\n\nThe image was stale.\n", "CI|The gate never ran.|The image was stale."},
 		{"labelled cause in its section", "## Definitions\n\n- A change was untested\n\n## Root cause\n\n**Root cause:** the gate never ran\n", "the gate never ran"},
+		{"root cause under a topic", "## Definitions\n\n- A change was untested\n\n## Root cause\n\n### In CI\n\n- The gate never ran\n", "The gate never ran"},
+		{"template root cause", "## Definitions\n\n- A change was untested\n\n## Root cause: [describe the failure]\n", "A change was untested"},
+		{"empty nested root cause", "## Definitions\n\n- A change was untested\n\n### Root cause\n\nTBD\n", "A change was untested"},
 		{"empty root cause", "## Definitions\n\n- A change was untested\n\n## Root cause\n", "A change was untested"},
 		{"colon outside bold", "## Definitions\n\n**Acceptance criteria**:\n\n" + rule, ""},
 		{"plain label", "## Definitions\n\nAcceptance criteria:\n\n" + rule, ""},
@@ -300,6 +303,37 @@ func TestAnalyzeRetro_AuditFixes(t *testing.T) {
 	}
 }
 
+// An Audit entry is a fix only when it links a pull request or a bead, and the
+// first reference in reading order is the one that counts.
+func TestAnalyzeRetro_AuditReferences(t *testing.T) {
+	for _, tc := range []struct{ entry, want string }{
+		{"PR #123", "#123"},
+		{"[change](https://github.com/o/r/pull/123)", "#123"},
+		{"https://github.com/o/r/pull/7/files, then #456", "#7"},
+		{"#45, then https://github.com/o/r/pull/123", "#45"},
+		{"<https://github.com/o/r/pull/123>.", "#123"},
+		{"https://github.com/o/r/blob/main/docs/pull/123", ""},
+		{"https://example.com/o/r/pull/123", ""},
+		{"https://github.com/o/r/issues/9#123", ""},
+		{"https://github.com/o/r/issues/9#issuecomment-123", ""},
+	} {
+		t.Run(tc.entry, func(t *testing.T) {
+			p := writeTemp(t, "# R\n\n## Definitions\n\nMain broke.\n\n## Audit\n\n- Pinned it: "+tc.entry+"\n")
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "remediation"})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			got := ""
+			if acts := res.Lenses.Remediation.Actions; len(acts) > 0 {
+				got = acts[0].PR
+			}
+			if got != tc.want {
+				t.Errorf("PR = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A subsection stays in its DEAR part, and the next sibling or higher heading ends
 // the part. Audit keeps to entries that link a fix, at any depth.
 func TestAnalyzeRetro_SubsectionsStayInTheirPart(t *testing.T) {
@@ -315,6 +349,11 @@ func TestAnalyzeRetro_SubsectionsStayInTheirPart(t *testing.T) {
 		{"audit, two levels down", "## Audit\n\n### Browser\n\n#### Linux\n\n" + pin, []string{"Pin the toolchain (PR #123)"}},
 		{"audit follow-on heading in enforcement", "## Enforcement\n\n### Auditing the runner\n\n- Pin the toolchain\n", []string{"Pin the toolchain"}},
 		{"parts nested in a wrapper", "## Audit\n\n### Enforcement\n\n- Pin the toolchain\n\n### Audit (what was fixed)\n\n- Ran it\n", []string{"Pin the toolchain"}},
+		{"audit subsection named after fixes", "## Audit\n\n### Fixes\n\n" + pin, []string{"Pin the toolchain (PR #123)"}},
+		{"audit heading that mentions fixes", "## Audit — fixes\n\n" + pin, []string{"Pin the toolchain (PR #123)"}},
+		{"audit checklist", "## Audit\n\n- [x] Ran the suite\n- [x] Pin the toolchain (PR #123)\n", []string{"[x] Pin the toolchain (PR #123)"}},
+		{"placeholder check", "## Enforcement\n\n- None yet\n", nil},
+		{"enforcement table", "## Enforcement\n\n| Check | Where |\n| --- | --- |\n| Pin the toolchain | CI |\n", []string{"Pin the toolchain"}},
 		{"prevention subsection", "## Retro\n\n### Prevention\n\n#### Runner\n\n- Pin the toolchain\n", []string{"Pin the toolchain"}},
 	}
 	for _, tt := range tests {
