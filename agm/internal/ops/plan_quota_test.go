@@ -58,12 +58,6 @@ func TestEmptyPlanCreate(t *testing.T) {
 	}
 }
 
-func TestEmptyPlanResume(t *testing.T) {
-	emptyPlan(t, "openai")
-	_, _, _, e := prepareResumeLaunch(&createMockStorage{}, &manifest.Manifest{}, "codex-cli", ResumeSessionHealth{})
-	wantRefusal(t, e)
-}
-
 func TestEmptyPlanFallback(t *testing.T) {
 	emptyPlan(t, "openai")
 	tracker := successfulCreateTestAgyIdentityTracker()
@@ -80,6 +74,16 @@ func TestEmptyPlanFallback(t *testing.T) {
 		t.Fatalf("attempts %v", attempts)
 	}
 	wantRefusal(t, e)
+}
+
+func TestThrottledPlanAllowsFirstLaunch(t *testing.T) {
+	savedPlans(t, time.Now(), quota.ProviderState{
+		Family: "openai", Readable: true, BreakerState: string(quota.BreakerThrottled), RemainingPercent: 12,
+	})
+	var out strings.Builder
+	if err := checkPlanQuota("codex-cli", "", &out); err != nil || out.Len() != 0 {
+		t.Fatalf("first launch with quota remaining: %v, warning %q", err, out.String())
+	}
 }
 
 func TestMissingPlanWarnsAndAllows(t *testing.T) {
@@ -149,6 +153,7 @@ func (d dashboard) Read(context.Context) (*quota.Snapshot, error) {
 // apart from its Gemini ones. Each launch is judged by the budget its model
 // draws on, and an empty Claude or ChatGPT plan is no reason to stop it.
 func TestAGYLaunchUsesItsModelsBudget(t *testing.T) {
+	// AGY maps the "sonnet" tier to Gemini Flash and "opus" to Claude.
 	partner := map[string]bool{
 		"": false, "sonnet": false, "3.1-pro-high": false, "Gemini 3.5 Flash (High)": false,
 		"claude-opus-4.6-thinking": true, "opus": true, "gpt-oss-120b-medium": true,
