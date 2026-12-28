@@ -73,3 +73,4 @@ consumer changes a later decision in response.
 - [ADR-029](ADR-029-ralph-wiggum-merge-loop.md), mergeloop's host-tick design
 - [ADR-030](ADR-030-dependabot-auto-merge.md), existing narrow, mechanical auto-merge precedent
 - [ADR-031](ADR-031-agent-escalation-path.md), [ADR-032](ADR-032-escalate-to-supervisor.md), exception-path discipline and must-reach-human taxonomy
+- [ADR-034](ADR-034-squash-only-merge-contract.md), squash merges and the limits of automated PR creation

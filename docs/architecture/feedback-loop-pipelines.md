@@ -188,7 +188,14 @@ loop](#what-makes-a-loop-a-feedback-loop) above for what it would take to close 
 
 In Flow B's second diagram, the router sends benchmark evidence to a human
 reviewer. Queued requests wait for another admission check. Rejected requests
-end with an audit record. A decision table for automatic merges would need
+end with an audit record.
+
+ADR-034 keeps creation and merging separate. For routine agent changes,
+`safe-pr` opens the PR and does not arm auto-merge. After reviews and
+checks pass, `safe-merge` performs the squash merge. A benchmark result
+cannot authorize that step.
+
+A decision table for automatic merges would need
 separate review to address the following risks.
 
 - Any such table needs to exclude its own thresholds and safety constants from its own
@@ -397,6 +404,7 @@ and any change to merge policy for separate review.
 - `docs/adr/ADR-029-ralph-wiggum-merge-loop.md` (mergeloop's host-tick design, why webhooks were rejected for it)
 - `docs/adr/ADR-030-dependabot-auto-merge.md` (existing narrow, mechanical auto-merge precedent)
 - `docs/adr/ADR-031-agent-escalation-path.md`, `ADR-032-escalate-to-supervisor.md` (must-reach-human taxonomy, exception-path discipline)
+- [ADR-034](../adr/ADR-034-squash-only-merge-contract.md), squash merges and the limits of automated PR creation
 - `CONTEXT.md` (the DEAR retrospective loop, and the VROOM/AGM/Wayfinder vocabulary this document assumes)
 - C4 model: [c4model.com](https://c4model.com/), Context/Container/Component/Code levels
 - Factorio Logistics Train Network: mod portal and wiki documentation of provider/requester stations, dispatcher matching, and unmatched-request logging
