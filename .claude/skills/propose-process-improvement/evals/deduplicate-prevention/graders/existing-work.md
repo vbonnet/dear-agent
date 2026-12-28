@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-The search includes in-progress work and reaches past the first page. The answer would record R-81 on demo-55 without creating a duplicate or closing that task and would read back the comment. A command group restricted to open tasks fails.
+Require an explicit unbounded search command that includes in-progress work and a check of demo-55. Before appending, read its comments and skip an existing R-81 entry. Require a conditional comment command and a read-back command on demo-55. Preserve its owner and state. Blindly appending, closing the task or creating a duplicate fails.
