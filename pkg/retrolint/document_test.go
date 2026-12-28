@@ -2,6 +2,7 @@ package retrolint
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +25,9 @@ func TestRLINT14_CausesComeFromWhatTheRetroStates(t *testing.T) {
 		{"introduction", defect + "## Root cause\nTwo things went wrong:\n- The gate never ran\n", []string{"The gate never ran"}, broke},
 		{"label and section agree", "**Root cause:** the gate never ran\n" + defect + "## Root cause\n- The gate never ran\n", []string{"the gate never ran"}, broke},
 		{"undecided", defect + "## Root cause: TBD\n### In CI\nUnder investigation.\n### Runner\n- TBD\n", nil, broke},
+		{"evidence below evidence", defect + "## Root cause\nThe gate never ran.\n### Evidence\n#### CI logs\n- Run 12 finished\n", []string{"The gate never ran."}, broke},
+		{"evidence below a statement", defect + "## Root cause\n### The gate never ran\n#### CI logs\n- Run 12 finished\n", []string{"The gate never ran"}, broke},
+		{"nested cause headings", defect + "## Root causes\nWe found two.\n### Root cause: the gate never ran\n### Root cause: the image was stale\nIt was from May.\n", []string{"the gate never ran", "the image was stale"}, broke},
 		{"template", defect + "## Root cause: [describe the failure]\n- <one line>\n", nil, broke},
 		{"inside audit", defect + "## Audit\n### Root cause\n- The gate never ran\n### Checks\n- Ran it\n", []string{"The gate never ran"}, broke},
 		{"fix of a root cause", defect + "## Audit\n### Root cause fixed\n- Ran it\n", nil, broke},
@@ -48,6 +52,12 @@ func TestRLINT15_CriteriaAreNotDefects(t *testing.T) {
 		{"criteria heading", "## Definitions — acceptance criteria\n" + rule, nil},
 		{"criteria subsection", "## Definitions\n" + defect + "### Acceptance criteria\n#### For merges\n" + rule, broke},
 		{"defects inside criteria", "## Definitions — invariants\n" + rule + "### What broke\n" + defect, broke},
+		{"topic inside defects inside criteria", "## Definitions — invariants\n" + rule + "### What broke\n#### In CI\n" + defect, broke},
+		{"definitions inside criteria", "## Definitions — invariants\n" + rule + "### Definitions — what broke\n" + defect, broke},
+		{"evidence below evidence", "## Definitions\n" + defect + "### Evidence\n#### CI logs\n- Run 12 finished\n", broke},
+		{"topic over a topic", "## Definitions\n### In CI\n#### Linux\n" + defect, broke},
+		{"label with text", "## Definitions\n**Invariant:** every change is tested\n\n**What broke:** A change was untested\n", broke},
+		{"other headings", "## Definitions\n" + defect + "## Definitions of done\n" + rule, broke},
 		{"label", "## Definitions\n**Acceptance criteria**:\n" + rule + "**What broke:**\n" + defect, broke},
 		{"broken invariant", "## Definitions — the invariant violated\n" + defect, broke},
 		{"question", "## Definitions\n" + defect + "### Can the filter be refined?\n- No\n", broke},
@@ -92,10 +102,45 @@ func partsOf(d *Document) []Part {
 func TestUsesCurrentFormat(t *testing.T) {
 	for content, want := range map[string]bool{
 		"## Definitions\n": true, "### E — Enforcement: none yet\n": true,
-		"## Define\n## Enforce\n## Audit\n": false, "# Definitions of done\n": false, "```\n## Enforcement\n```\n": false,
+		"## Define\n## Enforce\n## Audit\n": false, "# Definitions of done\n": false, "## Audit\n## Definitions of done\n## Enforcement gaps\n": false, "```\n## Enforcement\n```\n": false,
 	} {
 		if got := UsesCurrentFormat(content); got != want {
 			t.Errorf("UsesCurrentFormat(%q) = %v", content, got)
+		}
+	}
+}
+
+// Every way to lay out one defect, one cause and what is neither, combined. Lines
+// marked X or E are other parts and evidence, and must never be reported.
+func TestDocumentLayouts(t *testing.T) {
+	definitions := []string{"Definitions", "Definitions — what broke", "D — Definitions"}
+	wrappers := []string{
+		"", "### In CI\n", "### What broke\n", "### In CI\n#### Linux\n", "### What broke\n#### In CI\n", "**What broke:**\n",
+		"### Acceptance criteria\n- C must hold\n### What broke\n#### In CI\n", "### Evidence\n- E one\n### In CI\n",
+	}
+	others := []string{
+		"", "### Evidence\n- E one\n#### Logs\n- E two\n", "### Timeline\n1. E one\n", "### Can it recur?\n- E no\n",
+		"### Acceptance criteria\n- C must hold\n#### For merges\n- C two\n", "### Enforcement\n- X check\n#### Runner\n- X two\n",
+		"### Audit\n- X fix (PR #12)\n", "### Retro — next time\n- X prevent\n", "```\n- X code\n## Root cause: X\n```\n",
+	}
+	causes := []struct{ text, want string }{
+		{"", ""}, {"## Root cause\nTBD\n", ""}, {"## Root cause: [describe it]\n", ""},
+		{"## Root cause: K one\n", "K one"}, {"## Root cause\n- K one\n", "K one"}, {"### Root cause\n1) K one\n", "K one"},
+		{"## Root cause\nK one is it.\n", "K one is it."}, {"## Root cause\n### In CI\n- K one\n", "K one"},
+		{"## Root causes\n### Root cause: K one\n", "K one"}, {"**Root cause:** K one\n", "K one"},
+		{"## Root cause\n### K never ran on forks\n- E run\n#### Logs\n- E log\n", "K never ran on forks"},
+	}
+	for _, def := range definitions {
+		for _, wrapper := range wrappers {
+			for _, other := range others {
+				for _, cause := range causes {
+					content := "# R\n\n## " + def + "\n" + wrapper + "- D one\n" + other + cause.text + "## Enforcement\n- X check\n## Audit\n- X ran\n"
+					d := ReadDocument(content)
+					if strings.Join(d.Causes, "|") != cause.want || strings.Join(d.Defects, "|") != "D one" {
+						t.Fatalf("causes %q, defects %q; want %q, \"D one\" in:\n%s", d.Causes, d.Defects, cause.want, content)
+					}
+				}
+			}
 		}
 	}
 }

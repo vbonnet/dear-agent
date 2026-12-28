@@ -20,12 +20,31 @@ const (
 	PartRetro
 )
 
+// role says how the lines under a heading in Definitions or a root-cause section are
+// read. Subsections inherit it.
+type role int
+
+const (
+	// roleFindings: the lines say what broke, or why.
+	roleFindings role = iota
+	// roleCriteria: they say what should be true.
+	roleCriteria
+	// roleNamed: the heading itself is the finding, and they are its evidence.
+	roleNamed
+	// roleEvidence: they are evidence, background or a question.
+	roleEvidence
+)
+
 // Section is one heading of a retro and the lines under it, up to the next heading.
 type Section struct {
 	Heading string // without its number or letter: "Audit" for "## 3. Audit"
 	Level   int
 	Part    Part
 	Body    []string
+
+	opens bool // the heading opens its part, rather than being a subsection of it
+	role  role
+	split bool // it has subsections
 }
 
 // Document is a retro in the current format: Definitions, Enforcement, Audit, Retro.
@@ -44,7 +63,7 @@ var (
 	hiddenRe  = regexp.MustCompile(`(?s)<!--.*?-->|<details>.*?</details>`)
 	headingRe = regexp.MustCompile(`^(#{1,6})\s+(.*\S)\s*$`)
 	markerRe  = regexp.MustCompile(`^(?:\d+[.)]|[A-Za-z]\s*[.):—–-])\s*`)
-	itemRe    = regexp.MustCompile(`^\s*(?:\d+\.|[-*])\s+(.*\S)\s*$`)
+	itemRe    = regexp.MustCompile(`^\s*(?:\d+[.)]|[-*+])\s+(.*\S)\s*$`)
 	// labelRe matches a bold label, with its colon inside or outside the bold.
 	labelRe = regexp.MustCompile(`^\*\*([^*]+)(?::\*\*|\*\*:)\s*(.*)$`)
 	metaRe  = regexp.MustCompile(`(?i)^(?:date|severity|status|authors?|owners?)$`)
@@ -52,10 +71,12 @@ var (
 	partNames = map[string]Part{
 		"definitions": PartDefinitions, "enforcement": PartEnforcement, "audit": PartAudit, "retro": PartRetro,
 	}
-	partPrefixRe = regexp.MustCompile(`(?i)^(definitions|enforcement|audit|retro)`)
 	// partNameRe is a part's name with at most a gloss: "Audit" or "Audit (what was
 	// fixed)", but not "Audit follow-ups".
-	partNameRe = regexp.MustCompile(`(?i)^(definitions|enforcement|audit|retro)(?:\s*$|\s*[(:—–]|\s+-)`)
+	partNameRe = regexp.MustCompile(`(?i)^(definitions|enforcement|audit|retro)(?:\s*$|\s*[(:—–/,&+]|\s+-)`)
+	// retroRe also opens the Retro part when no other part encloses it, as in "Retro
+	// action items".
+	retroRe = regexp.MustCompile(`(?i)^retro\b`)
 
 	causeHeadingRe = regexp.MustCompile(`(?i)^(?:(?:the|our|main|primary|actual|likely|underlying)\s+)*root[ -]causes?\b|^why this happened\b`)
 	causeFixRe     = regexp.MustCompile(`(?i)root[ -]causes?\s+(?:fix|remed|follow)`)
@@ -78,11 +99,10 @@ var (
 )
 
 // UsesCurrentFormat reports whether a retro follows the current format. Only the
-// current format has a Definitions or an Enforcement heading.
+// current format has a part named Definitions or Enforcement.
 func UsesCurrentFormat(content string) bool {
 	return slices.ContainsFunc(readSections(content), func(s Section) bool {
-		m := partPrefixRe.FindStringSubmatch(s.Heading)
-		return s.Level > 1 && m != nil && (partNames[strings.ToLower(m[1])] == PartDefinitions || partNames[strings.ToLower(m[1])] == PartEnforcement)
+		return s.Level > 1 && s.opens && (s.Part == PartDefinitions || s.Part == PartEnforcement)
 	})
 }
 
@@ -92,10 +112,12 @@ func ReadDocument(content string) *Document {
 	for i := 0; i < len(d.Sections); {
 		n := 1 // the root-cause section and its subsections are read as one
 		if s := d.Sections[i]; s.Part == PartRootCause {
-			for i+n < len(d.Sections) && d.Sections[i+n].Part == PartRootCause && d.Sections[i+n].Level > s.Level {
+			for i+n < len(d.Sections) && d.Sections[i+n].Part == PartRootCause && !d.Sections[i+n].opens {
 				n++
 			}
-			d.Causes = append(d.Causes, sectionCauses(d.Sections[i:i+n])...)
+			// "Root causes" over one or more "Root cause: ..." only introduces them.
+			intro := i+n < len(d.Sections) && d.Sections[i+n].Part == PartRootCause && d.Sections[i+n].Level > s.Level
+			d.Causes = append(d.Causes, sectionCauses(d.Sections[i:i+n], !intro)...)
 		} else {
 			d.Causes = append(d.Causes, labelledCauses(s.Body)...)
 		}
@@ -117,7 +139,7 @@ func ReadDocument(content string) *Document {
 // ends the part.
 func readSections(content string) []Section {
 	sections := []Section{{}}
-	var open []Section // the enclosing headings
+	var open []int // indexes of the enclosing headings
 	fence := ""
 	titled := false
 	for line := range strings.SplitSeq(hiddenRe.ReplaceAllString(content, ""), "\n") {
@@ -138,17 +160,19 @@ func readSections(content string) []Section {
 			titled = true
 			continue
 		}
-		s := Section{Heading: markerRe.ReplaceAllString(m[2], ""), Level: len(m[1])}
-		for len(open) > 0 && open[len(open)-1].Level >= s.Level {
+		s := Section{Heading: markerRe.ReplaceAllString(plain(m[2]), ""), Level: len(m[1])}
+		for len(open) > 0 && sections[open[len(open)-1]].Level >= s.Level {
 			open = open[:len(open)-1]
 		}
-		enclosing := PartNone
+		var parent Section
 		if len(open) > 0 {
-			enclosing = open[len(open)-1].Part
+			parent = sections[open[len(open)-1]]
+			sections[open[len(open)-1]].split = true
 		}
-		s.Part = partOf(enclosing, s.Heading)
-		open = append(open, s)
+		s.Part, s.opens = partOf(parent.Part, s.Heading)
+		s.role = roleOf(parent, s)
 		sections = append(sections, s)
+		open = append(open, len(sections)-1)
 	}
 	return sections
 }
@@ -163,37 +187,59 @@ func fenceMark(line string) string {
 	return ""
 }
 
-func partOf(enclosing Part, heading string) Part {
+// partOf returns the part of a section and whether its heading opens that part.
+func partOf(enclosing Part, heading string) (part Part, opens bool) {
 	if m := partNameRe.FindStringSubmatch(heading); m != nil {
-		return partNames[strings.ToLower(m[1])]
+		return partNames[strings.ToLower(m[1])], true
 	}
 	if causeHeadingRe.MatchString(heading) && !causeFixRe.MatchString(heading) {
-		return PartRootCause
+		return PartRootCause, true
 	}
-	if enclosing != PartNone {
-		return enclosing
+	if enclosing == PartNone && retroRe.MatchString(heading) {
+		return PartRetro, true
 	}
-	if m := partPrefixRe.FindStringSubmatch(heading); m != nil {
-		return partNames[strings.ToLower(m[1])]
-	}
-	return PartNone
+	return enclosing, false
 }
 
+func roleOf(parent, s Section) role {
+	switch topic := topicRe.MatchString(s.Heading); {
+	case s.opens && statesCriteria(s.Heading):
+		return roleCriteria
+	case s.opens:
+		return roleFindings
+	case parent.role == roleNamed || parent.role == roleEvidence || asideRe.MatchString(s.Heading):
+		return roleEvidence
+	case topic:
+		return roleFindings
+	case parent.role == roleCriteria || statesCriteria(s.Heading):
+		return roleCriteria
+	case len(strings.Fields(s.Heading)) >= statementWords:
+		return roleNamed
+	}
+	return roleFindings
+}
+
+// statementWords is the length from which a heading states a finding, such as "The
+// gate never ran". A shorter one, such as "In CI", is a topic over its findings.
+const statementWords = 4
+
 // sectionCauses returns what a root-cause section and its subsections state. Its own
-// first paragraph counts unless its heading or a list already names the cause.
-func sectionCauses(sections []Section) []string {
+// first paragraph counts when prose is set, unless its heading or a list already
+// names the cause.
+func sectionCauses(sections []Section, prose bool) []string {
 	first := sections[0]
 	var own []string
-	if m := causeInHeadingRe.FindStringSubmatch(first.Heading); m != nil && (m[1] != "" || isStatement(m[2])) {
+	if m := causeInHeadingRe.FindStringSubmatch(first.Heading); m != nil && (m[1] != "" || len(strings.Fields(m[2])) >= statementWords) {
 		own = append(own, m[1]+m[2])
 	}
 	own = append(own, labelledCauses(first.Body)...)
 	own = decided(append(own, items(first.Body, false)...))
-	if len(own) == 0 {
+	if len(own) == 0 && prose {
 		own = decided([]string{firstParagraph(first.Body)})
 	}
-	prose := len(own) == 0
+	prose = len(own) == 0
 	for _, s := range sections[1:] {
+		own = append(own, labelledCauses(s.Body)...)
 		own = append(own, subsectionFindings(s, prose)...)
 	}
 	return own
@@ -202,47 +248,33 @@ func sectionCauses(sections []Section) []string {
 // definitionDefects returns what the Definitions part says broke, in order.
 func definitionDefects(sections []Section) []string {
 	var out []string
-	partLevel, criteriaLevel := 0, 0 // 0 is outside
 	for _, s := range sections {
-		if s.Level <= criteriaLevel {
-			criteriaLevel = 0
-		}
-		if s.Level <= partLevel {
-			partLevel = 0
-		}
-		if s.Part != PartDefinitions {
-			continue
-		}
-		outer := partLevel == 0 || partNameRe.MatchString(s.Heading)
-		if outer {
-			partLevel = s.Level
-		}
-		if criteriaLevel == 0 && statesCriteria(s.Heading) {
-			criteriaLevel = s.Level
-		}
 		switch {
-		case outer:
-			out = append(out, decided(items(s.Body, criteriaLevel > 0))...)
-		case criteriaLevel == 0 || topicRe.MatchString(s.Heading):
+		case s.Part != PartDefinitions:
+		case s.opens:
+			out = append(out, decided(items(s.Body, s.role == roleCriteria))...)
+		default:
 			out = append(out, subsectionFindings(s, true)...)
 		}
 	}
 	return out
 }
 
-// subsectionFindings returns the causes or defects that a subsection names. A heading
-// of four words or more is the finding, and the lines under it are its evidence. A
-// shorter one, such as "In CI", is a topic: its items are the findings, or failing
-// that its first paragraph (if prose is set), or the heading itself.
+// subsectionFindings returns the causes or defects that a subsection names: its
+// heading, or under a topic its items, or failing that its first paragraph (if prose
+// is set), or a topic that stands alone.
 func subsectionFindings(s Section, prose bool) []string {
-	if asideRe.MatchString(s.Heading) {
+	switch s.role {
+	case roleEvidence:
 		return nil
-	}
-	topic := topicRe.MatchString(s.Heading) || causeHeadingRe.MatchString(s.Heading)
-	if !topic && isStatement(s.Heading) {
+	case roleNamed:
 		return decided([]string{s.Heading})
+	case roleCriteria:
+		return decided(items(s.Body, true))
+	case roleFindings:
 	}
-	if found := decided(append(labelledCauses(s.Body), items(s.Body, false)...)); len(found) > 0 {
+	listed := items(s.Body, false)
+	if found := decided(listed); len(found) > 0 {
 		return found
 	}
 	if text := firstParagraph(s.Body); text != "" {
@@ -251,8 +283,8 @@ func subsectionFindings(s Section, prose bool) []string {
 		}
 		return decided([]string{text})
 	}
-	if topic || len(items(s.Body, false)) > 0 { // nothing decided under it
-		return nil
+	if s.split || topicRe.MatchString(s.Heading) || len(listed) > 0 {
+		return nil // its subsections say, or nothing is decided under it
 	}
 	return decided([]string{s.Heading})
 }
@@ -272,10 +304,6 @@ func otherCauses(sections []Section) []string {
 
 func statesCriteria(label string) bool {
 	return criteriaRe.MatchString(label) && !brokenRe.MatchString(label)
-}
-
-func isStatement(text string) bool {
-	return len(strings.Fields(text)) >= 4
 }
 
 // decided drops the statements that say nothing yet, and Markdown emphasis.
@@ -335,27 +363,40 @@ func items(body []string, criteria bool) []string {
 			criteria = false // read by labelledCauses, items after it are causes
 			continue
 		}
-		text, isItem := strings.TrimSpace(line), false
-		if m := itemRe.FindStringSubmatch(line); m != nil {
-			text, isItem = m[1], true
-		}
-		m := labelRe.FindStringSubmatch(text)
-		switch {
-		case m != nil && isItem && m[2] != "":
-			if statesCriteria(m[1]) || isMetadata(text) {
-				continue
+		m := itemRe.FindStringSubmatch(line)
+		if m == nil {
+			var finding string
+			if finding, criteria = readLabel(strings.TrimSpace(line), criteria); finding != "" {
+				out = append(out, finding)
 			}
-		case m != nil:
-			criteria = statesCriteria(m[1])
 			continue
-		case !isItem && strings.HasSuffix(text, ":"):
-			criteria = statesCriteria(text)
 		}
-		if isItem && !criteria {
-			out = append(out, text)
+		switch label := labelRe.FindStringSubmatch(m[1]); {
+		case label != nil && label[2] == "":
+			criteria = statesCriteria(label[1])
+		case label != nil && (statesCriteria(label[1]) || isMetadata(m[1])):
+			// its own label says it is not a finding
+		case !criteria:
+			out = append(out, m[1])
 		}
 	}
 	return out
+}
+
+// readLabel reads a line that is not a list item. It returns the finding of a line
+// such as "**What broke:** the gate never ran", and whether the items after the line
+// are criteria.
+func readLabel(text string, criteria bool) (finding string, after bool) {
+	if m := labelRe.FindStringSubmatch(text); m != nil {
+		if topicRe.MatchString(m[1]) {
+			finding = m[2]
+		}
+		return finding, statesCriteria(m[1])
+	}
+	if strings.HasSuffix(text, ":") {
+		return "", statesCriteria(text)
+	}
+	return "", criteria
 }
 
 func isMetadata(item string) bool {
