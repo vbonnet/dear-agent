@@ -74,6 +74,7 @@ func TestMissingReviews(t *testing.T) {
 		"Gemini review has no verdict":          {codex, []ghPost{geminiSays("owner", reviewedSHA, "Changes needed.")}, reviewedSHA, false, []string{"Gemini"}},
 		"Gemini review has two verdicts":        {codex, []ghPost{geminiSays("owner", reviewedSHA, clean+"Gemini verdict: findings\n")}, reviewedSHA, false, []string{"Gemini"}},
 		"a later Gemini review found problems":  {codex, append(gemini[:1:1], geminiSays("owner", reviewedSHA, "Gemini verdict: findings\n")), reviewedSHA, false, []string{"Gemini"}},
+		"a later Gemini review has no verdict":  {codex, append(gemini[:1:1], geminiSays("owner", reviewedSHA, "Changes needed.")), reviewedSHA, false, []string{"Gemini"}},
 		"the Gemini review was dismissed":       {codex, inState("DISMISSED"), reviewedSHA, false, []string{"Gemini"}},
 		"the Gemini review is a draft":          {codex, inState("PENDING"), reviewedSHA, false, []string{"Gemini"}},
 		"a stranger posted the Gemini review":   {codex, []ghPost{geminiSays("stranger", reviewedSHA, clean)}, reviewedSHA, false, []string{"Gemini"}},

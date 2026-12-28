@@ -90,8 +90,10 @@ func lastCodexClean(comments []ghPost) string {
 }
 
 // lastGeminiClean returns the commit of the newest Gemini review if its verdict
-// was clean, or "". A dismissed or unsubmitted review counts for nothing. Only the repository owner's account or the repository's own
-// workflow can post one: anyone may review a public pull request.
+// was clean, or "". A newer review without a readable verdict cancels an older
+// clean one. A dismissed or unsubmitted review counts for nothing. Only the
+// repository owner's account or the repository's own workflow can post one:
+// anyone may review a public pull request.
 func lastGeminiClean(reviews []ghPost, owner string) string {
 	commit := ""
 	for _, r := range reviews {
@@ -102,11 +104,11 @@ func lastGeminiClean(reviews []ghPost, owner string) string {
 			continue
 		}
 		head := geminiReviewed.FindStringSubmatch(r.Body)
-		verdict := geminiVerdict.FindAllStringSubmatch(r.Body, -1)
-		if head == nil || len(verdict) == 0 {
+		if head == nil {
 			continue
 		}
 		commit = ""
+		verdict := geminiVerdict.FindAllStringSubmatch(r.Body, -1)
 		if len(verdict) == 1 && verdict[0][1] == "clean" {
 			commit = head[1]
 		}
