@@ -5,7 +5,7 @@
      present at this revision. cmd/retro-lint/SPEC.owner delegates here.
 
      Domain (pkg/retrolint/*_test.go):
-       RLINT-01 through RLINT-07, RLINT-12, RLINT-13.
+       RLINT-01 through RLINT-07, RLINT-12 through RLINT-16.
 
      CLI (cmd/retro-lint/main_test.go):
        RLINT-08 through RLINT-11. -->
@@ -29,6 +29,10 @@ The retrospective guard linter solves this by parsing retrospectives for a
 structured `Guards:` block, verifying that declared artifacts exist in the
 target codebase, enforcing bead tracking for deferred items, and maintaining
 a grandfathered baseline with ratchet enforcement.
+
+The package also reads the parts of a retrospective in the current DEAR format.
+`agm` and the engram reflection reader share that reading, so both report the
+same causes for the same document.
 
 ## Applicability
 
@@ -64,8 +68,15 @@ and as an absence-alarm probe.
 
 **RLINT-13** While ratchet mode and absence-alarm mode are both enabled, the system shall report FAIL when the ratchet finds baseline errors, regardless of absence status.
 
+**RLINT-14** When a retrospective in the current format (Definitions, Enforcement, Audit, Retro) is read, the system shall report as causes only what it states as its root cause, in a heading, a labelled line, a list, or a first paragraph, and shall ignore a cause that is still a placeholder.
+
+**RLINT-15** When Definitions is read, the system shall report what broke and shall leave out acceptance criteria and invariants, because they say what should be true.
+
+**RLINT-16** When a section has subsections, the system shall keep them in the part that encloses them until a sibling or higher heading, unless a subsection is headed as the root cause or names another part.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/audit_package_guardrails.feature`
 - Package tests: `pkg/retrolint/retrolint_test.go` (RLINT-01..RLINT-07, RLINT-12, RLINT-13)
+- Package tests: `pkg/retrolint/document_test.go` (RLINT-14..RLINT-16)
 - CLI tests: `cmd/retro-lint/main_test.go` (RLINT-08..RLINT-11)

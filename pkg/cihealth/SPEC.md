@@ -21,7 +21,7 @@ here for behaviour.
 
 The package also renders the incident brief the main-health watchdog files. The
 brief is not a completed DEAR retrospective: at detection time nothing has been
-executed and there is no outcome to audit.
+fixed, so no check holds the rule yet and there is no outcome to audit.
 
 ## EARS Requirements
 
@@ -68,7 +68,7 @@ unresolved fact can never be dressed up as a finding about selection.
 
 **CIHEALTH-16** When a brief is rendered, the system shall identify the failing check, the main SHA, and the class; shall list required contexts in a deterministic sorted order labelled as the ruleset read at analysis time; and shall report required contexts as not established when the ruleset could not be read.
 
-**CIHEALTH-17** When a brief is rendered, the system shall state that it is not a completed retrospective and shall emit empty `Execute` and `Audit` sections for the fixer to complete, because DEAR requires an executed fix and an audited outcome.
+**CIHEALTH-17** When a brief is rendered, the system shall state that it is not a completed retrospective and shall emit empty `Enforcement` and `Audit` sections for the fixer to complete, because DEAR requires a named check that holds the rule and an audited outcome.
 
 **CIHEALTH-18** When the class's remedy is not to move or widen the check pre-merge, the system shall omit the prevention-versus-cure verdict and shall state in that class's own terms why placement is not the decision, because a placement verdict would contradict the finding it accompanies.
 

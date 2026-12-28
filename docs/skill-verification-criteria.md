@@ -3,8 +3,8 @@
 # Per-Skill Verification Criteria
 
 A living convention for declaring, auditing, and enforcing "done" evidence at
-the skill level — integrating with the **Audit** step of DEAR (Define →
-Execute → **Audit** → Retro).
+the skill level — integrating with the **Audit** step of DEAR (Definitions →
+Enforcement → **Audit** → Retro).
 
 ---
 

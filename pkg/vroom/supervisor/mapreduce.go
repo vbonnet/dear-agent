@@ -33,8 +33,8 @@ import (
 // The coordinator owns no long-lived loop; it is invoked once per spec by a
 // supervisor (typically the Orchestrator, which both dispatches work and is
 // accountable for the merge gate). All decisions are written to the
-// decision trail so the Define→Execute→Audit narrative of a spec's execution
-// is reconstructable.
+// decision trail so how a spec was defined, executed, and audited is
+// reconstructable.
 
 // Spec is the unit a MapReduceCoordinator executes. It declares the
 // constraints the finished work must satisfy and the interfaces it must
