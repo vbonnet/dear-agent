@@ -179,17 +179,25 @@ func TestSourceStatusOutranksCachedSampleAge(t *testing.T) {
 			}
 			meter := quota.New(quota.Options{Reader: quota.CodexBarReader{}, Now: func() time.Time { return now }})
 			state := quota.BuildState(s, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+			ageReason := "future"
+			if offset < 0 {
+				ageReason = "old"
+			}
 			for _, tc := range []struct {
 				family string
 				want   quota.Availability
 				reason string
+				stale  bool
 			}{
-				{"gemini", quota.AvailabilityDisabled, "disabled"},
-				{quota.PartnerFamily, quota.AvailabilityDisabled, "disabled"},
-				{"anthropic", quota.AvailabilityAuthRequired, "credentials"},
-				{"openai", quota.AvailabilityUnavailable, ""},
+				{"gemini", quota.AvailabilityDisabled, "disabled", false},
+				{quota.PartnerFamily, quota.AvailabilityDisabled, "disabled", false},
+				{"anthropic", quota.AvailabilityAuthRequired, "credentials", false},
+				{"openai", quota.AvailabilityUnavailable, ageReason, offset < 0},
 			} {
 				d := quota.Evaluate(s, tc.family, now, quota.Policy{})
+				if d.Stale != tc.stale {
+					t.Errorf("%s stale = %t, want %t", tc.family, d.Stale, tc.stale)
+				}
 				if d.Known() || d.Availability != tc.want || !strings.Contains(d.Reason, tc.reason) {
 					t.Errorf("decision for %s: got %s (%s), want %s and no routing advice", tc.family, d.Availability, d.Reason, tc.want)
 				}
