@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -46,7 +47,16 @@ func TestClaudeFeedback(t *testing.T) {
 	if got := run(stop, bad); got.Decision != "" {
 		t.Fatal(got)
 	}
-	run(`{"hook_event_name":"UserPromptSubmit","session_id":"s"}`, good)
+	const sibling = `{"session_id":"other","hook_event_name":"Stop","stop_hook_active":false}`
+	if got := run(sibling, bad); got.Decision != "block" {
+		t.Fatalf("another session lost its first warning: %+v", got)
+	}
+	if got := review("/repo", strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"s"}`), nil); got != (response{}) {
+		t.Fatalf("prompt reset: %+v", got)
+	}
+	if got := run(sibling, bad); got.Decision != "" {
+		t.Fatalf("a prompt in a different session reset this one: %+v", got)
+	}
 	if got := run(stop, bad); got.Decision != "block" {
 		t.Fatal(got)
 	}
@@ -62,8 +72,8 @@ func TestInvalidInputYieldsBeforeEvaluation(t *testing.T) {
 
 func TestUnavailableStateYieldsOnlyOnContinuation(t *testing.T) {
 	t.Setenv("HOME", "")
-	t.Setenv("XDG_CACHE_HOME", "relative")
-	for _, active := range []string{"false", "true"} {
+	t.Setenv("XDG_CACHE_HOME", "")
+	for _, active := range []string{"true", "false", "false"} {
 		data := `{"session_id":"s","hook_event_name":"SubagentStop","stop_hook_active":` + active + "}"
 		got := review("/repo", strings.NewReader(data), func(string) specguard.Result {
 			return specguard.Result{Decision: specguard.DecisionReminder}
@@ -85,27 +95,36 @@ func TestStopChecksTheWorktreeInUse(t *testing.T) {
 	gittest.InitRepo(t, project)
 	gittest.InitRepo(t, other)
 	gittest.Run(t, project, "worktree", "add", worktree)
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Fatal(err)
+	}
 	bad := specguard.Result{Decision: specguard.DecisionBlock}
 	stop := func(event, cwd string) (checked string, blocked bool) {
 		data, err := json.Marshal(map[string]any{"hook_event_name": event, "session_id": "s", "stop_hook_active": false, "cwd": cwd})
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := review(project, strings.NewReader(string(data)), func(root string) specguard.Result {
+		out := review(alias, strings.NewReader(string(data)), func(root string) specguard.Result {
 			checked = root
 			return bad
 		})
 		return checked, out.Decision == "block"
 	}
-	for _, tc := range []struct{ cwd, want string }{
-		{project, project}, {worktree, worktree}, {other, project}, {dir, project}, {"", project},
+	for _, tc := range []struct {
+		cwd, want string
+		block     bool
+	}{
+		{project, project, true}, {worktree, worktree, true}, {other, project, false}, {dir, project, false}, {"", project, false},
 	} {
-		if got, _ := stop("Stop", tc.cwd); got != tc.want {
-			t.Errorf("cwd %q checked %q, want %q", tc.cwd, got, tc.want)
+		if got, blocked := stop("Stop", tc.cwd); got != tc.want || blocked != tc.block {
+			t.Errorf("cwd %q checked %q, blocked=%t, want %q, blocked=%t", tc.cwd, got, blocked, tc.want, tc.block)
 		}
 	}
 	// A prompt sent from the checkout also starts the worktree afresh.
-	stop("UserPromptSubmit", project)
+	if got := review(project, strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"s"}`), nil); got != (response{}) {
+		t.Fatal(got)
+	}
 	for _, cwd := range []string{project, worktree} {
 		if _, blocked := stop("Stop", cwd); !blocked {
 			t.Errorf("no feedback for %s after a new prompt", cwd)

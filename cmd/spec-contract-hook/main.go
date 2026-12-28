@@ -51,7 +51,13 @@ func review(project string, r io.Reader, evaluate func(root string) specguard.Re
 	if err != nil || len(data) > limit || json.Unmarshal(data, &in) != nil || in.Session == "" || len(in.Session) > 4096 {
 		return invalid
 	}
-	session := fmt.Sprintf("%x", sha256.Sum256([]byte(project+"\x00"+in.Session)))
+	// A prompt and its stops may name the same checkout through different
+	// symlinks. Use Git's worktree root for both reset and deduplication.
+	shared, projectRoot, err := locate(project)
+	if err != nil {
+		projectRoot = project
+	}
+	session := fmt.Sprintf("%x", sha256.Sum256([]byte(projectRoot+"\x00"+in.Session)))
 	if in.Event == "UserPromptSubmit" {
 		if _, err := claim(session, ""); err != nil {
 			return response{SystemMessage: "Could not reset SPEC feedback for this prompt."}
@@ -61,15 +67,14 @@ func review(project string, r io.Reader, evaluate func(root string) specguard.Re
 	if (in.Event != "Stop" && in.Event != "SubagentStop") || in.Active == nil {
 		return invalid
 	}
-	root := workingRoot(project, in.Dir)
+	root := workingRoot(shared, projectRoot, in.Dir)
 	return feedback(session, root, *in.Active, evaluate(root))
 }
 
 // workingRoot finds the worktree where the session is working, which may not be
 // the checkout where it started. Another repository's files are not ours to check.
-func workingRoot(project, dir string) string {
-	own, _, err := locate(project)
-	if err != nil || dir == "" {
+func workingRoot(own, project, dir string) string {
+	if own == "" || dir == "" {
 		return project
 	}
 	shared, root, err := locate(dir)
