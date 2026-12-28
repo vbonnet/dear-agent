@@ -40,6 +40,10 @@ func startAllowlistProxy(ctx context.Context, hosts []string, onSocket bool) (*a
 		if err != nil {
 			return nil, err
 		}
+		// The sandbox gets the socket at its real path.
+		if dir, err = realPath(dir); err != nil {
+			return nil, errors.Join(err, os.RemoveAll(dir))
+		}
 		p.socket = filepath.Join(dir, "proxy")
 		network, address = "unix", p.socket
 	}

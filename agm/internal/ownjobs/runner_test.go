@@ -326,6 +326,56 @@ func TestRunIsIsolatedAndGraded(t *testing.T) {
 	}
 }
 
+// A person may keep a cache on another disk and link to it from the home
+// folder, which the sandbox hides together with the links in it.
+func TestRunFollowsALinkOutOfAHiddenFolder(t *testing.T) {
+	f := newFixture(t, "add the numbers")
+	home, _ := os.UserHomeDir()
+	link := filepath.Join(home, "cache")
+	if err := os.Symlink(f.config.StateDir, link); err != nil {
+		t.Fatal(err)
+	}
+	f.config.StateDir = link
+	if result := f.run(t); !result.Solved || result.Error != "" {
+		t.Errorf("result = %+v", result)
+	}
+}
+
+func TestSandboxGetsRealPaths(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, link := filepath.Join(root, "target"), filepath.Join(root, "link")
+	if err := errors.Join(os.Mkdir(target, 0o700), os.Symlink(target, link)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", link)
+	t.Setenv("GOMODCACHE", link)
+	run, err := newWorkspace(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goEnv, err := goPaths(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{"workspace": run.repo, "module cache": goEnv.modules}
+	if runtime.GOOS == "linux" { // elsewhere the proxy has no socket
+		proxy, err := startAllowlistProxy(t.Context(), nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer proxy.close()
+		paths["socket"] = proxy.socket
+	}
+	for name, path := range paths {
+		if !strings.HasPrefix(path, target) {
+			t.Errorf("the %s is at %s, want it below %s", name, path, target)
+		}
+	}
+}
+
 func TestRunOutcomes(t *testing.T) {
 	for name, tt := range map[string]struct {
 		prompt, harness string

@@ -34,6 +34,9 @@ func newWorkspace(stateDir string) (workspace, error) {
 	if err != nil {
 		return w, err
 	}
+	if root, err = realPath(root); err != nil {
+		return w, errors.Join(err, os.RemoveAll(root))
+	}
 	w = workspace{
 		root: root, repo: filepath.Join(root, "repo"), home: filepath.Join(root, "home"),
 		temp: filepath.Join(root, "tmp"), goCache: filepath.Join(root, "gocache"),
@@ -92,6 +95,12 @@ func (r *Runner) warmCache(ctx context.Context, job Job, run workspace) error {
 	if err := os.MkdirAll(filepath.Dir(r.warmCacheDir(job)), 0o700); err != nil {
 		return err
 	}
+	// What Go compiles depends on where the modules are, so they have to be
+	// where the attempt finds them.
+	goEnv, err := goPaths(ctx)
+	if err != nil {
+		return err
+	}
 	// Another run may be warming the same job; the first to finish wins.
 	building, err := os.MkdirTemp(filepath.Dir(r.warmCacheDir(job)), "partial-")
 	if err != nil {
@@ -104,7 +113,7 @@ func (r *Runner) warmCache(ctx context.Context, job Job, run workspace) error {
 	}
 	for _, args := range steps {
 		cmd := exec.CommandContext(ctx, "go", args...)
-		cmd.Dir, cmd.Env = run.repo, append(os.Environ(), "GOCACHE="+building, "GOWORK=off", "GOFLAGS=")
+		cmd.Dir, cmd.Env = run.repo, append(os.Environ(), "GOCACHE="+building, "GOMODCACHE="+goEnv.modules, "GOWORK=off", "GOFLAGS=")
 		if output, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("go %s: %w: %s", args[0], err, tail(output))
 		}
@@ -305,7 +314,27 @@ func goPaths(ctx context.Context) (goEnvironment, error) {
 		return goEnvironment{}, fmt.Errorf("go env: %w", err)
 	}
 	root, modules, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
+	if root, err = realPath(root); err != nil {
+		return goEnvironment{}, err
+	}
+	if modules, err = realPath(modules); err != nil {
+		return goEnvironment{}, err
+	}
 	return goEnvironment{root, modules}, nil
+}
+
+// realPath resolves the symbolic links in a path that is named inside the
+// sandbox, where a link that lies in a hidden folder is gone. After an error,
+// and for a path that doesn't exist yet, it returns the path as it was.
+func realPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, nil
+	}
+	if err != nil {
+		return path, err
+	}
+	return resolved, nil
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
