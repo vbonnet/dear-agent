@@ -62,6 +62,8 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-23** When a provider reports burn rate for more than one window, the system shall put the reading that will exhaust first ahead, and those with no estimate after the others by the size of the overspend.
 
+**LLM-QUOTA-44** When a pace window omits its reset forecast or reports it as null, the system shall ignore that window while retaining complete forecasts, including explicit negative forecasts.
+
 **LLM-QUOTA-24** When a provider's remaining quota is at or below the halt floor, the system shall open the guardrail for that provider.
 
 **LLM-QUOTA-25** When a provider is overspending and its remaining quota is at or below the spike floor, the system shall open the guardrail and record that burn rate drove the verdict.
@@ -113,6 +115,7 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 - Feature: `agm/test/bdd/features/llm_runtime_guardrails.feature`
 - Package tests: `pkg/llm/quota/codexbar_test.go`
 - Package tests: `pkg/llm/quota/policy_test.go`
+- Package tests: `pkg/llm/quota/pace_forecast_test.go`
 - Package tests: `pkg/llm/quota/meter_test.go`
 - Package tests: `pkg/llm/quota/breaker_test.go`
 - Package tests: `pkg/llm/quota/spawngate_test.go`
