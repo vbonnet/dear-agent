@@ -1,9 +1,11 @@
 package validator
 
 import (
+	"flag"
 	"io"
+	"os"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"testing"
 	"time"
 
@@ -212,41 +214,47 @@ func TestCodeVerificationCacheIsBoundToKeptGoFlags(t *testing.T) {
 // project directory other than Wayfinder's own. boundedexec adds Env to the
 // environment the child inherits, so goGateEnv must set GOFLAGS and nothing
 // else: a copy of Wayfinder's whole environment would put back its PWD over
-// the one that follows the child's directory. The child is env, not a shell,
-// because a shell would correct a wrong PWD by itself and hide the fault.
+// the one that follows the child's directory. Run this test again as the
+// child so it can check the raw values without printing the environment.
 func TestGoGateEnvChangesOnlyGoFlags(t *testing.T) {
+	if flag.Arg(0) == "check-go-gate-env" {
+		for name, want := range map[string]string{
+			"PWD":                      flag.Arg(1),
+			"GOFLAGS":                  "-p=2",
+			"WAYFINDER_GATE_UNRELATED": "inherited",
+		} {
+			if os.Getenv(name) != want {
+				t.Errorf("child received unexpected %s", name)
+			}
+		}
+		return
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
+	t.Setenv("PWD", t.TempDir())
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOFLAGS", "-p=2 -run=TestOne")
 	t.Setenv("WAYFINDER_GATE_UNRELATED", "inherited")
 
+	wantPWD := dir
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		wantPWD = os.Getenv("PWD") // os/exec leaves PWD alone on these platforms.
+	}
 	res := boundedexec.Command{
 		Dir:      dir,
 		Label:    "gate environment",
-		Name:     "env",
+		Name:     exe,
+		Args:     []string{"-test.run=^" + t.Name() + "$", "--", "check-go-gate-env", wantPWD},
 		Timeout:  time.Minute,
 		Env:      goGateEnv(dir, "go"),
 		Progress: io.Discard,
 	}.Run()
-	// The child prints Wayfinder's whole environment. Report only the command
-	// error and the three values below, so unrelated settings stay out of logs.
 	if res.Err != nil {
-		t.Fatalf("env in the child: %v", res.Err)
-	}
-	seen := map[string]string{}
-	for line := range strings.SplitSeq(res.Output, "\n") {
-		if name, value, ok := strings.Cut(line, "="); ok {
-			seen[name] = value
-		}
-	}
-	for name, want := range map[string]string{
-		"PWD":                      dir,
-		"GOFLAGS":                  "-p=2",
-		"WAYFINDER_GATE_UNRELATED": "inherited",
-	} {
-		if got, ok := seen[name]; !ok || got != want {
-			t.Errorf("child saw %s=%q (set: %v); want %q", name, got, ok, want)
-		}
+		t.Fatalf("check gate environment: %v\n%s", res.Err, res.Output)
 	}
 }
 
