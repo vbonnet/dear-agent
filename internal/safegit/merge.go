@@ -88,6 +88,40 @@ type AuditEntry struct {
 	Detail    string `json:"detail,omitempty"`
 }
 
+// ErrMergeNotRequested marks a SafeMerge failure that happened before the
+// provider merge command ran, so the provider was never asked to merge. Any
+// other failure may follow an accepted merge request.
+var ErrMergeNotRequested = errors.New("merge not requested")
+
+// mergeNotRequestedError keeps the original message, so callers that match on
+// a gate's wording still see it, and adds ErrMergeNotRequested to the chain.
+type mergeNotRequestedError struct{ err error }
+
+func (e *mergeNotRequestedError) Error() string { return e.err.Error() }
+func (e *mergeNotRequestedError) Unwrap() []error {
+	return []error{e.err, ErrMergeNotRequested}
+}
+
+func markMergeNotRequested(err error) error {
+	if err == nil || errors.Is(err, ErrMergeNotRequested) {
+		return err
+	}
+	return &mergeNotRequestedError{err: err}
+}
+
+func stoppedBeforeRequest(pr int, err error) error {
+	if err == nil {
+		return nil
+	}
+	reason := strings.Join(strings.Fields(err.Error()), " ")
+	target := ""
+	if pr > 0 {
+		target = fmt.Sprintf("PR #%d ", pr)
+	}
+	fmt.Fprintf(os.Stderr, "safe-merge: ✗ %sstopped before the merge request: %s\n", target, reason)
+	return markMergeNotRequested(err)
+}
+
 // SafeMerge gates and executes a squash-merge of the given PR.
 //
 // When cfg.Watch is true, it polls the gates until they pass or cfg.WatchTimeout
@@ -106,20 +140,20 @@ func SafeMerge(cfg MergeConfig) error {
 // which gate blocked a merge and how long each took.
 func SafeMergeContext(ctx context.Context, cfg MergeConfig) error {
 	if cfg.PRNumber <= 0 {
-		return fmt.Errorf("--pr must be a positive integer")
+		return stoppedBeforeRequest(cfg.PRNumber, errors.New("--pr must be a positive integer"))
 	}
 	if cfg.Repo == "" {
-		return fmt.Errorf("--repo is required (owner/repo format)")
+		return stoppedBeforeRequest(cfg.PRNumber, errors.New("--repo is required (owner/repo format)"))
 	}
 	if _, err := escapedRepoPath(cfg.Repo); err != nil {
-		return fmt.Errorf("--repo must be in owner/repo format: %w", err)
+		return stoppedBeforeRequest(cfg.PRNumber, fmt.Errorf("--repo must be in owner/repo format: %w", err))
 	}
 
 	// Load the optional P4 config once, up front, so a malformed .safe-merge.yml
 	// fails loudly before any gate runs (and isn't re-read every watch attempt).
 	loaded, err := LoadConfig(repoRoot(), cfg.ConfigPath)
 	if err != nil {
-		return fmt.Errorf("loading %s: %w", ConfigFileName, err)
+		return stoppedBeforeRequest(cfg.PRNumber, fmt.Errorf("loading %s: %w", ConfigFileName, err))
 	}
 	cfg.config = loaded
 	cfg.flakeState = map[string]int{}
@@ -159,7 +193,7 @@ func watchMergeWithAttempt(
 	deadline := time.Now().Add(timeout)
 	watchCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	contextResult := func(lastErr error) error {
+	watchError := func(lastErr error) error {
 		// A caller-owned deadline/cancellation is not this watch operation's
 		// configured timeout and must retain its original context identity.
 		if parentErr := ctx.Err(); parentErr != nil {
@@ -174,6 +208,18 @@ func watchMergeWithAttempt(
 			return fmt.Errorf("watch timeout after %s: last error: %w", timeout, lastErr)
 		}
 		return fmt.Errorf("watch canceled: %w", ctxErr)
+	}
+	contextResult := func(lastErr error) error {
+		result := watchError(lastErr)
+		if lastErr == nil {
+			return stoppedBeforeRequest(cfg.PRNumber, result)
+		}
+		if errors.Is(lastErr, ErrMergeNotRequested) {
+			// The gate already reported the reason. Retain the caller's
+			// cancellation identity as well as the no-request marker.
+			return markMergeNotRequested(result)
+		}
+		return result
 	}
 	attemptNumber := 0
 	for {
@@ -204,8 +250,10 @@ func watchMergeWithAttempt(
 			return contextResult(err)
 		}
 
-		// If all gates passed but it was a dry-run, return immediately.
-		if cfg.DryRun {
+		// Watch retries gates. Once a merge request may have reached the
+		// provider, the transaction has already polled for confirmation.
+		// A new gate failure cannot establish that no request was sent.
+		if cfg.DryRun || !errors.Is(err, ErrMergeNotRequested) {
 			return err
 		}
 
@@ -244,7 +292,13 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			attribute.String("pr.repo", cfg.Repo),
 			attribute.Bool("dry_run", cfg.DryRun),
 		))
+	// A gate or local preparation failure proves no merge request was
+	// issued. A command or confirmation error may follow an accepted request.
+	mergeRequested := false
 	defer func() {
+		if retErr != nil && !mergeRequested {
+			retErr = stoppedBeforeRequest(cfg.PRNumber, retErr)
+		}
 		if retErr != nil {
 			span.SetStatus(codes.Error, retErr.Error())
 		}
@@ -436,10 +490,14 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		},
 		probeIndeterminate,
 	)
+	mergeRequested = failure == nil || failure.stage != providerMergePreparationStage
 	if failure != nil {
 		mergeSpan.RecordError(failure.err)
 		mergeSpan.SetStatus(codes.Error, failure.err.Error())
 		switch failure.stage {
+		case providerMergePreparationStage:
+			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "preparing merge: "+failure.err.Error())
+			return fmt.Errorf("preparing merge: %w", failure.err)
 		case providerMergeCommandStage:
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "merge failed: "+failure.err.Error())
 			return fmt.Errorf("%s failed: %w", transportName(stacked), failure.err)

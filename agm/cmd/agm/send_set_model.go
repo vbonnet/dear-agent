@@ -40,7 +40,7 @@ Examples:
   agm send set-model my-session opus-1m
 
   # Switch a Codex session to its fast model
-  agm send set-model codex-worker 5.4-mini
+  agm send set-model codex-worker 6-luna
 
   # Preview an OpenRouter-compatible OpenCode route
   agm send set-model open-worker glm-5.2 --harness=opencode-cli --dry-run

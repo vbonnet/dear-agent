@@ -85,15 +85,15 @@ func TestDefaultModelForHarness(t *testing.T) {
 		t.Errorf("claude-code default: got (%q, %v), want (sonnet, true)", model, ok)
 	}
 	model, ok = DefaultModelForHarness("codex-cli")
-	if !ok || model != "5.5" {
-		t.Errorf("codex-cli default: got (%q, %v), want (5.5, true)", model, ok)
+	if !ok || model != "6.2-sol" {
+		t.Errorf("codex-cli default: got (%q, %v), want (6.2-sol, true)", model, ok)
 	}
 	resolved := ResolveModelFullName("codex-cli", model)
 	if resolved == "gpt-5.6" {
 		t.Fatalf("codex-cli default resolved to unsupported ChatGPT-account model %q", resolved)
 	}
-	if resolved != "gpt-5.5" {
-		t.Fatalf("codex-cli default resolved to %q, want gpt-5.5", resolved)
+	if resolved != "gpt-6.2-sol" {
+		t.Fatalf("codex-cli default resolved to %q, want gpt-6.2-sol", resolved)
 	}
 	model, ok = DefaultModelForHarness("agy")
 	if !ok || model != "3.5-flash" {
@@ -187,10 +187,10 @@ func TestResolveModelFullName_CrossHarness(t *testing.T) {
 		{"gemini-cli", "sonnet", "gemini-3.1-pro-preview"},
 		{"gemini-cli", "haiku", "gemini-3.5-flash"},
 		// Claude aliases → Codex models
-		{"codex-cli", "fable", "gpt-5.5"},
-		{"codex-cli", "opus", "gpt-5.5"},
-		{"codex-cli", "sonnet", "gpt-5.5"},
-		{"codex-cli", "haiku", "gpt-5.4-mini"},
+		{"codex-cli", "fable", "gpt-6.2-sol"},
+		{"codex-cli", "opus", "gpt-6.2-sol"},
+		{"codex-cli", "sonnet", "gpt-6.2-sol"},
+		{"codex-cli", "haiku", "gpt-6-luna"},
 		// Claude aliases → current AGY catalog models
 		{"agy", "fable", "Claude Opus 4.6 (Thinking)"},
 		{"agy", "opus", "Claude Opus 4.6 (Thinking)"},
@@ -217,11 +217,29 @@ func TestResolveModelFullName_CrossHarness(t *testing.T) {
 	}
 }
 
+// Existing records must still resolve, but the picker should warn users before
+// they choose an old name for a new ChatGPT-authenticated session.
+func TestCodexCatalogFlagsLegacyModels(t *testing.T) {
+	models := GetModelsForHarness("codex-cli")
+	for alias, warning := range map[string]string{
+		"5.3-codex": "deprecated", "5.3-codex-spark": "retired",
+		"5.4": "retired", "5.4-mini": "retired", "5.5": "retired",
+		"5.6": "6.1-terra", "5.6-terra": "6.1-terra", "5.6-sol": "6.2-sol",
+	} {
+		idx := slices.IndexFunc(models, func(m ModelSpec) bool { return m.Alias == alias })
+		if idx < 0 {
+			t.Errorf("legacy Codex alias %q no longer listed", alias)
+		} else if label := models[idx].Description; !strings.Contains(strings.ToLower(label), warning) {
+			t.Errorf("Codex alias %q shows %q without %q", alias, label, warning)
+		}
+	}
+}
+
 func TestCodexResolves56Tiers(t *testing.T) {
 	// "gpt-5.6" alone is unresolvable in codex CLI; the registry must map to the
-	// explicit sol/terra/luna tier IDs, and bare "5.6" to the worker default.
+	// explicit sol/terra/luna tier IDs, and bare "5.6" to historical Terra.
 	cases := map[string]string{
-		"5.6":       "gpt-5.6-terra", // bare alias → worker default (terra), NOT frontier
+		"5.6":       "gpt-5.6-terra", // bare alias retains its original meaning
 		"5.6-sol":   "gpt-5.6-sol",
 		"5.6-terra": "gpt-5.6-terra",
 		"5.6-luna":  "gpt-5.6-luna",

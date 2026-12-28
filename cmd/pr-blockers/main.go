@@ -167,7 +167,8 @@ Exit codes:
   2  query/usage error
 
 Blockers detected, with their fixes:
-  DRAFT                   gh pr ready <n>   (human flips security/product/money PRs)
+  DRAFT                   gh pr ready <n>   (once the Codex and Gemini reviews are clean;
+                          human flips security/money/agent-governance PRs)
   CONFLICTS               safe-rebase onto base, resolve, safe-push
   FAILING_REQUIRED_CHECK  fix the named check (gh pr checks <n>)
   PENDING_REQUIRED_CHECK  gh pr checks <n> --watch

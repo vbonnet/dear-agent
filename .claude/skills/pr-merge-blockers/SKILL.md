@@ -30,7 +30,7 @@ threads or an out-of-date branch. See the DEAR retro
 
    | Blocker | Exact fix |
    |---|---|
-   | `DRAFT` | `gh pr ready <n>` (humans flip security/product/money PRs) |
+   | `DRAFT` | `gh pr ready <n>` once the Codex and Gemini reviews are clean (humans flip security/money/agent-governance PRs) |
    | `CONFLICTS` | `safe-rebase` onto base, resolve, `safe-push` |
    | `FAILING_REQUIRED_CHECK` | fix the named check; known flakes get one rerun |
    | `PENDING_REQUIRED_CHECK` | `gh pr checks <n> --watch` |

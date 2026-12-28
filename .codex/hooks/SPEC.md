@@ -25,6 +25,10 @@ OpenCode receive through their native hook or bridge surfaces.
 
 **CODEX-HOOK-07** When an attested unattended AGM hook-trust session presents a directly recognizable Bead close or force-close command to the PreToolUse hook, the system shall deny that immediate tool request before invoking the close guard or its user-authenticated CLI dependencies. This input-inspection hook does not claim to mediate descendant process execution or authorize the Beads store.
 
+**CODEX-HOOK-08** When a guard blocks a tool use, the system shall write the reason to stderr and exit with code 2, because Codex treats an exit code of 2 without a reason on stderr as a failed hook and runs the tool.
+
+**CODEX-HOOK-09** When a Codex session runs in a subdirectory of the repository, the system shall find each guard from the repository root, because Codex runs hooks in the session's own directory and runs the tool when a hook is missing.
+
 ## BDD Traceability
 
 - `agm/test/bdd/features/hook_parity.feature`
@@ -33,3 +37,4 @@ OpenCode receive through their native hook or bridge surfaces.
 
 - `tests/bats/pretool-beads-dir-block.bats`
 - `tests/bats/pretool-bead-close-guard.bats`
+- `internal/hookparity/codex_blocking_test.go`

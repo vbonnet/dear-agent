@@ -58,6 +58,7 @@ type providerMergeStage uint8
 const (
 	providerMergeCommandStage providerMergeStage = iota + 1
 	providerMergeConfirmationStage
+	providerMergePreparationStage
 )
 
 type providerMergeFailure struct {
@@ -127,7 +128,7 @@ func runProviderMergeTransaction(
 ) *providerMergeFailure {
 	plan := prepareCleanupPlan(ctx, branch)
 	if err := ctx.Err(); err != nil {
-		return &providerMergeFailure{stage: providerMergeCommandStage, err: err}
+		return &providerMergeFailure{stage: providerMergePreparationStage, err: err}
 	}
 	mergeCmd := exec.CommandContext(ctx, mergeArgs[0], mergeArgs[1:]...)
 	mergeCmd.Stdout = os.Stdout
@@ -142,6 +143,11 @@ func runProviderMergeTransaction(
 	// deadline and turn an already-proven merge into a reported failure.
 	confirmed := false
 	if err := mergeCmd.Run(); err != nil {
+		// A failed start cannot have sent a request. Only a launched
+		// command can need the indeterminate-result probe below.
+		if mergeCmd.Process == nil {
+			return &providerMergeFailure{stage: providerMergePreparationStage, err: err}
+		}
 		// An explicit authorization rejection is an answer, not a lost one: a
 		// credential that may still read the PR would only watch it stay OPEN
 		// for the whole rescue window, then hand watch mode a retryable error.

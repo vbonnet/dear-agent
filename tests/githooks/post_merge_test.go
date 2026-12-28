@@ -431,32 +431,6 @@ func mergeBranchChanging(t *testing.T, repo string, files map[string]string) {
 	git(t, repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
 }
 
-// runRebuildRecord runs the hook with a stub `go` (and no agm) and returns the
-// path to the record file capturing every `go install` invocation (pkg + the
-// HEAD of the directory it built in).
-func runRebuildRecord(t *testing.T, repo string, extraEnv ...string) string {
-	t.Helper()
-	if _, err := exec.LookPath("bash"); err != nil {
-		t.Skip("bash not available")
-	}
-	home := t.TempDir()
-	record := filepath.Join(t.TempDir(), "installed")
-	goDir := stubGo(t, record)
-	cmd := exec.Command("bash", hookPath(t))
-	cmd.Dir = repo
-	cmd.Env = append(gittest.Env(t),
-		"HOME="+home,
-		"PATH="+goDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"DEAR_AGENT_MANAGED_REPO_ROOTS="+repo, // scope the hook to this temp repo
-		"AGM_POST_MERGE_SWEEP=0",              // isolate Stage 1: no sweep
-	)
-	cmd.Env = append(cmd.Env, extraEnv...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("hook must exit 0, got %v\n%s", err, out)
-	}
-	return record
-}
-
 // runRebuild runs the hook with a stub `go` (and no agm) and returns the pkgs
 // the stub was asked to install.
 func runRebuild(t *testing.T, repo string, extraEnv ...string) []string {
