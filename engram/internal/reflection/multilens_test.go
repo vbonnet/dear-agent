@@ -130,6 +130,24 @@ func TestParseRetroArtifactExplicitCauseBeatsDefinitions(t *testing.T) {
 	}
 }
 
+// Only a labelled cause, or one under its own heading, outranks Definitions.
+func TestParseRetroArtifactRootCauseMentionIsNotALabel(t *testing.T) {
+	const broke = "merges were not gated on required checks"
+	for _, tc := range []struct{ name, extra, want string }{
+		{"mention", "## Retro\n- Add root cause analysis to the incident template", broke},
+		{"mention in heading", "## Retro — root cause analysis for next time\n", broke},
+		{"empty heading", "### Root cause analysis\n", broke},
+		{"heading", "### Root cause\n- the merge gate never ran on release branches", "the merge gate never ran on release branches"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := ParseRetroArtifact("/tmp/mention.md", "# R\n## Definitions\n- "+broke+"\n"+tc.extra+"\n")
+			if got := strings.Join(a.RootCauses, "|"); got != tc.want {
+				t.Errorf("RootCauses = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // corpus builds a small set of artifacts where two share a recurring theme
 // (review-thread merge stalls) and one is a standalone one-off.
 func corpus() []*RetroArtifact {

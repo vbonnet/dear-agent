@@ -162,6 +162,22 @@ func TestAnalyzeRetro_MarkedHeadings(t *testing.T) {
 	}
 }
 
+// A Retro or Audit heading that mentions causes or enforcing is not the cause.
+func TestAnalyzeRetro_OtherPartsAreNotTheRootCause(t *testing.T) {
+	for _, heading := range []string{"Retro — root cause analysis for next time", "Audit — does it enforce the rule?"} {
+		t.Run(heading, func(t *testing.T) {
+			p := writeTemp(t, "# R\n\n## Definitions\n\n- Merges were not gated\n\n## "+heading+"\n\n- Something else\n")
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "root-cause"})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			if got := strings.Join(res.Lenses.RootCause.Chain, "|"); got != "Merges were not gated" {
+				t.Errorf("chain = %q, want the Definitions item", got)
+			}
+		})
+	}
+}
+
 // Definitions can list acceptance criteria, which are not causes.
 func TestAnalyzeRetro_LabelledCauseBeatsDefinitionsItems(t *testing.T) {
 	p := writeTemp(t, "# R\n\n## Definitions\n\n- Main stays green\n- Every merge is gated\n\n"+

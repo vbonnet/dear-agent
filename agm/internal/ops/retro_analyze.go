@@ -334,8 +334,13 @@ func (d retroDoc) labelledRootCauses() []string {
 // part is skipped on purpose: it names the checks that now hold the rule, not
 // causes, and a plain "enforce" substring match would read it as the chain.
 func (d retroDoc) findRootCauseSection() *retroSection {
+	current := d.usesCurrentHeadings()
 	for i := range d.sections {
 		h := strings.ToLower(d.sections[i].heading)
+		// "Retro — root cause analysis for next time" is still the Retro part.
+		if current && (headingNames(h, "audit") || headingNames(h, "retro")) {
+			continue
+		}
 		if strings.Contains(h, "root cause") || strings.Contains(h, "root-cause") ||
 			strings.Contains(h, "why this happened") ||
 			(strings.Contains(h, "enforce") && !isEnforcementHeading(h)) {

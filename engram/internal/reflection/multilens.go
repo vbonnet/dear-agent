@@ -555,6 +555,8 @@ var (
 	rcInlinePattern = regexp.MustCompile(`(?i)root cause`)
 	bulletLine      = regexp.MustCompile(`^\s*[-*]\s+(.+)$`)
 	numberedLine    = regexp.MustCompile(`^\s*\d+\.\s+(.+)$`)
+	// rcLabelPattern is a line labelled as a root cause: "- **Root cause:** ...".
+	rcLabelPattern = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root cause[^*]*\*\*`)
 	// headingMarker is a leading number or letter such as "2. " or "E — ".
 	headingMarker  = regexp.MustCompile(`^(?:\d+[.)]|[A-Za-z]\s*[.):—–-])\s*`)
 	currentHeading = regexp.MustCompile(`(?im)^#{2,3}\s+(?:(?:\d+[.)]|[a-z]\s*[.):—–-])\s*)?(?:definitions|enforcement)\b`)
@@ -566,6 +568,7 @@ type section int
 const (
 	sectionNone section = iota
 	sectionDefinitions
+	sectionRootCause
 	sectionAudit
 	sectionRetro
 	sectionOther
@@ -576,6 +579,8 @@ func classifySection(heading string) section {
 	switch {
 	case strings.HasPrefix(h, "definitions"):
 		return sectionDefinitions
+	case strings.HasPrefix(h, "root cause"):
+		return sectionRootCause
 	case strings.HasPrefix(h, "audit"):
 		return sectionAudit
 	case strings.HasPrefix(h, "retro"):
@@ -590,7 +595,8 @@ func classifySection(heading string) section {
 // anywhere); remediations are drawn from bullet lines in the Retro section. An
 // older retro has its root causes in Audit. In a current one Audit records fixes
 // and how they were checked, so its bullets are not causes. Definitions can also
-// list what should be true, so an explicit "root cause" wins over its bullets.
+// list what should be true, so a cause under its own label or heading wins over
+// its bullets. A passing mention of "root cause" in a current retro is neither.
 func ParseRetroArtifact(path, content string) *RetroArtifact {
 	a := &RetroArtifact{Path: path, Title: strings.TrimSuffix(filepath.Base(path), ".md")}
 	cur := sectionNone
@@ -616,8 +622,9 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 				heading = headingMarker.ReplaceAllString(heading, "")
 			}
 			cur = classifySection(heading)
-			// A "### Root cause" style subheading is itself a root-cause signal.
-			if rcInlinePattern.MatchString(line) {
+			// In an older retro a "### Root cause" style subheading is itself a
+			// root-cause signal. In a current one only the bullets under it are.
+			if !current && rcInlinePattern.MatchString(line) {
 				if txt := cleanStatement(m[1]); txt != "" {
 					a.RootCauses = append(a.RootCauses, txt)
 				}
@@ -625,8 +632,9 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			continue
 		}
 
-		// Bold inline "**Root cause:** ..." lines anywhere count as root causes.
-		if rcInlinePattern.MatchString(line) {
+		// Bold inline "**Root cause:** ..." lines anywhere count as root causes. In
+		// an older retro any mention does.
+		if rcLabelPattern.MatchString(line) || (!current && rcInlinePattern.MatchString(line)) {
 			if txt := afterRootCause(line); txt != "" {
 				a.RootCauses = append(a.RootCauses, txt)
 				continue
@@ -645,6 +653,10 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			switch cur {
 			case sectionDefinitions:
 				definitions = append(definitions, txt)
+			case sectionRootCause:
+				if current {
+					a.RootCauses = append(a.RootCauses, txt)
+				}
 			case sectionAudit:
 				if !current {
 					a.RootCauses = append(a.RootCauses, txt)
