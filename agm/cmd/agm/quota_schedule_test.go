@@ -86,19 +86,30 @@ func TestQuotaSchedulePrivacyAndWarning(t *testing.T) {
 	if err := run("--json", "--check"); err == nil || !strings.Contains(err.Error(), "exhausted") || !strings.Contains(warn.String(), "overdue") || !json.Valid(out.Bytes()) {
 		t.Fatalf("check %v, warning %q, output %q", err, warn.String(), out.String())
 	}
-	for _, tc := range []struct {
-		at time.Time
-		id string
-	}{{at.Add(-time.Minute), "claude"}, {now, "secret"}} {
-		fixture(tc.at, 98, tc.id)
-		err := run("--refresh", "--scheduled")
-		if err == nil || strings.Contains(err.Error(), "secret") {
-			t.Fatalf("unsafe publication: %v", err)
-		}
-		after, e := os.ReadFile(path)
-		if e != nil || !bytes.Equal(data, after) {
-			t.Fatal("replaced last good reading")
-		}
+	fixture(at.Add(-time.Minute), 98, "claude")
+	if err := run("--refresh", "--scheduled"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("unsafe publication: %v", err)
+	}
+	if after, e := os.ReadFile(path); e != nil || !bytes.Equal(data, after) {
+		t.Fatal("replaced last good reading")
+	}
+	// A dashboard that has lost Claude and names only a tool this package
+	// doesn't know: the empty plan stays empty, from its own sample, and the
+	// tool's name goes nowhere.
+	fixture(now, 98, "secret")
+	if err := run("--refresh", "--scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(after)+out.String()+warn.String(), "secret") {
+		t.Fatalf("unsafe publication: %v", err)
+	}
+	s, err := quota.ReadStateFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := s.Provider("anthropic"); len(s.Providers) != 1 || p.BreakerState != string(quota.BreakerOpen) || !p.UpdatedAt.Equal(at) {
+		t.Fatalf("lost the exhausted plan: %+v", s.Providers)
 	}
 	fixture(now, 99, "claude")
 	if err := run("--refresh", "--scheduled"); err != nil {
@@ -682,7 +693,7 @@ func TestQuotaScheduleFailedStopKeepsTheJob(t *testing.T) {
 	}
 }
 
-// The compact format has to say which source a window is from, or the next run
+// The compact format has to say which source an entry is from, or the next run
 // couldn't tell whether the source that ran out has answered.
 func TestScheduledExhaustionIsLiftedOnlyByItsOwnSource(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
@@ -696,7 +707,7 @@ func TestScheduledExhaustionIsLiftedOnlyByItsOwnSource(t *testing.T) {
 		}
 		next := &quota.State{Version: quota.StateFileVersion, GeneratedAt: at, WrittenAt: now, Providers: []quota.ProviderState{{
 			Family: "gemini", SourceID: source, UpdatedAt: at, Readable: true, RoutingClass: "healthy", BreakerState: state, RemainingPercent: remaining,
-			Windows: []quota.WindowState{{RemainingPercent: remaining}, {RemainingPercent: 95, Source: "vertexai", UpdatedAt: at.Add(-time.Second)}},
+			Windows: []quota.WindowState{{RemainingPercent: remaining}},
 		}}}
 		if err := publishQuotaWith(path, next, quota.WriteScheduledState); err != nil {
 			t.Fatal(err)
@@ -709,7 +720,7 @@ func TestScheduledExhaustionIsLiftedOnlyByItsOwnSource(t *testing.T) {
 		return p
 	}
 	publish(3*time.Minute, 0, "gemini")
-	if p := publish(2*time.Minute, 90, "antigravity"); p.BreakerState != string(quota.BreakerOpen) || p.SourceID != "gemini" || p.Windows[1].Source != "vertexai" {
+	if p := publish(2*time.Minute, 90, "antigravity"); p.BreakerState != string(quota.BreakerOpen) || p.SourceID != "gemini" {
 		t.Errorf("another source lifted the exhaustion: %+v", p)
 	}
 	if p := publish(time.Minute, 80, "gemini"); p.BreakerState != "closed" {

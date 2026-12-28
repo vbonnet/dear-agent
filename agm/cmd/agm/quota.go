@@ -287,21 +287,6 @@ func keepEarlierPlans(prev, next *quota.State, now time.Time) {
 	}
 }
 
-// earlierStands reports whether a readable published entry outranks a new one
-// from the same source.
-func earlierStands(old, p quota.ProviderState) bool {
-	exhausted := old.BreakerState == string(quota.BreakerOpen)
-	if !p.Readable {
-		// A failed read must not lift a fresh exhaustion. A plan that had room
-		// only turns unknown, which admits work either way.
-		return exhausted
-	}
-	if p.UpdatedAt.Before(old.UpdatedAt) {
-		return true
-	}
-	return p.UpdatedAt.Equal(old.UpdatedAt) && exhausted && p.BreakerState != old.BreakerState
-}
-
 // Local reads only, including when tmux polls between session launches.
 func localQuotaState() *quota.State {
 	path, err := quota.DefaultStateFilePath()
@@ -323,4 +308,19 @@ func warnQuotaRefresh(cmd *cobra.Command) {
 			fmt.Fprintln(cmd.ErrOrStderr(), msg)
 		}
 	}
+}
+
+// earlierStands reports whether a readable published entry outranks a new one
+// from the same source.
+func earlierStands(old, p quota.ProviderState) bool {
+	exhausted := old.BreakerState == string(quota.BreakerOpen)
+	if !p.Readable {
+		// A failed read must not lift a fresh exhaustion. A plan that had room
+		// only turns unknown, which admits work either way.
+		return exhausted
+	}
+	if p.UpdatedAt.Before(old.UpdatedAt) {
+		return true
+	}
+	return p.UpdatedAt.Equal(old.UpdatedAt) && exhausted && p.BreakerState != old.BreakerState
 }

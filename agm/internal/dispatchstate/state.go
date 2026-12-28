@@ -247,9 +247,8 @@ func expandCompactQuota(data []byte, now time.Time) (map[string]any, error) {
 
 // updatedAtKeys are the capture-time field spellings emitted across the
 // meters that write this snapshot.
-// "sampledAt" comes first: it dates the very number a plan is judged by.
 var updatedAtKeys = []string{
-	"sampledAt", "updated_at", "updatedAt", "timestamp", "captured_at", "capturedAt",
+	"updated_at", "updatedAt", "timestamp", "captured_at", "capturedAt",
 	"generated_at", "generatedAt", "writtenAt",
 }
 
@@ -267,11 +266,18 @@ func selectProvider(payload map[string]any, provider string) (map[string]any, bo
 		return nested, true
 	}
 	if providers, ok := payload["providers"].([]any); ok {
-		if record, found := findProvider(providers, provider, "provider", "source_id", "sourceId", "family"); found {
-			return record, true
+		for _, item := range providers {
+			candidate, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, key := range []string{"provider", "source_id", "sourceId", "family"} {
+				if strings.EqualFold(firstString(candidate, key), provider) {
+					return candidate, true
+				}
+			}
 		}
-		// The compact format names the family only, so "codex" is "openai".
-		return findProvider(providers, quota.DefaultFamilyAliases()[provider], "family")
+		return nil, false
 	}
 	if providers, ok := payload["providers"].(map[string]any); ok {
 		if nested, found := caseInsensitiveMap(providers, provider); found {
@@ -282,25 +288,6 @@ func selectProvider(payload map[string]any, provider string) (map[string]any, bo
 	// A flat, single-provider snapshot: no provider structure to
 	// contradict the request, so the payload is that provider's data.
 	return payload, true
-}
-
-// findProvider returns the first record that has name under one of keys.
-func findProvider(providers []any, name string, keys ...string) (map[string]any, bool) {
-	if name == "" {
-		return nil, false
-	}
-	for _, item := range providers {
-		candidate, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		for _, key := range keys {
-			if strings.EqualFold(firstString(candidate, key), name) {
-				return candidate, true
-			}
-		}
-	}
-	return nil, false
 }
 
 // caseInsensitiveMap looks up key in m ignoring case, so a snapshot keyed

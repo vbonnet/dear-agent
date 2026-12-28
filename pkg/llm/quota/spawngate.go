@@ -232,9 +232,6 @@ func (g *SpawnGate) AllowSpawn(model string) SpawnDecision {
 		return failOpen("unreadable", fmt.Sprintf("quota for %s is unreadable, not exhausted (%s)",
 			family, provider.Availability), family)
 	}
-	if limit := g.maxAge(); limit > 0 && !provider.UpdatedAt.IsZero() && g.now().Sub(provider.UpdatedAt) > limit {
-		return failOpen("stale-provider", "provider quota refresh is stale", family)
-	}
 	if msg := state.RefreshWarning(g.now()); msg != "" {
 		g.warn("refresh-overdue", msg)
 	}
