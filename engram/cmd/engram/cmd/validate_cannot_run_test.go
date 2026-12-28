@@ -32,12 +32,18 @@ func TestIntegration_ValidatorCannotRun(t *testing.T) {
 		t.Fatalf("plain YAML: want exit 0 with two warnings, got %v\n%s", err, output)
 	}
 
-	unreadable := filepath.Join(dir, "gone.yaml")
+	checkUnreadableFile(t, env.bin, dir, "gone.yaml", ValidatorYAMLTokenCounter)
+	checkUnreadableFile(t, env.bin, t.TempDir(), "gone.ai.md", ValidatorLinkChecker)
+}
+
+func checkUnreadableFile(t *testing.T, bin, dir, name string, kind ValidatorType) {
+	t.Helper()
+	unreadable := filepath.Join(dir, name)
 	if err := os.Symlink(filepath.Join(dir, "missing"), unreadable); err != nil {
 		t.Fatal(err)
 	}
 	// Compare the diagnostic with the underlying filesystem error on this OS.
-	_, err = os.ReadFile(unreadable)
+	_, err := os.ReadFile(unreadable)
 	var readErr *os.PathError
 	if !errors.As(err, &readErr) || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected a broken link, got %v", err)
@@ -47,36 +53,47 @@ func TestIntegration_ValidatorCannotRun(t *testing.T) {
 		// The CLI writes its version banner to stderr. A JSON consumer
 		// must be able to decode stdout without stripping any prefix.
 		args := append([]string{"validate"}, flags...)
-		data, err := exec.CommandContext(t.Context(), env.bin, append(args, dir)...).Output()
+		if kind == ValidatorLinkChecker {
+			args = append(args, "--type", "linkchecker")
+		}
+		data, err := exec.CommandContext(t.Context(), bin, append(args, dir)...).Output()
 		output := string(data)
-		exitErr := &exec.ExitError{}
+		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 			t.Errorf("%v: want exit 1 for an unreadable file, got %v\n%s", flags, err, output)
 		}
 		if len(flags) == 0 {
-			for _, want := range []string{unreadable, "validator_failed", cause, "plain.yaml", "Errors: 1\n", "Warnings: 2\n"} {
+			wants := []string{unreadable + " (" + string(kind) + ")", "validator_failed", cause, "Errors: 1\n"}
+			if kind == ValidatorYAMLTokenCounter {
+				wants = append(wants, "plain.yaml", "marker.yaml", "[no_frontmatter]", "Warnings: 2\n")
+			}
+			for _, want := range wants {
 				if !strings.Contains(output, want) {
 					t.Errorf("text output lacks %q\n%s", want, output)
 				}
 			}
 			continue
 		}
-		checkValidationReport(t, output, unreadable, cause)
+		checkValidationReport(t, output, unreadable, cause, kind)
 	}
 }
 
-func checkValidationReport(t *testing.T, output, unreadable, cause string) {
+func checkValidationReport(t *testing.T, output, unreadable, cause string, kind ValidatorType) {
 	t.Helper()
 	var report ValidationSummary
 	if err := json.Unmarshal([]byte(output), &report); err != nil {
 		t.Fatalf("invalid validation JSON: %v\n%s", err, output)
 	}
-	if report.TotalFiles != 3 || report.FilesValidated != 2 || report.ErrorCount != 1 || report.WarningCount != 2 {
+	expected := []string{filepath.Base(unreadable)}
+	if kind == ValidatorYAMLTokenCounter {
+		expected = append(expected, "marker.yaml", "plain.yaml")
+	}
+	if report.TotalFiles != len(expected) || report.FilesValidated != len(expected)-1 || report.ErrorCount != 1 || report.WarningCount != len(expected)-1 || len(report.Results) != len(expected) {
 		t.Errorf("unexpected validation totals: %+v", report)
 	}
 	seen := make(map[string]bool)
 	for _, r := range report.Results {
-		if seen[r.FilePath] || r.ValidatorType != ValidatorYAMLTokenCounter {
+		if seen[r.FilePath] || r.ValidatorType != kind {
 			t.Errorf("duplicate or misclassified result: %+v", r)
 		}
 		seen[r.FilePath] = true
@@ -88,7 +105,7 @@ func checkValidationReport(t *testing.T, output, unreadable, cause string) {
 			t.Errorf("expected one frontmatter warning: %+v", r)
 		}
 	}
-	for _, name := range []string{"gone.yaml", "marker.yaml", "plain.yaml"} {
+	for _, name := range expected {
 		if !seen[filepath.Join(filepath.Dir(unreadable), name)] {
 			t.Errorf("missing result for %s", name)
 		}
