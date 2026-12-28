@@ -550,12 +550,12 @@ func LoadCorpus(dir string) ([]*RetroArtifact, error) {
 var (
 	h1Pattern       = regexp.MustCompile(`^#\s+(.+)$`)
 	h2Pattern       = regexp.MustCompile(`^#{2,3}\s+(.+)$`)
+	deepHeading     = regexp.MustCompile(`^(#{2,6})\s+(.+)$`)
 	metaDatePattern = regexp.MustCompile(`(?i)^\s*[-*]\s*\*\*Date:\*\*\s*(.+)$`)
 	metaSevPattern  = regexp.MustCompile(`(?i)^\s*[-*]\s*\*\*Severity:\*\*\s*(.+)$`)
 	rcInlinePattern = regexp.MustCompile(`(?i)root cause`)
 	bulletLine      = regexp.MustCompile(`^\s*[-*]\s+(.+)$`)
 	numberedLine    = regexp.MustCompile(`^\s*\d+\.\s+(.+)$`)
-	boldLabel       = regexp.MustCompile(`^\s*\*\*[^*]+(?::\*\*|\*\*:)`)
 	// rcLabelPattern is a line labelled as a root cause: "- **Root cause:** ...".
 	rcLabelPattern = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root cause[^*]*\*\*`)
 	// headingMarker is a leading number or letter such as "2. " or "E — ".
@@ -593,13 +593,70 @@ func classifySection(heading string) section {
 
 // criteriaRe matches a heading or label that introduces what should be true, and
 // brokenRe one that says it did not hold. Only the first kind is not a cause.
+// defectHeadingRe matches a heading that introduces defects without naming one.
 var (
-	criteriaRe = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
-	brokenRe   = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
+	criteriaRe      = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
+	brokenRe        = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
+	defectHeadingRe = regexp.MustCompile(`(?i)^(?:what (?:broke|happened|failed|went wrong)\b.*|(?:the )?(?:defects?|failures?|problems?|issues?|findings?|seams?|causes?)\W*)$`)
+	// labelRe matches a bold label, with its colon inside or outside the bold.
+	labelRe = regexp.MustCompile(`^\*\*([^*]+)(?::\*\*|\*\*:)\s*(.*)$`)
 )
 
 func statesCriteria(label string) bool {
 	return criteriaRe.MatchString(label) && !brokenRe.MatchString(label)
+}
+
+// definitionsScope follows the Definitions part of a current retro through its
+// subsections, and tracks whether bullets at the current line say what broke.
+type definitionsScope struct {
+	level         int  // heading level of Definitions, 0 outside it
+	criteriaLevel int  // heading level of enclosing criteria, 0 outside them
+	criteria      bool // bullets here say what should be true
+}
+
+// enter moves to a heading and reports whether it belongs to Definitions. A
+// subsection stays in the part, except one headed "Root cause".
+func (d *definitionsScope) enter(level int, heading string) bool {
+	if level <= d.criteriaLevel {
+		d.criteriaLevel = 0
+	}
+	part := classifySection(heading)
+	if d.level == 0 || level <= d.level {
+		d.level = 0
+		if part != sectionDefinitions {
+			return false
+		}
+		d.level = level
+	} else if part == sectionRootCause {
+		return false
+	}
+	if d.criteriaLevel == 0 && statesCriteria(heading) {
+		d.criteriaLevel = level
+	}
+	d.criteria = d.criteriaLevel > 0 && !defectHeadingRe.MatchString(heading)
+	return true
+}
+
+// isCause reports whether a line can be a cause. A label such as "**Acceptance
+// criteria:**" covers the bullets after it, or just the bullet it opens.
+func (d *definitionsScope) isCause(line string) bool {
+	text, isItem := strings.TrimSpace(line), false
+	for _, re := range []*regexp.Regexp{bulletLine, numberedLine} {
+		if m := re.FindStringSubmatch(line); m != nil {
+			text, isItem = strings.TrimSpace(m[1]), true
+		}
+	}
+	m := labelRe.FindStringSubmatch(text)
+	switch {
+	case m != nil && isItem && m[2] != "":
+		return !d.criteria && !statesCriteria(m[1])
+	case m != nil:
+		d.criteria = statesCriteria(m[1])
+		return false
+	case !isItem && strings.HasSuffix(text, ":"):
+		d.criteria = statesCriteria(text)
+	}
+	return isItem && !d.criteria
 }
 
 // ParseRetroArtifact parses a DEAR retro document into a RetroArtifact. Root
@@ -615,7 +672,7 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 	cur := sectionNone
 	current := currentHeading.MatchString(content)
 	var definitions []string
-	criteria := false // inside a list of what should be true
+	var scope definitionsScope
 
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := h1Pattern.FindStringSubmatch(line); m != nil {
@@ -630,16 +687,18 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			a.Severity = strings.TrimSpace(m[1])
 			continue
 		}
-		if m := h2Pattern.FindStringSubmatch(line); m != nil {
-			heading := strings.TrimSpace(m[1])
-			if current {
-				heading = headingMarker.ReplaceAllString(heading, "")
-			}
+		if m := deepHeading.FindStringSubmatch(line); m != nil && current {
+			heading := headingMarker.ReplaceAllString(strings.TrimSpace(m[2]), "")
 			cur = classifySection(heading)
-			criteria = statesCriteria(heading)
-			// In an older retro a "### Root cause" style subheading is itself a
-			// root-cause signal. In a current one only the bullets under it are.
-			if !current && rcInlinePattern.MatchString(line) {
+			if scope.enter(len(m[1]), heading) {
+				cur = sectionDefinitions
+			}
+			continue
+		}
+		if m := h2Pattern.FindStringSubmatch(line); m != nil {
+			cur = classifySection(strings.TrimSpace(m[1]))
+			// A "### Root cause" style subheading is itself a root-cause signal.
+			if rcInlinePattern.MatchString(line) {
 				if txt := cleanStatement(m[1]); txt != "" {
 					a.RootCauses = append(a.RootCauses, txt)
 				}
@@ -656,8 +715,8 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			}
 		}
 
-		if boldLabel.MatchString(line) {
-			criteria = statesCriteria(line)
+		if cur == sectionDefinitions && !scope.isCause(line) {
+			continue
 		}
 		m := bulletLine.FindStringSubmatch(line)
 		if m == nil && cur == sectionDefinitions {
@@ -670,9 +729,7 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			}
 			switch cur {
 			case sectionDefinitions:
-				if !criteria {
-					definitions = append(definitions, txt)
-				}
+				definitions = append(definitions, txt)
 			case sectionRootCause:
 				if current {
 					a.RootCauses = append(a.RootCauses, txt)

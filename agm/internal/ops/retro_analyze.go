@@ -266,13 +266,16 @@ func firstParagraph(body []string) string {
 }
 
 // headingMarkerRe matches a leading number or letter such as "2. " or "E — ".
-var headingMarkerRe = regexp.MustCompile(`^(?:\d+[.)]|[a-z]\s*[.):—–-])\s*`)
+var headingMarkerRe = regexp.MustCompile(`^(?:\d+[.)]|[A-Za-z]\s*[.):—–-])\s*`)
+
+func unmarkedHeading(heading string) string {
+	return headingMarkerRe.ReplaceAllString(strings.TrimSpace(heading), "")
+}
 
 // headingNames reports whether a heading opens with a DEAR part's name, after an
 // optional number or letter. name is lowercase.
 func headingNames(heading, name string) bool {
-	h := strings.ToLower(strings.TrimSpace(heading))
-	return strings.HasPrefix(headingMarkerRe.ReplaceAllString(h, ""), name)
+	return strings.HasPrefix(strings.ToLower(unmarkedHeading(heading)), name)
 }
 
 // isEnforcementHeading reports whether a heading opens the Enforcement part of a
@@ -296,9 +299,13 @@ func (d retroDoc) usesCurrentHeadings() bool {
 
 // criteriaRe matches a heading or label that introduces what should be true, and
 // brokenRe one that says it did not hold. Only the first kind is not a cause.
+// defectHeadingRe matches a heading that introduces defects without naming one.
 var (
-	criteriaRe = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
-	brokenRe   = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
+	criteriaRe      = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
+	brokenRe        = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
+	defectHeadingRe = regexp.MustCompile(`(?i)^(?:what (?:broke|happened|failed|went wrong)\b.*|(?:the )?(?:defects?|failures?|problems?|issues?|findings?|seams?|causes?)\W*)$`)
+	// labelRe matches a bold label, with its colon inside or outside the bold.
+	labelRe = regexp.MustCompile(`^\*\*([^*]+)(?::\*\*|\*\*:)\s*(.*)$`)
 )
 
 func statesCriteria(label string) bool {
@@ -306,19 +313,68 @@ func statesCriteria(label string) bool {
 }
 
 // causeItems returns the list items of a Definitions section that can be causes.
-// Items under a label such as "**Acceptance criteria:**" are left out.
-func causeItems(body []string) []string {
+// Items under a label such as "**Acceptance criteria:**" are left out, and so is
+// an item with such a label of its own. criteria says how the section starts.
+func causeItems(body []string, criteria bool) []string {
 	var kept []string
-	criteria := false
 	for _, line := range body {
-		if t := strings.TrimSpace(line); boldKVRe.MatchString(t) {
-			criteria = statesCriteria(t)
+		text, isItem := strings.TrimSpace(line), false
+		if m := listItemRe.FindStringSubmatch(line); m != nil {
+			text, isItem = m[1], true
 		}
-		if !criteria {
+		m := labelRe.FindStringSubmatch(text)
+		switch {
+		case m != nil && isItem && m[2] != "":
+			if statesCriteria(m[1]) {
+				continue
+			}
+		case m != nil:
+			criteria = statesCriteria(m[1])
+			continue
+		case !isItem && strings.HasSuffix(text, ":"):
+			criteria = statesCriteria(text)
+		}
+		if !criteria || strings.HasPrefix(text, "```") {
 			kept = append(kept, line)
 		}
 	}
 	return listItems(kept)
+}
+
+// definitionCauses returns what the Definitions part says broke, in order: its
+// list items and the headings of its subsections. A subsection such as "What
+// broke" names no defect itself, so its items count instead. Acceptance criteria
+// and invariants say what should be true and are left out.
+func (d retroDoc) definitionCauses() []string {
+	var out []string
+	defLevel, criteriaLevel := 0, 0 // 0 is outside
+	for i := range d.sections {
+		s := &d.sections[i]
+		heading := unmarkedHeading(s.heading)
+		if s.level <= criteriaLevel {
+			criteriaLevel = 0
+		}
+		suppressed := criteriaLevel > 0
+		switch inside := defLevel > 0 && s.level > defLevel; {
+		case !inside && !headingNames(heading, "definitions"):
+			defLevel = 0
+		case !inside:
+			defLevel = s.level
+			if statesCriteria(heading) {
+				criteriaLevel = s.level
+			}
+			out = append(out, causeItems(s.body, criteriaLevel > 0)...)
+		case defectHeadingRe.MatchString(heading):
+			out = append(out, causeItems(s.body, false)...)
+		case suppressed || heading == cihealth.HeadingEscapePath || heading == cihealth.HeadingFilterSelection:
+			// inside criteria, or an incident brief's own analysis heading
+		case statesCriteria(heading):
+			criteriaLevel = s.level
+		default:
+			out = append(out, strings.TrimSpace(s.heading))
+		}
+	}
+	return out
 }
 
 // newAction builds an action. Its references are read from source, which for a
@@ -392,23 +448,14 @@ func (d retroDoc) findCauseSection(keywords ...string) *retroSection {
 }
 
 // findRootCauseSection returns the section that holds the causal chain: an
-// explicit root-cause heading, otherwise the Definitions section, where current
-// retros list what broke. An older retro names the chain Enforce. A Definitions
-// heading that only introduces acceptance criteria or invariants holds no cause.
+// explicit root-cause heading, or in an older retro Enforce. A current retro
+// without one lists what broke under Definitions: see definitionCauses.
 func (d retroDoc) findRootCauseSection() *retroSection {
 	explicit := []string{"root cause", "root-cause", "why this happened"}
 	if !d.usesCurrentHeadings() {
 		return d.findSection(append(explicit, "enforce")...)
 	}
-	if s := d.findCauseSection(explicit...); s != nil {
-		return s
-	}
-	for i := range d.sections {
-		if h := d.sections[i].heading; headingNames(h, "definitions") && !statesCriteria(h) {
-			return &d.sections[i]
-		}
-	}
-	return nil
+	return d.findCauseSection(explicit...)
 }
 
 // analyzeRootCause mines the root-cause section for the failure chain.
@@ -428,18 +475,16 @@ func analyzeRootCause(doc retroDoc) *RootCauseLens {
 	// (### items) as the ordered chain of contributing factors; if there are
 	// none, fall back to top-level numbered/bulleted list items.
 	src := doc.findRootCauseSection()
-	fromDefinitions := src == nil || headingNames(src.heading, "definitions")
-	if doc.usesCurrentHeadings() && fromDefinitions {
+	if src != nil {
+		lens.Chain = append(lens.Chain, subHeadingsAfter(doc, src)...)
+		if len(lens.Chain) == 0 {
+			lens.Chain = listItems(src.body)
+		}
+	} else if doc.usesCurrentHeadings() {
 		// Definitions can also list what should be true, so a labelled cause wins
 		// over its items.
-		lens.Chain = doc.labelledRootCauses()
-	}
-	if src != nil && len(lens.Chain) == 0 {
-		lens.Chain = append(lens.Chain, subHeadingsAfter(doc, src)...)
-		if len(lens.Chain) == 0 && fromDefinitions {
-			lens.Chain = causeItems(src.body)
-		} else if len(lens.Chain) == 0 {
-			lens.Chain = listItems(src.body)
+		if lens.Chain = doc.labelledRootCauses(); len(lens.Chain) == 0 {
+			lens.Chain = doc.definitionCauses()
 		}
 	}
 	if len(lens.Chain) == 0 {
@@ -467,12 +512,6 @@ func subHeadingsAfter(doc retroDoc, parent *retroSection) []string {
 		}
 		if s.level <= parent.level {
 			break
-		}
-		if s.heading == cihealth.HeadingEscapePath || s.heading == cihealth.HeadingFilterSelection {
-			continue // an incident brief's own analysis headings
-		}
-		if headingNames(parent.heading, "definitions") && statesCriteria(s.heading) {
-			continue
 		}
 		out = append(out, strings.TrimSpace(s.heading))
 	}
