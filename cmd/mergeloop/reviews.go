@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vbonnet/dear-agent/internal/mergeloop"
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 // ghReviewGate checks the two reviews that docs/policies/autonomous-merge.ai.md
@@ -35,12 +36,9 @@ const (
 var (
 	// Codex posts a comment when it found nothing and a review when it did.
 	// Both open with this line and name the commit by a short SHA.
-	codexResult   = regexp.MustCompile(`(?m)^(?:### \S+ )?Codex Review(?::|\s*$)`)
-	codexClean    = regexp.MustCompile(`Didn.t find any major issues`)
-	codexReviewed = regexp.MustCompile("\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,40})`")
-
-	// Codex also keeps one comment up to date with the state of its latest run.
-	codexRun = regexp.MustCompile(`<!-- codex-review-state:v1 \{"code_review":\{[^{}]*"status":"(\w+)"`)
+	codexResult  = regexp.MustCompile(`(?m)^(?:### \S+ )?Codex Review(?::|\s*$)`)
+	codexReceipt = regexp.MustCompile(`\A(?:<!-- codex-review-receipt:v1 -->\r?\n\r?\n)?Codex Review: Didn['’]t find any major issues\.[^\r\n]*\r?\n\r?\n` +
+		"\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,40})`(?:\\r?\\n|$)")
 
 	// Gemini's result is posted by whoever ran it, as free text. Only the
 	// verdict line counts: text that merely mentions Gemini may well list
@@ -52,10 +50,13 @@ var (
 type ghPost struct {
 	Body        string    `json:"body"`
 	State       string    `json:"state"` // reviews only
+	CommitID    string    `json:"commit_id"`
+	UpdatedAt   time.Time `json:"updated_at"`
 	CreatedAt   time.Time `json:"created_at"`
 	SubmittedAt time.Time `json:"submitted_at"` // reviews only, instead of CreatedAt
 	User        struct {
 		Login string `json:"login"`
+		Type  string `json:"type"`
 	} `json:"user"`
 }
 
@@ -86,7 +87,7 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	same := sameChange{repo: repo, base: pr.BaseRefName, head: pr.HeadSHA}
 	var missing []string
 	for _, r := range []struct{ name, commit string }{
-		{"Codex", newestClean(codexResults(comments, reviews))},
+		{"Codex", newestClean(codexResults(comments, reviews, pr.HeadSHA))},
 		{"Gemini", newestClean(geminiResults(reviews, owner))},
 	} {
 		covered, err := same.as(ctx, r.commit)
@@ -120,43 +121,74 @@ func newestClean(results []reviewResult) string {
 			return ""
 		case r.at.After(newest.at):
 			newest = r
-		case r.at.Equal(newest.at) && r.commit != newest.commit:
-			newest.commit = ""
+		case r.at.Equal(newest.at):
+			// A receipt abbreviates the full commit named in the summary.
+			switch {
+			case r.commit == "" || newest.commit == "":
+				newest.commit = ""
+			case strings.HasPrefix(r.commit, newest.commit):
+				newest.commit = r.commit
+			case !strings.HasPrefix(newest.commit, r.commit):
+				newest.commit = ""
+			}
 		}
 	}
 	return newest.commit
 }
 
-// codexResults reads Codex's clean results from the comments and its findings
-// from the reviews. While a run has not completed, the newest result is not in
-// yet, so it returns none.
-func codexResults(comments, reviews []ghPost) []reviewResult {
-	var results []reviewResult
-	add := func(body string, at time.Time) {
-		if !codexResult.MatchString(body) {
-			return
-		}
-		r := reviewResult{at: at}
-		if m := codexReviewed.FindStringSubmatch(body); m != nil && codexClean.MatchString(body) {
-			r.commit = m[1]
-		}
-		results = append(results, r)
+// Codex edits the status in place. An edit cannot clear a finding on the
+// same commit. A separately posted clean receipt can, subject to the driver's
+// independent check of the actual discussion threads.
+func codexResults(comments, reviews []ghPost, head string) []reviewResult {
+	results, summary, ready := codexComments(comments)
+	if !ready {
+		return nil
 	}
+	for _, r := range reviews {
+		if r.User.Login != codexLogin || !submitted(r) || !codexResult.MatchString(r.Body) {
+			continue
+		}
+		results = append(results, reviewResult{at: r.SubmittedAt})
+		if r.CommitID == "" || r.CommitID == head || r.CommitID == summary.commit {
+			summary.commit = ""
+		}
+	}
+	if summary.commit != "" {
+		results = append(results, summary)
+	}
+	return results
+}
+
+func codexComments(comments []ghPost) ([]reviewResult, reviewResult, bool) {
+	var results []reviewResult
+	var summary reviewResult
 	for _, c := range comments {
 		if c.User.Login != codexLogin {
 			continue
 		}
-		if run := codexRun.FindStringSubmatch(c.Body); run != nil && run[1] != "completed" {
-			return nil
+		if state := safegit.ReadCodexSummary(c.Body); state != nil {
+			if c.User.Type != "Bot" || !state.Ready || !summary.at.IsZero() {
+				return nil, reviewResult{}, false
+			}
+			summary = reviewResult{at: c.CreatedAt, commit: state.CleanCommit}
+			if c.UpdatedAt.After(summary.at) {
+				summary.at = c.UpdatedAt
+			}
+			if summary.at.IsZero() {
+				return nil, reviewResult{}, false
+			}
+			continue
 		}
-		add(c.Body, c.CreatedAt)
-	}
-	for _, r := range reviews {
-		if r.User.Login == codexLogin && submitted(r) {
-			add(r.Body, r.SubmittedAt)
+		if !codexResult.MatchString(c.Body) {
+			continue
 		}
+		result := reviewResult{at: c.CreatedAt}
+		if match := codexReceipt.FindStringSubmatch(c.Body); match != nil {
+			result.commit = match[1]
+		}
+		results = append(results, result)
 	}
-	return results
+	return results, summary, true
 }
 
 // geminiResults reads the reviews posted for Gemini, and any request for

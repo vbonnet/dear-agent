@@ -65,6 +65,9 @@ func geminiSays(login, sha, verdict string) ghPost {
 func post(login, body string) ghPost {
 	p := ghPost{Body: body, CreatedAt: reviewTime}
 	p.User.Login = login
+	if strings.HasSuffix(login, "[bot]") {
+		p.User.Type = "Bot"
+	}
 	return p
 }
 
