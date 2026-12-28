@@ -91,7 +91,7 @@ var (
 	causeInHeadingRe = regexp.MustCompile(`(?i)root[ -]causes?[^:—–]*?(?::\s*(.+)|\s[—–-]\s*(.+))$`)
 	// causeLabelRe matches a line that opens with the label, in bold or plain:
 	// "Root cause: ...". A mention further on in a sentence is no label.
-	causeLabelRe = regexp.MustCompile(`(?i)^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*root[ -]causes?[^*]*\*\*:?|[*_]?root[ -]causes?(?:\s*\([^)]*\)|\s+(?:of|for)\s[^:]*)?(?::[*_]?|[*_]:))\s*(.*)$`)
+	causeLabelRe = regexp.MustCompile(`(?i)^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*root[ -]causes?[^*]*(?:[:.]\*\*|\*\*\s*(?:[:—–]|-\s|$))|[*_]?root[ -]causes?(?:\s*\([^)]*\)|\s+(?:of|for)\s[^:]*)?(?::[*_]?|[*_]:))\s*(.*)$`)
 
 	criteriaRe = regexp.MustCompile(`(?i)\b(?:criteria|criterion|invariants?|exit conditions?|requirements?|should be true)\b`)
 	brokenRe   = regexp.MustCompile(`(?i)broke|violat|fail|miss`)
@@ -303,14 +303,16 @@ func subsectionFindings(s Section, prose bool) []string {
 	return decided([]string{s.Heading})
 }
 
-// otherCauses is the last resort: the items of a section outside the DEAR parts
-// whose heading mentions a cause, a failure or a gap.
+// otherCauses is the last resort: the items of the first section outside the DEAR
+// parts that lists any under a heading that mentions a cause, a failure or a gap.
 func otherCauses(sections []Section) []string {
 	for _, s := range sections {
 		h := strings.ToLower(s.Heading)
 		mentions := strings.Contains(h, "cause") || strings.Contains(h, "failure") || strings.Contains(h, "gap")
 		if s.Part == PartNone && mentions && s.role != roleCriteria && s.role != roleEvidence && !actionRe.MatchString(h) {
-			return decided(items(s.Body, false))
+			if found := decided(items(s.Body, false)); len(found) > 0 {
+				return found
+			}
 		}
 	}
 	return nil
