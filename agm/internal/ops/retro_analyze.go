@@ -301,6 +301,38 @@ func (d retroDoc) usesCurrentHeadings() bool {
 	return false
 }
 
+// partHeadingRe matches a heading that is a DEAR part's name, with at most a
+// gloss: "Audit" or "Audit (what was fixed)", but not "Audit follow-ups".
+var partHeadingRe = regexp.MustCompile(`(?i)^(definitions|enforcement|audit|retro)(?:\s*$|\s*[(:—–]|\s+-)`)
+
+// parts returns the DEAR part each section of a current retro belongs to, or ""
+// for none. A subsection stays in its part, whatever it is called, unless it names
+// another part. A sibling or higher heading ends the part.
+func (d retroDoc) parts() []string {
+	parts := make([]string, len(d.sections))
+	var open []int // indexes of the enclosing sections
+	for i := range d.sections {
+		for len(open) > 0 && d.sections[open[len(open)-1]].level >= d.sections[i].level {
+			open = open[:len(open)-1]
+		}
+		if len(open) > 0 {
+			parts[i] = parts[open[len(open)-1]]
+		}
+		open = append(open, i)
+		heading := unmarkedHeading(d.sections[i].heading)
+		if m := partHeadingRe.FindStringSubmatch(heading); m != nil {
+			parts[i] = strings.ToLower(m[1])
+			continue
+		}
+		for _, name := range []string{"definitions", "enforcement", "audit", "retro"} {
+			if parts[i] == "" && headingNames(heading, name) {
+				parts[i] = name
+			}
+		}
+	}
+	return parts
+}
+
 // criteriaRe matches a heading or label that introduces what should be true, and
 // brokenRe one that says it did not hold. Only the first kind is not a cause.
 // defectHeadingRe matches a heading that introduces defects without naming one.
@@ -352,6 +384,7 @@ func causeItems(body []string, criteria bool) []string {
 func (d retroDoc) definitionCauses() []string {
 	var out []string
 	defLevel, criteriaLevel := 0, 0 // 0 is outside
+	parts := d.parts()
 	for i := range d.sections {
 		s := &d.sections[i]
 		heading := unmarkedHeading(s.heading)
@@ -360,7 +393,7 @@ func (d retroDoc) definitionCauses() []string {
 		}
 		suppressed := criteriaLevel > 0
 		switch inside := defLevel > 0 && s.level > defLevel; {
-		case !inside && !headingNames(heading, "definitions"):
+		case !inside && parts[i] != "definitions":
 			defLevel = 0
 		case !inside:
 			defLevel = s.level
@@ -453,16 +486,24 @@ func withStatedCause(s *retroSection, chain []string) []string {
 	return chain
 }
 
+// rootCauseHeadings name a section that holds the causal chain.
+var rootCauseHeadings = []string{"root cause", "root-cause", "why this happened"}
+
 // findCauseSection is findSection limited to sections that can hold a cause. In a
 // current retro, Enforcement, Audit and Retro name checks, fixes and prevention
-// even when their heading also mentions a cause or a failure.
+// even when their heading also mentions a cause or a failure. Of their subsections,
+// only one headed as a root cause can hold one.
 func (d retroDoc) findCauseSection(keywords ...string) *retroSection {
 	if !d.usesCurrentHeadings() {
 		return d.findSection(keywords...)
 	}
+	parts := d.parts()
 	for i := range d.sections {
 		h := d.sections[i].heading
 		if isEnforcementHeading(h) || headingNames(h, "audit") || headingNames(h, "retro") || statesCriteria(h) {
+			continue
+		}
+		if parts[i] != "" && parts[i] != "definitions" && !headingMatchesAny(h, rootCauseHeadings) {
 			continue
 		}
 		if headingMatchesAny(h, keywords) {
@@ -476,11 +517,10 @@ func (d retroDoc) findCauseSection(keywords ...string) *retroSection {
 // explicit root-cause heading, or in an older retro Enforce. A current retro
 // without one lists what broke under Definitions: see definitionCauses.
 func (d retroDoc) findRootCauseSection() *retroSection {
-	explicit := []string{"root cause", "root-cause", "why this happened"}
 	if !d.usesCurrentHeadings() {
-		return d.findSection(append(explicit, "enforce")...)
+		return d.findSection(append(slices.Clone(rootCauseHeadings), "enforce")...)
 	}
-	return d.findCauseSection(explicit...)
+	return d.findCauseSection(rootCauseHeadings...)
 }
 
 // analyzeRootCause mines the root-cause section for the failure chain.
@@ -732,18 +772,31 @@ func analyzeRemediation(doc retroDoc) *RemediationLens {
 	add := func(desc string) { addAction(newAction(desc, stripMarkdownEmphasis(desc))) }
 
 	current := doc.usesCurrentHeadings()
+	parts := make([]string, len(doc.sections))
+	if current {
+		parts = doc.parts()
+	}
+	followUp := -1 // the enclosing remediation-flavored section of a current retro
 	for i := range doc.sections {
 		s := &doc.sections[i]
+		flavored := headingMatchesAny(s.heading, remediationHeadings)
+		if followUp >= 0 && (s.level <= doc.sections[followUp].level || parts[i] != parts[followUp]) {
+			followUp = -1
+		}
+		if current && flavored && followUp < 0 {
+			followUp = i
+		}
 		// Current retros record what was fixed under Audit; older ones used
 		// Execute, which remediationHeadings covers.
-		if current && headingNames(s.heading, "audit") {
+		if parts[i] == "audit" {
 			for _, a := range auditFixes(s.body) {
 				addAction(a)
 			}
 		}
 		// Whole-section scan when the heading itself is remediation-flavored
-		// (e.g. "## Refine", "## Follow-ups").
-		if isEnforcementHeading(s.heading) || headingMatchesAny(s.heading, remediationHeadings) {
+		// (e.g. "## Refine", "## Follow-ups"). In a current retro that covers its
+		// subsections too, as it does for Enforcement.
+		if parts[i] == "enforcement" || flavored || followUp >= 0 {
 			for _, item := range listItems(s.body) {
 				add(item)
 			}

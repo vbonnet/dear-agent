@@ -3,6 +3,7 @@ package ops
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -287,6 +288,59 @@ func TestAnalyzeRetro_AuditFixes(t *testing.T) {
 				t.Errorf("actions = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A subsection stays in its DEAR part, and the next sibling or higher heading ends
+// the part. Audit keeps to entries that link a fix, at any depth.
+func TestAnalyzeRetro_SubsectionsStayInTheirPart(t *testing.T) {
+	const pin = "- Pin the toolchain (PR #123)\n- Ran the suite twice\n"
+	tests := []struct {
+		name, body string
+		want       []string
+	}{
+		{"enforcement", "## Enforcement\n\n" + pin, []string{"Pin the toolchain (PR #123)", "Ran the suite twice"}},
+		{"enforcement subsection", "## Enforcement\n\n### Browser\n\n" + pin, []string{"Pin the toolchain (PR #123)", "Ran the suite twice"}},
+		{"audit", "## Audit\n\n" + pin, []string{"Pin the toolchain (PR #123)"}},
+		{"audit subsection", "## Audit\n\n### Browser\n\n" + pin, []string{"Pin the toolchain (PR #123)"}},
+		{"audit, two levels down", "## Audit\n\n### Browser\n\n#### Linux\n\n" + pin, []string{"Pin the toolchain (PR #123)"}},
+		{"audit follow-on heading in enforcement", "## Enforcement\n\n### Auditing the runner\n\n- Pin the toolchain\n", []string{"Pin the toolchain"}},
+		{"parts nested in a wrapper", "## Audit\n\n### Enforcement\n\n- Pin the toolchain\n\n### Audit (what was fixed)\n\n- Ran it\n", []string{"Pin the toolchain"}},
+		{"prevention subsection", "## Retro\n\n### Prevention\n\n#### Runner\n\n- Pin the toolchain\n", []string{"Pin the toolchain"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			retro := "# Retro: gate\n\n## Definitions\n\n- The gate never ran\n\n" + tt.body + "\n## Notes\n\n- Seen again (PR #9)\n"
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			var got []string
+			for _, a := range res.Lenses.Remediation.Actions {
+				got = append(got, a.Description)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("actions = %q, want %q", got, tt.want)
+			}
+			if chain := res.Lenses.RootCause.Chain; !slices.Equal(chain, []string{"The gate never ran"}) {
+				t.Errorf("chain = %q", chain)
+			}
+		})
+	}
+}
+
+// A subsection of Enforcement, Audit or Retro is not a cause because its heading
+// mentions a failure or a gap.
+func TestAnalyzeRetro_NoCauseFromSubsectionsOfOtherParts(t *testing.T) {
+	for _, part := range []string{"Enforcement", "Audit", "Retro"} {
+		retro := "# Retro: gate\n\n## " + part + "\n\n### Failure modes covered\n\n- Added a retry test\n\n## Enforcement\n\nNone yet.\n"
+		res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: writeTemp(t, retro), AllLenses: true})
+		if err != nil {
+			t.Fatalf("AnalyzeRetro: %v", err)
+		}
+		if chain := res.Lenses.RootCause.Chain; len(chain) != 0 {
+			t.Errorf("%s: chain = %q, want none", part, chain)
+		}
 	}
 }
 

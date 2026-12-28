@@ -3,6 +3,7 @@ package reflection
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -128,6 +129,36 @@ func TestParseRetroArtifactExplicitCauseBeatsDefinitions(t *testing.T) {
 	a := ParseRetroArtifact("/tmp/explicit.md", content)
 	if got := strings.Join(a.RootCauses, "|"); got != "the merge gate never ran on release branches" {
 		t.Errorf("RootCauses = %q, want only the explicit cause", got)
+	}
+}
+
+// A subsection stays in its part, and the next sibling or higher heading ends it.
+func TestParseRetroArtifactSubsectionsStayInTheirPart(t *testing.T) {
+	const cause = "The merge gate never ran on forks"
+	const fix = "Pin the toolchain in the runner"
+	tests := []struct {
+		name, body    string
+		causes, fixes []string
+	}{
+		{"flat", "## Retro\n\n- " + fix + "\n", []string{cause}, []string{fix}},
+		{"subsection", "## Retro\n\n### Prevention\n\n- " + fix + "\n", []string{cause}, []string{fix}},
+		{"two levels down", "## Retro\n\n### Prevention\n\n#### Runner\n\n- " + fix + "\n", []string{cause}, []string{fix}},
+		{"named after another part", "## Retro\n\n### Audit follow-ups\n\n- " + fix + "\n", []string{cause}, []string{fix}},
+		{"after a root cause", "## Retro\n\n### Root cause\n\n- A stale runner image was cached\n\n### Prevention\n\n- " + fix + "\n",
+			[]string{"A stale runner image was cached"}, []string{fix}},
+		{"audit subsection", "## Audit\n\n### Retro of the rollout\n\n- " + fix + "\n", []string{cause}, nil},
+		{"parts nested in a wrapper", "## Retrospective\n\n### Audit\n\n- Ran the whole suite twice\n\n### Retro\n\n- " + fix + "\n", []string{cause}, []string{fix}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := ParseRetroArtifact("retro.md", "# Retro: gate\n\n## Definitions\n\n- "+cause+"\n\n"+tt.body+"\n## Notes\n\n- Seen again in another repository\n")
+			if !slices.Equal(a.RootCauses, tt.causes) {
+				t.Errorf("RootCauses = %q, want %q", a.RootCauses, tt.causes)
+			}
+			if !slices.Equal(a.Remediations, tt.fixes) {
+				t.Errorf("Remediations = %q, want %q", a.Remediations, tt.fixes)
+			}
+		})
 	}
 }
 
