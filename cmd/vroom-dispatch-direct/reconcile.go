@@ -58,6 +58,8 @@ type ledgerEntry struct {
 	SessionName       string    `json:"session_name"`
 	DispatchedAt      time.Time `json:"dispatched_at"`
 	NoProgressStrikes int       `json:"no_progress_strikes"`
+	// Legacy ledgers cannot prove a new dispatch followed a recorded strike.
+	DispatchedAfterStrike bool `json:"dispatched_after_strike,omitempty"`
 }
 
 // dispatchLedger is the on-disk record of every bead this tool has dispatched
@@ -125,6 +127,7 @@ func (l *dispatchLedger) recordDispatch(beadID, sessionName string) {
 	}
 	e.SessionName = sessionName
 	e.DispatchedAt = time.Now().UTC()
+	e.DispatchedAfterStrike = e.NoProgressStrikes > 0
 }
 
 // recordProgress clears a bead's strike count. Evidence of real progress (an
@@ -133,6 +136,7 @@ func (l *dispatchLedger) recordDispatch(beadID, sessionName string) {
 func (l *dispatchLedger) recordProgress(beadID string) {
 	if e, ok := l.Beads[beadID]; ok {
 		e.NoProgressStrikes = 0
+		e.DispatchedAfterStrike = false
 	}
 }
 
@@ -145,6 +149,7 @@ func (l *dispatchLedger) recordStrike(beadID string) int {
 		l.Beads[beadID] = e
 	}
 	e.NoProgressStrikes++
+	e.DispatchedAfterStrike = false
 	return e.NoProgressStrikes
 }
 
@@ -374,6 +379,11 @@ func reconcileOneBead(ctx context.Context, db, id string, entry *ledgerEntry, op
 		if err != nil {
 			fmt.Fprintf(errOut, "vroom-dispatch-direct: reconcile %s: read notes: %v\n", id, err)
 			return false // fail closed: do not guess an outcome without notes
+		}
+		// A capped tick can leave the bead waiting for its next worker. Later
+		// ticks then see the same exit, which must not count as another one.
+		if entry.NoProgressStrikes > 0 && !entry.DispatchedAfterStrike && lastTerminalToken(notes) == "" {
+			return false
 		}
 	}
 
