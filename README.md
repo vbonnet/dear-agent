@@ -74,9 +74,9 @@ AGM/YouTube commands plus the Wayfinder and Research Pipeline skills, run:
 ```
 
 The script registers the `dear-agent` marketplace with the Claude CLI, then
-installs (or updates) every plugin declared in
+installs or updates only the four plugins above from
 [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json). It is
-idempotent — re-running on an up-to-date repo just refreshes the marketplace.
+idempotent — re-running refreshes the marketplace and those plugins.
 Restart Claude Code afterward to pick up the new commands.
 
 ## Loops — the primary UX
