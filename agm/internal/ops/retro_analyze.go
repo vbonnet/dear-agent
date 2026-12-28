@@ -3,6 +3,7 @@ package ops
 import (
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -193,6 +194,7 @@ type retroSection struct {
 type retroDoc struct {
 	title    string
 	meta     map[string]string // **Key:** value lines near the top
+	preamble []string          // lines before the first section
 	sections []retroSection
 }
 
@@ -216,6 +218,8 @@ func parseRetro(content string) retroDoc {
 		}
 		if cur != nil {
 			cur.body = append(cur.body, line)
+		} else {
+			doc.preamble = append(doc.preamble, line)
 		}
 	}
 	return doc
@@ -415,17 +419,38 @@ func auditFixes(body []string) []RemediationAction {
 // list item: "**Root cause:** the gate never ran".
 var rootCauseLineRe = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root[ -]cause[^*]*\*\*:?\s*(.*\S)\s*$`)
 
-// labelledRootCauses returns the text of every line labelled as a root cause.
+// labelledRootCauses returns the text of every line labelled as a root cause,
+// including one stated up front, before the first section.
 func (d retroDoc) labelledRootCauses() []string {
-	var out []string
+	lines := slices.Clone(d.preamble)
 	for i := range d.sections {
-		for _, line := range d.sections[i].body {
-			if m := rootCauseLineRe.FindStringSubmatch(line); m != nil {
-				out = append(out, stripMarkdownEmphasis(m[1]))
-			}
+		lines = append(lines, d.sections[i].body...)
+	}
+	var out []string
+	for _, line := range lines {
+		if m := rootCauseLineRe.FindStringSubmatch(line); m != nil {
+			out = append(out, stripMarkdownEmphasis(m[1]))
 		}
 	}
 	return out
+}
+
+// causeHeadingRe is a root-cause heading that states the cause itself.
+var causeHeadingRe = regexp.MustCompile(`(?i)\broot[ -]causes?[^:]*:\s*(.+)$`)
+
+// minCauseLen drops prose too short to state a cause, such as "TBD".
+const minCauseLen = 12
+
+// withStatedCause adds the cause that a root-cause section states outside a list:
+// in its heading, or in its first paragraph when nothing else names one.
+func withStatedCause(s *retroSection, chain []string) []string {
+	if m := causeHeadingRe.FindStringSubmatch(s.heading); m != nil {
+		return append([]string{strings.TrimSpace(m[1])}, chain...)
+	}
+	if prose := firstParagraph(s.body); len(chain) == 0 && len(prose) >= minCauseLen {
+		return []string{prose}
+	}
+	return chain
 }
 
 // findCauseSection is findSection limited to sections that can hold a cause. In a
@@ -479,6 +504,9 @@ func analyzeRootCause(doc retroDoc) *RootCauseLens {
 		lens.Chain = append(lens.Chain, subHeadingsAfter(doc, src)...)
 		if len(lens.Chain) == 0 {
 			lens.Chain = listItems(src.body)
+		}
+		if doc.usesCurrentHeadings() {
+			lens.Chain = withStatedCause(src, lens.Chain)
 		}
 	}
 	if len(lens.Chain) == 0 && doc.usesCurrentHeadings() {

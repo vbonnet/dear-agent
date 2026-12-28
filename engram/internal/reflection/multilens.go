@@ -558,6 +558,8 @@ var (
 	numberedLine    = regexp.MustCompile(`^\s*\d+\.\s+(.+)$`)
 	// rcLabelPattern is a line labelled as a root cause: "- **Root cause:** ...".
 	rcLabelPattern = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root cause[^*]*\*\*`)
+	// causeHeading is a root-cause heading that states the cause itself.
+	causeHeading = regexp.MustCompile(`(?i)^root[ -]causes?[^:]*:\s*(.+)$`)
 	// headingMarker is a leading number or letter such as "2. " or "E — ".
 	headingMarker  = regexp.MustCompile(`^(?:\d+[.)]|[A-Za-z]\s*[.):—–-])\s*`)
 	currentHeading = regexp.MustCompile(`(?im)^#{2,3}\s+(?:(?:\d+[.)]|[a-z]\s*[.):—–-])\s*)?(?:definitions|enforcement)\b`)
@@ -580,7 +582,7 @@ func classifySection(heading string) section {
 	switch {
 	case strings.HasPrefix(h, "definitions"):
 		return sectionDefinitions
-	case strings.HasPrefix(h, "root cause"):
+	case strings.HasPrefix(h, "root cause"), strings.HasPrefix(h, "root-cause"):
 		return sectionRootCause
 	case strings.HasPrefix(h, "audit"):
 		return sectionAudit
@@ -640,11 +642,9 @@ func (d *definitionsScope) enter(level int, heading string) bool {
 // isCause reports whether a line can be a cause. A label such as "**Acceptance
 // criteria:**" covers the bullets after it, or just the bullet it opens.
 func (d *definitionsScope) isCause(line string) bool {
-	text, isItem := strings.TrimSpace(line), false
-	for _, re := range []*regexp.Regexp{bulletLine, numberedLine} {
-		if m := re.FindStringSubmatch(line); m != nil {
-			text, isItem = strings.TrimSpace(m[1]), true
-		}
+	text, isItem := listItem(line)
+	if !isItem {
+		text = strings.TrimSpace(line)
 	}
 	m := labelRe.FindStringSubmatch(text)
 	switch {
@@ -659,21 +659,119 @@ func (d *definitionsScope) isCause(line string) bool {
 	return isItem && !d.criteria
 }
 
-// ParseRetroArtifact parses a DEAR retro document into a RetroArtifact. Root
-// causes are drawn from the Definitions section (and any "root cause" lines
-// anywhere); remediations are drawn from bullet lines in the Retro section. An
-// older retro has its root causes in Audit. In a current one Audit records fixes
-// and how they were checked, so its bullets are not causes. Definitions can also
-// list what should be true, so a cause under its own label or heading wins over
-// its bullets. A passing mention of "root cause" in a current retro is neither.
-// Bullets under a heading or label that only introduces criteria are left out.
+// currentRetro reads the body of a retro in the Definitions, Enforcement, Audit,
+// Retro format. Its causes are, in order of preference: a labelled cause or the
+// contents of a root-cause section, then what Definitions says broke. Audit records
+// fixes and how they were checked, so nothing there is a cause.
+type currentRetro struct {
+	section     section
+	causeLevel  int // heading level of the root-cause section being read
+	definitions definitionsScope
+
+	causes       []string // labelled, or listed under a root-cause heading
+	causeProse   []string // first paragraph under a root-cause heading
+	proseEnded   bool
+	defects      []string // items under Definitions
+	remediations []string // items under Retro
+}
+
+func (r *currentRetro) read(line string) {
+	if m := deepHeading.FindStringSubmatch(line); m != nil {
+		r.enter(len(m[1]), headingMarker.ReplaceAllString(strings.TrimSpace(m[2]), ""))
+		return
+	}
+	if rcLabelPattern.MatchString(line) {
+		if txt := afterRootCause(line); txt != "" {
+			r.causes = append(r.causes, txt)
+			return
+		}
+	}
+	if r.section == sectionDefinitions && !r.definitions.isCause(line) {
+		return
+	}
+	item, ok := listItem(line)
+	if !ok {
+		r.readProse(line)
+		return
+	}
+	txt := cleanStatement(item)
+	if txt == "" {
+		return
+	}
+	switch r.section {
+	case sectionDefinitions:
+		r.defects = append(r.defects, txt)
+	case sectionRootCause:
+		r.causes = append(r.causes, txt)
+	case sectionRetro:
+		r.remediations = append(r.remediations, txt)
+	case sectionNone, sectionAudit, sectionOther:
+		// items here are neither causes nor remediations
+	}
+}
+
+func (r *currentRetro) enter(level int, heading string) {
+	inCause := r.section == sectionRootCause
+	r.section = classifySection(heading)
+	inDefinitions := r.definitions.enter(level, heading)
+	switch {
+	case r.section == sectionRootCause:
+		r.causeLevel = level
+		// "Root cause: the gate never ran" states the cause in the heading.
+		if m := causeHeading.FindStringSubmatch(heading); m != nil {
+			if txt := cleanStatement(m[1]); txt != "" {
+				r.causes = append(r.causes, txt)
+			}
+		}
+	case inCause && level > r.causeLevel:
+		r.section = sectionRootCause // a subsection stays with its cause
+	case inDefinitions:
+		r.section = sectionDefinitions
+	}
+}
+
+func (r *currentRetro) readProse(line string) {
+	if r.section != sectionRootCause || r.proseEnded {
+		return
+	}
+	if text := strings.TrimSpace(line); text != "" {
+		r.causeProse = append(r.causeProse, text)
+	} else if len(r.causeProse) > 0 {
+		r.proseEnded = true
+	}
+}
+
+func (r *currentRetro) rootCauses() []string {
+	if len(r.causes) > 0 {
+		return r.causes
+	}
+	if txt := cleanStatement(strings.Join(r.causeProse, " ")); txt != "" {
+		return []string{txt}
+	}
+	return r.defects
+}
+
+// listItem returns the text of a bulleted or numbered item.
+func listItem(line string) (string, bool) {
+	for _, re := range []*regexp.Regexp{bulletLine, numberedLine} {
+		if m := re.FindStringSubmatch(line); m != nil {
+			return strings.TrimSpace(m[1]), true
+		}
+	}
+	return "", false
+}
+
+// ParseRetroArtifact parses a DEAR retro document into a RetroArtifact. See
+// currentRetro for how the current format is read. In an older retro, root causes
+// are drawn from the Audit section (and any "root cause" lines anywhere), and
+// remediations from bullet lines in the Retro section.
 func ParseRetroArtifact(path, content string) *RetroArtifact {
 	a := &RetroArtifact{Path: path, Title: strings.TrimSuffix(filepath.Base(path), ".md")}
 	cur := sectionNone
-	current := currentHeading.MatchString(content)
-	var definitions []string
-	var scope definitionsScope
-	causeLevel := 0 // heading level of the root-cause section being read
+	var current *currentRetro
+	if currentHeading.MatchString(content) {
+		current = &currentRetro{}
+	}
 
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := h1Pattern.FindStringSubmatch(line); m != nil {
@@ -688,18 +786,8 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			a.Severity = strings.TrimSpace(m[1])
 			continue
 		}
-		if m := deepHeading.FindStringSubmatch(line); m != nil && current {
-			heading := headingMarker.ReplaceAllString(strings.TrimSpace(m[2]), "")
-			level, inCause := len(m[1]), cur == sectionRootCause
-			cur = classifySection(heading)
-			switch inDefinitions := scope.enter(level, heading); {
-			case cur == sectionRootCause:
-				causeLevel = level
-			case inCause && level > causeLevel:
-				cur = sectionRootCause // a subsection stays with its cause
-			case inDefinitions:
-				cur = sectionDefinitions
-			}
+		if current != nil {
+			current.read(line)
 			continue
 		}
 		if m := h2Pattern.FindStringSubmatch(line); m != nil {
@@ -713,48 +801,32 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			continue
 		}
 
-		// Bold inline "**Root cause:** ..." lines anywhere count as root causes. In
-		// an older retro any mention does.
-		if rcLabelPattern.MatchString(line) || (!current && rcInlinePattern.MatchString(line)) {
+		// Bold inline "**Root cause:** ..." lines anywhere count as root causes.
+		if rcInlinePattern.MatchString(line) {
 			if txt := afterRootCause(line); txt != "" {
 				a.RootCauses = append(a.RootCauses, txt)
 				continue
 			}
 		}
 
-		if cur == sectionDefinitions && !scope.isCause(line) {
-			continue
-		}
-		m := bulletLine.FindStringSubmatch(line)
-		if m == nil && current {
-			m = numberedLine.FindStringSubmatch(line)
-		}
-		if m != nil {
+		if m := bulletLine.FindStringSubmatch(line); m != nil {
 			txt := cleanStatement(m[1])
 			if txt == "" {
 				continue
 			}
 			switch cur {
-			case sectionDefinitions:
-				definitions = append(definitions, txt)
-			case sectionRootCause:
-				if current {
-					a.RootCauses = append(a.RootCauses, txt)
-				}
 			case sectionAudit:
-				if !current {
-					a.RootCauses = append(a.RootCauses, txt)
-				}
+				a.RootCauses = append(a.RootCauses, txt)
 			case sectionRetro:
 				a.Remediations = append(a.Remediations, txt)
-			case sectionNone, sectionOther:
-				// bullets outside these sections are not analyzed
+			case sectionNone, sectionDefinitions, sectionRootCause, sectionOther:
+				// bullets outside the Audit/Retro sections are not analyzed
 			}
 		}
 	}
 
-	if len(a.RootCauses) == 0 {
-		a.RootCauses = definitions
+	if current != nil {
+		a.RootCauses, a.Remediations = current.rootCauses(), current.remediations
 	}
 	a.RootCauses = dedupeStrings(a.RootCauses)
 	a.Remediations = dedupeStrings(a.Remediations)
