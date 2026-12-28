@@ -142,6 +142,11 @@ Global Flags:
 			return printCommandsJSON(cmd.Root())
 		}
 
+		switch cmd.Name() {
+		case "agm", "list", "status":
+			warnQuotaRefresh(cmd)
+		}
+
 		// Record command start time for usage tracking
 		commandStartTime = time.Now()
 

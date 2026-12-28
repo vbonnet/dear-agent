@@ -232,6 +232,9 @@ func (g *SpawnGate) AllowSpawn(model string) SpawnDecision {
 		return failOpen("unreadable", fmt.Sprintf("quota for %s is unreadable, not exhausted (%s)",
 			family, provider.Availability), family)
 	}
+	if msg := state.RefreshWarning(g.now()); msg != "" {
+		g.warn("refresh-overdue", msg)
+	}
 	if BreakerState(provider.BreakerState) != BreakerOpen {
 		return SpawnDecision{
 			Allowed:   true,

@@ -17,19 +17,31 @@ import (
 func init() { rootCmd.AddCommand(newQuotaMeterCommand()) }
 
 func newQuotaMeterCommand() *cobra.Command {
-	var refresh, check, asJSON bool
+	var refresh, check, asJSON, scheduled bool
 	var path, command, family string
 	cmd := skipRootInit(&cobra.Command{
 		Use: "quota-meter", Short: "Read the latest quota state or refresh it from CodexBar", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
+			if scheduled {
+				if !refresh || check || asJSON || family != "" {
+					return errors.New("--scheduled requires --refresh without output options")
+				}
+				return runScheduledRefresh(cmd, path, command)
+			}
 			state, err := loadQuotaReading(cmd, path, command, refresh)
 			if err != nil {
 				return err
 			}
+			// At drops the samples that have run out, and they are what the
+			// warning is about.
+			overdue := state.RefreshWarning(time.Now())
 			state = state.At(time.Now(), quota.DefaultMaxSnapshotAge)
 			if err := validateReading(state, time.Now()); err != nil {
 				return err
+			}
+			if overdue != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), overdue)
 			}
 			if family != "" {
 				p, ok := state.Provider(family)
@@ -50,6 +62,7 @@ func newQuotaMeterCommand() *cobra.Command {
 			return nil
 		},
 	})
+	cmd.Flags().BoolVar(&scheduled, "scheduled", false, "publish only tool names, opt-outs, percentages and times with --refresh")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the published quota state as JSON")
 	cmd.Flags().StringVar(&family, "family", "", "report one provider family")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "read CodexBar and publish the reading")
@@ -59,21 +72,53 @@ func newQuotaMeterCommand() *cobra.Command {
 	return cmd
 }
 
+func quotaStatePath(path string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	return quota.DefaultStateFilePath()
+}
+
 func loadQuotaReading(cmd *cobra.Command, path, command string, refresh bool) (*quota.State, error) {
-	if path == "" {
-		var err error
-		if path, err = quota.DefaultStateFilePath(); err != nil {
-			return nil, err
-		}
+	path, err := quotaStatePath(path)
+	if err != nil {
+		return nil, err
 	}
 	if refresh {
-		return refreshQuotaMeter(cmd, path, command)
+		state, err := refreshQuotaMeter(cmd, path, command, false)
+		if err != nil {
+			return nil, err
+		}
+		_, state.Scheduled = quota.ScheduledSince(path)
+		return state, nil
 	}
 	state, err := quota.ReadStateFile(path)
 	if errors.Is(err, quota.ErrNoStateFile) {
 		return nil, fmt.Errorf("missing quota reading at %s, run agm quota-meter --refresh", path)
 	}
 	return state, err
+}
+
+func runScheduledRefresh(cmd *cobra.Command, path, command string) error {
+	path, err := quotaStatePath(path)
+	if err != nil {
+		return err
+	}
+	// Never send arbitrary source strings to the scheduler or journal.
+	if _, err := refreshQuotaMeter(cmd, path, command, true); err != nil {
+		return errors.New("scheduled quota refresh failed (missing, stale, older or unusable reading, or publication error). Check agm quota-meter")
+	}
+	// Warn about what was stored. The dashboard can also hold plans that the
+	// compact file leaves out.
+	state, err := quota.ReadStateFile(path)
+	if err != nil {
+		return errors.New("scheduled quota refresh failed (its reading can't be read back). Check agm quota-meter")
+	}
+	state.Scheduled = true
+	if msg := state.RefreshWarning(time.Now()); msg != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), msg)
+	}
+	return nil
 }
 
 func printQuotaReading(out io.Writer, state *quota.State, asJSON bool) error {
@@ -108,10 +153,10 @@ func exhaustedPlan(state *quota.State) error {
 	return nil
 }
 
-func refreshQuotaMeter(cmd *cobra.Command, path, command string) (*quota.State, error) {
+func refreshQuotaMeter(cmd *cobra.Command, path, command string, scheduled bool) (*quota.State, error) {
 	// A single private snapshot feeds both policy and breaker. Do not start
 	// background refreshes or hold the publication lock during network I/O.
-	meter := quota.New(quota.Options{Reader: quota.CodexBarReader{Command: command}, RefreshInterval: -1})
+	meter := quota.New(quota.Options{Reader: quota.CodexBarReader{Command: command, SkipPace: scheduled}, RefreshInterval: -1})
 	snapshot, err := meter.Refresh(cmd.Context())
 	if err != nil {
 		return nil, fmt.Errorf("missing quota reading: %w", err)
@@ -120,7 +165,12 @@ func refreshQuotaMeter(cmd *cobra.Command, path, command string) (*quota.State, 
 		return nil, fmt.Errorf("CodexBar version %q missing or below %s", snapshot.SourceVersion, quota.MinAuditedCodexBarVersion)
 	}
 	state := quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), time.Now())
-	if err := publishQuotaReading(path, state); err != nil {
+	if scheduled {
+		err = publishQuotaWith(path, state, quota.WriteScheduledState)
+	} else {
+		err = publishQuotaReading(path, state)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return state, nil
@@ -170,9 +220,13 @@ func validateProvider(p quota.ProviderState, now time.Time) error {
 	return nil
 }
 
-// Lock a stable sibling, since rename changes the state file's inode.
-// Source time, never process start or write time, decides which sample wins.
 func publishQuotaReading(path string, next *quota.State) error {
+	return publishQuotaWith(path, next, quota.WriteStateFile)
+}
+
+// Manual and scheduled writers share one stable sibling lock across renames.
+// Source time, never process start or write time, decides which sample wins.
+func publishQuotaWith(path string, next *quota.State, write func(string, *quota.State) error) error {
 	fl, err := lock.New(path + ".lock")
 	if err != nil {
 		return err
@@ -198,7 +252,7 @@ func publishQuotaReading(path string, next *quota.State) error {
 		}
 		keepEarlierPlans(prev, next, now)
 	}
-	return quota.WriteStateFile(path, next)
+	return write(path, next)
 }
 
 // keepEarlierPlans carries a published entry over into next when the new one
@@ -229,6 +283,29 @@ func keepEarlierPlans(prev, next *quota.State, now time.Time) {
 			}
 		case old.BreakerState == string(quota.BreakerOpen):
 			next.Providers = append(next.Providers, old)
+		}
+	}
+}
+
+// Local reads only, including when tmux polls between session launches.
+func localQuotaState() *quota.State {
+	path, err := quota.DefaultStateFilePath()
+	if err != nil {
+		return nil
+	}
+	state, err := quota.ReadStateFile(path)
+	if since, scheduled := quota.ScheduledSince(path); err != nil && scheduled {
+		// The job is installed and has published nothing readable, so what is
+		// overdue counts from the install.
+		return &quota.State{Scheduled: true, GeneratedAt: since}
+	}
+	return state
+}
+
+func warnQuotaRefresh(cmd *cobra.Command) {
+	if state := localQuotaState(); state != nil {
+		if msg := state.RefreshWarning(time.Now()); msg != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), msg)
 		}
 	}
 }

@@ -180,9 +180,22 @@ func ReadQuotaStatus(homeDir, provider string, now time.Time) QuotaStatus {
 		result.Reason = "parse quota state: " + err.Error()
 		return result
 	}
+	compact := payload["version"] == float64(quota.ScheduledStateVersion)
+	if compact {
+		// The refresh job's compact format has no verdicts or provider totals.
+		// The shared reader works them out.
+		if payload, err = expandCompactQuota(data, now); err != nil {
+			result.Reason = "parse quota state: " + err.Error()
+			return result
+		}
+	}
 	selected, found := selectProvider(payload, provider)
 	if !found {
 		result.Reason = fmt.Sprintf("provider %q not found in quota state", provider)
+		return result
+	}
+	if readable, ok := selected["readable"].(bool); compact && ok && !readable {
+		result.Reason = firstString(selected, "reason")
 		return result
 	}
 	result.Available = true
@@ -211,6 +224,25 @@ func ReadQuotaStatus(homeDir, provider string, now time.Time) QuotaStatus {
 		strings.EqualFold(firstString(selected, "breaker_state", "breakerState"), "throttled") ||
 		lowRemaining(selected)
 	return result
+}
+
+// expandCompactQuota judges every plan by the windows still running at now, so
+// one that has reset can't warn about a budget that is full again. Staleness
+// stays this package's call, which is why At gets no age limit.
+func expandCompactQuota(data []byte, now time.Time) (map[string]any, error) {
+	state, err := quota.ParseState(data)
+	if err != nil {
+		return nil, err
+	}
+	expanded, err := json.Marshal(state.At(now, 0))
+	if err != nil {
+		return nil, err
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(expanded, &payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 // updatedAtKeys are the capture-time field spellings emitted across the

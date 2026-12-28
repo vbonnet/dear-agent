@@ -51,6 +51,10 @@ type State struct {
 	// Providers is one entry per budget. Several sources can feed a family; the
 	// one that binds it is written first, for readers that take the first match.
 	Providers []ProviderState `json:"providers"`
+
+	// Scheduled is true while a refresh job is installed for this file. Only
+	// then does an old reading mean that something has stopped.
+	Scheduled bool `json:"-"`
 }
 
 // ProviderState is the published reading of one source's budget for a provider
@@ -108,6 +112,10 @@ type ProviderState struct {
 
 	// OtherPaces are the burn rates that count once PaceWindow has ended.
 	OtherPaces []PaceState `json:"otherPaces,omitempty"`
+
+	// RefusedUntil is when a refusal read from the compact format ends, whatever
+	// the percentages say. That format has none of the evidence.
+	RefusedUntil *time.Time `json:"refusedUntil,omitempty"`
 
 	// Reason is the one-line explanation behind BreakerState.
 	Reason string `json:"reason"`
@@ -221,7 +229,8 @@ func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration, guar
 	}
 	reset := p.ResetsAt != nil && !now.Before(*p.ResetsAt)
 	q := p.quota()
-	if !reset && !q.paceEnded(now) {
+	lifted := p.RefusedUntil != nil && !now.Before(*p.RefusedUntil)
+	if !reset && !lifted && !q.paceEnded(now) {
 		return p
 	}
 	if current, ok := p.rejudge(q, now, guardrail); ok {
@@ -273,7 +282,21 @@ func (p ProviderState) rejudge(q ProviderQuota, now time.Time, guardrail Breaker
 	if !decision.ResetsAt.IsZero() {
 		p.ResetsAt = &decision.ResetsAt
 	}
+	p.refuseUntil(p.RefusedUntil, now)
 	return p, true
+}
+
+// refuseUntil keeps refusing work until then, though the percentages allow it.
+func (p *ProviderState) refuseUntil(until *time.Time, now time.Time) {
+	p.RefusedUntil = nil
+	if until == nil || !now.Before(*until) {
+		return
+	}
+	p.RefusedUntil = until
+	if p.BreakerState != string(BreakerOpen) {
+		p.BreakerState = string(BreakerOpen)
+		p.Reason = fmt.Sprintf("%s has %.1f%% left, and an earlier refusal stands until %s", p.Family, p.RemainingPercent, until.Format(time.RFC3339))
+	}
 }
 
 func (p *ProviderState) setPace(pace *Pace) {
@@ -290,7 +313,7 @@ func (p *ProviderState) setPace(pace *Pace) {
 func (p ProviderState) unreadable(reason string) ProviderState {
 	p.Readable, p.Availability = false, string(AvailabilityUnavailable)
 	p.RoutingClass, p.BreakerState, p.Reason = string(ClassUnknown), string(BreakerClosed), reason
-	p.ResetsAt = nil
+	p.ResetsAt, p.RefusedUntil = nil, nil
 	p.setPace(nil)
 	return p
 }
@@ -386,6 +409,10 @@ func WriteStateFile(path string, state *State) error {
 		return errors.New("quota: refusing to write a nil state")
 	}
 	state.sort()
+	return writeStateJSON(path, state)
+}
+
+func writeStateJSON(path string, state any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("quota: create state directory %s: %w", dir, err)
@@ -444,13 +471,26 @@ func ReadStateFile(path string) (*State, error) {
 	if err != nil {
 		return nil, fmt.Errorf("quota: read state file %s: %w", path, err)
 	}
+	state, err := ParseState(data)
+	if err != nil {
+		return nil, fmt.Errorf("quota: state file %s: %w", path, err)
+	}
+	_, state.Scheduled = ScheduledSince(path)
+	return state, nil
+}
+
+// ParseState decodes a published reading in either format, for a caller that
+// already holds the file's bytes.
+func ParseState(data []byte) (*State, error) {
 	var state State
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("quota: parse state file %s: %w", path, err)
+		return nil, fmt.Errorf("parse: %w", err)
 	}
-	if state.Version != StateFileVersion {
-		return nil, fmt.Errorf("quota: state file %s has version %d, this build reads %d",
-			path, state.Version, StateFileVersion)
+	switch state.Version {
+	case StateFileVersion:
+		return &state, nil
+	case ScheduledStateVersion:
+		return readScheduledState(data)
 	}
-	return &state, nil
+	return nil, fmt.Errorf("has version %d, this build reads %d and %d", state.Version, StateFileVersion, ScheduledStateVersion)
 }

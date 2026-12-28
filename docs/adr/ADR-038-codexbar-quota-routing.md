@@ -147,24 +147,37 @@ worse failure than one spawn too many.
 
 ### The published state file
 
-Reading the meter takes seconds, so no consumer may do it inline.
-`agm quota-meter --refresh` publishes
+Reading the meter takes seconds, so no consumer may do it inline. One
+scheduled job (`agm admin install-quota-schedule`, every five minutes) publishes
 `~/.local/state/dear-agent/quota/latest.json` atomically; the guardrail and
-`agm quota-meter` read that file in O(1). Nothing runs the refresh on a
-schedule yet.
+`agm quota-meter` read that file in O(1). Installing the job is always the
+operator's own command. `--dry-run` prints what it would write, and
+`agm admin uninstall-quota-schedule` removes the job. A small marker beside the
+state file says that a job is installed, so the warnings below don't depend on
+who wrote the last reading.
 
-The file is versioned and carries the verdicts, not just raw percentages, so
-consumers do not each re-derive policy. It records `readable` separately from
-`remainingPercent` so a consumer cannot mistake an unreadable provider for an
-exhausted one.
+The file is versioned. A manual `agm quota-meter --refresh` writes version 1,
+which carries the verdicts as well as the percentages and records `readable`
+separately from `remainingPercent`, so a consumer cannot mistake an unreadable
+provider for an exhausted one. The job writes version 2, which holds only
+provider families, the names of the CodexBar tools that feed them, opt-outs,
+percentages, reset times and sample times. A disabled source keeps only its
+family, tool and disabled flag. This clears an earlier refusal even when the last
+source is turned off. No account, plan name or free text reaches the file, and
+a reader works the verdict out again from the percentages. It leaves out burn
+rate, so a scheduled reading trips the guardrail on headroom alone. A plan that
+is refused work also gets the time that this ends. A refusal that a manual
+refresh based on burn rate can then be carried over like any other, and ends
+when it would have in version 1.
 
 A reading counts for 15 minutes, the same limit routing uses, and it runs out
 plan by plan: CodexBar can hand over a fresh dashboard with an older sample for
 one provider. A verdict also ends when the window behind it resets, and the
 plan is then judged by its windows that are still running. An expired plan is
-unknown, so its spawns go ahead with a warning on stderr. Whatever keeps the
-file current has to run well inside those 15 minutes, or healthy operation
-would switch the guardrail off between runs.
+unknown, so its spawns go ahead with a warning on stderr. The job's
+interval is a third of those 15 minutes. If it stops, `agm`, the tmux status
+line and the launch check say so after two missed runs, while the last reading
+still counts.
 
 Plans are published independently. One that cannot be read does not hold back
 the others, and its last fresh exhaustion is carried over with its original

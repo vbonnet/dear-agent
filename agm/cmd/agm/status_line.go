@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
@@ -214,6 +215,13 @@ func outputTemplate(data *session.StatusLineData) error {
 		return fmt.Errorf("failed to format status line: %w", err)
 	}
 
+	// The existing tmux poll keeps reporting missed refreshes even if the
+	// scheduler itself stops. Leave the JSON format untouched.
+	if state := localQuotaState(); state != nil {
+		if label := state.RefreshStatus(time.Now()); label != "" {
+			output = "[" + label + "] " + output
+		}
+	}
 	// Print to stdout (for tmux to capture)
 	fmt.Print(output)
 	return nil

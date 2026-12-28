@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -368,6 +369,103 @@ func writeQuota(t *testing.T, payload string) string {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 	return home
+}
+
+// The refresh job writes only families, windows and times. Dispatch asks for
+// "codex" and paces on the plan's total, so both have to come back out.
+func TestReadQuotaStatusExplainsScheduledOptOut(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	now := time.Now().UTC()
+	if err := quota.WriteScheduledState(QuotaPath(home), &quota.State{
+		GeneratedAt: now,
+		Providers: []quota.ProviderState{{
+			Family: "openai", SourceID: "codex", Availability: string(quota.AvailabilityDisabled),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"codex", "openai"} {
+		got := ReadQuotaStatus(home, name, now)
+		if got.Available || got.Warning || !strings.Contains(strings.ToLower(got.Reason), "disabled") {
+			t.Errorf("%s: want unavailable with the opt-out reason, got %+v", name, got)
+		}
+	}
+}
+
+func TestReadQuotaStatusReadsTheRefreshJobsFormat(t *testing.T) {
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(24 * time.Hour)
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{
+		{Family: "openai", SourceID: "codex", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 80, ResetAt: &reset}, {RemainingPercent: 12, ResetAt: &reset}}},
+		{Family: "anthropic", SourceID: "claude", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 70, ResetAt: &reset}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		provider           string
+		available, warning bool
+	}{{"codex", true, true}, {"openai", true, true}, {"Claude", true, false}, {"antigravity", false, false}} {
+		got := ReadQuotaStatus(home, tc.provider, now.Add(5*time.Minute))
+		if got.Available != tc.available || got.Warning != tc.warning || got.Stale {
+			t.Errorf("%s: available %t, warning %t, stale %t (%s)", tc.provider, got.Available, got.Warning, got.Stale, got.Reason)
+		}
+	}
+}
+
+// Dispatch slows down on a nearly empty plan. Once that window has reset, the
+// plan is judged by the windows still running, and by none when none are.
+func TestReadQuotaStatusFollowsTheRefreshJobsResets(t *testing.T) {
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	soon, later := now.Add(2*time.Minute), now.Add(2*time.Hour)
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: []quota.ProviderState{
+		{Family: "openai", SourceID: "codex", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 0, ResetAt: &soon}, {RemainingPercent: 78, ResetAt: &later}}},
+		{Family: "gemini", SourceID: "antigravity", UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: 5, ResetAt: &soon}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		provider           string
+		at                 time.Time
+		available, warning bool
+	}{
+		{"codex", soon.Add(-time.Second), true, true},
+		{"codex", soon, true, false},
+		{"gemini", soon.Add(-time.Second), true, true},
+		{"gemini", soon, false, false},
+	} {
+		got := ReadQuotaStatus(home, tc.provider, tc.at)
+		if got.Available != tc.available || got.Warning != tc.warning || got.Available == (got.Reason != "") {
+			t.Errorf("%s at %s: available %t, warning %t (%s)", tc.provider, tc.at.Format(time.TimeOnly), got.Available, got.Warning, got.Reason)
+		}
+	}
+}
+
+// Two tools can feed one plan. Its name gets the one that binds it, and a tool's
+// own name gets that tool.
+func TestReadQuotaStatusGoesByTheBindingTool(t *testing.T) {
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	plan := func(tool string, left float64) quota.ProviderState {
+		return quota.ProviderState{Family: "gemini", SourceID: tool, UpdatedAt: now, Readable: true, Windows: []quota.WindowState{{RemainingPercent: left}}}
+	}
+	for _, plans := range [][]quota.ProviderState{{plan("vertexai", 90), plan("antigravity", 2)}, {plan("antigravity", 2), plan("vertexai", 90)}} {
+		if err := quota.WriteScheduledState(QuotaPath(home), &quota.State{GeneratedAt: now, WrittenAt: now, Providers: plans}); err != nil {
+			t.Fatal(err)
+		}
+		for provider, warning := range map[string]bool{"gemini": true, "antigravity": true, "vertexai": false} {
+			if got := ReadQuotaStatus(home, provider, now); !got.Available || got.Warning != warning {
+				t.Errorf("%s: available %t, warning %t", provider, got.Available, got.Warning)
+			}
+		}
+	}
 }
 
 // The meter and this reader have to agree on the file, or a used-up plan shows
