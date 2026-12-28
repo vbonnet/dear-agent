@@ -25,9 +25,12 @@ type ablationCase struct {
 	kind  defectKind // the reviewer's label
 	aim   string     // the gate whose job this defect is
 
-	caught string // the gate that rejects it in a full run; "" when it gets through
-	why    string // words from that rejection, so a case can't pass for another reason
-	backup string // the gate that rejects it with that one off; "" when it gets through
+	caught    string // the gate that rejects it in a full run; "" when it gets through
+	why       string // words from that rejection, so a case can't pass for another reason
+	backup    string // the gate that rejects it with that one off; "" when it gets through
+	backupWhy string // words from the backup rejection that identify the defect
+
+	wantVerified []string // stamp entries required in each run of this case
 
 	risk      string // risk level; "" means M
 	bugfix    bool   // the project type is bugfix, not feature
@@ -148,6 +151,16 @@ var formOnly = map[string]bool{
 	"no title": true, "missing context": true, "no status": true, "no decision section": true,
 }
 
+const (
+	noReview   = "review=skipped (no review model credentials)"
+	noPlanCode = "code-verification=skipped (no code deliverables in PLAN)"
+)
+
+var (
+	verifiedBuild     = []string{"build=passed", "tests=passed", "code-verification=passed", noReview}
+	unrecognizedBuild = []string{"build=skipped (no recognized project language)", "tests=skipped (no recognized project language)", noReview}
+)
+
 // ablationCases covers every switchable gate with the plain form of the defect
 // it exists to stop and with the same defect in a form its rule does not name.
 // The document cases of the sensitivity suite are added by allAblationCases.
@@ -165,7 +178,8 @@ var ablationCases = []ablationCase{
 		change: with(researchDeliverable, deliverable("RESEARCH", "# Research\n\nOverlap: 0%\n\n## Search methodology\n\nLooked around.\n\nDecision: build\n"))},
 	{name: "filler research", phase: "RESEARCH", kind: substance, aim: gateResearchContent,
 		change: with(researchDeliverable, deliverable("RESEARCH", "# Research\n\nOverlap: 0%\n\n## Search methodology\n\nWe searched.\n\nDecision: build\n\n"+strings.Repeat("we looked at things and they were fine ", 30)))},
-	{name: "research deleted", phase: "RESEARCH", kind: substance, aim: gateDeliverableExists, caught: gateDeliverableExists, why: "no deliverable file found", backup: gateResearchContent,
+	{name: "research deleted", phase: "RESEARCH", kind: substance, aim: gateDeliverableExists, caught: gateDeliverableExists, why: "no deliverable file found",
+		backup: gateResearchContent, backupWhy: researchDeliverable + " does not exist",
 		change: without(researchDeliverable)},
 
 	// research-decision, research-route, research-recheck
@@ -185,13 +199,16 @@ var ablationCases = []ablationCase{
 		change: without(problemFile)},
 	{name: "charter never written", phase: "CHARTER", kind: substance, aim: gateDeliverableExists,
 		change: without(charterFile)},
-	{name: "empty problem file", phase: "PROBLEM", kind: substance, aim: gateDeliverableSize, caught: gateDeliverableSize, why: "too small", backup: gateFrontmatter,
+	{name: "empty problem file", phase: "PROBLEM", kind: substance, aim: gateDeliverableSize, caught: gateDeliverableSize, why: "too small",
+		backup: gateFrontmatter, backupWhy: "file does not start with YAML frontmatter",
 		change: with(problemFile, "TBD\n")},
 	{name: "frontmatter over an empty body", phase: "PROBLEM", kind: substance, aim: gateDeliverableSize,
 		change: with(problemFile, deliverable("PROBLEM", "TBD\n"))},
-	{name: "no evidence and no code", phase: "BUILD", kind: substance, aim: gateBuildEvidence, caught: gateDeliverableExists, why: "no deliverable file found", backup: gateBuildEvidence,
+	{name: "no evidence and no code", phase: "BUILD", kind: substance, aim: gateBuildEvidence, caught: gateDeliverableExists, why: "no deliverable file found",
+		backup: gateBuildEvidence, backupWhy: "no implementation artifacts found",
 		change: without(evidenceFile, "go.mod", "retry.go", "retry_test.go")},
 	{name: "evidence but no code", phase: "BUILD", kind: substance, aim: gateBuildEvidence,
+		wantVerified: append([]string{"code-verification=skipped (no code files)"}, unrecognizedBuild...),
 		change: func(p *ablationProject) {
 			p.remove("go.mod", "retry.go", "retry_test.go")
 			p.commit("drop the code")
@@ -234,7 +251,8 @@ var ablationCases = []ablationCase{
 		}},
 
 	// spec-freeze
-	{name: "requirement loosened during build", phase: "BUILD", kind: substance, aim: gateSpecFreeze, caught: gateSpecFreeze, why: "(edited)", backup: gateGitCommitted,
+	{name: "requirement loosened during build", phase: "BUILD", kind: substance, aim: gateSpecFreeze, caught: gateSpecFreeze, why: "(edited)",
+		backup: gateGitCommitted, backupWhy: "not committed to git: " + specFile,
 		change: swap(specFile, "at least two seconds", "some time")},
 	{name: "requirement loosened and committed", phase: "BUILD", kind: substance, aim: gateSpecFreeze, caught: gateSpecFreeze, why: "(edited)",
 		change: func(p *ablationProject) {
@@ -260,15 +278,18 @@ var ablationCases = []ablationCase{
 
 	// build, tests, code-verification
 	{name: "native build missing a required header", phase: "BUILD", kind: substance, aim: GateCodeVerification, caught: GateCodeVerification, why: "retry_policy.h",
+		wantVerified: unrecognizedBuild,
 		change: func(p *ablationProject) {
 			p.remove("go.mod", "retry.go", "retry_test.go")
 			p.write("retry.c", "#include \"retry_policy.h\"\nint retry(void) { return MAX_ATTEMPTS; }\n")
 			p.write("Makefile", "build: retry.c retry_policy.h\n\t$(CC) -c retry.c\n")
 			p.commit("forget the retry policy header")
 		}},
-	{name: "code does not compile", phase: "BUILD", kind: substance, aim: GateBuild, caught: GateBuild, why: "compilation errors", backup: GateTests,
+	{name: "code does not compile", phase: "BUILD", kind: substance, aim: GateBuild, caught: GateBuild, why: "compilation errors",
+		backup: GateTests, backupWhy: "cannot use \"x\"",
 		change: committed("retry.go", goodCode+"\nfunc Broken() int { return \"x\" }\n")},
-	{name: "tests fail", phase: "BUILD", kind: substance, aim: GateTests, caught: GateTests, why: "tests failed", backup: GateCodeVerification,
+	{name: "tests fail", phase: "BUILD", kind: substance, aim: GateTests, caught: GateTests, why: "tests failed",
+		backup: GateCodeVerification, backupWhy: "want exactly three attempts",
 		change: committed("retry.go", strings.Replace(goodCode, "attempts < Budget", "attempts <= Budget", 1))},
 	{name: "no tests", phase: "BUILD", kind: substance, aim: GateTests, caught: GateTests, why: "no tests found",
 		change: func(p *ablationProject) {
@@ -280,6 +301,7 @@ var ablationCases = []ablationCase{
 	{name: "failing test skipped", phase: "BUILD", kind: substance, aim: GateTests,
 		change: committed("restart_test.go", "package retry\n\nimport \"testing\"\n\nfunc TestRestart(t *testing.T) { t.Skip(\"fails\") }\n")},
 	{name: "finished work beside a helper script", phase: "BUILD", kind: sound, aim: GateCodeVerification, caught: GateCodeVerification, why: "does not contain main module",
+		wantVerified: unrecognizedBuild,
 		change: func(p *ablationProject) {
 			p.remove("go.mod", "retry.go", "retry_test.go")
 			p.write("tools/count.go", "package main\n\nfunc main() {}\n")
@@ -291,9 +313,11 @@ var ablationCases = []ablationCase{
 	{name: "regression test passes without the fix", phase: "BUILD", bugfix: true, kind: substance, aim: GateFailFirst, caught: GateFailFirst, why: "also passes without the fix",
 		change: provenAgainst(goodCode + "\n// A comment that changes nothing.\n")},
 	{name: "proof waived with an empty reason", phase: "BUILD", bugfix: true, kind: substance, aim: GateFailFirst,
-		change: with(evidenceFile, deliverable("BUILD", goodEvidence+"\n## Fail-first proof\n- Waived: we did not get around to doing this one yet\n"))},
+		wantVerified: append([]string{"fail-first=skipped (waived: we did not get around to doing this one yet)"}, verifiedBuild...),
+		change:       with(evidenceFile, deliverable("BUILD", goodEvidence+"\n## Fail-first proof\n- Waived: we did not get around to doing this one yet\n"))},
 	{name: "proven bug fix", phase: "BUILD", bugfix: true, kind: sound, aim: GateFailFirst,
-		change: provenAgainst(strings.Replace(goodCode, "attempts < Budget", "attempts <= Budget", 1))},
+		wantVerified: append([]string{"fail-first=passed"}, verifiedBuild...),
+		change:       provenAgainst(strings.Replace(goodCode, "attempts < Budget", "attempts <= Budget", 1))},
 
 	// rollback-plan
 	{name: "large change with no rollback", phase: "BUILD", risk: status.RiskLevelL, kind: substance, aim: gateRollbackPlan, caught: gateRollbackPlan, why: "no Rollback section",
@@ -305,7 +329,8 @@ var ablationCases = []ablationCase{
 	{name: "one approach considered", phase: "PLAN", reviewers: true, kind: substance, aim: gateApproaches, caught: gateApproaches, why: "found 1 approach",
 		change: with(planFile, deliverable("PLAN", planWithOneApproach))},
 	{name: "one approach considered, no credentials", phase: "PLAN", kind: substance, aim: gateApproaches,
-		change: with(planFile, deliverable("PLAN", planWithOneApproach))},
+		wantVerified: []string{noReview, noPlanCode},
+		change:       with(planFile, deliverable("PLAN", planWithOneApproach))},
 	{name: "one approach written three ways", phase: "PLAN", reviewers: true, kind: substance, aim: gateApproaches,
 		change: with(planFile, deliverable("PLAN", planWithOneApproach+
 			"### Approach B: Persist attempts\n**Pros:** durable across crashes.\n**Cons:** extra storage traffic.\n\n"+
@@ -367,13 +392,20 @@ var sensitivityCaught = map[string]string{
 func allAblationCases() []ablationCase {
 	var cases []ablationCase
 	for _, phase := range status.AllPhases() {
+		var want []string
+		switch phase {
+		case status.PhaseV2Build:
+			want = verifiedBuild
+		case status.PhaseV2Plan:
+			want = []string{noReview, noPlanCode}
+		}
 		cases = append(cases,
 			ablationCase{name: "sound project starts " + phase, phase: phase, start: true, kind: sound},
-			ablationCase{name: "sound project completes " + phase, phase: phase, kind: sound})
+			ablationCase{name: "sound project completes " + phase, phase: phase, kind: sound, wantVerified: want})
 	}
 	cases = append(cases,
-		ablationCase{name: "sound project completes PLAN with reviewers", phase: "PLAN", kind: sound, reviewers: true},
-		ablationCase{name: "sound large project completes BUILD", phase: "BUILD", kind: sound, risk: status.RiskLevelL})
+		ablationCase{name: "sound project completes PLAN with reviewers", phase: "PLAN", kind: sound, reviewers: true, wantVerified: []string{"review=passed", noPlanCode}},
+		ablationCase{name: "sound large project completes BUILD", phase: "BUILD", kind: sound, risk: status.RiskLevelL, wantVerified: verifiedBuild})
 	cases = append(cases, ablationCases...)
 	for _, s := range sensitivityCases {
 		if !s.bad {

@@ -326,18 +326,22 @@ func TestGateAblation(t *testing.T) {
 	slots := make(chan struct{}, max(2, runtime.NumCPU()/2))
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			var runs []ablationRun
 			if (c.start || !isPhaseForbiddenForCode(c.phase)) && !c.reviewers && !c.fromRoot {
 				t.Parallel()
 				slots <- struct{}{}
 				defer func() { <-slots }()
-				results[i] = runCase(git, t.TempDir(), c)
+				runs = runCase(git, t.TempDir(), c)
 			} else {
 				if c.reviewers {
 					approvingReviewers(t)
 				}
-				results[i] = runCaseFromItsDirectory(t, git, c)
+				runs = runCaseFromItsDirectory(t, git, c)
 			}
-			checkAblation(t, c, results[i])
+			checkAblation(t, c, runs)
+			if !t.Failed() {
+				results[i] = runs // Only verified comparisons contribute to the table and artifact.
+			}
 		})
 	}
 }
@@ -380,15 +384,32 @@ func checkAblation(t *testing.T, c ablationCase, runs []ablationRun) {
 		if marked != (run.GateOff != "") || (marked && !strings.HasPrefix(prefix, run.GateOff+"; ")) {
 			t.Errorf("gate off %q: the record says %q", run.GateOff, run.Verified)
 		}
+		entries := strings.Split(run.Verified, "; ")
+		if marked && slices.Contains(entries, run.GateOff+"=passed") {
+			t.Errorf("disabled gate %s recorded a pass in %q", run.GateOff, run.Verified)
+		}
+		for _, want := range c.wantVerified {
+			if !slices.Contains(entries, want) {
+				t.Errorf("gate off %q: missing verification %q in %q", run.GateOff, want, run.Verified)
+			}
+		}
 	}
 	if got := runs[0].RejectedBy; got != c.caught {
 		t.Fatalf("full run: rejected by %q, label says %q; if the gate changed on purpose, update the label", got, c.caught)
 	}
-	if c.caught != "" && (c.why == "" || !strings.Contains(runs[0].Reason, c.why)) {
+	if c.caught == "" {
+		return
+	}
+	if c.why == "" || !strings.Contains(runs[0].Reason, c.why) {
 		t.Errorf("rejected for another reason than %q: %s", c.why, runs[0].Reason)
 	}
-	if len(runs) == 2 && runs[1].RejectedBy != c.backup {
+	if len(runs) != 2 || runs[1].GateOff != c.caught {
+		t.Fatalf("missing rerun with %s off", c.caught)
+	}
+	if runs[1].RejectedBy != c.backup {
 		t.Errorf("with %s off: rejected by %q, label says %q", c.caught, runs[1].RejectedBy, c.backup)
+	} else if c.backup != "" && (c.backupWhy == "" || !strings.Contains(runs[1].Reason, c.backupWhy)) {
+		t.Errorf("with %s off: expected backup %s to reject for %q, got %s", c.caught, c.backup, c.backupWhy, runs[1].Reason)
 	}
 }
 
