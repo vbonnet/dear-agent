@@ -7,8 +7,8 @@ import (
 
 func TestClaudePromptTimeout(t *testing.T) {
 	for _, tc := range []struct {
-		raw                 string
-		prompt, association time.Duration
+		raw               string
+		prompt, readyFile time.Duration
 	}{
 		{"", 90, 15},
 		{"   ", 90, 15},
@@ -30,8 +30,8 @@ func TestClaudePromptTimeout(t *testing.T) {
 			if got := ClaudePromptTimeout(); got != tc.prompt*time.Second {
 				t.Errorf("prompt timeout = %v, want %v", got, tc.prompt*time.Second)
 			}
-			if got := ReadyTimeout(); got != tc.association*time.Second {
-				t.Errorf("association timeout = %v, want %v", got, tc.association*time.Second)
+			if got := ReadyTimeout(); got != tc.readyFile*time.Second {
+				t.Errorf("ready-file timeout = %v, want %v", got, tc.readyFile*time.Second)
 			}
 		})
 	}

@@ -15,33 +15,26 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/debug"
 )
 
-// Ready-file wait timeout bounds. The association ready-file is created by
-// `agm session associate` the moment it finishes — on the happy path that is a
-// few seconds after Claude reaches its prompt. The previous 60s default meant a
-// *failed* init (e.g. the agm plugin slash command not loading in a spawned
-// sandbox, so `/agm:agm-assoc` is "Unknown command" and no ready-file is ever
-// written) blocked the spawner for a full minute before surfacing an
-// actionable error. A short default fails fast; operators who legitimately need
-// longer (cold caches, slow CI hosts) raise it via AGM_READY_TIMEOUT_SECONDS.
+// Bounds for callers that request a ready-file wait. The Claude CLI startup
+// path associates the session directly and uses only ClaudePromptTimeout.
 const (
 	defaultReadyTimeout = 15 * time.Second
 	minReadyTimeout     = 5 * time.Second
 	maxReadyTimeout     = 120 * time.Second
 )
 
-// ReadyTimeoutEnvVar is the env var that overrides the startup wait budgets.
+// ReadyTimeoutEnvVar configures both timeout helpers.
 const ReadyTimeoutEnvVar = "AGM_READY_TIMEOUT_SECONDS"
 
 // ReadyTimeout returns the ready-file wait budget. It reads
 // AGM_READY_TIMEOUT_SECONDS (whole seconds); unset/invalid values fall back to
 // defaultReadyTimeout, and valid values are clamped to [minReadyTimeout,
-// maxReadyTimeout] so a typo can neither hang the spawner indefinitely nor make
-// the wait so short that a healthy slow start is reported as a failure.
+// maxReadyTimeout]. This helper does not impose a session association deadline.
 func ReadyTimeout() time.Duration {
 	return startupBudget(defaultReadyTimeout, maxReadyTimeout)
 }
 
-// ClaudePromptTimeout permits a longer cold start than session association.
+// ClaudePromptTimeout bounds the CLI wait for the Claude composer.
 func ClaudePromptTimeout() time.Duration {
 	return startupBudget(90*time.Second, 600*time.Second)
 }

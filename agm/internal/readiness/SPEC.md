@@ -21,9 +21,13 @@ signals so session creation cannot hang indefinitely.
 
 **READY-05** When a ready file reports crashed status, the system shall remove the file and return a startup crash error.
 
-**READY-06** When launching Claude, the system shall apply `AGM_READY_TIMEOUT_SECONDS` to the composer wait within 5 to 600 seconds and to the association wait within 5 to 120 seconds. Missing or invalid overrides shall keep their respective 90-second and 15-second defaults.
+**READY-06** When the AGM CLI polls for the initial Claude composer in a new tmux session, the system shall clamp a positive integer `AGM_READY_TIMEOUT_SECONDS` to 5–600 seconds and use 90 seconds if the value is missing, invalid or nonpositive.
 
-An existing override below 90 seconds now shortens the composer wait. For example, 30 seconds raises the association budget from 15 but cuts the composer budget from 90. Unset the override to keep both defaults.
+Setting the override to 30 shortens the composer wait from 90 seconds to 30 and can cut off a cold start. Unset it to restore the 90-second default. Caller cancellation can end the poll earlier. The override does not affect the separate shared harness readiness check.
+
+The spawning CLI attempts session association directly. It tries to record the Claude UUID when available and writes a ready file even if storage is unavailable. A write failure produces a warning. The CLI does not wait for this file or apply the override to association.
+
+The separate `ReadyTimeout()` helper clamps positive integer overrides to 5–120 seconds for ready-file waits and returns 15 seconds for missing, invalid or nonpositive values. The CLI launch path does not call it.
 
 ## BDD Traceability
 
