@@ -323,10 +323,8 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "threads: SKIPPED via --skip-review-check")
 		fmt.Fprintln(os.Stderr, "safe-merge: ⚠ review-thread gate skipped (--skip-review-check)")
 	} else {
-		if err := runGate(ctx, "threads", func() error { return checkReviewThreads(ctx, cfg.PRNumber, cfg.Repo) }); err != nil {
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "threads: "+err.Error())
-			fmt.Fprint(os.Stderr, threadRemediationGuidance(cfg.Repo, cfg.PRNumber))
-			return fmt.Errorf("review-thread gate: %w", err)
+		if err := requireResolvedThreads(ctx, cfg); err != nil {
+			return err
 		}
 		fmt.Fprintln(os.Stderr, "safe-merge: ✓ no unresolved review threads")
 	}
@@ -368,6 +366,14 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	stacked, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
 	if err != nil {
 		return err
+	}
+
+	// Personas can read for minutes, and a thread opened meanwhile moves neither
+	// commit, so the freshness proof below would not see it.
+	if reviewed != nil && !cfg.SkipReviewCheck {
+		if err := requireResolvedThreads(ctx, cfg); err != nil {
+			return err
+		}
 	}
 
 	// Gate 5: independently resolve the live base and prove it is an ancestor of
@@ -460,6 +466,16 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		default:
 			return fmt.Errorf("provider merge transaction: %w", failure.err)
 		}
+	}
+	return nil
+}
+
+// requireResolvedThreads refuses the merge while a review thread is unresolved.
+func requireResolvedThreads(ctx context.Context, cfg MergeConfig) error {
+	if err := runGate(ctx, "threads", func() error { return checkReviewThreads(ctx, cfg.PRNumber, cfg.Repo) }); err != nil {
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "threads: "+err.Error())
+		fmt.Fprint(os.Stderr, threadRemediationGuidance(cfg.Repo, cfg.PRNumber))
+		return fmt.Errorf("review-thread gate: %w", err)
 	}
 	return nil
 }

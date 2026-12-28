@@ -359,29 +359,35 @@ func TestRequirePersonaReviewsIsOffByDefault(t *testing.T) {
 	}
 }
 
-// TestDryRunRefusesARevisionThatMovedDuringTheReview runs every gate against a
-// fake GitHub whose base or head changes while the persona is reading.
-func TestDryRunRefusesARevisionThatMovedDuringTheReview(t *testing.T) {
+// TestDryRunRefusesAPullRequestThatChangedDuringTheReview runs every gate
+// against a fake GitHub that changes while the persona is reading.
+func TestDryRunRefusesAPullRequestThatChangedDuringTheReview(t *testing.T) {
+	const openThread = `{"id":"T1","isResolved":false,"path":"x"}`
 	cases := map[string]struct {
-		moves string // the setting that changes, empty for none
-		want  string // empty means every gate passes
+		changes     string // what changes, empty for nothing
+		to          string
+		skipThreads bool
+		want        string // empty means every gate passes
 	}{
-		"nothing moves": {},
-		"base moves":    {moves: "BASE", want: "changed during the review"},
-		"head moves":    {moves: "HEAD", want: "head changed"},
+		"nothing changes":              {},
+		"base moves":                   {changes: "BASE", to: freshnessOldBaseOID, want: "changed during the review"},
+		"head moves":                   {changes: "HEAD", to: freshnessOldBaseOID, want: "head changed"},
+		"a thread opens":               {changes: "THREADS", to: openThread, want: "review-thread gate"},
+		"a thread opens, gate skipped": {changes: "THREADS", to: openThread, skipThreads: true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			live := t.TempDir()
 			t.Setenv("LIVE", live)
 			t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
-			set := func(key, oid string) {
-				if err := os.WriteFile(filepath.Join(live, key), []byte(oid), 0o600); err != nil {
+			set := func(key, value string) {
+				if err := os.WriteFile(filepath.Join(live, key), []byte(value), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			set("BASE", freshnessBaseOID)
 			set("HEAD", freshnessHeadOID)
+			set("THREADS", "")
 			installRequiredCheckFakeGH(t, `
 base=$(cat "$LIVE/BASE"); head=$(cat "$LIVE/HEAD")
 case "$*" in
@@ -395,6 +401,7 @@ case "$*" in
   *"--json baseRefName,headRefOid") printf '{"baseRefName":"main","headRefOid":"%s"}' "$head" ;;
   *git/ref/heads*) printf '{"ref":"refs/heads/main","object":{"sha":"%s","type":"commit"}}' "$base" ;;
   *vnd.github.diff*) printf 'diff --git a/x b/x\n' ;;
+  "api graphql "*reviewThreads*) printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[%s]}}}}}' "$(cat "$LIVE/THREADS")" ;;
   *compare/*) printf '{"status":"ahead","base_commit":{"sha":"%s"},"merge_base_commit":{"sha":"%s"}}' "$base" "$base" ;;
   "api repos/owner/repo/pulls/7") printf '{"number":7,"stack":null}' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
@@ -406,14 +413,14 @@ esac
 			newMergeReviewer = func() (personaReviewer, error) {
 				return func(_ context.Context, p reviewpersona.Persona, _, _ string) (reviewpersona.Review, error) {
 					reviews++
-					if tc.moves != "" {
-						set(tc.moves, freshnessOldBaseOID)
+					if tc.changes != "" {
+						set(tc.changes, tc.to)
 					}
 					return reviewpersona.Review{Persona: p.ID, Summary: "fine"}, nil
 				}, nil
 			}
 			err := attemptMerge(t.Context(), MergeConfig{
-				PRNumber: 7, Repo: "owner/repo", DryRun: true, SkipReviewCheck: true,
+				PRNumber: 7, Repo: "owner/repo", DryRun: true, SkipReviewCheck: tc.skipThreads,
 				config: &Config{RequiredPersonas: []string{"qa-engineer"}},
 				Now:    time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
 			})
