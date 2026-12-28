@@ -33,6 +33,10 @@ type requirementCoverageState struct {
 	startPhaseOutput string
 	startPhaseErr    error
 	startPhaseRan    bool
+
+	// elsewhere holds directories outside the project that a scenario made,
+	// removed when the scenario ends.
+	elsewhere []string
 }
 
 // RegisterRequirementCoverageGateSteps registers the per-requirement BDD
@@ -42,8 +46,13 @@ func RegisterRequirementCoverageGateSteps(ctx *godog.ScenarioContext) {
 		return context.WithValue(ctx, requirementCoverageStateKey{}, &requirementCoverageState{}), nil
 	})
 	ctx.After(func(ctx context.Context, _ *godog.Scenario, err error) (context.Context, error) {
-		if state, ok := ctx.Value(requirementCoverageStateKey{}).(*requirementCoverageState); ok && state.dir != "" {
-			_ = os.RemoveAll(state.dir)
+		if state, ok := ctx.Value(requirementCoverageStateKey{}).(*requirementCoverageState); ok {
+			if state.dir != "" {
+				_ = os.RemoveAll(state.dir)
+			}
+			for _, dir := range state.elsewhere {
+				_ = os.RemoveAll(dir)
+			}
 		}
 		return ctx, err
 	})
@@ -56,6 +65,7 @@ func RegisterRequirementCoverageGateSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^the coverage config is:$`, writeRequirementCoverageConfig)
 	ctx.Step(`^the demo feature is generated from the coverage SPEC$`, generateCoverageDemo)
 	ctx.Step(`^the strict demo suite records (its events|a failure)$`, recordCoverageDemoRun)
+	ctx.Step(`^the strict demo suite records its events through (a link to the project|a copy of the project)$`, recordCoverageDemoRunElsewhere)
 	ctx.Step(`^the demo runner evidence is accepted$`, func(ctx context.Context) error { return checkDemoEvidence(ctx, "") })
 	ctx.Step(`^the demo runner evidence is rejected for "([^"]*)"$`, checkDemoEvidence)
 	ctx.Step(`^with SPEC (required|skipped) the BUILD transition (starts|reports missing DEMO-02|reports missing runner evidence)$`, checkCoverageBuild)
@@ -174,10 +184,64 @@ func recordCoverageDemoRun(ctx context.Context, outcome string) error {
 	if err != nil {
 		return err
 	}
+	want := 0
+	if outcome == "a failure" {
+		want = 1
+	}
+	return runCoverageDemoSuite(state, filepath.Join(state.dir, "bdd"), want)
+}
+
+// recordCoverageDemoRunElsewhere runs the demo suite on the project's features
+// through a symlink to the project, or on a copy of them in another directory.
+// The link names the same files by another path; the copy is a different file.
+func recordCoverageDemoRunElsewhere(ctx context.Context, how string) error {
+	state, err := requirementCoverage(ctx)
+	if err != nil {
+		return err
+	}
+	other, err := os.MkdirTemp("", "reqcoverage-elsewhere-")
+	if err != nil {
+		return err
+	}
+	// Keep the link until the scenario ends: the gate resolves it later.
+	state.elsewhere = append(state.elsewhere, other)
+	root := filepath.Join(other, "project")
+	if how == "a link to the project" {
+		if err := os.Symlink(state.dir, root); err != nil {
+			return fmt.Errorf("link project: %w", err)
+		}
+	} else if err := copyDir(filepath.Join(state.dir, "bdd"), filepath.Join(root, "bdd")); err != nil {
+		return err
+	}
+	return runCoverageDemoSuite(state, filepath.Join(root, "bdd"), 0)
+}
+
+func copyDir(from, to string) error {
+	return filepath.WalkDir(from, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+}
+
+func runCoverageDemoSuite(state *requirementCoverageState, featureDir string, want int) error {
 	suite := godog.TestSuite{
 		Options: &godog.Options{
 			Strict: true,
-			Paths:  []string{filepath.Join(state.dir, "bdd")},
+			Paths:  []string{featureDir},
 			Format: "events:" + filepath.Join(state.dir, ".bddcoverage.ndjson"),
 		},
 		ScenarioInitializer: func(sc *godog.ScenarioContext) {
@@ -197,10 +261,6 @@ func recordCoverageDemoRun(ctx context.Context, outcome string) error {
 				return nil
 			})
 		},
-	}
-	want := 0
-	if outcome == "a failure" {
-		want = 1
 	}
 	if code := suite.Run(); code != want {
 		return fmt.Errorf("demo suite exited with %d, expected %d", code, want)

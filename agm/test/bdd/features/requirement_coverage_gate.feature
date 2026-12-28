@@ -43,6 +43,25 @@ Feature: Requirement coverage gate
     When the strict demo suite records its events
     Then with SPEC required the BUILD transition starts
 
+  @RQC-20
+  Scenario Outline: Runner paths match through a symlink but not across copies
+    Given the coverage project has feature "bdd/demo.feature":
+      """
+      Feature: Demo
+        @DEMO-01 @DEMO-02
+        Scenario: Save
+          When a user saves
+          Then the record is persisted
+      """
+    And the coverage config lists "bdd/*.feature"
+    When the strict demo suite records its events through <route>
+    Then <outcome>
+
+    Examples:
+      | route                  | outcome                                                    |
+      | a link to the project  | the demo runner evidence is accepted                       |
+      | a copy of the project  | the demo runner evidence is rejected for "did not discover" |
+
   @RQC-19
   Scenario: The generated scaffolds have tags but no step bindings
     Given the demo feature is generated from the coverage SPEC
