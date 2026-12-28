@@ -148,20 +148,15 @@ func listRemotes(ctx context.Context, dir string) (gitRemotes, error) {
 
 // base returns the remote gh opens the pull request in: the repository named
 // by the caller, else the one set with gh repo set-default, else the first of
-// upstream, github and origin, else the only remote there is. Without a named
-// repository, GH_HOST leaves only the remotes on that host.
+// upstream, github and origin, else the only remote there is. Unless the caller
+// names a repository, only the remotes gh would use count.
 func (r gitRemotes) base(repo string) (string, error) {
 	if repo != "" {
 		return r.pointingAt(repo)
 	}
-	if host := os.Getenv("GH_HOST"); host != "" {
-		r = slices.DeleteFunc(slices.Clone(r), func(remote gitRemote) bool {
-			on, _, _ := strings.Cut(repoID(remote.url), "/")
-			return on != strings.ToLower(host)
-		})
-		if len(r) == 0 {
-			return "", fmt.Errorf("no Git remote here is on GH_HOST %s", host)
-		}
+	r, err := r.usable(strings.ToLower(os.Getenv("GH_HOST")))
+	if err != nil {
+		return "", err
 	}
 	for _, remote := range r {
 		if remote.resolved == "base" {
@@ -188,6 +183,34 @@ func (r gitRemotes) base(repo string) (string, error) {
 		return "", errors.New("several Git remotes could be the base repository; choose one with gh repo set-default")
 	}
 	return r[0].name, nil
+}
+
+// usable drops the remotes gh skips: those that name no HOST/OWNER/REPO, and
+// with GH_HOST those on another host. Without GH_HOST, gh skips hosts it isn't
+// signed in to. Only gh knows which those are, so several hosts are an error.
+func (r gitRemotes) usable(ghHost string) (gitRemotes, error) {
+	var hosts []string
+	kept := slices.DeleteFunc(slices.Clone(r), func(remote gitRemote) bool {
+		host, _, valid := strings.Cut(repoID(remote.url), "/")
+		if !valid || ghHost != "" && host != ghHost {
+			return true
+		}
+		if !slices.Contains(hosts, host) {
+			hosts = append(hosts, host)
+		}
+		return false
+	})
+	switch {
+	case len(hosts) > 1:
+		slices.Sort(hosts)
+		return nil, fmt.Errorf("the Git remotes here are on %s, and gh uses only the hosts it is signed in to; set GH_HOST or pass --repo",
+			strings.Join(hosts, " and "))
+	case len(hosts) == 0 && ghHost != "":
+		return nil, fmt.Errorf("no Git remote here is on GH_HOST %s", ghHost)
+	case len(hosts) == 0:
+		return nil, errors.New("no Git remote here is a GitHub repository")
+	}
+	return kept, nil
 }
 
 // fork returns the remote for owner's copy of the repository that baseRemote

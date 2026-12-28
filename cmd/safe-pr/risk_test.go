@@ -133,6 +133,15 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		{"update-ref", "refs/remotes/origin/main", "topic"},
 		{"config", "remote.origin.gh-resolved", "base"},
 	}
+	// upstream already has the change and comes before origin, but gh skips
+	// remotes it isn't signed in to.
+	mirror := func(url string) [][]string {
+		return [][]string{
+			{"remote", "add", "upstream", url},
+			{"update-ref", "refs/remotes/upstream/main", "topic"},
+			{"symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main"},
+		}
+	}
 	cases := map[string]struct {
 		setup   [][]string
 		subdir  string
@@ -164,6 +173,10 @@ func TestChangedPathsCoversTheWholePullRequest(t *testing.T) {
 		"host from environment":      {setup: enterprise, ghHost: "GitHub.example.com"},
 		"no remote on that host":     {setup: enterprise, ghHost: "other.example.com", wantErr: "GH_HOST other.example.com"},
 		"default elsewhere":          {setup: append(trunk("work"), []string{"remote", "add", "work", "ssh://git@ssh.github.com:443/Other/Fork.git"}, []string{"config", "remote.origin.gh-resolved", "other/fork"}), args: []string{"-Btrunk"}},
+		"another host":               {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), wantErr: "github.com and gitlab.com"},
+		"another host, one named":    {setup: mirror("https://gitlab.com/vbonnet/dear-agent.git"), ghHost: "github.com"},
+		"remote gh can't use":        {setup: mirror("/srv/backup/dear-agent.git")},
+		"no remote gh can use":       {setup: [][]string{{"remote", "set-url", "origin", "/srv/backup/dear-agent.git"}}, wantErr: "no Git remote here is a GitHub repository"},
 		"only remote":                {setup: [][]string{{"remote", "rename", "origin", "work"}}},
 		"no clear remote":            {setup: [][]string{{"remote", "rename", "origin", "work"}, {"remote", "add", "home", "https://github.com/other/fork"}}, wantErr: "gh repo set-default"},
 		"unknown default":            {setup: [][]string{{"symbolic-ref", "-d", "refs/remotes/origin/HEAD"}}, wantErr: "git remote set-head origin --auto"},
