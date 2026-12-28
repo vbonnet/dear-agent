@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/vbonnet/dear-agent/internal/gittest"
 	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
@@ -21,12 +21,7 @@ func TestReviewCoverageUsesPullRequestBase(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	git := func(args ...string) string {
 		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "core.hooksPath=" + os.DevNull,
-			"-c", "user.name=Fixture", "-c", "user.email=test@example.invalid"}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
+		return strings.TrimSpace(gittest.Run(t, dir, args...))
 	}
 	add := func(name string) string {
 		t.Helper()
