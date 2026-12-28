@@ -480,7 +480,8 @@ func analyzeRootCause(doc retroDoc) *RootCauseLens {
 		if len(lens.Chain) == 0 {
 			lens.Chain = listItems(src.body)
 		}
-	} else if doc.usesCurrentHeadings() {
+	}
+	if len(lens.Chain) == 0 && doc.usesCurrentHeadings() {
 		// Definitions can also list what should be true, so a labelled cause wins
 		// over its items.
 		if lens.Chain = doc.labelledRootCauses(); len(lens.Chain) == 0 {

@@ -85,14 +85,15 @@ func TestParseRetroArtifactCurrentHeadings(t *testing.T) {
 		"- pinned the toolchain and saw main go green",
 		"## Retro",
 		"- gate every new repository from the start",
+		"1. pin the toolchain in the template repository",
 	}, "\n")
 	a := ParseRetroArtifact("/tmp/current.md", content)
 	want := "merges were not gated on required checks|the toolchain was behind its security release"
 	if got := strings.Join(a.RootCauses, "|"); got != want {
 		t.Errorf("RootCauses = %q, want %q", got, want)
 	}
-	if got := strings.Join(a.Remediations, "|"); got != "gate every new repository from the start" {
-		t.Errorf("Remediations = %q, want the Retro bullet", got)
+	if got := strings.Join(a.Remediations, "|"); got != "gate every new repository from the start|pin the toolchain in the template repository" {
+		t.Errorf("Remediations = %q, want both Retro items", got)
 	}
 }
 
@@ -161,6 +162,9 @@ func TestParseRetroArtifactCriteriaAreNotCauses(t *testing.T) {
 		{"defect under a criteria heading", "## Definitions — invariants\n" + rule + "### What broke\n" + broke, "a change reached main untested"},
 		{"nested criteria", "## Definitions\n" + broke + "### Acceptance criteria\n#### For merges\n" + rule, "a change reached main untested"},
 		{"root cause subsection", "## Definitions\n" + broke + "### Root cause\n- the merge gate never ran\n### Acceptance criteria\n" + rule, "the merge gate never ran"},
+		{"numbered root cause", "## Definitions — acceptance criteria\n" + rule + "## Root cause\n1. the merge gate never ran\n", "the merge gate never ran"},
+		{"root cause with subsections", "## Definitions\n" + broke + "## Root cause\n### In CI\n- the merge gate never ran\n", "the merge gate never ran"},
+		{"root cause in prose", "## Definitions\n" + broke + "## Root cause\nThe merge gate never ran.\n", "a change reached main untested"},
 		{"colon outside bold", "## Definitions\n**Acceptance criteria**:\n" + rule, ""},
 		{"plain label", "## Definitions\nAcceptance criteria:\n" + rule, ""},
 		{"labelled item", "## Definitions\n- **Acceptance criteria:** every change is tested\n" + broke, "a change reached main untested"},

@@ -673,6 +673,7 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 	current := currentHeading.MatchString(content)
 	var definitions []string
 	var scope definitionsScope
+	causeLevel := 0 // heading level of the root-cause section being read
 
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := h1Pattern.FindStringSubmatch(line); m != nil {
@@ -689,8 +690,14 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 		}
 		if m := deepHeading.FindStringSubmatch(line); m != nil && current {
 			heading := headingMarker.ReplaceAllString(strings.TrimSpace(m[2]), "")
+			level, inCause := len(m[1]), cur == sectionRootCause
 			cur = classifySection(heading)
-			if scope.enter(len(m[1]), heading) {
+			switch inDefinitions := scope.enter(level, heading); {
+			case cur == sectionRootCause:
+				causeLevel = level
+			case inCause && level > causeLevel:
+				cur = sectionRootCause // a subsection stays with its cause
+			case inDefinitions:
 				cur = sectionDefinitions
 			}
 			continue
@@ -719,7 +726,7 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			continue
 		}
 		m := bulletLine.FindStringSubmatch(line)
-		if m == nil && cur == sectionDefinitions {
+		if m == nil && current {
 			m = numberedLine.FindStringSubmatch(line)
 		}
 		if m != nil {
