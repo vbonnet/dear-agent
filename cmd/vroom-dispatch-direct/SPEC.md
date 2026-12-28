@@ -54,7 +54,7 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-18** If no open or merged pull request exists for a previously-dispatched, worker-less bead, the system shall read the bead's notes for the mandated terminal-outcome token: DONE shall close the bead as a no-op ("already satisfied"); DONE_WITH_CONCERNS shall move the bead to bd's `blocked` status for review, because that outcome promises a merged change (VDD-12) and closing would discard the concern; FAILED shall move the bead to bd's `blocked` status so it is excluded from `bd ready` until a human clears it.
 
-**VDD-19** If a previously-dispatched, worker-less bead has no open or merged pull request and no recognizable terminal-outcome token in its notes, the system shall record a no-progress strike, and once a bead accumulates a configured number of consecutive no-progress strikes with no open pull request in between, the system shall move it to bd's `blocked` status instead of leaving it eligible for further redispatch.
+**VDD-19** If a previously-dispatched, worker-less bead has no open or merged pull request and no recognizable terminal-outcome token in its notes, the system shall record one no-progress strike for that dispatch, however many ticks see it, and once a bead accumulates a configured number of consecutive no-progress strikes with no open pull request in between, the system shall move it to bd's `blocked` status instead of leaving it eligible for further redispatch.
 
 **VDD-20** When an open pull request exists for a bead with accumulated no-progress strikes, the system shall reset its strike count to zero, treating an open PR as evidence of real progress.
 

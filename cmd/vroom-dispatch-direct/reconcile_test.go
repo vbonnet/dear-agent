@@ -354,8 +354,16 @@ func TestReconcile_SilentExitStrikesThenBlocks(t *testing.T) {
 		t.Fatalf("expected 1 strike recorded, got %d", got)
 	}
 
-	// Second reconcile (simulating a redispatch + another silent exit) hits
-	// the strike limit and blocks.
+	// The dispatch cap can hold the bead back, so the next tick sees the same
+	// exit again. That is still one strike.
+	var outSame, errOutSame bytes.Buffer
+	resolvedSame := reconcile(context.Background(), "db", beads, nil, nil, nil, ledger, false, &outSame, &errOutSame)
+	if len(resolvedSame) != 0 || blockCalls != 0 || ledger.Beads["ce-silent"].NoProgressStrikes != 1 {
+		t.Fatalf("one exit counted twice: resolved %v, %d block calls, ledger %+v", resolvedSame, blockCalls, ledger.Beads["ce-silent"])
+	}
+
+	// A redispatch and another silent exit hit the strike limit and block.
+	ledger.recordDispatch("ce-silent", "worker-ce-silent")
 	var out2, errOut2 bytes.Buffer
 	resolved2 := reconcile(context.Background(), "db", beads, nil, nil, nil, ledger, false, &out2, &errOut2)
 	if !resolved2["ce-silent"] {
