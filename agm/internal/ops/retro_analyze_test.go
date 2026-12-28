@@ -139,6 +139,42 @@ func TestAnalyzeRetro_CurrentHeadings(t *testing.T) {
 	}
 }
 
+// Numbered and lettered headings name the same parts.
+func TestAnalyzeRetro_MarkedHeadings(t *testing.T) {
+	for _, marks := range [][3]string{{"1. ", "2. ", "3. "}, {"D — ", "E — ", "A — "}, {"D: ", "E: ", "A: "}} {
+		t.Run(marks[1], func(t *testing.T) {
+			p := writeTemp(t, "# R\n\n## "+marks[0]+"Definitions\n\n- A typo broke startup\n\n"+
+				"## "+marks[1]+"Enforcement\n\n- A startup check\n\n## "+marks[2]+"Audit\n\n- Fixed the name (PR #12)\n")
+			res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, AllLenses: true})
+			if err != nil {
+				t.Fatalf("AnalyzeRetro: %v", err)
+			}
+			if got := strings.Join(res.Lenses.RootCause.Chain, "|"); got != "A typo broke startup" {
+				t.Errorf("chain = %q, want the Definitions item", got)
+			}
+			if got := len(res.Lenses.Remediation.Actions); got != 2 {
+				t.Errorf("actions = %+v, want the check and the fix", res.Lenses.Remediation.Actions)
+			}
+			if got := res.Lenses.Systemic.Classification; got != "one-off" {
+				t.Errorf("classification = %q, want one-off", got)
+			}
+		})
+	}
+}
+
+// Definitions can list acceptance criteria, which are not causes.
+func TestAnalyzeRetro_LabelledCauseBeatsDefinitionsItems(t *testing.T) {
+	p := writeTemp(t, "# R\n\n## Definitions\n\n- Main stays green\n- Every merge is gated\n\n"+
+		"**Root cause:** the gate never ran\n\n## Enforcement\n\nNone yet.\n")
+	res, err := AnalyzeRetro(&AnalyzeRetroRequest{InputPath: p, Lens: "root-cause"})
+	if err != nil {
+		t.Fatalf("AnalyzeRetro: %v", err)
+	}
+	if got := strings.Join(res.Lenses.RootCause.Chain, "|"); got != "the gate never ran" {
+		t.Errorf("chain = %q, want the labelled cause", got)
+	}
+}
+
 // Current retros record fixes under Audit, next to verification results. Only
 // entries that link a pull request or a bead are fixes, and an older retro's
 // Audit section, which held findings, is not read for them.

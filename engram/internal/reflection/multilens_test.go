@@ -96,6 +96,40 @@ func TestParseRetroArtifactCurrentHeadings(t *testing.T) {
 	}
 }
 
+func TestParseRetroArtifactMarkedHeadings(t *testing.T) {
+	for _, marks := range [][3]string{{"1. ", "2. ", "3. "}, {"D — ", "E — ", "A — "}} {
+		content := strings.Join([]string{
+			"# Marked headings",
+			"## " + marks[0] + "Definitions",
+			"- merges were not gated on required checks",
+			"## " + marks[1] + "Enforcement",
+			"- required status checks now protect main",
+			"## " + marks[2] + "Audit",
+			"- pinned the toolchain and saw main go green",
+		}, "\n")
+		a := ParseRetroArtifact("/tmp/marked.md", content)
+		if got := strings.Join(a.RootCauses, "|"); got != "merges were not gated on required checks" {
+			t.Errorf("%q: RootCauses = %q, want the Definitions bullet", marks[1], got)
+		}
+	}
+}
+
+// Definitions can list acceptance criteria, which are not causes.
+func TestParseRetroArtifactExplicitCauseBeatsDefinitions(t *testing.T) {
+	content := strings.Join([]string{
+		"# Explicit cause",
+		"## Definitions",
+		"- main stays green after every merge",
+		"**Root cause:** the merge gate never ran on release branches",
+		"## Enforcement",
+		"none yet",
+	}, "\n")
+	a := ParseRetroArtifact("/tmp/explicit.md", content)
+	if got := strings.Join(a.RootCauses, "|"); got != "the merge gate never ran on release branches" {
+		t.Errorf("RootCauses = %q, want only the explicit cause", got)
+	}
+}
+
 // corpus builds a small set of artifacts where two share a recurring theme
 // (review-thread merge stalls) and one is a standalone one-off.
 func corpus() []*RetroArtifact {

@@ -555,7 +555,9 @@ var (
 	rcInlinePattern = regexp.MustCompile(`(?i)root cause`)
 	bulletLine      = regexp.MustCompile(`^\s*[-*]\s+(.+)$`)
 	numberedLine    = regexp.MustCompile(`^\s*\d+\.\s+(.+)$`)
-	currentHeading  = regexp.MustCompile(`(?im)^#{2,3}\s+(?:definitions|enforcement)\b`)
+	// headingMarker is a leading number or letter such as "2. " or "E — ".
+	headingMarker  = regexp.MustCompile(`^(?:\d+[.)]|[A-Za-z]\s*[.):—–-])\s*`)
+	currentHeading = regexp.MustCompile(`(?im)^#{2,3}\s+(?:(?:\d+[.)]|[a-z]\s*[.):—–-])\s*)?(?:definitions|enforcement)\b`)
 )
 
 // section classifies which DEAR section a heading introduces.
@@ -587,11 +589,13 @@ func classifySection(heading string) section {
 // causes are drawn from the Definitions section (and any "root cause" lines
 // anywhere); remediations are drawn from bullet lines in the Retro section. An
 // older retro has its root causes in Audit. In a current one Audit records fixes
-// and how they were checked, so its bullets are not causes.
+// and how they were checked, so its bullets are not causes. Definitions can also
+// list what should be true, so an explicit "root cause" wins over its bullets.
 func ParseRetroArtifact(path, content string) *RetroArtifact {
 	a := &RetroArtifact{Path: path, Title: strings.TrimSuffix(filepath.Base(path), ".md")}
 	cur := sectionNone
 	current := currentHeading.MatchString(content)
+	var definitions []string
 
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := h1Pattern.FindStringSubmatch(line); m != nil {
@@ -607,7 +611,11 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			continue
 		}
 		if m := h2Pattern.FindStringSubmatch(line); m != nil {
-			cur = classifySection(strings.TrimSpace(m[1]))
+			heading := strings.TrimSpace(m[1])
+			if current {
+				heading = headingMarker.ReplaceAllString(heading, "")
+			}
+			cur = classifySection(heading)
 			// A "### Root cause" style subheading is itself a root-cause signal.
 			if rcInlinePattern.MatchString(line) {
 				if txt := cleanStatement(m[1]); txt != "" {
@@ -636,7 +644,7 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 			}
 			switch cur {
 			case sectionDefinitions:
-				a.RootCauses = append(a.RootCauses, txt)
+				definitions = append(definitions, txt)
 			case sectionAudit:
 				if !current {
 					a.RootCauses = append(a.RootCauses, txt)
@@ -649,6 +657,9 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 		}
 	}
 
+	if len(a.RootCauses) == 0 {
+		a.RootCauses = definitions
+	}
 	a.RootCauses = dedupeStrings(a.RootCauses)
 	a.Remediations = dedupeStrings(a.Remediations)
 	return a

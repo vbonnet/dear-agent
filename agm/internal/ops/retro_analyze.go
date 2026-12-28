@@ -263,19 +263,29 @@ func firstParagraph(body []string) string {
 	return strings.TrimSpace(strings.Join(para, " "))
 }
 
+// headingMarkerRe matches a leading number or letter such as "2. " or "E — ".
+var headingMarkerRe = regexp.MustCompile(`^(?:\d+[.)]|[a-z]\s*[.):—–-])\s*`)
+
+// headingNames reports whether a heading opens with a DEAR part's name, after an
+// optional number or letter. name is lowercase.
+func headingNames(heading, name string) bool {
+	h := strings.ToLower(strings.TrimSpace(heading))
+	return strings.HasPrefix(headingMarkerRe.ReplaceAllString(h, ""), name)
+}
+
 // isEnforcementHeading reports whether a heading opens the Enforcement part of a
 // retro. Only a leading "Enforcement" counts, so a finding whose sentence merely
 // mentions enforcement is not mistaken for it.
 func isEnforcementHeading(heading string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(heading)), "enforcement")
+	return headingNames(heading, "enforcement")
 }
 
 // usesCurrentHeadings reports whether a retro follows the Definitions,
 // Enforcement, Audit, Retro format rather than an older one.
 func (d retroDoc) usesCurrentHeadings() bool {
 	for i := range d.sections {
-		h := strings.ToLower(strings.TrimSpace(d.sections[i].heading))
-		if strings.HasPrefix(h, "definitions") || isEnforcementHeading(h) {
+		h := d.sections[i].heading
+		if headingNames(h, "definitions") || isEnforcementHeading(h) {
 			return true
 		}
 	}
@@ -301,6 +311,23 @@ func auditFixItems(body []string) []string {
 	return out
 }
 
+// rootCauseLineRe matches a line labelled as a root cause, on its own or as a
+// list item: "**Root cause:** the gate never ran".
+var rootCauseLineRe = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*root[ -]cause[^*]*\*\*:?\s*(.*\S)\s*$`)
+
+// labelledRootCauses returns the text of every line labelled as a root cause.
+func (d retroDoc) labelledRootCauses() []string {
+	var out []string
+	for i := range d.sections {
+		for _, line := range d.sections[i].body {
+			if m := rootCauseLineRe.FindStringSubmatch(line); m != nil {
+				out = append(out, stripMarkdownEmphasis(m[1]))
+			}
+		}
+	}
+	return out
+}
+
 // findRootCauseSection returns the section that holds the causal chain: an
 // explicit root-cause heading or the older Enforce heading, otherwise the
 // Definitions section, where current retros list what broke. The Enforcement
@@ -315,7 +342,12 @@ func (d retroDoc) findRootCauseSection() *retroSection {
 			return &d.sections[i]
 		}
 	}
-	return d.findSection("definitions")
+	for i := range d.sections {
+		if headingNames(d.sections[i].heading, "definitions") {
+			return &d.sections[i]
+		}
+	}
+	return nil
 }
 
 // analyzeRootCause mines the root-cause section for the failure chain.
@@ -335,7 +367,12 @@ func analyzeRootCause(doc retroDoc) *RootCauseLens {
 	// (### items) as the ordered chain of contributing factors; if there are
 	// none, fall back to top-level numbered/bulleted list items.
 	src := doc.findRootCauseSection()
-	if src != nil {
+	if src != nil && headingNames(src.heading, "definitions") {
+		// Definitions can also list what should be true, so a labelled cause wins
+		// over its items.
+		lens.Chain = doc.labelledRootCauses()
+	}
+	if src != nil && len(lens.Chain) == 0 {
 		lens.Chain = append(lens.Chain, subHeadingsAfter(doc, src)...)
 		if len(lens.Chain) == 0 {
 			lens.Chain = listItems(src.body)
@@ -564,7 +601,7 @@ func analyzeRemediation(doc retroDoc) *RemediationLens {
 		s := &doc.sections[i]
 		// Current retros record what was fixed under Audit; older ones used
 		// Execute, which remediationHeadings covers.
-		if current && strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.heading)), "audit") {
+		if current && headingNames(s.heading, "audit") {
 			for _, item := range auditFixItems(s.body) {
 				add(item)
 			}
@@ -696,7 +733,7 @@ var oneOffKeywords = []string{
 
 // enforcementLabelRe matches the word Enforcement where it names the DEAR part:
 // opening a heading, as a bold label, or quoted as code.
-var enforcementLabelRe = regexp.MustCompile("(?im)^(#{1,6}\\s+)enforcement\\b|\\*\\*enforcement:?\\*\\*|`enforcement`")
+var enforcementLabelRe = regexp.MustCompile("(?im)^(#{1,6}\\s+(?:(?:\\d+[.)]|[a-z]\\s*[.):—–-])\\s*)?)enforcement\\b|\\*\\*enforcement:?\\*\\*|`enforcement`")
 
 // analyzeSystemic classifies the retro as systemic or one-off via weighted
 // keyword signals. The Enforcement label is part of the format, so it is dropped
