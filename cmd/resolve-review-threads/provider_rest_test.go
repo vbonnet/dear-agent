@@ -37,6 +37,7 @@ type cloudGHState struct {
 
 	Refuse string // a call that ends with this gets a 403
 	Drop   string // a call that ends with this takes effect but reports an error
+	Garble string // a call that ends with this takes effect but answers half a JSON value
 	// Late is added to the thread just before a call that ends with LateOn.
 	Late   *cloudGHComment
 	LateOn string
@@ -81,6 +82,9 @@ func runCloudGH(statePath string, args []string) int {
 	if state.Drop != "" && strings.HasSuffix(call, state.Drop) {
 		fmt.Fprintln(os.Stderr, "connection reset")
 		return 1
+	}
+	if state.Garble != "" && strings.HasSuffix(call, state.Garble) {
+		reply = reply[:len(reply)/2]
 	}
 	_, _ = io.WriteString(os.Stdout, reply)
 	return 0
@@ -383,7 +387,7 @@ func TestCloudReplyResolve(t *testing.T) {
 		{"answers and resolves", func(*cloudGHState) {}, 0, []string{reply, resolve}, true, "resolved rest/o/r/7/1"},
 		{"a comment that arrives just before the reply",
 			func(s *cloudGHState) { s.Late, s.LateOn = late, "comments/1/replies" },
-			1, []string{reply}, false, ""},
+			1, []string{reply}, false, "arrived between the original read and the posted reply"},
 		{"a comment that arrives just before the resolution",
 			func(s *cloudGHState) {
 				s.Late, s.LateOn = &cloudGHComment{ID: 109, Author: "reviewer[bot]", Body: "one more thing"}, resolve
@@ -392,12 +396,20 @@ func TestCloudReplyResolve(t *testing.T) {
 		{"a reply that lands but reports an error",
 			func(s *cloudGHState) { s.Drop = "comments/1/replies" },
 			0, []string{reply, resolve}, true, "resolved rest/o/r/7/1"},
+		{"a reply that lands but is answered with broken JSON",
+			func(s *cloudGHState) { s.Garble = "comments/1/replies" },
+			0, []string{reply, resolve}, true, "resolved rest/o/r/7/1"},
+		{"broken JSON, with a comment that arrives just before the reply",
+			func(s *cloudGHState) {
+				s.Garble, s.Late, s.LateOn = "comments/1/replies", late, "comments/1/replies"
+			},
+			1, []string{reply}, false, "no reply was adopted, receipted, or resolved"},
 		{"a refused reply",
 			func(s *cloudGHState) { s.Refuse = "comments/1/replies" },
 			1, []string{reply}, false, "provider access denied"},
 		{"a comment without an update time",
 			func(s *cloudGHState) { s.Threads[0].Comments[0].UpdatedAt = "none" },
-			1, nil, false, ""},
+			1, nil, false, "omitted the current tail update timestamp; nothing was posted"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -427,11 +439,14 @@ func TestCloudReplyResolve(t *testing.T) {
 
 func TestLoadSessionReplyBody(t *testing.T) {
 	long := strings.Repeat("x", maxReplyBodyCharacters)
+	crlfEnding := strings.ReplaceAll(cloudReplyEnding, "\n", "\r\n")
 	tests := []struct{ name, source, elsewhere, cloud string }{
 		{"plain", "Fixed.", "Fixed.", "Fixed." + cloudReplyEnding},
 		{"line break at the end", "Fixed.\r\n", "Fixed.\r\n", "Fixed." + cloudReplyEnding},
 		{"already signed", "Fixed." + cloudReplyEnding + "\n", "Fixed." + cloudReplyEnding + "\n", "Fixed." + cloudReplyEnding},
+		{"already signed, with CRLF line breaks", "One.\r\nTwo." + crlfEnding, "One.\r\nTwo." + crlfEnding, "One.\r\nTwo." + cloudReplyEnding},
 		{"nothing but the signature", cloudReplyEnding, cloudReplyEnding, ""},
+		{"nothing but the signature, with CRLF line breaks", crlfEnding, crlfEnding, ""},
 		{"no room for the signature", long, long, ""},
 	}
 	for _, tc := range tests {
