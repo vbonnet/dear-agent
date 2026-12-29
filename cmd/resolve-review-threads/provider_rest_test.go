@@ -118,6 +118,10 @@ func (s *cloudGHState) answer(call, body string) (reply string, ok bool) {
 			t.Resolved = false
 			return "{}", true
 		case fmt.Sprintf("comments/%d/replies", t.Comments[0].ID):
+			// The session signs a comment that does not end this way.
+			if !strings.HasSuffix(body, cloudReplyEnding) {
+				body += cloudReplyEnding
+			}
 			reply := cloudGHComment{ID: 100, Author: "author", Body: body}
 			t.Comments = append(t.Comments, reply)
 			return mustJSON(reply.json()), true
@@ -353,7 +357,8 @@ func replyFile(t *testing.T, body string) string {
 
 func TestCloudReplyResolve(t *testing.T) {
 	const reply, resolve, unresolve = "comments/1/replies --input -", "ccr/comments/1/resolve", "ccr/comments/1/unresolve"
-	const body = "Fixed in `abc123`; see $(id) and \"quotes\".\n"
+	const text = "Fixed in `abc123`; see $(id) and \"quotes\"."
+	const body = text + cloudReplyEnding
 	late := &cloudGHComment{ID: 9, Author: "reviewer[bot]", Body: "one more thing"}
 
 	tests := []struct {
@@ -387,7 +392,7 @@ func TestCloudReplyResolve(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := cloudGHState{Threads: []cloudGHThread{{Comments: []cloudGHComment{{ID: 1, Author: "reviewer[bot]", Body: "fix this"}}}}}
 			tc.change(&state)
-			code, out, after := cloudSession(t, state, "reply-resolve", "rest/o/r/7/1", "--body-file", replyFile(t, body))
+			code, out, after := cloudSession(t, state, "reply-resolve", "rest/o/r/7/1", "--body-file", replyFile(t, text+"\n"))
 			if code != tc.code || !strings.Contains(out, tc.want) {
 				t.Errorf("exit %d, want %d with %q; output:\n%s", code, tc.code, tc.want, out)
 			}
@@ -403,6 +408,28 @@ func TestCloudReplyResolve(t *testing.T) {
 			for _, c := range after.Threads[0].Comments {
 				if c.ID == 100 && c.Body != body {
 					t.Errorf("GitHub got %q, want the exact bytes %q", c.Body, body)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadSessionReplyBody(t *testing.T) {
+	long := strings.Repeat("x", maxReplyBodyCharacters)
+	tests := []struct{ name, source, elsewhere, cloud string }{
+		{"plain", "Fixed.", "Fixed.", "Fixed." + cloudReplyEnding},
+		{"line break at the end", "Fixed.\r\n", "Fixed.\r\n", "Fixed." + cloudReplyEnding},
+		{"already signed", "Fixed." + cloudReplyEnding + "\n", "Fixed." + cloudReplyEnding + "\n", "Fixed." + cloudReplyEnding},
+		{"nothing but the signature", cloudReplyEnding, cloudReplyEnding, ""},
+		{"no room for the signature", long, long, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			file := replyFile(t, tc.source)
+			for session, want := range map[string]string{"": tc.elsewhere, "true": tc.cloud} {
+				t.Setenv("CLAUDE_CODE_REMOTE", session)
+				if got, err := loadSessionReplyBody(file, nil); got != want || (err == nil) != (want != "") {
+					t.Errorf("cloud session %q: %.80q, %v, want %.80q", session, got, err, want)
 				}
 			}
 		})
