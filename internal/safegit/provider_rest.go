@@ -122,8 +122,8 @@ func restReadPull(ctx context.Context, prNum int, repo string) (restPull, error)
 	if pr.Number != prNum || !validGitOID(pr.Head.SHA) {
 		return restPull{}, fmt.Errorf("reading PR #%d: reply is not that pull request", prNum)
 	}
-	if pr.State == "" || pr.Draft == nil || pr.Base.Ref == "" {
-		return restPull{}, fmt.Errorf("reading PR #%d: reply is missing its state, draft flag or base", prNum)
+	if pr.State == "" || pr.Draft == nil || pr.MergeableState == "" || pr.Base.Ref == "" {
+		return restPull{}, fmt.Errorf("reading PR #%d: reply is missing its state, draft flag, merge state or base", prNum)
 	}
 	return pr, nil
 }
@@ -243,7 +243,7 @@ func restPRReviews(ctx context.Context, prNum int, repo string) (any, error) {
 		if r.State == "PENDING" {
 			continue // not submitted yet
 		}
-		if r.State == "" || r.SubmittedAt == nil {
+		if r.State == "" || r.SubmittedAt == nil || r.SubmittedAt.IsZero() {
 			return nil, fmt.Errorf("listing reviews: an entry is missing its state or time")
 		}
 		out = append(out, map[string]any{
@@ -564,8 +564,11 @@ func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 	inThread := make(map[int64]bool)
 	threads := make([]ReviewThread, 0, len(listed))
 	for i, l := range listed {
-		if l.Resolved == nil || len(l.CommentIDs) == 0 {
+		if l.Resolved == nil {
 			return nil, fmt.Errorf("listing review threads: thread #%d does not say whether it is resolved", i+1)
+		}
+		if len(l.CommentIDs) == 0 {
+			return nil, fmt.Errorf("listing review threads: thread #%d names no comments", i+1)
 		}
 		first, ok := byID[l.CommentIDs[0]]
 		if !ok {
