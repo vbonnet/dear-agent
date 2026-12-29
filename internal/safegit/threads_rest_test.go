@@ -29,10 +29,12 @@ func TestCloudThreadRef(t *testing.T) {
 func TestCloudReviewThreads(t *testing.T) {
 	const opening = `{"id":1,"node_id":"C1","body":"fix","updated_at":"2026-01-01T00:00:00Z","user":{"login":"bot[bot]","type":"Bot"}}`
 	const reply = `{"id":2,"node_id":"C2","body":"done","updated_at":"2026-01-01T01:00:00Z","in_reply_to_id":1,"user":{"login":"me","type":"User"}}`
-	const later = `{"id":3,"node_id":"C3","body":"no","updated_at":"2026-01-01T02:00:00Z","in_reply_to_id":1,"user":null}`
+	const later = `{"id":3,"node_id":"C3","body":"no","updated_at":"2026-01-01T02:00:00Z","in_reply_to_id":1,"user":{"login":"ghost","type":"User"}}`
 	thread := func(ids string) string {
 		return `{"resolved":false,"outdated":true,"path":"a.go","comment_ids":[` + ids + `]}`
 	}
+
+	const unnamed = `{"id":4,"node_id":"C4","body":"no","updated_at":"2026-01-01T03:00:00Z","in_reply_to_id":1,"user":null}`
 
 	tests := []struct {
 		name, threads, comments string
@@ -67,17 +69,17 @@ func TestCloudReviewThreads(t *testing.T) {
 		})
 	}
 
-	cloudGH(t, map[string]string{callThreads: "[" + thread("1,2,3") + "]", callComments: "[[" + opening + "],[" + reply + "," + later + "]]"})
+	cloudGH(t, map[string]string{callThreads: "[" + thread("1,2,3,4") + "]", callComments: "[[" + opening + "],[" + reply + "," + later + "," + unnamed + "]]"})
 	threads, err := CloudReviewThreads(context.Background(), readForGate, "o/r", 7)
-	if err != nil || len(threads) != 1 || len(threads[0].Comments) != 3 {
-		t.Fatalf("threads = %+v, err = %v, want one with three comments", threads, err)
+	if err != nil || len(threads) != 1 || len(threads[0].Comments) != 4 {
+		t.Fatalf("threads = %+v, err = %v, want one with four comments", threads, err)
 	}
 	got := threads[0]
 	if got.Ref.String() != "rest/o/r/7/1" || got.IsResolved || !got.IsOutdated || got.Path != "a.go" {
 		t.Errorf("thread = %+v, want what the route says", got)
 	}
-	if c := got.Comments; c[0].Author != "bot" || c[1].Author != "me" || c[2].Author != "" {
-		t.Errorf("authors = %q, %q, %q, want the logins GraphQL reports", c[0].Author, c[1].Author, c[2].Author)
+	if c := got.Comments; c[0].Author != "bot" || c[1].Author != "me" || c[2].Author != "" || c[3].Author != "" {
+		t.Errorf("authors = %q, %q, %q, %q, want a name only for the first two", c[0].Author, c[1].Author, c[2].Author, c[3].Author)
 	}
 	if c := got.Comments[1]; c.NodeID != "C2" || c.Body == nil || *c.Body != "done" || c.UpdatedAt != "2026-01-01T01:00:00Z" {
 		t.Errorf("comment = %+v, want the reply as GitHub has it", c)

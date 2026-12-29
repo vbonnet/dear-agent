@@ -79,8 +79,9 @@ type CloudThread struct {
 	Gap string
 }
 
-// CloudComment is one review comment. Author is empty when GitHub names none,
-// and a bot goes by the login GraphQL gives it, without REST's "[bot]" ending.
+// CloudComment is one review comment. Author is empty when GitHub names none or
+// its stand-in for a deleted account, since two of those need not be the same
+// person. A bot's login loses REST's "[bot]" ending, which GraphQL leaves off.
 type CloudComment struct {
 	NodeID    string
 	Author    string
@@ -114,7 +115,7 @@ func (c restComment) root() int64 {
 
 func (c restComment) cloudComment() CloudComment {
 	out := CloudComment{NodeID: c.NodeID, Body: c.Body, UpdatedAt: c.UpdatedAt}
-	if c.User != nil {
+	if c.User != nil && c.User.Login != "ghost" {
 		out.Author = c.User.Login
 		if c.User.Type == "Bot" {
 			out.Author = strings.TrimSuffix(out.Author, "[bot]")
