@@ -18,6 +18,8 @@ const testHead = "0123456789012345678901234567890123456789"
 // fakeReader answers the read-only commands the REST route makes.
 func fakeReader(name string, args ...string) (string, error) {
 	switch call := name + " " + strings.Join(args, " "); call {
+	case "git config --list -z":
+		return "core.bare\nfalse\x00remote.origin.url\nhttps://github.com/vbonnet/dear-agent.git\x00", nil
 	case "git remote get-url origin":
 		return "https://github.com/vbonnet/dear-agent.git", nil
 	case "gh api repos/vbonnet/dear-agent/pulls/7 --jq .number", "gh api repos/o/r/pulls/7 --jq .number", "gh api repos/o/other/pulls/7 --jq .number":
@@ -154,6 +156,35 @@ func TestCloudSessionStaysOnGitHub(t *testing.T) {
 	}
 	if calls, err := githubCalls(context.Background(), req, nil); err == nil || !strings.Contains(err.Error(), "GH_HOST") {
 		t.Errorf("githubCalls() = %q, %v, want another host refused", calls, err)
+	}
+}
+
+func TestRESTRepoWhereGhTakesAnother(t *testing.T) {
+	const origin, upstream = "remote.origin.url\nhttps://github.com/vbonnet/dear-agent.git\x00", "remote.upstream.url\nhttps://github.com/o/r.git\x00"
+	for _, tc := range []struct{ name, config, flag, want string }{
+		{"origin alone", origin, "", ""},
+		{"origin with two addresses", origin + origin, "", ""},
+		{"origin chosen over another", origin + upstream + "remote.origin.gh-resolved\nbase\x00", "", ""},
+		{"another remote", origin + upstream, "", "more than one remote"},
+		{"another remote chosen", origin + upstream + "remote.upstream.gh-resolved\nbase\x00", "", "another default repository"},
+		{"a repository without a remote chosen", origin + "remote.origin.gh-resolved\no/r\x00", "", "another default repository"},
+		{"named by flag", origin + upstream, "vbonnet/dear-agent", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GH_REPO", "")
+			repo, err := restRepo(tc.flag, func(name string, args ...string) (string, error) {
+				if len(args) > 0 && args[0] == "config" {
+					return tc.config, nil
+				}
+				return fakeReader(name, args...)
+			})
+			if tc.want == "" && (err != nil || repo != "vbonnet/dear-agent") {
+				t.Errorf("restRepo() = %q, %v", repo, err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("restRepo() = %q, %v, want %q", repo, err, tc.want)
+			}
+		})
 	}
 }
 

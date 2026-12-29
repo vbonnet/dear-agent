@@ -220,6 +220,9 @@ func restRepo(flag string, read lineReader) (string, error) {
 		repo = os.Getenv("GH_REPO")
 	}
 	if repo == "" {
+		if err := checkOriginIsDefault(read); err != nil {
+			return "", err
+		}
 		origin, err := read("git", "remote", "get-url", "origin")
 		if err != nil {
 			return "", err
@@ -227,6 +230,34 @@ func restRepo(flag string, read lineReader) (string, error) {
 		repo = strings.TrimSuffix(strings.TrimPrefix(origin, "https://github.com/"), ".git")
 	}
 	return repo, checkRepoSlug(repo)
+}
+
+// checkOriginIsDefault refuses to take origin for the repository where gh would
+// take another: with a default that `gh repo set-default` saved, or with a
+// second remote that gh may put first.
+func checkOriginIsDefault(read lineReader) error {
+	config, err := read("git", "config", "--list", "-z")
+	if err != nil {
+		return err
+	}
+	remotes := make(map[string]bool)
+	chosen := false
+	for entry := range strings.SplitSeq(config, "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		name, isRemote := strings.CutPrefix(key, "remote.")
+		if remote, ok := strings.CutSuffix(name, ".gh-resolved"); isRemote && ok {
+			if remote != "origin" || value != "base" {
+				return fmt.Errorf("gh has another default repository than origin (%s=%s); name the one you mean with --repo", key, value)
+			}
+			chosen = true
+		} else if remote, ok := strings.CutSuffix(name, ".url"); isRemote && ok {
+			remotes[remote] = true
+		}
+	}
+	if !chosen && len(remotes) > 1 {
+		return errors.New("this checkout has more than one remote; name the repository you mean with --repo")
+	}
+	return nil
 }
 
 // checkRepoSlug keeps a repository name from changing the API path it goes
