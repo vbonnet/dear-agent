@@ -174,6 +174,18 @@ func TestRESTStateCalls(t *testing.T) {
 	}
 }
 
+func TestRESTStateCallsRefuse(t *testing.T) {
+	for want, args := range map[string][]string{
+		"--delete-branch is not supported": {"7", "--comment", "why", "--delete-branch"},
+		"needs a value":                    {"7", "--comment"},
+		"not owner/name":                   {"7", "--comment", "why", "--repo", "a/b/../c"},
+	} {
+		if calls, err := restStateCalls("close", args, fakeReader(testHead)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("restStateCalls(%q) = %q, %v, want %q", args, calls, err, want)
+		}
+	}
+}
+
 // A cloud session must carry the same trace as any other, and must stop at the
 // first call that fails.
 func TestExecGhInCloudSession(t *testing.T) {

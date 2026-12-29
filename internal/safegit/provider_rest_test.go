@@ -204,7 +204,6 @@ func TestCloudGates(t *testing.T) {
 		{"thread that does not say", set(callThreads, `[{"path":"a.go","comment_ids":[1,2]}]`), "does not say whether it is resolved"},
 
 		{"new commit", set(callCommits, `[[{"sha":"`+cloudHead+`","commit":{"committer":{"date":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}]]`), "soak gate"},
-		{"head not among the commits", set(callCommits, `[[{"sha":"`+cloudBase+`","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}]]`), "no dated entry for head"},
 		{"GitHub says mergeable with hooks", set(callPull, cloudPull("open", "has_hooks", false)), ""},
 		{"GitHub says behind and it is", func(r map[string]string) {
 			r[callPull] = cloudPull("open", "behind", false)
@@ -235,6 +234,27 @@ func TestCloudGates(t *testing.T) {
 					t.Fatal("the gates passed on an answer that says nothing")
 				}
 			})
+		}
+	}
+}
+
+// The soak gate may only date the head from a list that has it.
+func TestCloudSoakInputs(t *testing.T) {
+	commit := func(sha, date string) string {
+		return `[[{"sha":"` + sha + `","commit":{"committer":{"date":"` + date + `"}}}]]`
+	}
+	for reply, want := range map[string]string{
+		commit(cloudHead, "2026-01-01T00:00:00Z"):                "",
+		commit(cloudHead, time.Now().UTC().Format(time.RFC3339)): "s old",
+		commit(cloudBase, "2026-01-01T00:00:00Z"):                "no dated entry for head",
+		"null": "no pages", "[]": "no pages", "[null]": "has no list", "[[]]": "no dated entry for head",
+	} {
+		replies := cloudReplies()
+		replies[callCommits] = reply
+		cloudGH(t, replies)
+		err := checkSoak(7, "o/r", time.Now())
+		if (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("commits %s: err = %v, want %q", reply, err, want)
 		}
 	}
 }
@@ -332,6 +352,9 @@ func TestLatestChecksInAnyOrder(t *testing.T) {
 func TestRESTReadersCheckTheRepository(t *testing.T) {
 	cloudGH(t, cloudReplies())
 	for _, repo := range []string{"o", "o/..", "../r", "o/r/x"} {
+		if _, err := restReadPull(context.Background(), 7, repo); err == nil || !strings.Contains(err.Error(), "repo") {
+			t.Errorf("restReadPull(%q) = %v, want the name refused", repo, err)
+		}
 		if _, err := restReviewThreads(context.Background(), 7, repo); err == nil || !strings.Contains(err.Error(), "repo") {
 			t.Errorf("restReviewThreads(%q) = %v, want the name refused", repo, err)
 		}
