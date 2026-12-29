@@ -221,8 +221,8 @@ func TestCloudGates(t *testing.T) {
 		{"no comments and no threads", func(r map[string]string) {
 			r[callComments], r[callThreads] = `[[]]`, `[]`
 		}, ""},
-		{"open thread", set(callThreads, `[{"resolved":false,"outdated":true,"path":"a.go","comment_ids":[1,2]}]`), `@reviewer (outdated): "fix this" [comment 1]`},
-		{"thread left out", set(callThreads, `[]`), "comment 1 opens a thread the list leaves out"},
+		{"open thread", set(callThreads, `[{"resolved":false,"outdated":true,"path":"a.go","comment_ids":[1,2]}]`), `@reviewer (outdated): "fix this" [rest/o/r/7/1]`},
+		{"thread left out", set(callThreads, `[]`), "comment 1 is in a thread the list leaves out"},
 		{"thread whose opening comment is missing", set(callThreads, `[{"resolved":true,"path":"a.go","comment_ids":[9]},{"resolved":true,"path":"a.go","comment_ids":[1,2]}]`), "comment 9 opens a thread but is not among the comments"},
 		{"thread that does not say", set(callThreads, `[{"path":"a.go","comment_ids":[1,2]}]`), "does not say whether it is resolved"},
 		{"thread without comments", set(callThreads, `[{"resolved":true,"path":"a.go","comment_ids":[]}]`), "names no comments"},
