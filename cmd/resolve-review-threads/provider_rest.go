@@ -22,7 +22,8 @@ import (
 // snapshot: restHistoryAnswer settles the history itself and returns it as one
 // page, so the commands never need it.
 
-// recentComments is how many comments the GraphQL queries ask for as a tail.
+// recentComments is how many comments the GraphQL queries ask for as a tail. A
+// thread is read whole here, and answered with its opening comment and that tail.
 const recentComments = 20
 
 func restAnswer(ctx context.Context, query string, variables map[string]any) ([]byte, error) {
@@ -212,6 +213,14 @@ func reopenUnreadableThread(ctx context.Context, threadID string, mutationErr er
 	if err != nil {
 		return fmt.Sprintf("; reopening it failed too, so it may be resolved without a check: %v", err)
 	}
+	// The thread's state is known even when its comments are in doubt.
+	t, err := restFindThread(ctx, ref)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("; GitHub accepted reopening it, but it may still be resolved, since its state could not be read: %v", err)
+	case t.IsResolved:
+		return "; GitHub accepted reopening it, but it is still resolved, and a comment may have gone unread"
+	}
 	return "; it was reopened, since a comment may have gone unread"
 }
 
@@ -221,18 +230,23 @@ func restThread(ctx context.Context, threadID any) (safegit.CloudThread, error) 
 	if err != nil {
 		return safegit.CloudThread{}, err
 	}
+	t, err := restFindThread(ctx, ref)
+	if err == nil && t.Gap != "" {
+		return safegit.CloudThread{}, fmt.Errorf("thread %s is incomplete, try again: %s", ref, t.Gap)
+	}
+	return t, err
+}
+
+// restFindThread reads one thread, which may have a gap.
+func restFindThread(ctx context.Context, ref safegit.CloudThreadRef) (safegit.CloudThread, error) {
 	threads, err := safegit.CloudReviewThreads(ctx, restRead, ref.Repo, ref.PR)
 	if err != nil {
 		return safegit.CloudThread{}, err
 	}
 	for _, t := range threads {
-		if t.Ref != ref {
-			continue
+		if t.Ref == ref {
+			return t, nil
 		}
-		if t.Gap != "" {
-			return safegit.CloudThread{}, fmt.Errorf("thread %s is incomplete, try again: %s", ref, t.Gap)
-		}
-		return t, nil
 	}
 	return safegit.CloudThread{}, fmt.Errorf("no review thread with ID %s", ref)
 }
