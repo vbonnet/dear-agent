@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/testutil"
 )
 
 func TestNewConstitutionService(t *testing.T) {
@@ -355,6 +357,7 @@ func TestValidateIntegrity_ClaudeMd_RuntimeDeletion(t *testing.T) {
 }
 
 func TestNewConstitutionService_ClaudeMdReadError(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	// Test: Handle read errors for CLAUDE.md
 	tmpDir := t.TempDir()
 	claudePath := filepath.Join(tmpDir, "CLAUDE.md")
@@ -378,6 +381,7 @@ func TestNewConstitutionService_ClaudeMdReadError(t *testing.T) {
 }
 
 func TestNewConstitutionService_AgentsMdReadError(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	// Test: Handle read errors for AGENTS.md (shouldn't fall back to CLAUDE.md)
 	tmpDir := t.TempDir()
 	agentsPath := filepath.Join(tmpDir, "AGENTS.md")

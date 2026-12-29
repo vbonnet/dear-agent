@@ -224,8 +224,11 @@ func TestOverlayFSConcurrency(t *testing.T) {
 	ctx := context.Background()
 
 	const numSandboxes = 5
-	results := make(chan error, numSandboxes)
-	sandboxes := make(chan *sandbox.Sandbox, numSandboxes)
+	type result struct {
+		sandbox *sandbox.Sandbox
+		err     error
+	}
+	results := make(chan result, numSandboxes)
 
 	// Create multiple sandboxes concurrently
 	for i := 0; i < numSandboxes; i++ {
@@ -244,27 +247,20 @@ func TestOverlayFSConcurrency(t *testing.T) {
 				var sbErr *sandbox.Error
 				if errors.As(err, &sbErr) && sbErr.Code == sandbox.ErrCodeMountFailed {
 					// Skip if mount fails
-					results <- nil
+					results <- result{}
 					return
 				}
 			}
-			results <- err
-			sandboxes <- sb
+			results <- result{sandbox: sb, err: err}
 		}(i)
 	}
 
 	// Collect results
 	var created []*sandbox.Sandbox
 	for i := 0; i < numSandboxes; i++ {
-		err := <-results
-		if err == nil {
-			select {
-			case sb := <-sandboxes:
-				if sb != nil {
-					created = append(created, sb)
-				}
-			default:
-			}
+		got := <-results
+		if assert.NoError(t, got.err) && got.sandbox != nil {
+			created = append(created, got.sandbox)
 		}
 	}
 
