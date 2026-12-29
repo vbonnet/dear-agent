@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -117,26 +116,50 @@ func restMutationAnswer(ctx context.Context, field, action string, threadID any)
 	if err := restChangeThread(ctx, ref, action); err != nil {
 		return nil, err
 	}
-	t, err := restFindThread(ctx, ref)
+	t, err := restThread(ctx, threadID)
 	if err != nil {
-		err = fmt.Errorf("%s was accepted, but the thread could not be read back: %w", action, err)
-		if action == "resolve" {
-			// Nobody checked what this resolved, so it may not stay resolved.
-			err = errors.Join(err, restChangeThread(ctx, ref, "unresolve"))
-		}
-		return nil, err
-	}
-	if t.Gap != "" {
-		// A missing last comment makes the caller reopen a resolved thread.
-		t.Comments = nil
+		return nil, &unreadChangeError{action: action, cause: err}
 	}
 	return dataJSON(field, map[string]any{"thread": restThreadJSON(t)})
 }
+
+// unreadChangeError means that GitHub accepted a change and the read after it
+// failed. A denial inside it is about that read, not about the change.
+type unreadChangeError struct {
+	action string
+	cause  error
+}
+
+func (e *unreadChangeError) Error() string {
+	return fmt.Sprintf("%s was accepted, but the thread could not be read back: %v", e.action, e.cause)
+}
+
+func (e *unreadChangeError) Unwrap() error { return e.cause }
 
 func restChangeThread(ctx context.Context, ref safegit.CloudThreadRef, action string) error {
 	path := fmt.Sprintf("repos/%s/pulls/%d/ccr/comments/%d/%s", ref.Repo, ref.PR, ref.CommentID, action)
 	_, err := runProvider(ctx, false, nil, "api", "-X", "POST", path)
 	return err
+}
+
+// reopenUnreadableThread reopens a thread after a resolution that nobody could
+// check. A REST read fails while its two lists disagree, which is also how a
+// comment looks that has just arrived, so the thread may not stay resolved. It
+// returns what to tell the operator. GraphQL reports the thread in one answer,
+// and there the thread stays as it is until someone inspects it.
+func reopenUnreadableThread(ctx context.Context, threadID string, mutationErr error) string {
+	accepted := matchesErrorType[*unreadChangeError](mutationErr)
+	if !safegit.RESTOnlySession() || (isAccessDenied(mutationErr) && !accepted) {
+		return ""
+	}
+	ref, err := safegit.ParseCloudThreadRef(threadID)
+	if err == nil {
+		err = restChangeThread(ctx, ref, "unresolve")
+	}
+	if err != nil {
+		return fmt.Sprintf("; reopening it failed too, so it may be resolved without a check: %v", err)
+	}
+	return "; it was reopened, since a comment may have gone unread"
 }
 
 // restThread reads one whole thread, and fails when it may be missing a comment.
@@ -145,25 +168,18 @@ func restThread(ctx context.Context, threadID any) (safegit.CloudThread, error) 
 	if err != nil {
 		return safegit.CloudThread{}, err
 	}
-	t, err := restFindThread(ctx, ref)
-	if err == nil && t.Gap != "" {
-		err = fmt.Errorf("thread %s is incomplete, try again: %s", ref, t.Gap)
-	}
-	if err != nil {
-		return safegit.CloudThread{}, err
-	}
-	return t, nil
-}
-
-func restFindThread(ctx context.Context, ref safegit.CloudThreadRef) (safegit.CloudThread, error) {
 	threads, err := safegit.CloudReviewThreads(ctx, restRead, ref.Repo, ref.PR)
 	if err != nil {
 		return safegit.CloudThread{}, err
 	}
 	for _, t := range threads {
-		if t.Ref == ref {
-			return t, nil
+		if t.Ref != ref {
+			continue
 		}
+		if t.Gap != "" {
+			return safegit.CloudThread{}, fmt.Errorf("thread %s is incomplete, try again: %s", ref, t.Gap)
+		}
+		return t, nil
 	}
 	return safegit.CloudThread{}, fmt.Errorf("no review thread with ID %s", ref)
 }
