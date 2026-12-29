@@ -306,6 +306,11 @@ func TestCloudResolveAll(t *testing.T) {
 		!strings.Contains(out, `"id":"rest/o/r/7/10"`) || !strings.Contains(out, `"author":"reviewer"`) {
 		t.Errorf("exit %d, want the two open threads with IDs and GraphQL logins; output:\n%s", code, out)
 	}
+	code, out, after = cloudSession(t, state, "list-all", "o", "r", "7")
+	if code != 0 || strings.Count(out, "\n") != 3 || len(after.posts()) != 0 ||
+		!strings.Contains(out, `"id":"rest/o/r/7/1","isResolved":true`) || strings.Count(out, `"isResolved":false`) != 2 {
+		t.Errorf("exit %d, changes %q, want all three threads with their state; output:\n%s", code, after.posts(), out)
+	}
 }
 
 // A thread whose comments are in doubt may not drop out of a sweep, or the
