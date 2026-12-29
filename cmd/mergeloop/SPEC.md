@@ -57,6 +57,8 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-24** While the session cannot use the provider's GraphQL interface, the command shall list open pull requests and read each trusted one that is not a draft over REST, shall apply to them every rule of this specification, shall treat a pull request as having changes requested while any reviewer, with write access or not, has requested them and neither approved it later nor had that request dismissed, since REST gives no review decision, and shall keep a pull request pending when it cannot be read in full.
 
+**MLC-25** While the session cannot use the provider's GraphQL interface, the command shall read and resolve review threads through the routes the session offers, shall apply to them every rule of this specification, shall take a comment's update time as its last edit, since REST has no edit history, shall treat a thread that it cannot read whole as truncated, and shall fail the read when a comment has no text or no time.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`

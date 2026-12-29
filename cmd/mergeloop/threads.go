@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vbonnet/dear-agent/internal/mergeloop"
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 // knownBotLogins are the review-bot accounts whose unresolved threads the
@@ -73,9 +74,9 @@ func allCommentsFromKnownBots(logins []string) bool {
 }
 
 // ghThreadResolver implements mergeloop.ThreadResolver by resolving unresolved
-// review threads authored by known bots via the GitHub GraphQL
-// resolveReviewThread mutation. Thread resolution is GraphQL-only — there is no
-// REST endpoint — so every call goes through an authenticated gh CLI.
+// review threads authored by known bots. GitHub offers that only through
+// GraphQL, so every call goes through an authenticated gh CLI, except in a
+// Claude Code cloud session, which has routes of its own (cloud_threads.go).
 type ghThreadResolver struct{ dryRun bool }
 
 const threadsListQuery = `query($owner:String!,$repo:String!,$pr:Int!,$after:String){
@@ -585,6 +586,9 @@ func (r *ghThreadResolver) BlockingFindings(ctx context.Context, repo string, pr
 // listThreads pages through every review thread on the PR, resolved or not,
 // with each comment's author and body.
 func (r *ghThreadResolver) listThreads(ctx context.Context, owner, name string, pr int) ([]reviewThread, error) {
+	if safegit.RESTOnlySession() {
+		return cloudListThreads(ctx, owner+"/"+name, pr)
+	}
 	var out []reviewThread
 	cursor := ""
 	for {
@@ -686,6 +690,9 @@ func (r *ghThreadResolver) listThreads(ctx context.Context, owner, name string, 
 // threadResolvability refuses to auto-resolve a thread it cannot read in full,
 // so an over-long thread fails closed here exactly as it does in the listing.
 func (r *ghThreadResolver) fetchThread(ctx context.Context, threadID string) (reviewThread, error) {
+	if safegit.RESTOnlySession() {
+		return cloudFetchThread(ctx, threadID)
+	}
 	raw, err := ghJSON(ctx, 30*time.Second, []string{
 		"api", "graphql", "-f", "id=" + threadID, "-f", "query=" + threadByIDQuery,
 	})
@@ -736,6 +743,9 @@ func (r *ghThreadResolver) fetchThread(ctx context.Context, threadID string) (re
 
 // resolveThread resolves one review thread by its node ID.
 func (r *ghThreadResolver) resolveThread(ctx context.Context, threadID string) error {
+	if safegit.RESTOnlySession() {
+		return cloudResolveThread(ctx, threadID)
+	}
 	_, err := ghJSON(ctx, 30*time.Second, []string{"api", "graphql",
 		"-f", "threadId=" + threadID,
 		"-f", "query=" + threadResolveMutation,
