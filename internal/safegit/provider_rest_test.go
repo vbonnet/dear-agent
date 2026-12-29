@@ -126,6 +126,8 @@ func TestCloudGates(t *testing.T) {
 		{"conflicts", set(callPull, cloudPull("open", "dirty", false)), "CONFLICTS"},
 		{"draft", set(callPull, strings.Replace(cloudPull("open", "draft", false), `"draft":false`, `"draft":true`, 1)), "DRAFT"},
 		{"reply for another pull request", set(callPull, strings.Replace(cloudPull("open", "clean", false), `"number":7`, `"number":8`, 1)), "not that pull request"},
+		{"a pull request that does not say whether it is a draft", set(callPull, strings.Replace(cloudPull("open", "clean", false), `"draft":false,`, "", 1)), "missing its state, draft flag, merge state or base"},
+		{"a pull request without its merge state", set(callPull, strings.Replace(cloudPull("open", "clean", false), `"mergeable_state":"clean",`, "", 1)), "missing its state, draft flag, merge state or base"},
 		{"GitHub blocks for a reason of its own", set(callPull, cloudPull("open", "blocked", false)), "provider-agreement gate"},
 		{"GitHub has not decided", set(callPull, cloudPull("open", "unknown", false)), "provider-agreement gate"},
 
@@ -157,7 +159,6 @@ func TestCloudGates(t *testing.T) {
 		{"a completed check with an empty conclusion", set(callRuns, cloudRuns(1, build(1, "", early))), "completed without a conclusion"},
 		{"two runs with no telling which is newer", set(callRuns, cloudRuns(2, build(1, "success", early), build(2, "failure", early))), "checks failed: Build"},
 		{"a rule without its type", set(callRules, `[[{}]]`), "missing its type"},
-		{"a pull request that does not say whether it is a draft", set(callPull, strings.Replace(cloudPull("open", "clean", false), `"draft":false,`, "", 1)), "missing its state, draft flag or base"},
 		{"a status without its state", set(callStatuses, `[{"total_count":1,"statuses":[{"context":"x"}]}]`), "missing its context or state"},
 		{"workflow runs over two pages", func(r map[string]string) {
 			r[callRuns] = cloudRuns(2, build(1, "failure", early), build(2, "success", late))
@@ -247,6 +248,8 @@ func TestCloudSoakInputs(t *testing.T) {
 		commit(cloudHead, "2026-01-01T00:00:00Z"):                "",
 		commit(cloudHead, time.Now().UTC().Format(time.RFC3339)): "s old",
 		commit(cloudBase, "2026-01-01T00:00:00Z"):                "no dated entry for head",
+		// Over two pages, with the head on the second.
+		`[[{"sha":"` + cloudBase + `","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}],` + commit(cloudHead, "2026-01-01T00:00:00Z")[1:]: "",
 		"null": "no pages", "[]": "no pages", "[null]": "has no list", "[[]]": "no dated entry for head",
 	} {
 		replies := cloudReplies()
@@ -364,6 +367,30 @@ func TestRESTReadersCheckTheRepository(t *testing.T) {
 	}
 }
 
+// REST says some things in its own way, and leaves out the repository of a
+// deleted fork.
+func TestCloudPRViewTranslates(t *testing.T) {
+	for _, tc := range []struct{ old, new, field, want string }{
+		{`"mergeable":true`, `"mergeable":null`, "mergeable", `{"mergeable":"UNKNOWN"}`},
+		{`"mergeable":true`, `"mergeable":false`, "mergeable", `{"mergeable":"CONFLICTING"}`},
+		{`"repo":{"name":"r","owner":{"login":"o"}}`, `"repo":null`, "headRepository,headRepositoryOwner", `{"headRepository":{"name":""},"headRepositoryOwner":{"login":""}}`},
+	} {
+		replies := cloudReplies()
+		replies[callPull] = strings.Replace(replies[callPull], tc.old, tc.new, 1)
+		cloudGH(t, replies)
+		if got, err := prViewJSON(context.Background(), 7, "o/r", tc.field); err != nil || string(got) != tc.want {
+			t.Errorf("%s: prViewJSON() = %s, %v, want %s", tc.new, got, err, tc.want)
+		}
+	}
+	replies := cloudReplies()
+	replies[callReviews] = `[[{"user":{"login":"a"},"state":"APPROVED","submitted_at":"2026-01-01T00:00:00Z"}],[{"user":{"login":"b"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"}]]`
+	cloudGH(t, replies)
+	var got reviewerView
+	if view, err := prViewJSON(context.Background(), 7, "o/r", "reviews"); err != nil || json.Unmarshal(view, &got) != nil || len(got.Reviews) != 2 {
+		t.Errorf("reviews over two pages = %s, %v, want both", view, err)
+	}
+}
+
 func TestCloudPRViewRefusesUnknownField(t *testing.T) {
 	cloudGH(t, cloudReplies())
 	if out, err := prViewJSON(context.Background(), 7, "o/r", "state,autoMergeRequest"); err == nil {
@@ -389,7 +416,8 @@ func TestCloudReviewerAndFlakeInputs(t *testing.T) {
 	if err := json.Unmarshal(view, &got); err != nil || len(got.Reviews) != 1 {
 		t.Fatalf("reviews = %+v, err = %v, want only the submitted one", got.Reviews, err)
 	}
-	for _, reply := range []string{"null", "[]", "[null]", "[[null]]", "[[{}]]", `[[{"user":{"login":"bot"},"state":"APPROVED"}]]`} {
+	for _, reply := range []string{"null", "[]", "[null]", "[[null]]", "[[{}]]", `[[{"user":{"login":"bot"},"state":"APPROVED"}]]`,
+		`[[{"user":{"login":"bot"},"state":"APPROVED","submitted_at":"0001-01-01T00:00:00Z"}]]`} {
 		replies[callReviews] = reply
 		cloudGH(t, replies)
 		if view, err := prViewJSON(context.Background(), 7, "o/r", "reviews"); err == nil {
