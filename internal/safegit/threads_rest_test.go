@@ -48,6 +48,9 @@ func TestCloudReviewThreads(t *testing.T) {
 		{"comment of another thread", thread("1,4") + "," + thread("5"), opening + `,{"id":4,"in_reply_to_id":5},{"id":5}`, "comment 4 answers another thread", ""},
 		{"no opening comment", thread("1"), reply, "", "comment 1 opens a thread but is not among"},
 		{"thread left out", thread("1"), opening + `,{"id":9,"in_reply_to_id":8}`, "", "comment 9 is in a thread the list leaves out"},
+		{"opening comment left out of its thread", thread("2"), opening + "," + reply, "", "comment 1 opens a thread whose list leaves it out"},
+		{"comment without a number", thread("0"), `{"body":"fix"}`, "", "a review comment has no number"},
+		{"no text and a gap", thread("1"), `{"id":1,"body":null},` + reply, "lists 1 comments", ""},
 		{"thread listed twice", thread("1") + "," + thread("1"), opening, "", "comment 1 is in two threads"},
 	}
 	for _, tc := range tests {
@@ -83,5 +86,22 @@ func TestCloudReviewThreads(t *testing.T) {
 	}
 	if c := got.Comments[1]; c.NodeID != "C2" || c.Body == nil || *c.Body != "done" || c.UpdatedAt != "2026-01-01T01:00:00Z" {
 		t.Errorf("comment = %+v, want the reply as GitHub has it", c)
+	}
+}
+
+func TestCloudReviewThreadsRefusesMissingData(t *testing.T) {
+	const thread, comment = `[{"resolved":true,"path":"a.go","comment_ids":[1]}]`, `[[{"id":1,"body":"fix"}]]`
+	for _, tc := range [][2]string{
+		{"null", comment}, {"{}", comment}, {"[null]", comment}, {`[{"resolved":true}]`, comment},
+		{`[{"comment_ids":[1]}]`, comment}, {thread, "null"}, {thread, "[]"}, {thread, "[null]"}, {thread, "[[null]]"},
+	} {
+		cloudGH(t, map[string]string{callThreads: tc[0], callComments: tc[1]})
+		if threads, err := CloudReviewThreads(context.Background(), readForGate, "o/r", 7); err == nil {
+			t.Errorf("threads %s with comments %s read as %+v, want an error", tc[0], tc[1], threads)
+		}
+	}
+	cloudGH(t, map[string]string{callThreads: "[]", callComments: "[[]]"})
+	if threads, err := CloudReviewThreads(context.Background(), readForGate, "o/r", 7); err != nil || len(threads) != 0 {
+		t.Errorf("threads = %+v, err = %v, want none", threads, err)
 	}
 }
