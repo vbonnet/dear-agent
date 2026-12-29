@@ -166,7 +166,9 @@ if [[ "$MODE" == "full" ]]; then
         if ! flock -n -x "$LEASE_FILE" true 2>/dev/null; then
           warn "waiting for full-preflight lease $(format_owner_info)..."
         fi
-        flock -x -w "$LEASE_TIMEOUT" "$LEASE_FILE" "$0" "$@" &
+        # -o keeps the lock out of the check itself. A daemon that a test leaves
+        # behind, such as a tmux server, would otherwise hold it for good.
+        flock -o -x -w "$LEASE_TIMEOUT" "$LEASE_FILE" "$0" "$@" &
         LOCK_PID=$!
         set +e
         wait "$LOCK_PID"

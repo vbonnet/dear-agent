@@ -9,6 +9,7 @@
 # 5. Process death (SIGKILL) of leaseholder immediately unblocks the waiter.
 # 6. Fast preflight does not acquire or contend on the lease.
 # 7. Isolated preflight forwards host-scoped lease directory.
+# 8. A process that outlives a full preflight does not keep the lease.
 
 setup() {
     load '../test_helper/bats-support/load'
@@ -242,4 +243,24 @@ EOF
     run env PREFLIGHT_LEASE_DIR="$custom_lease_dir" PREFLIGHT_TMP_DIR="$TEST_DIR/tmp" "$mock_repo/scripts/isolated-preflight.sh" --full
     assert_success
     [[ "$output" == *"RECEIVED_LEASE_DIR=$custom_lease_dir"* ]]
+}
+
+@test "process left behind by full preflight does not keep the lease" {
+    # The first run leaves a daemon behind, as a tmux server started by a test does.
+    cat >"$MOCK_BIN/go" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "mod" ] && [ ! -e "$TEST_DIR/daemon.pid" ]; then
+    sleep 30 >/dev/null 2>&1 3>&- &
+    echo "\$!" >"$TEST_DIR/daemon.pid"
+fi
+exit 0
+EOF
+    run env PATH="$MOCK_BIN:$PATH" "$SCRIPT" --full
+    assert_success
+    kill -0 "$(cat "$TEST_DIR/daemon.pid")"
+
+    run env PATH="$MOCK_BIN:$PATH" PREFLIGHT_LEASE_TIMEOUT=2 "$SCRIPT" --full
+    kill "$(cat "$TEST_DIR/daemon.pid")"
+    assert_success
+    [[ "$output" != *"waiting for full-preflight lease"* ]]
 }
