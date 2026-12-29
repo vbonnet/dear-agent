@@ -184,31 +184,49 @@ func TestRunRefusesBeforePreflight(t *testing.T) {
 	}
 }
 
-// A close leaves the same audit record in a cloud session as anywhere else,
-// also when GitHub took the comment and then refused the change.
-func TestRunAuditsCloudClose(t *testing.T) {
+// A close or reopen leaves the same audit record in a cloud session as anywhere
+// else, also when GitHub refuses it, and looks the pull request up once.
+func TestRunAuditsCloudState(t *testing.T) {
 	bypassCreateWorktreeProtection(t)
 	const address = "https://github.com/vbonnet/dear-agent/pull/7"
-	for patch, wantExit := range map[string]int{"echo " + address: 0, "exit 1": 1} {
-		audits := captureSafePRAudits(t)
-		dir := t.TempDir()
-		writeWayfinderStatus(t, dir, "test-session", "in-progress")
-		script := "#!/bin/sh\ncase \"$3 $4\" in \"--jq .number\") echo 7;; PATCH*) " + patch + ";; esac\n"
-		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		t.Setenv("CLAUDE_CODE_REMOTE", "true")
-		err := runContext(context.Background(), []string{"close", "--wayfinder", dir, address, "--comment", "why"})
-		if (err == nil) != (wantExit == 0) {
-			t.Errorf("%s: runContext() = %v", patch, err)
-		}
-		if len(*audits) != 1 {
-			t.Fatalf("%s: audits = %+v, want one", patch, *audits)
-		}
-		if got := (*audits)[0]; got.Verb != "close" || got.ExitCode != wantExit || got.SessionID != "test-session" || (got.PRURL == address) != (wantExit == 0) {
-			t.Errorf("%s: audit = %+v", patch, got)
-		}
+	for _, tc := range []struct {
+		name, verb, found, patch string
+		wantExit                 int
+		wantCalls                []string
+	}{
+		{"close", "close", "7", "echo " + address, 0, []string{"lookup", "POST", "PATCH"}},
+		{"reopen", "reopen", "7", "echo " + address, 0, []string{"lookup", "POST", "PATCH"}},
+		{"close refused after the comment", "close", "7", "exit 1", 1, []string{"lookup", "POST", "PATCH"}},
+		{"another pull request answers", "reopen", "8", "echo " + address, 1, []string{"lookup"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audits := captureSafePRAudits(t)
+			dir := t.TempDir()
+			writeWayfinderStatus(t, dir, "test-session", "in-progress")
+			log := filepath.Join(dir, "log")
+			script := "#!/bin/sh\ncase \"$3 $4\" in\n\"--jq .number\") echo lookup >> '" + log + "'; echo " + tc.found +
+				";;\nPOST*) echo POST >> '" + log + "';;\nPATCH*) echo PATCH >> '" + log + "'; " + tc.patch + ";;\nesac\n"
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("CLAUDE_CODE_REMOTE", "true")
+			err := runContext(context.Background(), []string{tc.verb, "--wayfinder", dir, address, "--comment", "why"})
+			if (err == nil) != (tc.wantExit == 0) {
+				t.Errorf("runContext() = %v", err)
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil || !slices.Equal(strings.Fields(string(calls)), tc.wantCalls) {
+				t.Errorf("calls = %q, %v, want %q", calls, err, tc.wantCalls)
+			}
+			if len(*audits) != 1 {
+				t.Fatalf("audits = %+v, want one", *audits)
+			}
+			got := (*audits)[0]
+			if got.Verb != tc.verb || (got.ExitCode == 0) != (tc.wantExit == 0) || (got.Error == "") != (tc.wantExit == 0) || got.SessionID != "test-session" {
+				t.Errorf("audit = %+v", got)
+			}
+		})
 	}
 }
 

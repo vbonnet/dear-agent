@@ -183,8 +183,8 @@ func runContext(ctx context.Context, argv []string) error {
 		return err
 	}
 	// A request the REST route would refuse must fail now, not after an hour of
-	// preflight. execGh works the calls out again, on the state it finds then.
-	if _, err := githubCalls(ctx, &p.req, nil); err != nil {
+	// preflight.
+	if err := checkCloudRequest(ctx, &p.req); err != nil {
 		return err
 	}
 

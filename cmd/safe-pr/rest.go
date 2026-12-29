@@ -25,13 +25,31 @@ func githubCalls(ctx context.Context, req *safepr.Request, transaction *safepr.W
 		return [][]string{stamped}, nil
 	}
 	if req.Verb == "create" {
-		return nil, fmt.Errorf("a cloud session cannot open a pull request yet; only close and reopen go over REST")
+		return nil, errCloudCreate
 	}
 	read := func(name string, args ...string) (string, error) {
 		return readLine(ctx, transaction, name, args...)
 	}
 	return restStateCalls(req.Verb, stamped[2:], read)
 }
+
+// checkCloudRequest refuses what a cloud session cannot carry out, before any
+// other work starts. githubCalls goes on to ask GitHub, and does so right before
+// the calls it returns are made.
+func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
+	if !safegit.RESTOnlySession() {
+		return nil
+	}
+	if req.Verb == "create" {
+		return errCloudCreate
+	}
+	_, err := parseRESTState(req.Verb, req.StampedArgs()[2:], func(name string, args ...string) (string, error) {
+		return readLine(ctx, nil, name, args...)
+	})
+	return err
+}
+
+var errCloudCreate = errors.New("a cloud session cannot open a pull request yet; only close and reopen go over REST")
 
 // lineReader runs a read-only command and returns its trimmed output.
 type lineReader func(name string, args ...string) (string, error)
@@ -112,32 +130,46 @@ var restStateFlags = []restFlag{
 	{long: "--repo", short: "-R"},
 }
 
-// restStateCalls comments and then changes the state, the order gh uses, so
-// the reason is on the pull request even when the change fails.
-func restStateCalls(verb string, args []string, read lineReader) ([][]string, error) {
+// restTarget is the pull request a close or reopen is about.
+type restTarget struct{ repo, number, comment string }
+
+// parseRESTState reads the arguments of a close or reopen. It asks GitHub
+// nothing; read is there for the origin of the local repository.
+func parseRESTState(verb string, args []string, read lineReader) (restTarget, error) {
 	flags, operands, err := parseRESTFlags(args, restStateFlags)
 	if err != nil {
-		return nil, err
+		return restTarget{}, err
 	}
 	if len(operands) != 1 {
-		return nil, fmt.Errorf("safe-pr %s needs one pull request number or URL, got %d", verb, len(operands))
+		return restTarget{}, fmt.Errorf("safe-pr %s needs one pull request number or URL, got %d", verb, len(operands))
 	}
 	repo, number, ok := parsePRURL(operands[0])
 	if ok {
 		if err := checkRepoSlug(repo); err != nil {
-			return nil, err
+			return restTarget{}, err
 		}
 	} else {
 		number = strings.TrimPrefix(operands[0], "#")
 	}
 	if n, err := strconv.Atoi(number); err != nil || n <= 0 || strconv.Itoa(n) != number {
-		return nil, fmt.Errorf("%q is not a pull request number or URL; a cloud session cannot look one up by branch", operands[0])
+		return restTarget{}, fmt.Errorf("%q is not a pull request number or URL; a cloud session cannot look one up by branch", operands[0])
 	}
 	if !ok {
 		if repo, err = restRepo(flags["--repo"], read); err != nil {
-			return nil, err
+			return restTarget{}, err
 		}
 	}
+	return restTarget{repo: repo, number: number, comment: flags["--comment"]}, nil
+}
+
+// restStateCalls comments and then changes the state, the order gh uses, so
+// the reason is on the pull request even when the change fails.
+func restStateCalls(verb string, args []string, read lineReader) ([][]string, error) {
+	target, err := parseRESTState(verb, args, read)
+	if err != nil {
+		return nil, err
+	}
+	repo, number := target.repo, target.number
 	// An issue takes the comment as well, so be sure this is a pull request
 	// before anything is posted.
 	found, err := read("gh", "api", "repos/"+repo+"/pulls/"+number, "--jq", ".number")
@@ -150,7 +182,7 @@ func restStateCalls(verb string, args []string, read lineReader) ([][]string, er
 	state := map[string]string{"close": "closed", "reopen": "open"}[verb]
 	return [][]string{
 		{"api", "-X", "POST", "repos/" + repo + "/issues/" + number + "/comments",
-			"-f", "body=" + flags["--comment"], "--silent"},
+			"-f", "body=" + target.comment, "--silent"},
 		{"api", "-X", "PATCH", "repos/" + repo + "/pulls/" + number,
 			"-f", "state=" + state, "--jq", ".html_url"},
 	}, nil
