@@ -32,7 +32,7 @@ func fakeReader(pushed string) lineReader {
 			return "release/v2", nil
 		case "gh api repos/vbonnet/dear-agent --jq .default_branch // empty":
 			return "main", nil
-		case "gh api repos/vbonnet/dear-agent/commits/heads/feat/x --jq .sha":
+		case "gh api repos/vbonnet/dear-agent/commits/heads%2Ffeat%2Fx --jq .sha":
 			if pushed == "" {
 				return "", fmt.Errorf("HTTP 422")
 			}
@@ -96,6 +96,28 @@ func TestRESTCreateCallsRefuse(t *testing.T) {
 				t.Fatalf("calls = %q, err = %v, want %q", calls, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestPushedBranchEscapesItsName(t *testing.T) {
+	const branch = "fix/issue#42%"
+	var asked string
+	got, err := pushedBranch("o/r", func(name string, args ...string) (string, error) {
+		switch {
+		case name == "gh":
+			asked = args[1]
+			return testHead, nil
+		case args[0] == "branch":
+			return branch, nil
+		default:
+			return testHead, nil
+		}
+	})
+	if err != nil || got != branch {
+		t.Fatalf("pushedBranch() = %q, %v", got, err)
+	}
+	if want := "repos/o/r/commits/heads%2Ffix%2Fissue%2342%25"; asked != want {
+		t.Fatalf("asked for %q, want %q", asked, want)
 	}
 }
 

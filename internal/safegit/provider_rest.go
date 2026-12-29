@@ -88,7 +88,7 @@ type restPull struct {
 	URL            string `json:"html_url"`
 	State          string `json:"state"`
 	Merged         bool   `json:"merged"`
-	Draft          bool   `json:"draft"`
+	Draft          *bool  `json:"draft"`
 	Mergeable      *bool  `json:"mergeable"`
 	MergeableState string `json:"mergeable_state"`
 	Commits        int    `json:"commits"`
@@ -118,6 +118,9 @@ func restReadPull(ctx context.Context, prNum int, repo string) (restPull, error)
 	}
 	if pr.Number != prNum || !validGitOID(pr.Head.SHA) {
 		return restPull{}, fmt.Errorf("reading PR #%d: reply is not that pull request", prNum)
+	}
+	if pr.State == "" || pr.Draft == nil || pr.Base.Ref == "" {
+		return restPull{}, fmt.Errorf("reading PR #%d: reply is missing its state, draft flag or base", prNum)
 	}
 	return pr, nil
 }
@@ -161,7 +164,7 @@ func restPRFields(pr restPull) map[string]any {
 		"title":            pr.Title,
 		"url":              pr.URL,
 		"state":            restPRState(pr),
-		"isDraft":          pr.Draft,
+		"isDraft":          *pr.Draft,
 		"mergeable":        restMergeable(pr.Mergeable),
 		"mergeStateStatus": strings.ToUpper(pr.MergeableState),
 		// REST has no review decision. Only pr-blockers reads it, to name the
@@ -348,11 +351,14 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 	}
 	checks := make([]restCheck, 0, len(runs))
 	for _, r := range runs {
-		if r.Name == "" || r.Status == "" {
-			return nil, fmt.Errorf("listing check runs: an entry is missing its name or status")
+		if r.Name == "" || r.Status == "" || r.CheckSuite.ID == 0 {
+			return nil, fmt.Errorf("listing check runs: an entry is missing its name, status or suite")
 		}
 		check := restCheck{Name: r.Name, State: strings.ToUpper(r.Status), Link: r.DetailsURL, appID: r.App.ID}
-		if r.Status == "completed" && r.Conclusion != nil {
+		if r.Status == "completed" {
+			if r.Conclusion == nil || *r.Conclusion == "" {
+				return nil, fmt.Errorf("listing check runs: %s is completed without a conclusion", r.Name)
+			}
 			check.completed = true
 			check.State = strings.ToUpper(*r.Conclusion)
 		}
@@ -401,7 +407,8 @@ func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, 
 
 // latestChecks keeps one entry per app, name and source, as `gh pr checks`
 // does, so a check that failed and was run again counts by its new result. An
-// unfinished run always wins: it is either the newest or not yet decided.
+// unfinished run always wins: it is either the newest or not yet decided. When
+// the start times do not say which of two runs is newer, both count.
 func latestChecks(checks []restCheck) []restCheck {
 	index := make(map[string]int)
 	var kept []restCheck
@@ -413,7 +420,11 @@ func latestChecks(checks []restCheck) []restCheck {
 			index[key] = len(kept)
 			kept = append(kept, check)
 		case !kept[at].completed:
-		case !check.completed, check.started.After(kept[at].started):
+		case !check.completed:
+			kept[at] = check
+		case check.started.IsZero() || kept[at].started.IsZero() || check.started.Equal(kept[at].started):
+			kept = append(kept, check)
+		case check.started.After(kept[at].started):
 			kept[at] = check
 		}
 	}
@@ -525,7 +536,10 @@ func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 		if l.Resolved == nil || len(l.CommentIDs) == 0 {
 			return nil, fmt.Errorf("listing review threads: thread #%d does not say whether it is resolved", i+1)
 		}
-		first := byID[l.CommentIDs[0]]
+		first, ok := byID[l.CommentIDs[0]]
+		if !ok {
+			return nil, fmt.Errorf("listing review threads: comment %d opens a thread but is not among the comments", l.CommentIDs[0])
+		}
 		threads = append(threads, ReviewThread{
 			ID: fmt.Sprintf("comment %d", l.CommentIDs[0]), IsResolved: *l.Resolved, IsOutdated: l.Outdated,
 			Path: l.Path, Author: first.User.Login, Body: first.Body,

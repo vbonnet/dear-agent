@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,7 +150,13 @@ func TestCloudGates(t *testing.T) {
 		{"no required checks and an answer without statuses", func(r map[string]string) {
 			r[callRules], r[callStatuses] = `[[]]`, `[null]`
 		}, "missing its count or its list"},
-		{"a check run without its status", set(callRuns, cloudRuns(1, `{"name":"Build"}`)), "missing its name or status"},
+		{"a check run without its status", set(callRuns, cloudRuns(1, `{"name":"Build"}`)), "missing its name, status or suite"},
+		{"a check run without its suite", set(callRuns, cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"success","app":{"id":15368}}`)), "missing its name, status or suite"},
+		{"a completed check with a null conclusion", set(callRuns, cloudRuns(1, `{"name":"Build","status":"completed","conclusion":null,"app":{"id":15368},"check_suite":{"id":1}}`)), "completed without a conclusion"},
+		{"a completed check with an empty conclusion", set(callRuns, cloudRuns(1, build(1, "", early))), "completed without a conclusion"},
+		{"two runs with no telling which is newer", set(callRuns, cloudRuns(2, build(1, "success", early), build(2, "failure", early))), "checks failed: Build"},
+		{"a rule without its type", set(callRules, `[[{}]]`), "missing its type"},
+		{"a pull request that does not say whether it is a draft", set(callPull, strings.Replace(cloudPull("open", "clean", false), `"draft":false,`, "", 1)), "missing its state, draft flag or base"},
 		{"a status without its state", set(callStatuses, `[{"total_count":1,"statuses":[{"context":"x"}]}]`), "missing its context or state"},
 		{"workflow runs over two pages", func(r map[string]string) {
 			r[callRuns] = cloudRuns(2, build(1, "failure", early), build(2, "success", late))
@@ -175,6 +180,7 @@ func TestCloudGates(t *testing.T) {
 
 		{"open thread", set(callThreads, `[{"resolved":false,"outdated":true,"path":"a.go","comment_ids":[1,2]}]`), `@reviewer (outdated): "fix this" [comment 1]`},
 		{"thread left out", set(callThreads, `[]`), "comment 1 opens a thread the list leaves out"},
+		{"thread whose opening comment is missing", set(callThreads, `[{"resolved":true,"path":"a.go","comment_ids":[9]},{"resolved":true,"path":"a.go","comment_ids":[1,2]}]`), "comment 9 opens a thread but is not among the comments"},
 		{"thread that does not say", set(callThreads, `[{"path":"a.go","comment_ids":[1,2]}]`), "does not say whether it is resolved"},
 
 		{"new commit", set(callCommits, `[[{"sha":"`+cloudHead+`","commit":{"committer":{"date":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}]]`), "soak gate"},
@@ -305,8 +311,13 @@ func TestCloudReviewerAndFlakeInputs(t *testing.T) {
 	if err != nil || len(failing) != 1 || failing[0].RunID != "42" {
 		t.Fatalf("failing = %+v, err = %v, want the run to rerun", failing, err)
 	}
-	want := []string{"gh", "api", "-X", "POST", "repos/o/r/actions/runs/42/rerun-failed-jobs"}
-	if got := buildRESTRerunArgs("42", "o/r"); !slices.Equal(got, want) {
-		t.Fatalf("rerun = %q, want %q", got, want)
+	const rerun = "api -X POST repos/o/r/actions/runs/42/rerun-failed-jobs"
+	replies[rerun] = ""
+	log := cloudGH(t, replies)
+	if err := RerunFailed("42", "o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := os.ReadFile(log); err != nil || string(calls) != rerun+"\n" {
+		t.Fatalf("calls = %q, err = %v, want only %q", calls, err, rerun)
 	}
 }

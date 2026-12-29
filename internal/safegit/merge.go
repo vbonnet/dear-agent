@@ -780,6 +780,8 @@ func parseAppliedRulesRequiredChecks(data []byte) (requiredCheckPolicy, error) {
 		}
 		for _, rule := range rules {
 			switch rule.Type {
+			case "":
+				return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: a rule is missing its type")
 			case "required_status_checks":
 				for _, check := range rule.Parameters.RequiredStatusChecks {
 					policy.add(check.Context, check.IntegrationID)

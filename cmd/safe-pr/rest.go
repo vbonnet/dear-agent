@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -193,7 +194,7 @@ func pushedBranch(repo string, read lineReader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	remote, err := read("gh", "api", "repos/"+repo+"/commits/heads/"+branch, "--jq", ".sha")
+	remote, err := read("gh", "api", "repos/"+repo+"/commits/"+url.PathEscape("heads/"+branch), "--jq", ".sha")
 	if err != nil || remote != local {
 		return "", fmt.Errorf("branch %s is not on GitHub at %s; publish it with safe-push first", branch, shortSHA(local))
 	}
