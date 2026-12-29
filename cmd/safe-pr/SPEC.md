@@ -65,6 +65,8 @@ creation.
 
 **SAFE-PR-25** While the session cannot use the provider's GraphQL interface, when `create` is requested without a draft flag, the system shall refuse to create the pull request, since its full test suite has not run.
 
+**SAFE-PR-26** While pull requests are created over REST, when `create` names no base branch, the system shall use the base that git configuration names for the head branch, or else the repository's default branch, as the GitHub CLI does.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`

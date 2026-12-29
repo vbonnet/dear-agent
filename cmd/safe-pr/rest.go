@@ -126,15 +126,15 @@ func restCreateCalls(args []string, read lineReader) ([][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	base := flags["--base"]
-	if base == "" {
-		if base, err = read("gh", "api", "repos/"+repo, "--jq", ".default_branch"); err != nil {
-			return nil, fmt.Errorf("finding the default branch: %w", err)
-		}
-	}
 	head := flags["--head"]
 	if head == "" {
 		if head, err = pushedBranch(repo, read); err != nil {
+			return nil, err
+		}
+	}
+	base := flags["--base"]
+	if base == "" {
+		if base, err = defaultBase(repo, head, read); err != nil {
 			return nil, err
 		}
 	}
@@ -144,6 +144,26 @@ func restCreateCalls(args []string, read lineReader) ([][]string, error) {
 		"-f", "base=" + base, "-f", "head=" + head, "-F", "draft=true",
 		"--jq", ".html_url",
 	}}, nil
+}
+
+// defaultBase returns the base gh would pick for head without --base: the one
+// configured for the branch, or else the repository's default branch.
+func defaultBase(repo, head string, read lineReader) (string, error) {
+	branch := head
+	if _, name, ok := strings.Cut(head, ":"); ok {
+		branch = name // --head may be owner:branch
+	}
+	base, err := read("git", "config", "--default", "", "--get", "branch."+branch+".gh-merge-base")
+	if err != nil {
+		return "", fmt.Errorf("reading the merge base configured for %s: %w", branch, err)
+	}
+	if base != "" {
+		return base, nil
+	}
+	if base, err = read("gh", "api", "repos/"+repo, "--jq", ".default_branch"); err != nil {
+		return "", fmt.Errorf("finding the default branch: %w", err)
+	}
+	return base, nil
 }
 
 // requireCloudDraft keeps a pull request that has passed only the short gate

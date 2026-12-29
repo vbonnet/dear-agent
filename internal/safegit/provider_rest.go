@@ -28,15 +28,56 @@ func restGet(ctx context.Context, out any, args ...string) error {
 	return nil
 }
 
-// restList reads every page of an endpoint whose reply is an array.
-func restList[T any](ctx context.Context, endpoint string) ([]T, error) {
-	var pages [][]T
+// restPages reads every page of a list. A list with nothing in it still has one
+// page that says so, so no pages at all is a missing answer.
+func restPages[P any](ctx context.Context, endpoint string) ([]P, error) {
+	var pages []P
 	if err := restGet(ctx, &pages, "--paginate", "--slurp", endpoint); err != nil {
 		return nil, err
 	}
+	if len(pages) == 0 {
+		return nil, fmt.Errorf("reply has no pages")
+	}
+	return pages, nil
+}
+
+// restList reads every page of an endpoint whose reply is an array.
+func restList[T any](ctx context.Context, endpoint string) ([]T, error) {
+	pages, err := restPages[[]T](ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
 	var all []T
-	for _, page := range pages {
+	for i, page := range pages {
+		if page == nil {
+			return nil, fmt.Errorf("page %d has no list", i+1)
+		}
 		all = append(all, page...)
+	}
+	return all, nil
+}
+
+// countedPage is one page of a list that also states its full length. Both
+// parts are nil when the reply leaves them out, which an empty list does not.
+type countedPage[T any] struct {
+	total *int
+	items []T
+}
+
+// collectCounted joins the pages once each one states its count and its list,
+// and together they hold as many entries as GitHub counted.
+func collectCounted[T any](pages []countedPage[T]) ([]T, error) {
+	var all []T
+	total := 0
+	for i, page := range pages {
+		if page.total == nil || page.items == nil {
+			return nil, fmt.Errorf("page %d is missing its count or its list", i+1)
+		}
+		total = max(total, *page.total)
+		all = append(all, page.items...)
+	}
+	if len(all) < total {
+		return nil, fmt.Errorf("got %d of %d", len(all), total)
 	}
 	return all, nil
 }
@@ -282,40 +323,44 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 			ID int64 `json:"id"`
 		} `json:"check_suite"`
 	}
-	var pages []struct {
-		TotalCount int   `json:"total_count"`
+	type reply struct {
+		TotalCount *int  `json:"total_count"`
 		CheckRuns  []run `json:"check_runs"`
 	}
-	if err := restGet(ctx, &pages, "--paginate", "--slurp",
-		fmt.Sprintf("repos/%s/commits/%s/check-runs?filter=latest&per_page=100", repo, sha)); err != nil {
+	replies, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/commits/%s/check-runs?filter=latest&per_page=100", repo, sha))
+	if err != nil {
+		return nil, fmt.Errorf("listing check runs: %w", err)
+	}
+	pages := make([]countedPage[run], 0, len(replies))
+	for _, page := range replies {
+		pages = append(pages, countedPage[run]{page.TotalCount, page.CheckRuns})
+	}
+	runs, err := collectCounted(pages)
+	if err != nil {
 		return nil, fmt.Errorf("listing check runs: %w", err)
 	}
 	sources, err := restSuiteSources(ctx, repo, sha)
 	if err != nil {
 		return nil, err
 	}
-	var checks []restCheck
-	total := 0
-	for _, page := range pages {
-		total = max(total, page.TotalCount)
-		for _, r := range page.CheckRuns {
-			check := restCheck{Name: r.Name, State: strings.ToUpper(r.Status), Link: r.DetailsURL, appID: r.App.ID}
-			if r.Status == "completed" && r.Conclusion != nil {
-				check.completed = true
-				check.State = strings.ToUpper(*r.Conclusion)
-			}
-			if r.StartedAt != nil {
-				check.started = *r.StartedAt
-			}
-			check.source = sources[r.CheckSuite.ID]
-			if check.source == "" {
-				check.source = "suite " + strconv.FormatInt(r.CheckSuite.ID, 10)
-			}
-			checks = append(checks, check)
+	checks := make([]restCheck, 0, len(runs))
+	for _, r := range runs {
+		if r.Name == "" || r.Status == "" {
+			return nil, fmt.Errorf("listing check runs: an entry is missing its name or status")
 		}
-	}
-	if len(pages) == 0 || len(checks) < total {
-		return nil, fmt.Errorf("listing check runs: got %d of %d", len(checks), total)
+		check := restCheck{Name: r.Name, State: strings.ToUpper(r.Status), Link: r.DetailsURL, appID: r.App.ID}
+		if r.Status == "completed" && r.Conclusion != nil {
+			check.completed = true
+			check.State = strings.ToUpper(*r.Conclusion)
+		}
+		if r.StartedAt != nil {
+			check.started = *r.StartedAt
+		}
+		check.source = sources[r.CheckSuite.ID]
+		if check.source == "" {
+			check.source = "suite " + strconv.FormatInt(r.CheckSuite.ID, 10)
+		}
+		checks = append(checks, check)
 	}
 	return checks, nil
 }
@@ -323,19 +368,22 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 // restSuiteSources names the workflow and event behind each check suite, which
 // is what tells a rerun of a check from a different check of the same name.
 func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, error) {
-	var pages []struct {
+	type reply struct {
 		WorkflowRuns []struct {
 			WorkflowID   int64  `json:"workflow_id"`
 			Event        string `json:"event"`
 			CheckSuiteID int64  `json:"check_suite_id"`
 		} `json:"workflow_runs"`
 	}
-	if err := restGet(ctx, &pages, "--paginate", "--slurp",
-		fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", repo, sha)); err != nil {
+	pages, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", repo, sha))
+	if err != nil {
 		return nil, fmt.Errorf("listing workflow runs: %w", err)
 	}
 	sources := make(map[int64]string)
-	for _, page := range pages {
+	for i, page := range pages {
+		if page.WorkflowRuns == nil {
+			return nil, fmt.Errorf("listing workflow runs: page %d has no list", i+1)
+		}
 		for _, r := range page.WorkflowRuns {
 			sources[r.CheckSuiteID] = fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
 		}
@@ -365,30 +413,35 @@ func latestChecks(checks []restCheck) []restCheck {
 }
 
 func restStatuses(ctx context.Context, repo, sha string) ([]restCheck, error) {
-	var pages []struct {
-		TotalCount int `json:"total_count"`
-		Statuses   []struct {
-			Context   string `json:"context"`
-			State     string `json:"state"`
-			TargetURL string `json:"target_url"`
-		} `json:"statuses"`
+	type status struct {
+		Context   string `json:"context"`
+		State     string `json:"state"`
+		TargetURL string `json:"target_url"`
 	}
-	if err := restGet(ctx, &pages, "--paginate", "--slurp",
-		fmt.Sprintf("repos/%s/commits/%s/status?per_page=100", repo, sha)); err != nil {
+	type reply struct {
+		TotalCount *int     `json:"total_count"`
+		Statuses   []status `json:"statuses"`
+	}
+	replies, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/commits/%s/status?per_page=100", repo, sha))
+	if err != nil {
 		return nil, fmt.Errorf("listing commit statuses: %w", err)
 	}
-	var checks []restCheck
-	total := 0
-	for _, page := range pages {
-		total = max(total, page.TotalCount)
-		for _, s := range page.Statuses {
-			checks = append(checks, restCheck{
-				Name: s.Context, State: strings.ToUpper(s.State), Link: s.TargetURL, isStatus: true,
-			})
-		}
+	pages := make([]countedPage[status], 0, len(replies))
+	for _, page := range replies {
+		pages = append(pages, countedPage[status]{page.TotalCount, page.Statuses})
 	}
-	if len(pages) == 0 || len(checks) < total {
-		return nil, fmt.Errorf("listing commit statuses: got %d of %d", len(checks), total)
+	statuses, err := collectCounted(pages)
+	if err != nil {
+		return nil, fmt.Errorf("listing commit statuses: %w", err)
+	}
+	checks := make([]restCheck, 0, len(statuses))
+	for _, s := range statuses {
+		if s.Context == "" || s.State == "" {
+			return nil, fmt.Errorf("listing commit statuses: an entry is missing its context or state")
+		}
+		checks = append(checks, restCheck{
+			Name: s.Context, State: strings.ToUpper(s.State), Link: s.TargetURL, isStatus: true,
+		})
 	}
 	return checks, nil
 }
@@ -438,6 +491,9 @@ func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 	}
 	if err := restGet(ctx, &listed, fmt.Sprintf("repos/%s/pulls/%d/ccr/review_threads", repo, prNum)); err != nil {
 		return nil, fmt.Errorf("listing review threads: %w", err)
+	}
+	if listed == nil {
+		return nil, fmt.Errorf("listing review threads: reply has no list")
 	}
 	type comment struct {
 		ID        int64  `json:"id"`

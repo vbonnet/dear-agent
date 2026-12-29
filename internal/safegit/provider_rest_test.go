@@ -144,6 +144,15 @@ func TestCloudGates(t *testing.T) {
 		{"another workflow's failure is not a rerun", set(callRuns, cloudRuns(2, build(3, "failure", early), build(1, "success", late))), "checks failed: Build"},
 		{"an unlisted suite's failure is not a rerun", set(callRuns, cloudRuns(2, build(99, "failure", early), build(1, "success", late))), "checks failed: Build"},
 		{"check runs cut short", set(callRuns, cloudRuns(2, build(1, "success", early))), "got 1 of 2"},
+		{"no required checks and an answer without check runs", func(r map[string]string) {
+			r[callRules], r[callRuns] = `[[]]`, `[{}]`
+			r[callStatuses] = `[{"total_count":1,"statuses":[{"context":"Build","state":"success"}]}]`
+		}, "missing its count or its list"},
+		{"no required checks and an answer without statuses", func(r map[string]string) {
+			r[callRules], r[callStatuses] = `[[]]`, `[null]`
+		}, "missing its count or its list"},
+		{"a check run without its status", set(callRuns, cloudRuns(1, `{"name":"Build"}`)), "missing its name or status"},
+		{"a status without its state", set(callStatuses, `[{"total_count":1,"statuses":[{"context":"x"}]}]`), "missing its context or state"},
 		{"statuses cut short", set(callStatuses, `[{"total_count":3,"statuses":[]}]`), "got 0 of 3"},
 
 		{"classic protection adds a check", classic(`{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["Lint"],"checks":[{"context":"Lint","app_id":null}]}}`), "checks still pending: Lint"},
@@ -176,6 +185,13 @@ func TestCloudGates(t *testing.T) {
 				t.Fatal("the gates passed without this answer")
 			}
 		})
+		for _, empty := range []string{"null", "{}", "[]", "[null]", "[{}]"} {
+			t.Run(empty+" from "+call, func(t *testing.T) {
+				if err := cloudDryRun(t, set(call, empty)); err == nil {
+					t.Fatal("the gates passed on an answer that says nothing")
+				}
+			})
+		}
 	}
 }
 

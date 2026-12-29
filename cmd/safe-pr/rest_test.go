@@ -26,6 +26,10 @@ func fakeReader(pushed string) lineReader {
 			return "feat/x", nil
 		case "git rev-parse HEAD":
 			return testHead, nil
+		case "git config --default  --get branch.feat/x.gh-merge-base":
+			return "", nil
+		case "git config --default  --get branch.feat/stacked.gh-merge-base":
+			return "release/v2", nil
 		case "gh api repos/vbonnet/dear-agent --jq .default_branch":
 			return "main", nil
 		case "gh api repos/vbonnet/dear-agent/commits/heads/feat/x --jq .sha":
@@ -53,6 +57,9 @@ func TestRESTCreateCalls(t *testing.T) {
 		{"defaults", []string{"--title", "T", "--body", "- text\n\ntrace", "--draft"}, want("T", "main", "feat/x")},
 		{"inline values", []string{"--draft=true", "--title=T", "--body=- text\n\ntrace"}, want("T", "main", "feat/x")},
 		{"named branches", []string{"-d", "-t", "a=b", "-b", "- text\n\ntrace", "-B", "release/v1", "-H", "fork:x"}, want("a=b", "release/v1", "fork:x")},
+		{"configured base", []string{"-d", "-t", "T", "-b", "- text\n\ntrace", "-H", "feat/stacked"}, want("T", "release/v2", "feat/stacked")},
+		{"configured base of a head with its owner", []string{"-d", "-t", "T", "-b", "- text\n\ntrace", "-H", "vbonnet:feat/stacked"}, want("T", "release/v2", "vbonnet:feat/stacked")},
+		{"base flag over the configured one", []string{"-d", "-t", "T", "-b", "- text\n\ntrace", "-H", "feat/stacked", "-B", "main"}, want("T", "main", "feat/stacked")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

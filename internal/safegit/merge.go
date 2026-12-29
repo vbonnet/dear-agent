@@ -770,8 +770,14 @@ func parseAppliedRulesRequiredChecks(data []byte) (requiredCheckPolicy, error) {
 	if err := json.Unmarshal(data, &pages); err != nil {
 		return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: %w", err)
 	}
+	if len(pages) == 0 {
+		return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: reply has no pages")
+	}
 	policy := newRequiredCheckPolicy()
-	for _, rules := range pages {
+	for i, rules := range pages {
+		if rules == nil {
+			return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: page %d has no list", i+1)
+		}
 		for _, rule := range rules {
 			switch rule.Type {
 			case "required_status_checks":
