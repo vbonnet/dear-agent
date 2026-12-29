@@ -251,12 +251,12 @@ EOF
 }
 
 @test "processes left behind by full preflight do not keep the lease" {
-    # Every Go gate of the first run leaves a daemon behind, as a test that
-    # starts a tmux server does. Preflight runs without the descriptor 3 of
+    # Every kind of Go gate in the first run leaves a daemon behind, as a test
+    # that starts a tmux server does. Preflight runs without the descriptor 3 of
     # Bats, which the daemons would otherwise keep open too.
     cat >"$MOCK_BIN/go" <<EOF
 #!/bin/sh
-if [ ! -e "$TEST_DIR/first-run-done" ]; then
+if [ ! -e "$TEST_DIR/first-run-done" ] && [ ! -e "$TEST_DIR/daemon-\$1.pid" ]; then
     sleep 60 >/dev/null 2>&1 &
     echo "\$!" >"$TEST_DIR/daemon-\$1.pid"
 fi
