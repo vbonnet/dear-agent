@@ -133,7 +133,7 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
   PR title, PR body, or PR comment. It names a private transcript, gives
   reviewers nothing, and squash-merge makes it permanent. `safe-push` and
   `safe-pr` reject it.
-- In a Claude Code cloud session, first follow `docs/cloud-sessions.md`.
+- In a cloud session, first follow `docs/cloud-sessions.md`.
 - Publish branches with `safe-push`.
 - Rebase stale branches with `safe-rebase`; do not resolve semantic conflicts
   automatically.
@@ -142,8 +142,8 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
   mode.
 - Read PR state and checks with the read-only GitHub commands. Diagnose any
   non-merging PR with `pr-blockers <number>` before other investigation; never
-  guess at a merge blocker. Resolve review threads with
-  `resolve-review-threads` after addressing the underlying issue.
+  guess at a merge blocker. After addressing a review thread's issue, any agent
+  may resolve it, in a cloud session too, with `resolve-review-threads`.
 - Merge eligible routine PRs with `safe-merge`. For an ordinary draft,
   you may mark it ready for review yourself once both reviews are clean and it
   is otherwise mergeable — the draft→ready transition is agent-owned for routine PRs, not

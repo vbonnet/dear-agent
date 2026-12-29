@@ -1,7 +1,7 @@
-# Claude Code cloud sessions
+# Cloud sessions
 
-A cloud session starts without this repository's safe commands, and GitHub
-refuses its GraphQL calls. `CLAUDE_CODE_REMOTE=true` marks one.
+A cloud session starts without this repository's safe commands, whichever agent
+runs in it.
 
 ## Set up
 
@@ -14,7 +14,10 @@ refuses its GraphQL calls. `CLAUDE_CODE_REMOTE=true` marks one.
 2. Add `~/go/bin` to `PATH`.
 3. Work in a linked worktree, as `safe-pr` requires.
 
-## What differs
+## Claude Code
+
+GitHub refuses GraphQL calls from a Claude Code cloud session.
+`CLAUDE_CODE_REMOTE=true` marks one.
 
 - The commands use GitHub's REST API and keep the same checks. A raw `gh api`
   call skips those checks.
@@ -23,3 +26,13 @@ refuses its GraphQL calls. `CLAUDE_CODE_REMOTE=true` marks one.
 - `resolve-review-threads` names threads by IDs that start with `rest/`, which
   work only in a cloud session. REST has no edit history, so a comment's update
   time stands in for it.
+
+## Codex, Gemini, and others
+
+The commands use GraphQL there, as on a laptop, so the session needs:
+
+- `gh`, and network access to `api.github.com` that allows `POST`.
+- `GH_TOKEN` with write access to pull requests and contents. GitHub asks for
+  both before it lets a token resolve a review thread.
+
+`resolve-review-threads list <owner> <repo> <pr>` shows whether GitHub answers.
