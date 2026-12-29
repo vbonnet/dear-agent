@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/vbonnet/dear-agent/internal/safegit"
+	"github.com/vbonnet/dear-agent/internal/safepr"
+)
+
+// githubCalls returns the gh commands that carry out req, in order. That is one
+// `gh pr <verb>` where gh can reach GraphQL, and the REST equivalent in a cloud
+// session. The Wayfinder trace, preflight, lock and audit around them are the
+// same either way.
+func githubCalls(ctx context.Context, req *safepr.Request, transaction *safepr.WorktreeTransaction) ([][]string, error) {
+	stamped := req.StampedArgs()
+	if !safegit.RESTOnlySession() {
+		return [][]string{stamped}, nil
+	}
+	if req.Verb == "create" {
+		return nil, fmt.Errorf("a cloud session cannot open a pull request yet; only close and reopen go over REST")
+	}
+	read := func(name string, args ...string) (string, error) {
+		return readLine(ctx, transaction, name, args...)
+	}
+	return restStateCalls(req.Verb, stamped[2:], read)
+}
+
+// lineReader runs a read-only command and returns its trimmed output.
+type lineReader func(name string, args ...string) (string, error)
+
+func readLine(ctx context.Context, transaction *safepr.WorktreeTransaction, name string, args ...string) (string, error) {
+	commandCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(commandCtx, name, args...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
+	if err := protectTransactionCommand(transaction, cmd); err != nil {
+		return "", err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// restFlag names a gh flag the REST route understands.
+type restFlag struct {
+	long, short string
+	boolean     bool
+}
+
+// parseRESTFlags splits gh arguments into flag values and operands. A flag it
+// does not know is an error: gh would have acted on it, so dropping it would
+// publish something other than what was asked for.
+func parseRESTFlags(args []string, known []restFlag) (map[string]string, []string, error) {
+	values := make(map[string]string)
+	var operands []string
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") {
+			operands = append(operands, args[i])
+			continue
+		}
+		name, value, inline := strings.Cut(args[i], "=")
+		flag, ok := findRESTFlag(known, name)
+		switch {
+		case !ok:
+			return nil, nil, fmt.Errorf("%s is not supported in a cloud session, where safe-pr uses GitHub's REST API", name)
+		case inline:
+		case flag.boolean:
+			value = "true"
+		case i+1 < len(args):
+			i++
+			value = args[i]
+		default:
+			return nil, nil, fmt.Errorf("%s needs a value", name)
+		}
+		if flag.boolean {
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", name, err)
+			}
+			value = strconv.FormatBool(parsed)
+		}
+		values[flag.long] = value
+	}
+	return values, operands, nil
+}
+
+func findRESTFlag(known []restFlag, name string) (restFlag, bool) {
+	for _, flag := range known {
+		if name == flag.long || name == flag.short {
+			return flag, true
+		}
+	}
+	return restFlag{}, false
+}
+
+var restStateFlags = []restFlag{
+	{long: "--comment", short: "-c"},
+	{long: "--repo", short: "-R"},
+}
+
+// restStateCalls comments and then changes the state, the order gh uses, so
+// the reason is on the pull request even when the change fails.
+func restStateCalls(verb string, args []string, read lineReader) ([][]string, error) {
+	flags, operands, err := parseRESTFlags(args, restStateFlags)
+	if err != nil {
+		return nil, err
+	}
+	if len(operands) != 1 {
+		return nil, fmt.Errorf("safe-pr %s needs one pull request number or URL, got %d", verb, len(operands))
+	}
+	repo, number, ok := parsePRURL(operands[0])
+	if ok {
+		if err := checkRepoSlug(repo); err != nil {
+			return nil, err
+		}
+	} else {
+		number = strings.TrimPrefix(operands[0], "#")
+		if n, err := strconv.Atoi(number); err != nil || n <= 0 {
+			return nil, fmt.Errorf("%q is not a pull request number or URL; a cloud session cannot look one up by branch", operands[0])
+		}
+		if repo, err = restRepo(flags["--repo"], read); err != nil {
+			return nil, err
+		}
+	}
+	state := map[string]string{"close": "closed", "reopen": "open"}[verb]
+	return [][]string{
+		{"api", "-X", "POST", "repos/" + repo + "/issues/" + number + "/comments",
+			"-f", "body=" + flags["--comment"], "--silent"},
+		{"api", "-X", "PATCH", "repos/" + repo + "/pulls/" + number,
+			"-f", "state=" + state, "--jq", ".html_url"},
+	}, nil
+}
+
+var repoSlug = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
+
+// restRepo returns owner/name from --repo, or from origin, which
+// validateRemoteURL has already held to the sanctioned organization.
+func restRepo(flag string, read lineReader) (string, error) {
+	repo := flag
+	if repo == "" {
+		origin, err := read("git", "remote", "get-url", "origin")
+		if err != nil {
+			return "", err
+		}
+		repo = strings.TrimSuffix(strings.TrimPrefix(origin, "https://github.com/"), ".git")
+	}
+	return repo, checkRepoSlug(repo)
+}
+
+// checkRepoSlug keeps a repository name from changing the API path it goes
+// into, as `..` would.
+func checkRepoSlug(repo string) error {
+	owner, name, _ := strings.Cut(repo, "/")
+	if !repoSlug.MatchString(repo) || strings.Trim(owner, ".") == "" || strings.Trim(name, ".") == "" {
+		return fmt.Errorf("repository %q is not owner/name", repo)
+	}
+	return nil
+}

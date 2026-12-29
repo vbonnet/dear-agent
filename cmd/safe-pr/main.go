@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/safegit"
 	"github.com/vbonnet/dear-agent/internal/safepr"
 	"github.com/vbonnet/dear-agent/pkg/otelsetup"
 	pkgversion "github.com/vbonnet/dear-agent/pkg/version"
@@ -179,6 +180,11 @@ func runContext(ctx context.Context, argv []string) error {
 	}
 	p.req.Session = &s
 	if err := p.req.Validate(); err != nil {
+		return err
+	}
+	// A request the REST route would refuse must fail now, not after an hour of
+	// preflight. execGh works the calls out again, on the state it finds then.
+	if _, err := githubCalls(ctx, &p.req, nil); err != nil {
 		return err
 	}
 
@@ -405,20 +411,28 @@ func execGh(ctx context.Context, req *safepr.Request, timeout time.Duration, ver
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	args := req.StampedArgs()
-	// #nosec G702 -- the executable is the fixed gh binary; Request.Validate
-	// admits only supported PR verbs/flags, and argv is never interpreted by a shell.
-	cmd := exec.CommandContext(commandCtx, "gh", args...)
-	var out bytes.Buffer
-	cmd.Stdout = io.MultiWriter(os.Stdout, &out)
-	cmd.Stderr = io.MultiWriter(os.Stderr, &out)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
-	if err := protectTransactionCommand(transaction, cmd); err != nil {
+	calls, err := githubCalls(commandCtx, req, transaction)
+	if err != nil {
 		return githubExecution{}, err
 	}
-
+	var out bytes.Buffer
 	_, span := otel.Tracer("safe-pr").Start(commandCtx, "safepr."+req.Verb)
-	runErr := cmd.Run()
+	var runErr error
+	for _, args := range calls {
+		// #nosec G702 -- the executable is the fixed gh binary; Request.Validate
+		// admits only supported PR verbs/flags, and argv is never interpreted by a shell.
+		cmd := exec.CommandContext(commandCtx, "gh", args...)
+		cmd.Stdout = io.MultiWriter(os.Stdout, &out)
+		cmd.Stderr = io.MultiWriter(os.Stderr, &out)
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
+		if err := protectTransactionCommand(transaction, cmd); err != nil {
+			span.End()
+			return githubExecution{}, err
+		}
+		if runErr = cmd.Run(); runErr != nil {
+			break
+		}
+	}
 	prURL := prURLRe.FindString(out.String())
 
 	exitCode := 0
@@ -639,7 +653,11 @@ func shortSHA(sha string) string {
 func ghHeadSHA(ctx context.Context, repo, num string, transaction *safepr.WorktreeTransaction) string {
 	commandCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(commandCtx, "gh", "pr", "view", num, "--repo", repo, "--json", "headRefOid", "--jq", ".headRefOid")
+	args := []string{"pr", "view", num, "--repo", repo, "--json", "headRefOid", "--jq", ".headRefOid"}
+	if safegit.RESTOnlySession() {
+		args = []string{"api", fmt.Sprintf("repos/%s/pulls/%s", repo, num), "--jq", ".head.sha"}
+	}
+	cmd := exec.CommandContext(commandCtx, "gh", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
 	if err := protectTransactionCommand(transaction, cmd); err != nil {
 		return ""
@@ -720,6 +738,9 @@ Flags:
   -h, --help          show this help
 
 All other arguments pass through to 'gh pr create' / 'gh pr close' / 'gh pr reopen'.
+In a Claude Code cloud session, where 'gh pr' is refused, close and reopen go
+through GitHub's REST API. They take only --comment and --repo there, and
+anything else is refused rather than dropped. create does not work there yet.
 The session trace is stamped into the PR body (create) or comment (close/reopen).
 On create, 'make preflight-full' is run first to ensure local build/test/lint
 health before the PR hits CI (shift-left gate). Use --skip-preflight only for

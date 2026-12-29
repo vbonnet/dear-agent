@@ -425,6 +425,9 @@ func TestParseArgs_SkipPreflight(t *testing.T) {
 }
 
 func TestValidateRemoteURL(t *testing.T) {
+	// A cloud session rewrites SSH remotes to HTTPS through GIT_CONFIG_*, which
+	// would turn the ssh case into a valid remote.
+	t.Setenv("GIT_CONFIG_COUNT", "0")
 	cases := []struct {
 		name      string
 		remoteURL string

@@ -57,6 +57,8 @@ creation.
 
 **SAFE-PR-21** When `--fixes <number>` is provided one or more times, the system shall record each number as a fixed pull request and shall not pass the flag through to GitHub CLI.
 
+**SAFE-PR-22** While the session cannot use the provider's GraphQL interface, the system shall close and reopen pull requests over REST behind the same Wayfinder, remote-url, worktree, and audit guards, and shall refuse before the preflight a `create` request and any GitHub CLI argument it cannot carry over.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
