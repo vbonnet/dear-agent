@@ -11,7 +11,9 @@
 `resolve-review-threads` is the sanctioned helper for listing, resolving, and
 reopening GitHub pull-request review threads. It exists because GitHub review
 thread resolution is GraphQL-only and required conversation resolution blocks
-safe merges until unresolved threads are handled explicitly.
+safe merges until unresolved threads are handled explicitly. A Claude Code cloud
+session refuses GraphQL and offers REST routes of its own for the same purpose;
+there the commands use those routes behind the same checks.
 
 ## EARS Requirements
 
@@ -192,6 +194,14 @@ safe merges until unresolved threads are handled explicitly.
 **RESOLVE-REVIEW-THREADS-88** When a reply-history decision follows retrieval spanning more than one comment page, the system shall perform one provider GraphQL operation that uses deterministic `nodes(ids:)` aliases of at most 100 identifiers per field to revalidate every observed comment's node ID, author login, exact body, update time, edit-history count, and latest retained edit ID together with the exact comment count, opening comment, final two comments, requested thread identity, resolved state, and path; the system shall rebuild classification evidence only from the complete combined response, shall not split revalidation across provider operations, and shall fail closed before any mutation on provider failure, resource refusal, an incomplete or missing alias, duplicated identity, or inconsistent evidence, without claiming that the operation is atomic or linearizable.
 
 **RESOLVE-REVIEW-THREADS-89** When reply placement is accepted as exact, the system shall require the sole success path to validate distinct non-empty predecessor and reply IDs together with both exact-body digests and shall not permit any ID-only or incomplete-evidence success path.
+
+**RESOLVE-REVIEW-THREADS-90** While the session cannot use the provider's GraphQL interface, the system shall answer `list`, `list-all`, `resolve`, `unresolve`, and `resolve-all` from the provider's REST interface and the session's own review-thread routes, shall apply to those answers every evidence check that it applies to a GraphQL answer, and shall fail an operation that has no REST answer.
+
+**RESOLVE-REVIEW-THREADS-91** While the session cannot use the provider's GraphQL interface, the system shall name a thread by its repository, pull request, and opening comment, and shall refuse any other form of thread ID, a GraphQL node ID included, before it contacts the provider.
+
+**RESOLVE-REVIEW-THREADS-92** While threads are read over REST, when the thread list and the pull request's comments disagree about a thread's comments, the system shall list that thread as unanswered and shall not resolve it, since its last comment is not known.
+
+**RESOLVE-REVIEW-THREADS-93** While threads are changed over REST, when the provider accepts a resolution or a reopening, the system shall read the thread again and treat that read as the mutation's response, since the route returns no thread; a comment that arrives before that read shall count as one that arrived while the resolution was in flight; and when neither that read nor a second one shows the whole thread after a resolution that the provider did not deny, the system shall reopen the thread, and shall report that it may still be resolved unless a later read shows it open.
 
 ## BDD Traceability
 
