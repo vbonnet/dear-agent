@@ -946,7 +946,7 @@ func ProjectRequiredChecks(ctx context.Context, prNum int, repo string) ([]Requi
 }
 
 func fetchAllCheckRuns(ctx context.Context, prNum int, repo string, allowNoChecks bool) ([]checkRun, error) {
-	out, err := allChecksJSON(ctx, prNum, repo, "name,state")
+	out, err := allChecksJSON(ctx, prNum, repo)
 	if err != nil {
 		if allowNoChecks && isNoRequiredChecksReported(err) {
 			return nil, nil

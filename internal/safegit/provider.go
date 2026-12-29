@@ -34,13 +34,13 @@ func prViewJSON(ctx context.Context, prNum int, repo, fields string) ([]byte, er
 	return runCommand(cmd)
 }
 
-// allChecksJSON returns the JSON array `gh pr checks --json fields` prints.
-func allChecksJSON(ctx context.Context, prNum int, repo, fields string) ([]byte, error) {
+// allChecksJSON returns the name and state of every check on the pull request.
+func allChecksJSON(ctx context.Context, prNum int, repo string) ([]byte, error) {
 	if RESTOnlySession() {
 		return restChecksJSON(ctx, prNum, repo, nil)
 	}
 	return runCheckCommand(exec.CommandContext(ctx, "gh", "pr", "checks",
-		fmt.Sprintf("%d", prNum), "--repo", repo, "--json", fields))
+		fmt.Sprintf("%d", prNum), "--repo", repo, "--json", "name,state"))
 }
 
 // requiredChecksJSON returns the checks the provider holds the pull request to.
