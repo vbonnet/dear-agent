@@ -2,9 +2,11 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -159,6 +161,29 @@ func TestDisplay_MissingDatabase(t *testing.T) {
 				t.Errorf("Display() created %v while reporting a missing database", entries)
 			}
 		})
+	}
+}
+
+func TestDisplay_UnreachableDatabase(t *testing.T) {
+	dir := t.TempDir()
+	notADirectory := filepath.Join(dir, "file")
+	if err := os.WriteFile(notADirectory, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := Display(DisplayOptions{Metric: "all", Format: "table", DBPath: filepath.Join(notADirectory, "telemetry.db")})
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("Display() error = %v, want the reason it can't be opened", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "not found") {
+		t.Errorf("Display() called an unreachable database missing: %v", err)
+	}
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 1 {
+		t.Errorf("Display() left %v behind", entries)
 	}
 }
 
