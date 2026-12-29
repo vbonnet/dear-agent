@@ -71,6 +71,7 @@ func TestRESTStateCallsRefuse(t *testing.T) {
 		{notANumber, []string{"+7", "--comment", "why"}},
 		{notANumber, []string{"007", "--comment", "why"}},
 		{notANumber, []string{"https://github.com/o/r/pull/007", "--comment", "why"}},
+		{notANumber, []string{"https://mygithub.com/o/r/pull/7", "--comment", "why"}},
 		{"--delete-branch is not supported", []string{"7", "--comment", "why", "--delete-branch"}},
 		{"-- is not supported", []string{"--comment", "why", "--", "7"}},
 		{"needs a value", []string{"7", "--comment"}},
