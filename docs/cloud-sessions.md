@@ -8,7 +8,7 @@ refuses its GraphQL calls. `CLAUDE_CODE_REMOTE=true` marks one.
 1. Build the commands from the repository root:
 
    ```bash
-   go install ./cmd/safe-push ./cmd/safe-pr ./cmd/safe-merge ./cmd/pr-blockers ./wayfinder/cmd/wayfinder
+   go install ./cmd/safe-push ./cmd/safe-pr ./cmd/safe-merge ./cmd/pr-blockers ./cmd/resolve-review-threads ./wayfinder/cmd/wayfinder
    ```
 
 2. Add `~/go/bin` to `PATH`.
@@ -20,5 +20,5 @@ refuses its GraphQL calls. `CLAUDE_CODE_REMOTE=true` marks one.
   call skips those checks.
 - `safe-pr` runs `make preflight` and `make test-affected`, because the full
   preflight does not pass there yet. It opens drafts only, and CI runs the rest.
-- `resolve-review-threads` needs GraphQL, so resolve answered review threads
-  from another machine.
+- `resolve-review-threads` can list threads and resolve the answered ones, but
+  can't post a reply. Reply on GitHub first. Thread IDs start with `rest/`.
