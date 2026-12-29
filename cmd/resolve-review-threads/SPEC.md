@@ -201,7 +201,7 @@ there the commands use those routes behind the same checks.
 
 **RESOLVE-REVIEW-THREADS-92** While threads are read over REST, when the thread list and the pull request's comments disagree about a thread's comments, the system shall list that thread as unanswered and shall not resolve it, since its last comment is not known.
 
-**RESOLVE-REVIEW-THREADS-93** While threads are changed over REST, when the provider accepts a resolution or a reopening, the system shall read the thread again and treat that read as the mutation's response, since the route returns no thread; a comment that arrives before that read shall count as one that arrived while the resolution was in flight, and a resolution that cannot be read back, or reads back with comments in doubt, shall be reopened.
+**RESOLVE-REVIEW-THREADS-93** While threads are changed over REST, when the provider accepts a resolution or a reopening, the system shall read the thread again and treat that read as the mutation's response, since the route returns no thread; a comment that arrives before that read shall count as one that arrived while the resolution was in flight; and when neither that read nor a second one shows the whole thread after a resolution that the provider did not deny, the system shall reopen the thread, or report that it may still be resolved.
 
 ## BDD Traceability
 
