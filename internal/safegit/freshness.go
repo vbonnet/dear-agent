@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"net/url"
 	"os/exec"
-	"strconv"
 	"strings"
 	"unicode"
 )
@@ -116,8 +115,7 @@ type prRefSnapshot struct {
 }
 
 func fetchPRRefSnapshot(ctx context.Context, prNum int, repo string) (prRefSnapshot, error) {
-	out, err := runCommand(exec.CommandContext(ctx, "gh", "pr", "view",
-		strconv.Itoa(prNum), "--repo", repo, "--json", "baseRefName,headRefOid"))
+	out, err := prViewJSON(ctx, prNum, repo, "baseRefName,headRefOid")
 	if err != nil {
 		return prRefSnapshot{}, err
 	}
@@ -151,8 +149,7 @@ func parseMergeStateStatus(out []byte) (string, error) {
 // update after independent ancestry proof has already found the head stale; it
 // is never accepted as evidence that the head contains the live base.
 func prMergeStateStatus(ctx context.Context, prNum int, repo string) (string, error) {
-	out, err := runCommand(exec.CommandContext(ctx, "gh", "pr", "view",
-		strconv.Itoa(prNum), "--repo", repo, "--json", "mergeStateStatus"))
+	out, err := prViewJSON(ctx, prNum, repo, "mergeStateStatus")
 	if err != nil {
 		return "", err
 	}
