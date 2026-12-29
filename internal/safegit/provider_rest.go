@@ -95,8 +95,8 @@ func restReadPull(ctx context.Context, prNum int, repo string) (restPull, error)
 	if pr.Number != prNum || !validGitOID(pr.Head.SHA) {
 		return restPull{}, fmt.Errorf("reading PR #%d: reply is not that pull request", prNum)
 	}
-	if pr.State == "" || pr.Draft == nil || pr.Base.Ref == "" {
-		return restPull{}, fmt.Errorf("reading PR #%d: reply is missing its state, draft flag or base", prNum)
+	if pr.State == "" || pr.Draft == nil || pr.MergeableState == "" || pr.Base.Ref == "" {
+		return restPull{}, fmt.Errorf("reading PR #%d: reply is missing its state, draft flag, merge state or base", prNum)
 	}
 	return pr, nil
 }
@@ -216,7 +216,7 @@ func restPRReviews(ctx context.Context, prNum int, repo string) (any, error) {
 		if r.State == "PENDING" {
 			continue // not submitted yet
 		}
-		if r.State == "" || r.SubmittedAt == nil {
+		if r.State == "" || r.SubmittedAt == nil || r.SubmittedAt.IsZero() {
 			return nil, fmt.Errorf("listing reviews: an entry is missing its state or time")
 		}
 		out = append(out, map[string]any{
