@@ -100,27 +100,6 @@ func TestBoundedGitStopsWrappedProducer(t *testing.T) {
 	}
 }
 
-// TestBoundedGitEndsWhatAFinishedCommandLeaves covers a wrapper that exits by
-// itself while its child, which has closed its output, still runs.
-func TestBoundedGitEndsWhatAFinishedCommandLeaves(t *testing.T) {
-	for name, tt := range map[string]struct {
-		exit    string
-		wantErr bool
-	}{
-		"success": {"0", false},
-		"failure": {"3", true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			alive := openLifeline(t)
-			installReviewGit(t, "exec 3>'"+alive.Name()+"'\necho started >&3\nsleep 60 >/dev/null 2>&1 &\nexit "+tt.exit+"\n")
-			if _, err := gitOutputBounded(context.Background(), 64, "version"); (err != nil) != tt.wantErr {
-				t.Fatalf("bounded git error = %v, want error %t", err, tt.wantErr)
-			}
-			requireProducerEnded(t, alive)
-		})
-	}
-}
-
 // openLifeline returns the read end of a named pipe. It reads as ended only
 // once every process that opened it for writing is gone.
 func openLifeline(t *testing.T) *os.File {

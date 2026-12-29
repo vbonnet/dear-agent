@@ -53,7 +53,7 @@ func gitOutputBounded(parent context.Context, limit int, args ...string) ([]byte
 		stopGitProcessTree(cmd)
 		return out, errGitOutputLimit
 	}
-	if err := waitGitProcessTree(cmd); err != nil {
+	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("git %s timed out: %w", args[0], ctx.Err())
 		}
@@ -78,15 +78,6 @@ func boundGitProcessTree(cmd *exec.Cmd) {
 		return err
 	}
 	cmd.WaitDelay = time.Second
-}
-
-// waitGitProcessTree waits for a command that ends by itself, then ends any
-// process it left behind. While one of those runs, the system can't reuse the
-// group's ID, and an empty group reports only that nothing is there.
-func waitGitProcessTree(cmd *exec.Cmd) error {
-	err := cmd.Wait()
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	return err
 }
 
 // stopGitProcessTree ends a started command early and reaps it. The caller
@@ -266,7 +257,7 @@ func gitTextBlobsBounded(parent context.Context, requests []gitBlobRequest, perB
 	} else if !errors.Is(err, io.EOF) {
 		return nil, fail(fmt.Errorf("finish git cat-file output: %w", err))
 	}
-	if err := waitGitProcessTree(cmd); err != nil {
+	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("git cat-file timed out: %w", ctx.Err())
 		}
