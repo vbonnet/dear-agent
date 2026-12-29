@@ -409,6 +409,13 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		return fmt.Errorf("state gate returned no headRefOid or headRefName; cannot anchor merge")
 	}
 
+	if err := runGate(ctx, "provider", func() error {
+		return checkProviderAgreement(ctx, cfg.PRNumber, cfg.Repo)
+	}); err != nil {
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "provider: "+err.Error())
+		return fmt.Errorf("provider-agreement gate: %w", err)
+	}
+
 	// Runs before Gate 5 so no provider round trip separates the freshness
 	// proof from the merge. See resolveMergeTransport.
 	stacked, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
@@ -479,12 +486,12 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "merged",
 				fmt.Sprintf("squash merge complete (head=%s)", headInfo.SHA))
 			fmt.Fprintln(os.Stderr, "safe-merge: ✓ merge complete")
-			// The async route carries no --delete-branch. safe-merge does not
+			// The REST routes carry no --delete-branch. safe-merge does not
 			// delete the remote head itself: the provider offers no atomic
 			// conditional delete, and a fork's head lives in another repository.
 			// Report instead, so a surviving branch is visible rather than
 			// silently left behind or unsafely removed.
-			if stacked {
+			if stacked || RESTOnlySession() {
 				reportRemoteHeadRetention(ctx, headInfo.Repo, headInfo.Branch)
 			}
 		},

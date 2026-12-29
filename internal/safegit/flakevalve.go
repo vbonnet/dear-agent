@@ -159,6 +159,9 @@ func matchFlaky(cfg *Config, checkName string) *FlakyCheck {
 // rerunFunc; tests inject their own.
 func RerunFailed(runID, repo string) error {
 	args := BuildRerunArgs(runID, repo)
+	if RESTOnlySession() {
+		args = buildRESTRerunArgs(runID, repo)
+	}
 	if _, err := runCommand(exec.Command(args[0], args[1:]...)); err != nil {
 		return fmt.Errorf("gh run rerun --failed %s: %w", runID, err)
 	}

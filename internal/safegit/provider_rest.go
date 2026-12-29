@@ -527,3 +527,116 @@ func restClassicRequiredChecks(ctx context.Context, repo, branch string) (requir
 	}
 	return parseClassicRequiredChecks(reply.Protection.RequiredStatusChecks)
 }
+
+// restReviewThreads lists review threads through the cloud session's own route,
+// the only one that says which are resolved. The route names comments by number,
+// so their authors and text come from the pull request's comments; every comment
+// that opens a thread must turn up in one, or the list is incomplete.
+func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThread, error) {
+	var listed []struct {
+		Resolved   *bool   `json:"resolved"`
+		Outdated   bool    `json:"outdated"`
+		Path       string  `json:"path"`
+		CommentIDs []int64 `json:"comment_ids"`
+	}
+	if err := restGet(ctx, &listed, repo, fmt.Sprintf("pulls/%d/ccr/review_threads", prNum)); err != nil {
+		return nil, fmt.Errorf("listing review threads: %w", err)
+	}
+	if listed == nil {
+		return nil, fmt.Errorf("listing review threads: reply has no list")
+	}
+	type comment struct {
+		ID        int64  `json:"id"`
+		Body      string `json:"body"`
+		InReplyTo *int64 `json:"in_reply_to_id"`
+		User      struct {
+			Login string `json:"login"`
+		} `json:"user"`
+	}
+	comments, err := restList[comment](ctx, repo, fmt.Sprintf("pulls/%d/comments?per_page=100", prNum))
+	if err != nil {
+		return nil, fmt.Errorf("listing review comments: %w", err)
+	}
+	byID := make(map[int64]comment, len(comments))
+	for _, c := range comments {
+		byID[c.ID] = c
+	}
+	inThread := make(map[int64]bool)
+	threads := make([]ReviewThread, 0, len(listed))
+	for i, l := range listed {
+		if l.Resolved == nil || len(l.CommentIDs) == 0 {
+			return nil, fmt.Errorf("listing review threads: thread #%d does not say whether it is resolved", i+1)
+		}
+		first, ok := byID[l.CommentIDs[0]]
+		if !ok {
+			return nil, fmt.Errorf("listing review threads: comment %d opens a thread but is not among the comments", l.CommentIDs[0])
+		}
+		threads = append(threads, ReviewThread{
+			ID: fmt.Sprintf("comment %d", l.CommentIDs[0]), IsResolved: *l.Resolved, IsOutdated: l.Outdated,
+			Path: l.Path, Author: first.User.Login, Body: first.Body,
+		})
+		for _, id := range l.CommentIDs {
+			inThread[id] = true
+		}
+	}
+	for _, c := range comments {
+		if c.InReplyTo == nil && !inThread[c.ID] {
+			return nil, fmt.Errorf("listing review threads: comment %d opens a thread the list leaves out", c.ID)
+		}
+	}
+	return threads, nil
+}
+
+// restThreadGuidance names no command that resolves a thread. The one sanctioned
+// for that, resolve-review-threads, checks its evidence against edit revisions
+// that only GraphQL reports, and the raw route checks nothing.
+func restThreadGuidance(owner, name string, pr int) string {
+	return fmt.Sprintf(
+		"safe-merge: guidance: address each thread and reply on it with what changed. resolve-review-threads needs GraphQL,\n"+
+			"which this cloud session refuses, so resolve the answered threads from a session on another machine:\n"+
+			"  resolve-review-threads resolve-all %s %s %d\n"+
+			"Then re-run safe-merge.\n",
+		owner, name, pr)
+}
+
+// checkProviderAgreement asks GitHub whether it would merge the pull request
+// now. Over GraphQL the required checks carry GitHub's own verdict; over REST
+// safegit works them out from the branch policy, so a rule it did not
+// understand would show only here. BEHIND passes: the freshness gate owns it.
+func checkProviderAgreement(ctx context.Context, prNum int, repo string) error {
+	if !RESTOnlySession() {
+		return nil
+	}
+	state, err := prMergeStateStatus(ctx, prNum, repo)
+	if err != nil {
+		return err
+	}
+	switch state {
+	case mergeStateClean, mergeStateUnstable, mergeStateBehind, "HAS_HOOKS":
+		return nil
+	default:
+		return fmt.Errorf("every gate passed but GitHub reports merge state %s; run `pr-blockers %d --repo %s`", state, prNum, repo)
+	}
+}
+
+// BuildRESTMergeArgs returns the argv for the ordinary REST merge. `sha` is the
+// REST form of --match-head-commit: GitHub refuses the merge when the head has
+// moved. It merges at once or not at all, where `gh pr merge --auto` may queue.
+// Panics if headSHA is empty, as BuildMergeArgs does.
+func BuildRESTMergeArgs(prNum int, repo, headSHA string) []string {
+	if headSHA == "" {
+		panic("BuildRESTMergeArgs: headSHA must not be empty — TOCTOU anchor requires a resolved SHA")
+	}
+	return []string{
+		"gh", "api",
+		"-X", "PUT",
+		fmt.Sprintf("repos/%s/pulls/%d/merge", repo, prNum),
+		"-f", "merge_method=squash",
+		"-f", "sha=" + headSHA,
+	}
+}
+
+func buildRESTRerunArgs(runID, repo string) []string {
+	return []string{"gh", "api", "-X", "POST",
+		fmt.Sprintf("repos/%s/actions/runs/%s/rerun-failed-jobs", repo, runID)}
+}
