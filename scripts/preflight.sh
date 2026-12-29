@@ -175,7 +175,12 @@ if [[ "$MODE" == "full" ]]; then
         RC=$?
         set -e
       else
-        flock "$LEASE_FILE" "$0" "$@" &
+        # This flock has no -o, so the shell holds the lock and closes it for
+        # the check, for the same reason as above.
+        (
+          flock 9 || exit 1
+          "$0" "$@" 9>&-
+        ) 9>"$LEASE_FILE" &
         LOCK_PID=$!
         elapsed=0
         while [[ ! -f "$ACQUIRED_FILE" ]]; do

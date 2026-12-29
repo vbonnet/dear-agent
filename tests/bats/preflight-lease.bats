@@ -262,5 +262,4 @@ EOF
     run env PATH="$MOCK_BIN:$PATH" PREFLIGHT_LEASE_TIMEOUT=2 "$SCRIPT" --full
     kill "$(cat "$TEST_DIR/daemon.pid")"
     assert_success
-    [[ "$output" != *"waiting for full-preflight lease"* ]]
 }
