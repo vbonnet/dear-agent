@@ -203,6 +203,7 @@ func TestCloudGates(t *testing.T) {
 		{"thread left out", set(callThreads, `[]`), "comment 1 opens a thread the list leaves out"},
 		{"thread whose opening comment is missing", set(callThreads, `[{"resolved":true,"path":"a.go","comment_ids":[9]},{"resolved":true,"path":"a.go","comment_ids":[1,2]}]`), "comment 9 opens a thread but is not among the comments"},
 		{"thread that does not say", set(callThreads, `[{"path":"a.go","comment_ids":[1,2]}]`), "does not say whether it is resolved"},
+		{"thread without comments", set(callThreads, `[{"resolved":true,"path":"a.go","comment_ids":[]}]`), "names no comments"},
 
 		{"new commit", set(callCommits, `[[{"sha":"`+cloudHead+`","commit":{"committer":{"date":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}]]`), "soak gate"},
 		{"GitHub says mergeable with hooks", set(callPull, cloudPull("open", "has_hooks", false)), ""},
@@ -294,6 +295,30 @@ func TestCloudMergeUsesPinnedREST(t *testing.T) {
 	}
 	if got := strings.Count(string(calls), callMerge+"\n"); got != 1 {
 		t.Fatalf("requested the merge %d times, want once:\n%s", got, calls)
+	}
+}
+
+// A stacked pull request keeps the asynchronous route in a cloud session too,
+// since GitHub refuses any other for it.
+func TestCloudMergeTransport(t *testing.T) {
+	t.Setenv(cloudSessionEnv, "true")
+	for _, tc := range []struct {
+		stack, name, route string
+	}{
+		{"", "REST merge", "repos/o/r/pulls/7/merge"},
+		{`"stack":{"id":1},`, "asynchronous REST merge", "repos/o/r/pulls/7/merge-async"},
+	} {
+		replies := cloudReplies()
+		replies[callPull] = strings.Replace(replies[callPull], `"number":7,`, `"number":7,`+tc.stack, 1)
+		cloudGH(t, replies)
+		stacked, err := resolveMergeTransport(context.Background(), 7, "o/r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := mergeArgsForTransport(stacked, 7, "o/r", cloudHead)
+		if got := transportName(stacked); got != tc.name || !slices.Contains(args, tc.route) || !slices.Contains(args, "sha="+cloudHead) {
+			t.Errorf("stack %q merges by %q with %q, want %q through %s", tc.stack, got, args, tc.name, tc.route)
+		}
 	}
 }
 
