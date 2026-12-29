@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/testutil"
 )
 
 // Test helpers
@@ -590,6 +592,7 @@ func TestHasChildren_PermissionDenied(t *testing.T) {
 }
 
 func TestListChildren_PermissionDenied(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	tmpDir := t.TempDir()
 	createStatusFile(t, tmpDir, StatusV2InProgress)
 
