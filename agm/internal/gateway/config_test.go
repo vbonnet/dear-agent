@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/vbonnet/dear-agent/internal/testutil"
 )
 
 func TestExpandPath_Tilde(t *testing.T) {
@@ -81,6 +82,7 @@ func TestLoadConfig_EmptyFile(t *testing.T) {
 }
 
 func TestLoadConfig_PermissionError(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "gateway.yaml")
 	err := os.WriteFile(cfgPath, []byte(`enabled: true`), 0000)
