@@ -534,18 +534,6 @@ func restClassicRequiredChecks(ctx context.Context, repo, branch string) (requir
 	return parseClassicRequiredChecks(reply.Protection.RequiredStatusChecks)
 }
 
-// restThreadGuidance names no command that resolves a thread. The one sanctioned
-// for that, resolve-review-threads, checks its evidence against edit revisions
-// that only GraphQL reports, and the raw route checks nothing.
-func restThreadGuidance(owner, name string, pr int) string {
-	return fmt.Sprintf(
-		"safe-merge: guidance: address each thread and reply on it with what changed. resolve-review-threads needs GraphQL,\n"+
-			"which this cloud session refuses, so resolve the answered threads from a session on another machine:\n"+
-			"  resolve-review-threads resolve-all %s %s %d\n"+
-			"Then re-run safe-merge.\n",
-		owner, name, pr)
-}
-
 // checkProviderAgreement asks GitHub whether it would merge the pull request
 // now. Over GraphQL the required checks carry GitHub's own verdict; over REST
 // safegit works them out from the branch policy, so a rule it did not

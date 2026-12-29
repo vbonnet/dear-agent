@@ -20,5 +20,6 @@ refuses its GraphQL calls. `CLAUDE_CODE_REMOTE=true` marks one.
   call skips those checks.
 - `safe-pr` runs `make preflight` and `make test-affected`, because the full
   preflight does not pass there yet. It opens drafts only, and CI runs the rest.
-- `resolve-review-threads` can list threads and resolve the answered ones, but
-  can't post a reply. Reply on GitHub first. Thread IDs start with `rest/`.
+- `resolve-review-threads` names threads by IDs that start with `rest/`, which
+  work only in a cloud session. REST has no edit history, so a comment's update
+  time stands in for it.

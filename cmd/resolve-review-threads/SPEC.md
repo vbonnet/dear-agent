@@ -195,13 +195,17 @@ there the commands use those routes behind the same checks.
 
 **RESOLVE-REVIEW-THREADS-89** When reply placement is accepted as exact, the system shall require the sole success path to validate distinct non-empty predecessor and reply IDs together with both exact-body digests and shall not permit any ID-only or incomplete-evidence success path.
 
-**RESOLVE-REVIEW-THREADS-90** While the session cannot use the provider's GraphQL interface, the system shall answer `list`, `list-all`, `resolve`, `unresolve`, and `resolve-all` from the provider's REST interface and the session's own review-thread routes, shall apply to those answers every evidence check that it applies to a GraphQL answer, and shall fail an operation that has no REST answer.
+**RESOLVE-REVIEW-THREADS-90** While the session cannot use the provider's GraphQL interface, the system shall answer every subcommand from the provider's REST interface and the session's own review-thread routes, shall apply to those answers every evidence check that it applies to a GraphQL answer, and shall fail an operation that has no REST answer.
 
 **RESOLVE-REVIEW-THREADS-91** While the session cannot use the provider's GraphQL interface, the system shall name a thread by its repository, pull request, and opening comment, and shall refuse any other form of thread ID, a GraphQL node ID included, before it contacts the provider.
 
 **RESOLVE-REVIEW-THREADS-92** While threads are read over REST, when the thread list and the pull request's comments disagree about a thread's comments, the system shall list that thread as unanswered and shall not resolve it, since its last comment is not known.
 
 **RESOLVE-REVIEW-THREADS-93** While threads are changed over REST, when the provider accepts a resolution or a reopening, the system shall read the thread again and treat that read as the mutation's response, since the route returns no thread; a comment that arrives before that read shall count as one that arrived while the resolution was in flight, and a resolution that cannot be read back, or reads back with comments in doubt, shall be reopened.
+
+**RESOLVE-REVIEW-THREADS-94** While comments are read over REST, which reports no edit history, the system shall bind a comment's update time as its edit revision, so that every later edit is detected except one that is undone within the second of the comment's last update, and shall refuse to post a reply when the update time is missing.
+
+**RESOLVE-REVIEW-THREADS-95** While a reply is posted over REST, the system shall pass its body to the provider client through standard input only.
 
 ## BDD Traceability
 

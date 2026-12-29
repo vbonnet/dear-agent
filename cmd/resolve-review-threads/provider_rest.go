@@ -33,6 +33,10 @@ func restAnswer(ctx context.Context, query string, variables map[string]any) ([]
 			return nil, err
 		}
 		return dataJSON("node", restThreadJSON(t))
+	case threadCommentsQuery:
+		return restHistoryAnswer(ctx, variables["id"])
+	case replyMutation:
+		return restReplyAnswer(ctx, variables["threadId"], variables["body"])
 	case resolveMutation:
 		return restMutationAnswer(ctx, "resolveReviewThread", "resolve", variables["threadId"])
 	case unresolveMutation:
@@ -64,6 +68,41 @@ func restListAnswer(ctx context.Context, variables map[string]any) ([]byte, erro
 	return dataJSON("repository", map[string]any{
 		"pullRequest": map[string]any{"reviewThreads": map[string]any{"nodes": nodes}},
 	})
+}
+
+// restHistoryAnswer returns every comment of a thread as the only page.
+func restHistoryAnswer(ctx context.Context, threadID any) ([]byte, error) {
+	t, err := restThread(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	return dataJSON("node", map[string]any{
+		"id":       t.Ref.String(),
+		"comments": map[string]any{"nodes": restCommentsJSON(t.Comments)},
+	})
+}
+
+// restReplyAnswer posts a reply. The body goes through standard input, as it
+// does for GraphQL, so neither a shell nor the process list sees it.
+func restReplyAnswer(ctx context.Context, threadID, body any) ([]byte, error) {
+	ref, err := safegit.ParseCloudThreadRef(fmt.Sprint(threadID))
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(map[string]any{"body": body})
+	if err != nil {
+		return nil, fmt.Errorf("encode reply: %w", err)
+	}
+	path := fmt.Sprintf("repos/%s/pulls/%d/comments/%d/replies", ref.Repo, ref.PR, ref.CommentID)
+	raw, err := runProvider(ctx, true, payload, "api", "-X", "POST", path, "--input", "-")
+	if err != nil {
+		return nil, err
+	}
+	reply, err := safegit.ParseCloudComment(raw)
+	if err != nil {
+		return nil, err
+	}
+	return dataJSON("addPullRequestReviewThreadReply", map[string]any{"comment": restCommentJSON(reply)})
 }
 
 // restMutationAnswer resolves or reopens a thread and reads it back, because
@@ -142,10 +181,7 @@ func dataJSON(field string, value any) ([]byte, error) {
 
 // restThreadJSON has the fields of every thread selection the commands use.
 func restThreadJSON(t safegit.CloudThread) map[string]any {
-	comments := make([]any, 0, len(t.Comments))
-	for _, c := range t.Comments {
-		comments = append(comments, restCommentJSON(c))
-	}
+	comments := restCommentsJSON(t.Comments)
 	return map[string]any{
 		"id":         t.Ref.String(),
 		"isResolved": t.IsResolved,
@@ -156,13 +192,31 @@ func restThreadJSON(t safegit.CloudThread) map[string]any {
 	}
 }
 
-// restCommentJSON leaves out userContentEdits, which REST does not report. The
-// commands read that as unknown, not as unedited.
+func restCommentsJSON(comments []safegit.CloudComment) []any {
+	out := make([]any, 0, len(comments))
+	for _, c := range comments {
+		out = append(out, restCommentJSON(c))
+	}
+	return out
+}
+
+// restCommentJSON puts the update time where GraphQL has the edit history, which
+// REST does not report. Every edit moves that time, so a changed comment is
+// still caught, except one edited and put back within the second it was last
+// updated in. A comment without the time has no revision, and the commands
+// refuse to act on it.
 func restCommentJSON(c safegit.CloudComment) map[string]any {
-	return map[string]any{
+	comment := map[string]any{
 		"id":        c.NodeID,
 		"author":    map[string]any{"login": c.Author},
 		"body":      c.Body,
 		"updatedAt": c.UpdatedAt,
 	}
+	if c.UpdatedAt != "" {
+		revision := "updated-" + strings.ReplaceAll(c.UpdatedAt, ":", "-")
+		comment["userContentEdits"] = map[string]any{
+			"totalCount": 1, "nodes": []any{map[string]any{"id": revision}},
+		}
+	}
+	return comment
 }

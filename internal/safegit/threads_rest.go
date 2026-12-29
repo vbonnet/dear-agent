@@ -124,6 +124,15 @@ func (c restComment) cloudComment() CloudComment {
 	return out
 }
 
+// ParseCloudComment reads the reply to a request that made one review comment.
+func ParseCloudComment(raw []byte) (CloudComment, error) {
+	var c restComment
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return CloudComment{}, fmt.Errorf("parsing review comment: %w", err)
+	}
+	return c.cloudComment(), nil
+}
+
 type listedThread struct {
 	Resolved   *bool   `json:"resolved"`
 	Outdated   bool    `json:"outdated"`
