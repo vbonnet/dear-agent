@@ -114,7 +114,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-49** While the session cannot use the provider's GraphQL interface, when an unstacked pull request is merged, the system shall request one squash merge over REST pinned to the exact gated head.
 
-**SAFEGIT-50** While the session cannot use the provider's GraphQL interface, when open review threads block a merge, the system shall name `resolve-review-threads` on another machine as the way to resolve them, and shall not name the provider route that resolves a thread without checking its answer.
+**SAFEGIT-50** While the session cannot use the provider's GraphQL interface, when open review threads block a merge, the system shall name `resolve-review-threads` as the way to resolve them, as it does elsewhere, and shall not name the provider route that resolves a thread without checking its answer.
 
 **SAFEGIT-51** While the session cannot use the provider's GraphQL interface, when review threads are listed, the system shall join the session's thread list with the pull request's review comments, shall fail when a thread or an opening comment is in only one of them, and shall mark a thread whose replies differ between them, since a decision on its last comment could miss one.
 
