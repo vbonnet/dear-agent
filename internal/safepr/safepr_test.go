@@ -134,6 +134,12 @@ func TestValidate(t *testing.T) {
 			GhArgs: []string{"123", "-c", " \n"}}, "--comment"},
 		{"close with the comment taken back", Request{Verb: "close", Session: sess(),
 			GhArgs: []string{"123", "--comment", "done", "--comment="}}, "--comment"},
+		{"reopen with the comment taken back in the short form", Request{Verb: "reopen", Session: sess(),
+			GhArgs: []string{"123", "--comment", "done", "-c="}}, "--comment"},
+		{"close with a blank comment in the short form", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "-c= \t"}}, "--comment"},
+		{"close with a comment joined to its flag", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "--comment", "done", "-cother"}}, "--comment"},
 		{"close with a comment flag and no value", Request{Verb: "close", Session: sess(),
 			GhArgs: []string{"123", "--comment"}}, "--comment"},
 		{"reopen needs comment", Request{Verb: "reopen", Session: sess(),
@@ -212,6 +218,20 @@ func TestStampedArgs(t *testing.T) {
 		joined := strings.Join(r.StampedArgs(), "\x00")
 		if !strings.Contains(joined, "superseded\n\n---\nWayfinder-Session: abc-123") {
 			t.Errorf("comment not stamped: %q", joined)
+		}
+	})
+	t.Run("every form of the comment is stamped", func(t *testing.T) {
+		for _, verb := range []string{"close", "reopen"} {
+			for _, form := range [][]string{{"--comment", "why"}, {"--comment=why"}, {"-c", "why"}, {"-c=why"}} {
+				r := Request{Verb: verb, Session: sess(), GhArgs: append([]string{"42", "--comment", "first"}, form...)}
+				if err := r.Validate(); err != nil {
+					t.Fatalf("%s %q: %v", verb, form, err)
+				}
+				args := r.StampedArgs()
+				if last := args[len(args)-1]; !strings.HasSuffix(last, "why\n\n"+r.Trailer()) {
+					t.Errorf("%s %q ends with %q, not stamped", verb, form, last)
+				}
+			}
 		}
 	})
 	t.Run("close stamps comment when absent", func(t *testing.T) {
