@@ -21,7 +21,7 @@ creation.
 
 **SAFE-PR-03** When a PR command runs from a git repository, the system shall require the origin remote URL to target the sanctioned GitHub organization before invoking GitHub CLI.
 
-**SAFE-PR-04** When `create` is requested without `--skip-preflight`, the system shall run `make preflight-full` before invoking GitHub CLI.
+**SAFE-PR-04** While the session can use the provider's GraphQL interface, when `create` is requested without `--skip-preflight`, the system shall run `make preflight-full` before invoking GitHub CLI.
 
 **SAFE-PR-05** When `--skip-preflight` is provided, the system shall not run `make preflight-full` while retaining the Wayfinder and remote-url guards.
 
@@ -51,11 +51,21 @@ creation.
 
 **SAFE-PR-18** When an attributed safe-pr transaction finishes, the system shall append exactly one audit record whose exit code and error reflect the final acquisition, GitHub mutation, and worktree release outcome.
 
-**SAFE-PR-19** When `reopen` is requested, the system shall require an explicit reason and stamp the active Wayfinder trace into the reopening comment before invoking GitHub CLI.
+**SAFE-PR-19** When `reopen` is requested, the system shall require an explicit, non-blank reason and stamp the active Wayfinder trace into the reopening comment before invoking GitHub CLI.
 
 **SAFE-PR-20** When `make preflight-full` fails, the system shall report the gate that failed, and the names of the failing tests when the gate collected them, rather than only the process exit status.
 
 **SAFE-PR-21** When `--fixes <number>` is provided one or more times, the system shall record each number as a fixed pull request and shall not pass the flag through to GitHub CLI.
+
+**SAFE-PR-22** While the session cannot use the provider's GraphQL interface, the system shall create, close, and reopen pull requests over REST behind the same Wayfinder, remote-url, preflight, worktree, and audit guards, and shall refuse before the preflight any GitHub CLI argument it cannot carry over.
+
+**SAFE-PR-23** While pull requests are created over REST, when `create` names no head branch, the system shall refuse to create the pull request unless GitHub holds the current branch at the local commit.
+
+**SAFE-PR-24** While the session cannot use the provider's GraphQL interface, when `create` is requested without `--skip-preflight`, the system shall run `make preflight` and `make test-affected` before creating the pull request, since the full preflight does not yet pass in a cloud session.
+
+**SAFE-PR-25** While the session cannot use the provider's GraphQL interface, when `create` is requested without a draft flag, the system shall refuse to create the pull request, since its full test suite has not run.
+
+**SAFE-PR-26** While pull requests are created over REST, when `create` names no base branch, the system shall use the base that git configuration names for the head branch, or else the repository's default branch, as the GitHub CLI does.
 
 ## BDD Traceability
 

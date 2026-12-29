@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/testutil"
 )
 
 func TestWriteManifestHelper_NewFile(t *testing.T) {
@@ -169,6 +171,7 @@ func TestWriteManifestHelper_MarshalFailure(t *testing.T) {
 }
 
 func TestWriteManifestHelper_BackupFailure(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	tmpDir := t.TempDir()
 	testPath := filepath.Join(tmpDir, "test.yaml")
 

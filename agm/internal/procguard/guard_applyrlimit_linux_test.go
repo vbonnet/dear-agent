@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestApplyNprocLimit(t *testing.T) {
@@ -21,6 +23,13 @@ func TestApplyNprocLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyNprocLimit failed: %v", err)
 	}
+	var got unix.Rlimit
+	if err := unix.Prlimit(pid, unix.RLIMIT_NPROC, nil, &got); err != nil {
+		t.Fatalf("read RLIMIT_NPROC of pid %d: %v", pid, err)
+	}
+	if got.Cur != 128 || got.Max != 128 {
+		t.Fatalf("RLIMIT_NPROC of pid %d = %+v, want 128", pid, got)
+	}
 }
 
 func TestApplyNprocLimit_InvalidPID(t *testing.T) {
@@ -31,12 +40,30 @@ func TestApplyNprocLimit_InvalidPID(t *testing.T) {
 }
 
 func TestApplyNprocLimit_CurrentProcess(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("skipping: requires root/CAP_SYS_RESOURCE to set RLIMIT_NPROC on self")
+	// Raising the hard limit takes a privilege that even root can lack, for
+	// example in a container. Every process may set the one it already has.
+	var current unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NPROC, &current); err != nil {
+		t.Fatalf("read own RLIMIT_NPROC: %v", err)
 	}
-	pid := os.Getpid()
-	err := ApplyNprocLimit(pid, 65535)
-	if err != nil {
+	t.Cleanup(func() {
+		if err := unix.Setrlimit(unix.RLIMIT_NPROC, &current); err != nil {
+			t.Errorf("restore own RLIMIT_NPROC: %v", err)
+		}
+	})
+	// Start just below it, so that a call that does nothing is noticed.
+	lower := unix.Rlimit{Cur: max(current.Max, 1) - 1, Max: current.Max}
+	if err := unix.Setrlimit(unix.RLIMIT_NPROC, &lower); err != nil {
+		t.Fatalf("lower own RLIMIT_NPROC: %v", err)
+	}
+	if err := ApplyNprocLimit(os.Getpid(), current.Max); err != nil {
 		t.Fatalf("ApplyNprocLimit on self failed: %v", err)
+	}
+	var got unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NPROC, &got); err != nil {
+		t.Fatalf("read own RLIMIT_NPROC: %v", err)
+	}
+	if got.Cur != current.Max || got.Max != current.Max {
+		t.Fatalf("own RLIMIT_NPROC = %+v, want %d", got, current.Max)
 	}
 }
