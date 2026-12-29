@@ -409,6 +409,13 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		return fmt.Errorf("state gate returned no headRefOid or headRefName; cannot anchor merge")
 	}
 
+	if err := runGate(ctx, "provider", func() error {
+		return checkProviderAgreement(ctx, cfg.PRNumber, cfg.Repo)
+	}); err != nil {
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "provider: "+err.Error())
+		return fmt.Errorf("provider-agreement gate: %w", err)
+	}
+
 	// Runs before Gate 5 so no provider round trip separates the freshness
 	// proof from the merge. See resolveMergeTransport.
 	stacked, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
@@ -479,12 +486,12 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "merged",
 				fmt.Sprintf("squash merge complete (head=%s)", headInfo.SHA))
 			fmt.Fprintln(os.Stderr, "safe-merge: ✓ merge complete")
-			// The async route carries no --delete-branch. safe-merge does not
+			// The REST routes carry no --delete-branch. safe-merge does not
 			// delete the remote head itself: the provider offers no atomic
 			// conditional delete, and a fork's head lives in another repository.
 			// Report instead, so a surviving branch is visible rather than
 			// silently left behind or unsafely removed.
-			if stacked {
+			if stacked || RESTOnlySession() {
 				reportRemoteHeadRetention(ctx, headInfo.Repo, headInfo.Branch)
 			}
 		},
@@ -704,21 +711,29 @@ func discoverRequiredChecksContext(ctx context.Context, repo, branch string) (re
 		}
 	}
 
-	classicOut, classicErr := runCommand(promptDisabledGHCommandContext(ctx, "api",
-		fmt.Sprintf("repos/%s/%s/branches/%s/protection/required_status_checks", parts[0], parts[1], url.PathEscape(branch)),
-	))
-	var classicPolicy requiredCheckPolicy
-	if classicErr != nil {
-		if isHTTPNotFound(classicErr) {
-			classicErr = nil
-		}
-	} else {
-		classicPolicy, classicErr = parseClassicRequiredChecks(classicOut)
-	}
+	classicPolicy, classicErr := discoverClassicRequiredChecks(ctx, parts[0], parts[1], branch)
 	if err := errors.Join(rulesErr, classicErr); err != nil {
 		return requiredCheckPolicy{}, fmt.Errorf("discovering effective required checks: %w", err)
 	}
 	return mergeRequiredCheckPolicies(rulesPolicy, classicPolicy), nil
+}
+
+// discoverClassicRequiredChecks reads the classic branch-protection source. A
+// 404 is authoritative known-empty; every other failure is returned.
+func discoverClassicRequiredChecks(ctx context.Context, owner, name, branch string) (requiredCheckPolicy, error) {
+	if RESTOnlySession() {
+		return restClassicRequiredChecks(ctx, owner+"/"+name, branch)
+	}
+	out, err := runCommand(promptDisabledGHCommandContext(ctx, "api",
+		fmt.Sprintf("repos/%s/%s/branches/%s/protection/required_status_checks", owner, name, url.PathEscape(branch)),
+	))
+	if err != nil {
+		if isHTTPNotFound(err) {
+			return requiredCheckPolicy{}, nil
+		}
+		return requiredCheckPolicy{}, err
+	}
+	return parseClassicRequiredChecks(out)
 }
 
 func rulesBranchEndpoint(repo, branch string) string {
@@ -755,10 +770,18 @@ func parseAppliedRulesRequiredChecks(data []byte) (requiredCheckPolicy, error) {
 	if err := json.Unmarshal(data, &pages); err != nil {
 		return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: %w", err)
 	}
+	if len(pages) == 0 {
+		return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: reply has no pages")
+	}
 	policy := newRequiredCheckPolicy()
-	for _, rules := range pages {
+	for i, rules := range pages {
+		if rules == nil {
+			return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: page %d has no list", i+1)
+		}
 		for _, rule := range rules {
 			switch rule.Type {
+			case "":
+				return requiredCheckPolicy{}, fmt.Errorf("parsing applied branch rules: a rule is missing its type")
 			case "required_status_checks":
 				for _, check := range rule.Parameters.RequiredStatusChecks {
 					policy.add(check.Context, check.IntegrationID)
@@ -824,11 +847,7 @@ func mergeRequiredCheckPolicies(policies ...requiredCheckPolicy) requiredCheckPo
 }
 
 func fetchPRBaseBranchContext(ctx context.Context, prNum int, repo string) (string, error) {
-	out, err := runCommand(exec.CommandContext(ctx, "gh", "pr", "view",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "baseRefName",
-	))
+	out, err := prViewJSON(ctx, prNum, repo, "baseRefName")
 	if err != nil {
 		return "", fmt.Errorf("gh pr view base branch failed: %w", err)
 	}
@@ -876,12 +895,7 @@ func projectRequiredCheckRuns(ctx context.Context, prNum int, repo string) (requ
 		return requiredCheckProjection{}, fmt.Errorf("required workflow rules apply to %s; safe-merge cannot yet prove missing workflow runs", baseBranch)
 	}
 
-	requiredOut, requiredErr := runCheckCommand(exec.CommandContext(ctx, "gh", "pr", "checks",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--required",
-		"--json", "name,state",
-	))
+	requiredOut, requiredErr := requiredChecksJSON(ctx, prNum, repo, policy)
 	if requiredErr != nil {
 		if len(policy.Identities) == 0 && isNoRequiredChecksReported(requiredErr) {
 			return requiredCheckProjection{AuthoritativeEmpty: true, BaseBranch: baseBranch}, nil
@@ -939,11 +953,7 @@ func ProjectRequiredChecks(ctx context.Context, prNum int, repo string) ([]Requi
 }
 
 func fetchAllCheckRuns(ctx context.Context, prNum int, repo string, allowNoChecks bool) ([]checkRun, error) {
-	out, err := runCheckCommand(exec.CommandContext(ctx, "gh", "pr", "checks",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "name,state",
-	))
+	out, err := allChecksJSON(ctx, prNum, repo)
 	if err != nil {
 		if allowNoChecks && isNoRequiredChecksReported(err) {
 			return nil, nil
@@ -1036,11 +1046,7 @@ type prViewResult struct {
 }
 
 func checkSoak(prNum int, repo string, now time.Time) error {
-	out, err := runCommand(exec.Command("gh", "pr", "view",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "headRefOid,commits",
-	))
+	out, err := prViewJSON(context.Background(), prNum, repo, "headRefOid,commits")
 	if err != nil {
 		return fmt.Errorf("gh pr view failed: %w", err)
 	}
@@ -1082,11 +1088,7 @@ type prHeadResult struct {
 }
 
 func prHeadInfo(prNum int, repo string) (prHeadResult, error) {
-	out, err := runCommand(exec.Command("gh", "pr", "view",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "headRefName,headRefOid,headRepository,headRepositoryOwner",
-	))
+	out, err := prViewJSON(context.Background(), prNum, repo, "headRefName,headRefOid,headRepository,headRepositoryOwner")
 	if err != nil {
 		return prHeadResult{}, err
 	}

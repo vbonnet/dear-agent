@@ -2,7 +2,11 @@ package dashboard
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -133,19 +137,53 @@ func TestDisplay_InvalidMetric(t *testing.T) {
 }
 
 func TestDisplay_MissingDatabase(t *testing.T) {
-	opts := DisplayOptions{
-		Metric: "all",
-		Format: "table",
-		DBPath: "/nonexistent/path/telemetry.db",
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	for name, path := range map[string]string{
+		"explicit path": filepath.Join(home, "missing", "telemetry.db"),
+		"home path":     "~/missing/telemetry.db",
+		"default path":  "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := Display(DisplayOptions{Metric: "all", Format: "table", DBPath: path})
+			if err == nil {
+				t.Fatal("Expected error for missing database, got nil")
+			}
+			if !strings.Contains(err.Error(), "not found") {
+				t.Errorf("Expected 'not found' error, got: %v", err)
+			}
+			entries, readErr := os.ReadDir(home)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Errorf("Display() created %v while reporting a missing database", entries)
+			}
+		})
+	}
+}
+
+func TestDisplay_UnreachableDatabase(t *testing.T) {
+	dir := t.TempDir()
+	notADirectory := filepath.Join(dir, "file")
+	if err := os.WriteFile(notADirectory, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	err := Display(opts)
-	if err == nil {
-		t.Error("Expected error for missing database, got nil")
+	err := Display(DisplayOptions{Metric: "all", Format: "table", DBPath: filepath.Join(notADirectory, "telemetry.db")})
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("Display() error = %v, want the reason it can't be opened", err)
 	}
-
-	if !strings.Contains(err.Error(), "not found") {
-		t.Errorf("Expected 'not found' error, got: %v", err)
+	if err != nil && strings.Contains(err.Error(), "not found") {
+		t.Errorf("Display() called an unreachable database missing: %v", err)
+	}
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 1 {
+		t.Errorf("Display() left %v behind", entries)
 	}
 }
 
@@ -421,20 +459,22 @@ func TestOpenStorage_DefaultPath(t *testing.T) {
 	}
 }
 
-func TestFileExists(t *testing.T) {
-	// Test with non-existent file
-	if fileExists("/nonexistent/file/path") {
-		t.Error("fileExists() returned true for non-existent file")
+func TestDatabaseMissing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	existing := filepath.Join(home, "telemetry.db")
+	if err := os.WriteFile(existing, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	// Test with existing file (create a temp file)
-	storage, err := agent.NewStorageAt("/tmp/test-exists.db")
-	if err != nil {
-		t.Fatalf("failed to create temp database: %v", err)
-	}
-	storage.Close()
-
-	if !fileExists("/tmp/test-exists.db") {
-		t.Error("fileExists() returned false for existing file")
+	for path, want := range map[string]bool{
+		existing:                       false,
+		"~/telemetry.db":               false,
+		filepath.Join(home, "missing"): true,
+		"~/missing":                    true,
+	} {
+		if got := databaseMissing(path); got != want {
+			t.Errorf("databaseMissing(%q) = %t, want %t", path, got, want)
+		}
 	}
 }

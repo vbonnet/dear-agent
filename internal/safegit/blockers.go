@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -95,11 +94,8 @@ type Diagnosis struct {
 
 // FetchPRState reads the PR's deterministic merge state via gh.
 func FetchPRState(ctx context.Context, prNum int, repo string) (PRState, error) {
-	out, err := runCommand(exec.CommandContext(ctx, "gh", "pr", "view",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner",
-	))
+	out, err := prViewJSON(ctx, prNum, repo,
+		"number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
 	if err != nil {
 		return PRState{}, fmt.Errorf("gh pr view failed: %w", err)
 	}
