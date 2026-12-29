@@ -100,22 +100,28 @@ func collectCounted[T any](pages []countedPage[T]) ([]T, error) {
 }
 
 type restPull struct {
-	Number         int    `json:"number"`
-	Title          string `json:"title"`
-	URL            string `json:"html_url"`
-	State          string `json:"state"`
-	Merged         bool   `json:"merged"`
-	Draft          *bool  `json:"draft"`
-	Mergeable      *bool  `json:"mergeable"`
-	MergeableState string `json:"mergeable_state"`
-	Commits        int    `json:"commits"`
-	Base           struct {
-		Ref string `json:"ref"`
+	Number         int       `json:"number"`
+	Title          string    `json:"title"`
+	URL            string    `json:"html_url"`
+	State          string    `json:"state"`
+	Merged         bool      `json:"merged"`
+	Draft          *bool     `json:"draft"`
+	Mergeable      *bool     `json:"mergeable"`
+	MergeableState string    `json:"mergeable_state"`
+	Commits        int       `json:"commits"`
+	User           *restUser `json:"user"`
+	Labels         []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	Base struct {
+		Ref  string        `json:"ref"`
+		Repo *restRepoName `json:"repo"`
 	} `json:"base"`
 	Head struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
 		Repo *struct {
+			restRepoName
 			Name  string `json:"name"`
 			Owner struct {
 				Login string `json:"login"`
@@ -138,6 +144,13 @@ func restReadPull(ctx context.Context, prNum int, repo string) (restPull, error)
 	return pr, nil
 }
 
+// CloudPRView returns the JSON object `gh pr view --json fields` prints, for a
+// session where RESTOnlySession is true. It fails on a field that REST has no
+// answer for, except reviewDecision, which is always empty.
+func CloudPRView(ctx context.Context, prNum int, repo, fields string) ([]byte, error) {
+	return restPRView(ctx, prNum, repo, fields)
+}
+
 // restPRView builds the object `gh pr view --json fields` would print. A field
 // it has no answer for is an error, so a new gate cannot read a silent zero.
 func restPRView(ctx context.Context, prNum int, repo, fields string) ([]byte, error) {
@@ -155,6 +168,8 @@ func restPRView(ctx context.Context, prNum int, repo, fields string) ([]byte, er
 			value, err = restPRCommits(ctx, pr, repo)
 		case field == "reviews":
 			value, err = restPRReviews(ctx, prNum, repo)
+		case field == "labels":
+			value, err = restPRLabels(pr)
 		default:
 			err = fmt.Errorf("field %q cannot be read over REST", field)
 		}
@@ -169,12 +184,14 @@ func restPRView(ctx context.Context, prNum int, repo, fields string) ([]byte, er
 // restPRFields answers the fields that come with the pull request itself.
 func restPRFields(pr restPull) map[string]any {
 	var headName, headOwner string
+	var headRepo *restRepoName
 	if pr.Head.Repo != nil {
-		headName, headOwner = pr.Head.Repo.Name, pr.Head.Repo.Owner.Login
+		headName, headOwner, headRepo = pr.Head.Repo.Name, pr.Head.Repo.Owner.Login, &pr.Head.Repo.restRepoName
 	}
 	return map[string]any{
 		"number":           pr.Number,
 		"title":            pr.Title,
+		"author":           map[string]string{"login": pr.User.ghLogin()},
 		"url":              pr.URL,
 		"state":            restPRState(pr),
 		"isDraft":          *pr.Draft,
@@ -188,7 +205,21 @@ func restPRFields(pr restPull) map[string]any {
 		"headRefOid":          pr.Head.SHA,
 		"headRepository":      map[string]string{"name": headName},
 		"headRepositoryOwner": map[string]string{"login": headOwner},
+		"isCrossRepository":   crossRepository(headRepo, pr.Base.Repo),
 	}
+}
+
+// restPRLabels fails without a list, since a label can hold a merge.
+func restPRLabels(pr restPull) (any, error) {
+	if pr.Labels == nil {
+		return nil, fmt.Errorf("reading PR #%d: reply has no list of labels", pr.Number)
+	}
+	for _, label := range pr.Labels {
+		if label.Name == "" {
+			return nil, fmt.Errorf("reading PR #%d: a label has no name", pr.Number)
+		}
+	}
+	return pr.Labels, nil
 }
 
 func restPRState(pr restPull) string {

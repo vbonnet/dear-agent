@@ -120,6 +120,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-52** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the system shall read every page of the provider's REST list, shall fail when a page or a pull request is incomplete or listed twice, and shall report a pull request as coming from another repository unless the provider names its head repository as this one.
 
+**SAFEGIT-53** While the session cannot use the provider's GraphQL interface, when a consumer asks for one pull request's author, labels, or origin, the system shall answer from the provider's REST interface in the form its GraphQL client prints, and shall fail when the reply has no list of labels, since a label can hold a merge.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
