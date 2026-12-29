@@ -20,6 +20,8 @@ const testHead = "0123456789012345678901234567890123456789"
 func fakeReader(pushed string) lineReader {
 	return func(name string, args ...string) (string, error) {
 		switch call := name + " " + strings.Join(args, " "); call {
+		case "git config --list -z":
+			return "core.bare\nfalse\x00remote.origin.url\nhttps://github.com/vbonnet/dear-agent.git\x00", nil
 		case "git remote get-url origin":
 			return "https://github.com/vbonnet/dear-agent.git", nil
 		case "gh api repos/vbonnet/dear-agent/pulls/7 --jq .number", "gh api repos/o/r/pulls/7 --jq .number", "gh api repos/o/other/pulls/7 --jq .number":
@@ -96,6 +98,8 @@ func TestRESTCreateCallsRefuse(t *testing.T) {
 		{"a branch GitHub does not answer about", "refused", "asking GitHub for branch feat/x", []string{"--title", "T", "--draft"}},
 		{"an empty title", testHead, "--title is empty", []string{"--title", "", "--draft"}},
 		{"a blank title", testHead, "--title is empty", []string{"--title= \t", "--draft"}},
+		{"an empty repository", testHead, "--repo is empty", []string{"--title", "T", "--draft", "--repo="}},
+		{"an empty base", testHead, "-B is empty", []string{"--title", "T", "--draft", "-B", ""}},
 		{"a flag without its value", testHead, "needs a value", []string{"--title"}},
 	}
 	for _, tc := range tests {
@@ -203,12 +207,16 @@ func TestRESTStateCallsRefuse(t *testing.T) {
 		{notANumber, []string{"+7", "--comment", "why"}},
 		{notANumber, []string{"007", "--comment", "why"}},
 		{notANumber, []string{"https://github.com/o/r/pull/007", "--comment", "why"}},
+		{notANumber, []string{"https://mygithub.com/o/r/pull/7", "--comment", "why"}},
 		{"--delete-branch is not supported", []string{"7", "--comment", "why", "--delete-branch"}},
 		{"-- is not supported", []string{"--comment", "why", "--", "7"}},
 		{"needs a value", []string{"7", "--comment"}},
+		{"-cwhy is not supported", []string{"7", "-cwhy"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "a/b/../c"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "github.com/o/r"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "o/r/"}},
+		{"--repo is empty", []string{"7", "--comment", "why", "--repo="}},
+		{"-R is empty", []string{"7", "--comment", "why", "-R", ""}},
 		{"finding pull request #404", []string{"404", "--comment", "why"}}, // an issue, say
 	} {
 		if calls, err := restStateCalls("close", tc.args, fakeReader(testHead)); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -265,6 +273,53 @@ func TestExecGhInCloudSession(t *testing.T) {
 			}
 			if !strings.Contains(string(data), "Wayfinder-Session: the-session") {
 				t.Fatalf("no Wayfinder trace:\n%s", data)
+			}
+		})
+	}
+}
+
+func TestCloudSessionStaysOnGitHub(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_REMOTE", "true")
+	req := &safepr.Request{Verb: "close", Session: &safepr.Session{ID: "s"}, GhArgs: []string{"https://github.com/o/r/pull/7", "--comment", "why"}}
+	for _, host := range []string{"", "github.com"} {
+		t.Setenv("GH_HOST", host)
+		if err := checkCloudRequest(context.Background(), req); err != nil {
+			t.Errorf("GH_HOST=%q: %v", host, err)
+		}
+	}
+	t.Setenv("GH_HOST", "github.example.com")
+	if err := checkCloudRequest(context.Background(), req); err == nil || !strings.Contains(err.Error(), "GH_HOST") {
+		t.Errorf("checkCloudRequest() = %v, want another host refused", err)
+	}
+	if calls, err := githubCalls(context.Background(), req, nil); err == nil || !strings.Contains(err.Error(), "GH_HOST") {
+		t.Errorf("githubCalls() = %q, %v, want another host refused", calls, err)
+	}
+}
+
+func TestRESTRepoWhereGhTakesAnother(t *testing.T) {
+	const origin, upstream = "remote.origin.url\nhttps://github.com/vbonnet/dear-agent.git\x00", "remote.upstream.url\nhttps://github.com/o/r.git\x00"
+	for _, tc := range []struct{ name, config, flag, want string }{
+		{"origin alone", origin, "", ""},
+		{"origin with two addresses", origin + origin, "", ""},
+		{"origin chosen over another", origin + upstream + "remote.origin.gh-resolved\nbase\x00", "", ""},
+		{"another remote", origin + upstream, "", "more than one remote"},
+		{"another remote chosen", origin + upstream + "remote.upstream.gh-resolved\nbase\x00", "", "another default repository"},
+		{"a repository without a remote chosen", origin + "remote.origin.gh-resolved\no/r\x00", "", "another default repository"},
+		{"named by flag", origin + upstream, "vbonnet/dear-agent", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GH_REPO", "")
+			repo, err := restRepo(tc.flag, func(name string, args ...string) (string, error) {
+				if len(args) > 0 && args[0] == "config" {
+					return tc.config, nil
+				}
+				return fakeReader(testHead)(name, args...)
+			})
+			if tc.want == "" && (err != nil || repo != "vbonnet/dear-agent") {
+				t.Errorf("restRepo() = %q, %v", repo, err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("restRepo() = %q, %v, want %q", repo, err, tc.want)
 			}
 		})
 	}

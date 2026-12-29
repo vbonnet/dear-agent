@@ -652,8 +652,9 @@ func warnIfNoCI(ctx context.Context, prURL string, transaction *safepr.WorktreeT
 	}
 }
 
-// prURLPathRe captures owner/repo and PR number from a github.com PR URL.
-var prURLPathRe = regexp.MustCompile(`github\.com/([^/]+/[^/]+)/pull/(\d+)\b`)
+// prURLPathRe captures owner/repo and PR number from a whole github.com PR URL,
+// which may go on to a tab such as /files, a query or a fragment.
+var prURLPathRe = regexp.MustCompile(`^https://github\.com/([^/?#\s]+/[^/?#\s]+)/pull/(\d+)(?:[/?#]\S*)?$`)
 
 // parsePRURL extracts "owner/repo" and the PR number string from a PR URL.
 func parsePRURL(prURL string) (repo, number string, ok bool) {
