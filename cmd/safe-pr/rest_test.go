@@ -206,6 +206,23 @@ func TestExecGhInCloudSession(t *testing.T) {
 	}
 }
 
+func TestCheckRepoSlug(t *testing.T) {
+	for _, repo := range []string{"o/r", "vbonnet/dear-agent", "o/.github", "o/r.js"} {
+		if err := checkRepoSlug(repo); err != nil {
+			t.Errorf("%q refused: %v", repo, err)
+		}
+	}
+	for _, repo := range []string{"", "o", "o/", "/r", "./r", "../r", "o/.", "o/..", "../..", "a/b/c", "o/r?x"} {
+		if err := checkRepoSlug(repo); err == nil {
+			t.Errorf("%q accepted", repo)
+		}
+	}
+	calls, err := restStateCalls("close", []string{"https://github.com/o/../pull/7", "--comment", "why"}, fakeReader(testHead))
+	if err == nil {
+		t.Errorf("a pull request URL with .. gave %q", calls)
+	}
+}
+
 // SAFE-PR-22: what REST cannot carry stops the request before the preflight.
 func TestRunRefusesUnsupportedFlagBeforePreflight(t *testing.T) {
 	bypassCreateWorktreeProtection(t)

@@ -217,7 +217,11 @@ func restStateCalls(verb string, args []string, read lineReader) ([][]string, er
 		return nil, fmt.Errorf("safe-pr %s needs one pull request number or URL, got %d", verb, len(operands))
 	}
 	repo, number, ok := parsePRURL(operands[0])
-	if !ok {
+	if ok {
+		if err := checkRepoSlug(repo); err != nil {
+			return nil, err
+		}
+	} else {
 		number = strings.TrimPrefix(operands[0], "#")
 		if n, err := strconv.Atoi(number); err != nil || n <= 0 {
 			return nil, fmt.Errorf("%q is not a pull request number or URL; a cloud session cannot look one up by branch", operands[0])
@@ -248,8 +252,15 @@ func restRepo(flag string, read lineReader) (string, error) {
 		}
 		repo = strings.TrimSuffix(strings.TrimPrefix(origin, "https://github.com/"), ".git")
 	}
-	if !repoSlug.MatchString(repo) {
-		return "", fmt.Errorf("repository %q is not owner/name", repo)
+	return repo, checkRepoSlug(repo)
+}
+
+// checkRepoSlug keeps a repository name from changing the API path it goes
+// into, as `..` would.
+func checkRepoSlug(repo string) error {
+	owner, name, _ := strings.Cut(repo, "/")
+	if !repoSlug.MatchString(repo) || strings.Trim(owner, ".") == "" || strings.Trim(name, ".") == "" {
+		return fmt.Errorf("repository %q is not owner/name", repo)
 	}
-	return repo, nil
+	return nil
 }

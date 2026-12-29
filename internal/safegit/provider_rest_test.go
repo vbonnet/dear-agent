@@ -166,6 +166,10 @@ func TestCloudGates(t *testing.T) {
 		{"a workflow run without its workflow", set(callActions, `[{"total_count":1,"workflow_runs":[{"event":"pull_request","check_suite_id":1}]}]`), "missing its workflow, event or suite"},
 		{"a workflow run without its event", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"check_suite_id":1}]}]`), "missing its workflow, event or suite"},
 		{"a workflow run without its suite", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"event":"pull_request"}]}]`), "missing its workflow, event or suite"},
+		{"a suite listed twice", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"push","check_suite_id":1}]}]`), ""},
+		{"a suite of two workflows", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":8,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
+		{"a suite of two workflows, the other way round", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":8,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
+		{"a suite of two events", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":1}]}]`), "suite 1 belongs to both"},
 		{"workflow runs cut short", set(callActions, `[{"total_count":3,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]},{"total_count":3,"workflow_runs":[]}]`), "listing workflow runs: got 1 of 3"},
 		{"a base with a slash", func(r map[string]string) {
 			for _, call := range []string{callPull, callRules, callBranch, callBaseRef} {
@@ -189,6 +193,11 @@ func TestCloudGates(t *testing.T) {
 
 		{"new commit", set(callCommits, `[[{"sha":"`+cloudHead+`","commit":{"committer":{"date":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}]]`), "soak gate"},
 		{"head not among the commits", set(callCommits, `[[{"sha":"`+cloudBase+`","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}]]`), "no dated entry for head"},
+		{"GitHub says mergeable with hooks", set(callPull, cloudPull("open", "has_hooks", false)), ""},
+		{"GitHub says behind and it is", func(r map[string]string) {
+			r[callPull] = cloudPull("open", "behind", false)
+			r[callCompare] = `{"status":"diverged","base_commit":{"sha":"` + cloudBase + `"},"merge_base_commit":{"sha":"` + cloudHead + `"}}`
+		}, "base-freshness gate"},
 		{"base moved on", set(callCompare, `{"status":"diverged","base_commit":{"sha":"`+cloudBase+`"},"merge_base_commit":{"sha":"`+cloudHead+`"}}`), "does not contain live base"},
 	}
 	for _, tc := range tests {

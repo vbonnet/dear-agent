@@ -403,7 +403,11 @@ func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, 
 		if r.WorkflowID == 0 || r.Event == "" || r.CheckSuiteID == 0 {
 			return nil, fmt.Errorf("listing workflow runs: an entry is missing its workflow, event or suite")
 		}
-		sources[r.CheckSuiteID] = fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
+		source := fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
+		if known, ok := sources[r.CheckSuiteID]; ok && known != source {
+			return nil, fmt.Errorf("listing workflow runs: suite %d belongs to both %s and %s", r.CheckSuiteID, known, source)
+		}
+		sources[r.CheckSuiteID] = source
 	}
 	return sources, nil
 }
