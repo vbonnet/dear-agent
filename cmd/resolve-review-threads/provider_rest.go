@@ -120,7 +120,9 @@ func loadSessionReplyBody(path string, stdin io.Reader) (string, error) {
 		return body, err
 	}
 	body = strings.TrimRight(body, " \t\r\n")
-	body = strings.TrimSuffix(body, strings.TrimSpace(cloudReplyEnding))
+	signature := strings.TrimSpace(cloudReplyEnding)
+	body = strings.TrimSuffix(body, signature)
+	body = strings.TrimSuffix(body, strings.ReplaceAll(signature, "\n", "\r\n"))
 	body = strings.TrimRight(body, " \t\r\n")
 	if body == "" {
 		return "", errReplyBodyEmpty

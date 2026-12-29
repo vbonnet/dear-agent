@@ -342,6 +342,9 @@ func TestCloudThreadGuidanceKeepsTheWrapper(t *testing.T) {
 	if strings.Contains(got, "gh api") || strings.Contains(got, "/resolve\n") {
 		t.Errorf("guidance reconstructs the tool's raw call: %s", got)
 	}
+	if strings.Contains(got, "GraphQL") || strings.Contains(got, "another machine") {
+		t.Errorf("guidance sends the reader to another machine, and the tool works here: %s", got)
+	}
 }
 
 // What counts among the runs of one check may not depend on their order.
