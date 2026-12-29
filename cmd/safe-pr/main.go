@@ -317,6 +317,11 @@ func preflightTargets() []string {
 	return []string{"preflight-full"}
 }
 
+func preflightCommand(dir string) *exec.Cmd {
+	// #nosec G204 -- fixed target names; make receives them without a shell.
+	return exec.Command("make", append([]string{"-C", dir}, preflightTargets()...)...)
+}
+
 func preflightName() string { return strings.Join(preflightTargets(), " and ") }
 
 // preflightGateLogEnv names the file scripts/preflight.sh writes its failing
@@ -382,8 +387,7 @@ func runPreflightGuard(dir string) error {
 	if err := closeOnExec(preflightTransactionGuardFD); err != nil {
 		return fmt.Errorf("mark transaction guard close-on-exec: %w", err)
 	}
-	// #nosec G204 -- fixed target names; make receives them without a shell.
-	cmd := exec.Command("make", append([]string{"-C", guardDir}, preflightTargets()...)...)
+	cmd := preflightCommand(guardDir)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
