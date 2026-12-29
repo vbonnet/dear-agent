@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
@@ -47,6 +48,50 @@ func TestGitOutputBounded_KillsProducerOnOverflow(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if _, err := gitOutputBounded(context.Background(), 64, "version"); !errors.Is(err, errGitOutputLimit) {
 		t.Fatalf("gitOutputBounded overflow error = %v, want %v", err, errGitOutputLimit)
+	}
+}
+
+// TestBoundedGitStopsWrappedProducer covers a git on PATH that starts the real
+// one as a child. Stopping only the wrapper used to leave the review waiting.
+func TestBoundedGitStopsWrappedProducer(t *testing.T) {
+	blob := gitBlobRequest{Path: "SPEC.md", ObjectID: strings.Repeat("a", 40)}
+	oversize := "printf '" + blob.ObjectID + " blob 1000000\\n'; while :; do printf 'xxxxxxxxxxxxxxxx'; done"
+	tests := []struct {
+		name     string
+		producer string
+		timeout  time.Duration
+		run      func(context.Context) error
+		want     string
+	}{
+		{"output limit", oversize, time.Minute, func(ctx context.Context) error {
+			_, err := gitOutputBounded(ctx, 64, "version")
+			return err
+		}, errGitOutputLimit.Error()},
+		{"blob limit", oversize, time.Minute, func(ctx context.Context) error {
+			_, err := gitTextBlobsBounded(ctx, []gitBlobRequest{blob}, 64, 64)
+			return err
+		}, "git blob exceeds the review limit"},
+		{"deadline", "sleep 60", 200 * time.Millisecond, func(ctx context.Context) error {
+			_, err := gitOutputBounded(ctx, 64, "version")
+			return err
+		}, "timed out"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			installReviewGit(t, "sh -c \""+tt.producer+"\"\nexit $?\n")
+			ctx, cancel := context.WithTimeout(context.Background(), tt.timeout)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- tt.run(ctx) }()
+			select {
+			case err := <-done:
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("bounded git error = %v, want %q", err, tt.want)
+				}
+			case <-time.After(8 * time.Second):
+				t.Fatal("bounded git still waits for the wrapped producer")
+			}
+		})
 	}
 }
 
