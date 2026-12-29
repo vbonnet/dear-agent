@@ -71,6 +71,21 @@ func TestParsePRURL(t *testing.T) {
 	if _, _, ok := parsePRURL("https://github.com/vbonnet/dear-agent/issues/582"); ok {
 		t.Error("parsePRURL should not match an issues URL")
 	}
+	for _, u := range []string{"/files", "?diff=split", "#issuecomment-1"} {
+		if repo, num, ok := parsePRURL("https://github.com/o/r/pull/7" + u); !ok || repo != "o/r" || num != "7" {
+			t.Errorf("parsePRURL with %s = (%q, %q, %v), want (o/r, 7, true)", u, repo, num, ok)
+		}
+	}
+	for _, u := range []string{
+		"https://mygithub.com/o/r/pull/7", "https://github.com.example.com/o/r/pull/7",
+		"https://example.com/github.com/o/r/pull/7", "https://github.com@example.com/o/r/pull/7",
+		"https://example.com/?u=https://github.com/o/r/pull/7", "http://github.com/o/r/pull/7",
+		"github.com/o/r/pull/7", "https://github.com/o/r/pull/7x",
+	} {
+		if repo, num, ok := parsePRURL(u); ok {
+			t.Errorf("parsePRURL(%q) = (%q, %q), want it refused", u, repo, num)
+		}
+	}
 }
 
 func TestParseArgs_VerifyCI(t *testing.T) {
