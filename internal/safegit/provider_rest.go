@@ -234,8 +234,11 @@ func restPRReviews(ctx context.Context, prNum int, repo string) (any, error) {
 	}
 	out := make([]map[string]any, 0, len(reviews))
 	for _, r := range reviews {
-		if r.SubmittedAt == nil {
-			continue // a pending review has not been submitted
+		if r.State == "PENDING" {
+			continue // not submitted yet
+		}
+		if r.State == "" || r.SubmittedAt == nil {
+			return nil, fmt.Errorf("listing reviews: an entry is missing its state or time")
 		}
 		out = append(out, map[string]any{
 			"author":      map[string]string{"login": r.User.Login},
@@ -368,25 +371,30 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 // restSuiteSources names the workflow and event behind each check suite, which
 // is what tells a rerun of a check from a different check of the same name.
 func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, error) {
-	type reply struct {
-		WorkflowRuns []struct {
-			WorkflowID   int64  `json:"workflow_id"`
-			Event        string `json:"event"`
-			CheckSuiteID int64  `json:"check_suite_id"`
-		} `json:"workflow_runs"`
+	type run struct {
+		WorkflowID   int64  `json:"workflow_id"`
+		Event        string `json:"event"`
+		CheckSuiteID int64  `json:"check_suite_id"`
 	}
-	pages, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", repo, sha))
+	type reply struct {
+		TotalCount   *int  `json:"total_count"`
+		WorkflowRuns []run `json:"workflow_runs"`
+	}
+	replies, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", repo, sha))
+	if err != nil {
+		return nil, fmt.Errorf("listing workflow runs: %w", err)
+	}
+	pages := make([]countedPage[run], 0, len(replies))
+	for _, page := range replies {
+		pages = append(pages, countedPage[run]{page.TotalCount, page.WorkflowRuns})
+	}
+	runs, err := collectCounted(pages)
 	if err != nil {
 		return nil, fmt.Errorf("listing workflow runs: %w", err)
 	}
 	sources := make(map[int64]string)
-	for i, page := range pages {
-		if page.WorkflowRuns == nil {
-			return nil, fmt.Errorf("listing workflow runs: page %d has no list", i+1)
-		}
-		for _, r := range page.WorkflowRuns {
-			sources[r.CheckSuiteID] = fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
-		}
+	for _, r := range runs {
+		sources[r.CheckSuiteID] = fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
 	}
 	return sources, nil
 }

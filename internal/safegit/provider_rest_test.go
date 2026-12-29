@@ -77,7 +77,7 @@ func cloudReplies() map[string]string {
 		callRules:    `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Build","integration_id":15368}]}}]]`,
 		callBranch:   `{"name":"main","protected":true,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}`,
 		callRuns:     cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":1}}`),
-		callActions:  `[{"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":2},{"workflow_id":8,"event":"pull_request","check_suite_id":3}]}]`,
+		callActions:  `[{"total_count":3,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":2},{"workflow_id":8,"event":"pull_request","check_suite_id":3}]}]`,
 		callStatuses: `[{"total_count":0,"statuses":[]}]`,
 		callBaseRef:  `{"ref":"refs/heads/main","object":{"sha":"` + cloudBase + `","type":"commit"}}`,
 		callCompare:  `{"status":"ahead","base_commit":{"sha":"` + cloudBase + `"},"merge_base_commit":{"sha":"` + cloudBase + `"}}`,
@@ -153,6 +153,19 @@ func TestCloudGates(t *testing.T) {
 		}, "missing its count or its list"},
 		{"a check run without its status", set(callRuns, cloudRuns(1, `{"name":"Build"}`)), "missing its name or status"},
 		{"a status without its state", set(callStatuses, `[{"total_count":1,"statuses":[{"context":"x"}]}]`), "missing its context or state"},
+		{"workflow runs over two pages", func(r map[string]string) {
+			r[callRuns] = cloudRuns(2, build(1, "failure", early), build(2, "success", late))
+			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]},{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":2}]}]`
+		}, ""},
+		{"workflow runs cut short", set(callActions, `[{"total_count":3,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]},{"total_count":3,"workflow_runs":[]}]`), "listing workflow runs: got 1 of 3"},
+		{"a base with a slash", func(r map[string]string) {
+			for _, call := range []string{callPull, callRules, callBranch, callBaseRef} {
+				reply := r[call]
+				delete(r, call)
+				reply = strings.NewReplacer(`"ref":"main"`, `"ref":"release/v1"`, `"name":"main"`, `"name":"release/v1"`, "refs/heads/main", "refs/heads/release/v1").Replace(reply)
+				r[strings.NewReplacer("branches/main", "branches/release%2Fv1", "heads%2Fmain", "heads%2Frelease%2Fv1").Replace(call)] = reply
+			}
+		}, ""},
 		{"statuses cut short", set(callStatuses, `[{"total_count":3,"statuses":[]}]`), "got 0 of 3"},
 
 		{"classic protection adds a check", classic(`{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["Lint"],"checks":[{"context":"Lint","app_id":null}]}}`), "checks still pending: Lint"},
@@ -276,6 +289,13 @@ func TestCloudReviewerAndFlakeInputs(t *testing.T) {
 	var got reviewerView
 	if err := json.Unmarshal(view, &got); err != nil || len(got.Reviews) != 1 {
 		t.Fatalf("reviews = %+v, err = %v, want only the submitted one", got.Reviews, err)
+	}
+	for _, reply := range []string{"null", "[]", "[null]", "[[null]]", "[[{}]]", `[[{"user":{"login":"bot"},"state":"APPROVED"}]]`} {
+		replies[callReviews] = reply
+		cloudGH(t, replies)
+		if view, err := prViewJSON(context.Background(), 7, "o/r", "reviews"); err == nil {
+			t.Errorf("reviews %s read as %s, want an error", reply, view)
+		}
 	}
 	out, err := flakeChecksJSON(7, "o/r")
 	if err != nil {

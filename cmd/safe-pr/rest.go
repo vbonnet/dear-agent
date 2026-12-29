@@ -160,8 +160,11 @@ func defaultBase(repo, head string, read lineReader) (string, error) {
 	if base != "" {
 		return base, nil
 	}
-	if base, err = read("gh", "api", "repos/"+repo, "--jq", ".default_branch"); err != nil {
+	if base, err = read("gh", "api", "repos/"+repo, "--jq", ".default_branch // empty"); err != nil {
 		return "", fmt.Errorf("finding the default branch: %w", err)
+	}
+	if base == "" {
+		return "", fmt.Errorf("GitHub does not say what the default branch of %s is; pass --base", repo)
 	}
 	return base, nil
 }

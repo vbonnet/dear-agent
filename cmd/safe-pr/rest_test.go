@@ -30,7 +30,7 @@ func fakeReader(pushed string) lineReader {
 			return "", nil
 		case "git config --default  --get branch.feat/stacked.gh-merge-base":
 			return "release/v2", nil
-		case "gh api repos/vbonnet/dear-agent --jq .default_branch":
+		case "gh api repos/vbonnet/dear-agent --jq .default_branch // empty":
 			return "main", nil
 		case "gh api repos/vbonnet/dear-agent/commits/heads/feat/x --jq .sha":
 			if pushed == "" {
@@ -96,6 +96,23 @@ func TestRESTCreateCallsRefuse(t *testing.T) {
 				t.Fatalf("calls = %q, err = %v, want %q", calls, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestDefaultBaseNeedsAnAnswer(t *testing.T) {
+	for name, api := range map[string]func() (string, error){
+		"no default branch": func() (string, error) { return "", nil },
+		"refused":           func() (string, error) { return "", fmt.Errorf("HTTP 403") },
+	} {
+		read := func(command string, _ ...string) (string, error) {
+			if command == "git" {
+				return "", nil // no gh-merge-base
+			}
+			return api()
+		}
+		if base, err := defaultBase("o/r", "feat/x", read); err == nil {
+			t.Errorf("%s: base = %q, want an error", name, base)
+		}
 	}
 }
 
