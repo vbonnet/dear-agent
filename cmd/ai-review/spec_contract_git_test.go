@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,8 +80,8 @@ func TestBoundedGitStopsWrappedProducer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			alive := openLifeline(t)
-			installReviewGit(t, "sh -c \"exec 3>'"+alive.Name()+"'; echo started >&3; "+tt.producer+"\"\nexit $?\n")
+			lifeline, alive := openLifeline(t)
+			installReviewGit(t, "sh -c \"exec 3>'"+lifeline+"'; echo started >&3; "+tt.producer+"\"\nexit $?\n")
 			ctx, cancel := context.WithTimeout(context.Background(), tt.timeout)
 			defer cancel()
 			done := make(chan error, 1)
@@ -100,35 +99,46 @@ func TestBoundedGitStopsWrappedProducer(t *testing.T) {
 	}
 }
 
-// openLifeline returns the read end of a named pipe. It reads as ended only
-// once every process that opened it for writing is gone.
-func openLifeline(t *testing.T) *os.File {
+// openLifeline returns the path and the read end of a named pipe. It reads as
+// ended only once every process that opened it for writing is gone.
+func openLifeline(t *testing.T) (string, int) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "lifeline")
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lifeline, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = lifeline.Close() })
-	return lifeline
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	return path, fd
 }
 
 // requireProducerEnded fails unless the producer started and it and its
-// children are gone soon after Git was stopped.
-func requireProducerEnded(t *testing.T, lifeline *os.File) {
+// children are gone soon after Git was stopped. It polls the descriptor
+// because os.File has no read deadline for a named pipe on macOS.
+func requireProducerEnded(t *testing.T, lifeline int) {
 	t.Helper()
-	if err := lifeline.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	written, err := io.ReadAll(lifeline)
-	if string(written) != "started\n" {
-		t.Fatalf("producer wrote %q, want proof that it started", written)
-	}
-	if err != nil {
-		t.Fatalf("the producer outlived the bounded git command: %v", err)
+	var written []byte
+	buf := make([]byte, 64)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		n, err := syscall.Read(lifeline, buf)
+		switch {
+		case n > 0:
+			written = append(written, buf[:n]...)
+			continue
+		case err == nil:
+			if string(written) != "started\n" {
+				t.Fatalf("producer wrote %q, want proof that it started", written)
+			}
+			return
+		case !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR):
+			t.Fatalf("read the producer's lifeline: %v", err)
+		case time.Now().After(deadline):
+			t.Fatalf("the producer outlived the bounded git command; it wrote %q", written)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
