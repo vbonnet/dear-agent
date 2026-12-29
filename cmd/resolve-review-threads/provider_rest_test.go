@@ -43,6 +43,11 @@ type cloudGHState struct {
 	LateOn string
 	// LateUnlisted keeps that comment out of the thread list.
 	LateUnlisted bool
+	// Edit replaces the comment with its ID after EditAfter reads of the comments.
+	Edit      *cloudGHComment
+	EditAfter int
+	// Restless changes the thread's first comment after every read.
+	Restless bool
 	// BlindAfter makes every read fail once this change was asked for.
 	BlindAfter string
 }
@@ -102,7 +107,9 @@ func (s *cloudGHState) answer(call, body string) (reply string, ok bool) {
 	case "api " + pull + "ccr/review_threads":
 		return s.threadList(), true
 	case "api --paginate --slurp " + pull + "comments?per_page=100":
-		return s.commentPages(), true
+		pages := s.commentPages()
+		s.editAfterRead()
+		return pages, true
 	}
 	action, isPost := strings.CutPrefix(call, "api -X POST "+pull)
 	if !isPost {
@@ -133,6 +140,26 @@ func (s *cloudGHState) answer(call, body string) (reply string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+func (s *cloudGHState) editAfterRead() {
+	if s.Restless {
+		s.Threads[0].Comments[0].Body += "."
+	}
+	if s.Edit == nil {
+		return
+	}
+	if s.EditAfter--; s.EditAfter > 0 {
+		return
+	}
+	for _, t := range s.Threads {
+		for i := range t.Comments {
+			if t.Comments[i].ID == s.Edit.ID {
+				t.Comments[i] = *s.Edit
+			}
+		}
+	}
+	s.Edit = nil
 }
 
 func (s *cloudGHState) threadList() string {
@@ -432,6 +459,32 @@ func TestCloudReplyResolve(t *testing.T) {
 				if c.ID == 100 && c.Body != body {
 					t.Errorf("GitHub got %q, want the exact bytes %q", c.Body, body)
 				}
+			}
+		})
+	}
+}
+
+// The history takes several requests to read, so an edit can fall between them.
+func TestCloudReplyResolveSettlesTheHistory(t *testing.T) {
+	const text = "Fixed."
+	thread := unansweredCloudThread(1)
+	thread.Comments = append(thread.Comments, cloudGHComment{ID: 4, Author: "reviewer[bot]", Body: "see above"})
+	for _, tc := range []struct {
+		name  string
+		state cloudGHState
+		want  string
+	}{
+		// The second read of the comments is the first one of the history.
+		{"an earlier answer edited into this reply", cloudGHState{
+			Edit: &cloudGHComment{ID: 2, Author: "author", Body: text + cloudReplyEnding}, EditAfter: 2,
+		}, "your earlier reply is already on thread"},
+		{"a thread that never settles", cloudGHState{Restless: true}, "changed during each of 4 reads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.state.Threads = []cloudGHThread{{Comments: slices.Clone(thread.Comments)}}
+			code, out, after := cloudSession(t, tc.state, "reply-resolve", "rest/o/r/7/1", "--body-file", replyFile(t, text))
+			if code == 0 || len(after.posts()) != 0 || !strings.Contains(out, tc.want) {
+				t.Errorf("exit %d, changes %q, want nothing posted and %q; output:\n%s", code, after.posts(), tc.want, out)
 			}
 		})
 	}
