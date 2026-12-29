@@ -188,7 +188,7 @@ func (r *Request) Validate() error {
 		}
 	}
 	if r.Verb == "close" || r.Verb == "reopen" {
-		if !hasFlag(r.GhArgs, "--comment", "-c") {
+		if !hasText(r.GhArgs, "--comment", "-c") {
 			return fmt.Errorf("safe-pr %s requires an explicit --comment explaining why the PR "+
 				"is being mutated — unattributed state changes are invisible to reviewers and cannot be audited; "+
 				"use: safe-pr %s --wayfinder <dir> --comment \"reason\" <number>", r.Verb, r.Verb)
@@ -298,6 +298,30 @@ func stampFlag(args []string, long, short, trailer string) []string {
 		out = append(out, long, trailer)
 	}
 	return out
+}
+
+// hasText reports whether args carry the flag and no value of it is blank. A
+// blank one would leave the trace trailer standing where the text belongs.
+func hasText(args []string, long, short string) bool {
+	found := false
+	for i := 0; i < len(args); i++ {
+		value, inline := strings.CutPrefix(args[i], long+"=")
+		if !inline {
+			if args[i] != long && args[i] != short {
+				continue
+			}
+			if i++; i < len(args) {
+				value = args[i]
+			} else {
+				value = ""
+			}
+		}
+		if strings.TrimSpace(value) == "" {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func hasFlag(args []string, long, short string) bool {

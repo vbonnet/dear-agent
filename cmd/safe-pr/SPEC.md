@@ -51,7 +51,7 @@ creation.
 
 **SAFE-PR-18** When an attributed safe-pr transaction finishes, the system shall append exactly one audit record whose exit code and error reflect the final acquisition, GitHub mutation, and worktree release outcome.
 
-**SAFE-PR-19** When `reopen` is requested, the system shall require an explicit reason and stamp the active Wayfinder trace into the reopening comment before invoking GitHub CLI.
+**SAFE-PR-19** When `reopen` is requested, the system shall require an explicit, non-blank reason and stamp the active Wayfinder trace into the reopening comment before invoking GitHub CLI.
 
 **SAFE-PR-20** When `make preflight-full` fails, the system shall report the gate that failed, and the names of the failing tests when the gate collected them, rather than only the process exit status.
 
