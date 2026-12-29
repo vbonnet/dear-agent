@@ -28,6 +28,7 @@ type cloudGHThread struct {
 	Resolved bool
 	Comments []cloudGHComment
 	Unlisted bool // the thread list leaves out its last comment
+	Headless bool // the comment list leaves out its first comment
 }
 
 type cloudGHState struct {
@@ -41,8 +42,8 @@ type cloudGHState struct {
 	LateOn string
 	// LateUnlisted keeps that comment out of the thread list.
 	LateUnlisted bool
-	// Blind makes every read fail once the thread is changed.
-	Blind bool
+	// BlindAfter makes every read fail once this change was asked for.
+	BlindAfter string
 }
 
 func runCloudGH(statePath string, args []string) int {
@@ -90,7 +91,7 @@ func (s *cloudGHState) answer(call, body string) (reply string, ok bool) {
 		return "", false
 	}
 	const pull = "repos/o/r/pulls/7/"
-	if s.Blind && len(s.posts()) > 0 && !strings.HasPrefix(call, "api -X POST ") {
+	if s.BlindAfter != "" && slices.Contains(s.posts(), s.BlindAfter) && !strings.HasPrefix(call, "api -X POST ") {
 		return "", false
 	}
 	switch call {
@@ -150,6 +151,9 @@ func (s *cloudGHState) commentPages() string {
 	for _, t := range s.Threads {
 		for i, c := range t.Comments {
 			comment := c.json()
+			if i == 0 && t.Headless {
+				continue
+			}
 			if i > 0 {
 				comment["in_reply_to_id"] = t.Comments[0].ID
 			}
@@ -267,13 +271,15 @@ func TestCloudResolve(t *testing.T) {
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "last comment changed"},
 		{"a late comment the list leaves out", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Late: late, LateOn: resolve, LateUnlisted: true},
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "it was reopened"},
-		{"no way to check afterwards", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Blind: true},
+		{"no way to check afterwards", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, BlindAfter: resolve},
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "it was reopened"},
 		{"a late comment the list leaves out, after a reported failure", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Late: late, LateOn: resolve, LateUnlisted: true, Drop: "/1/resolve"},
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "it was reopened"},
-		{"no way to check afterwards, nor to reopen", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Blind: true, Refuse: unresolve},
+		{"no way to check afterwards, nor to reopen", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, BlindAfter: resolve, Refuse: unresolve},
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, true, "reopening it failed too"},
-		{"refused by GitHub with no way to check", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Blind: true, Refuse: "/1/resolve"},
+		{"no way to check the reopening", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Late: late, LateOn: resolve, BlindAfter: unresolve},
+			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "automatic reopen outcome could not be verified"},
+		{"refused by GitHub with no way to check", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, BlindAfter: resolve, Refuse: "/1/resolve"},
 			[]string{"resolve", thread}, 1, []string{resolve}, false, "provider access denied"},
 		{"refused by GitHub", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Refuse: resolve},
 			[]string{"resolve", thread}, 1, []string{resolve}, false, "provider access denied"},
@@ -467,6 +473,21 @@ func TestCloudContinueResolve(t *testing.T) {
 	code, out, end := cloudSession(t, after, "continue-resolve", receipt, "--body-file", file)
 	if code != 0 || !end.Threads[0].Resolved || !slices.Equal(end.posts(), []string{"ccr/comments/1/resolve"}) {
 		t.Errorf("exit %d, changes %q, want only the resolution; output:\n%s", code, end.posts(), out)
+	}
+}
+
+func TestCloudRefusesAThreadWithoutItsOpeningComment(t *testing.T) {
+	headless := answeredCloudThread(1)
+	headless.Headless = true
+	state := cloudGHState{Threads: []cloudGHThread{headless, answeredCloudThread(10)}}
+	for _, args := range [][]string{
+		{"list", "o", "r", "7"}, {"list-all", "o", "r", "7"},
+		{"resolve-all", "o", "r", "7"}, {"resolve", "rest/o/r/7/1"},
+	} {
+		code, out, after := cloudSession(t, state, args...)
+		if code == 0 || len(after.posts()) != 0 || !strings.Contains(out, "comment 1 opens a thread but is not among the comments") {
+			t.Errorf("%q: exit %d, changes %q, want a failure and no change; output:\n%s", args, code, after.posts(), out)
+		}
 	}
 }
 
