@@ -196,8 +196,11 @@ func joinCloudThreads(listed []listedThread, comments []restComment, repo string
 	known := make(map[int64]bool)
 	threads := make([]CloudThread, 0, len(listed))
 	for i, l := range listed {
-		if l.Resolved == nil || len(l.CommentIDs) == 0 {
-			return nil, fmt.Errorf("thread #%d does not say whether it is resolved, or has no comments", i+1)
+		if l.Resolved == nil {
+			return nil, fmt.Errorf("thread #%d does not say whether it is resolved", i+1)
+		}
+		if len(l.CommentIDs) == 0 {
+			return nil, fmt.Errorf("thread #%d names no comments", i+1)
 		}
 		first, ok := byID[l.CommentIDs[0]]
 		if !ok {

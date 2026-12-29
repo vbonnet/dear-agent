@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,12 +15,15 @@ import (
 
 const testHead = "0123456789012345678901234567890123456789"
 
-// fakeReader answers the read-only commands restCreateCalls makes.
+// fakeReader answers the read-only commands the REST route makes. pushed is the
+// commit GitHub has for feat/x.
 func fakeReader(pushed string) lineReader {
 	return func(name string, args ...string) (string, error) {
 		switch call := name + " " + strings.Join(args, " "); call {
 		case "git remote get-url origin":
 			return "https://github.com/vbonnet/dear-agent.git", nil
+		case "gh api repos/vbonnet/dear-agent/pulls/7 --jq .number", "gh api repos/o/r/pulls/7 --jq .number", "gh api repos/o/other/pulls/7 --jq .number":
+			return "7", nil
 		case "git branch --show-current":
 			return "feat/x", nil
 		case "git rev-parse HEAD":
@@ -33,8 +35,11 @@ func fakeReader(pushed string) lineReader {
 		case "gh api repos/vbonnet/dear-agent --jq .default_branch // empty":
 			return "main", nil
 		case "gh api repos/vbonnet/dear-agent/commits/heads%2Ffeat%2Fx --jq .sha":
-			if pushed == "" {
-				return "", fmt.Errorf("HTTP 422")
+			switch pushed {
+			case "":
+				return "", fmt.Errorf("gh: No commit found for SHA: heads/feat/x (HTTP 422)")
+			case "refused":
+				return "", fmt.Errorf("gh: Forbidden (HTTP 403)")
 			}
 			return pushed, nil
 		default:
@@ -88,6 +93,9 @@ func TestRESTCreateCallsRefuse(t *testing.T) {
 		{"a pull request that is not a draft", testHead, "add --draft", []string{"--title", "T"}},
 		{"a draft that is taken back", testHead, "add --draft", []string{"--draft", "--title", "T", "--draft=false"}},
 		{"a repository that is not owner/name", testHead, "not owner/name", []string{"--title", "T", "--draft", "--repo", "a/b/../c"}},
+		{"a branch GitHub does not answer about", "refused", "asking GitHub for branch feat/x", []string{"--title", "T", "--draft"}},
+		{"an empty title", testHead, "--title is empty", []string{"--title", "", "--draft"}},
+		{"a blank title", testHead, "--title is empty", []string{"--title= \t", "--draft"}},
 		{"a flag without its value", testHead, "needs a value", []string{"--title"}},
 	}
 	for _, tc := range tests {
@@ -152,24 +160,59 @@ func TestDefaultBaseNeedsAnAnswer(t *testing.T) {
 }
 
 func TestRESTStateCalls(t *testing.T) {
+	tests := []struct {
+		name, ghRepo, repo string
+		args               []string
+	}{
+		{"number", "", "vbonnet/dear-agent", []string{"7", "--comment", "why"}},
+		{"number with its sign", "", "vbonnet/dear-agent", []string{"#7", "--comment", "why"}},
+		{"address", "o/other", "vbonnet/dear-agent", []string{"https://github.com/vbonnet/dear-agent/pull/7", "--comment", "why"}},
+		{"inline value", "", "vbonnet/dear-agent", []string{"7", "--comment=why"}},
+		{"short flags", "o/other", "o/r", []string{"-c", "why", "-R", "o/r", "7"}},
+		{"GH_REPO before origin", "o/other", "o/other", []string{"7", "--comment", "why"}},
+	}
 	for verb, state := range map[string]string{"close": "closed", "reopen": "open"} {
-		for _, target := range []string{"7", "#7", "https://github.com/vbonnet/dear-agent/pull/7"} {
-			got, err := restStateCalls(verb, []string{target, "--comment", "why"}, fakeReader(testHead))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := [][]string{
-				{"api", "-X", "POST", "repos/vbonnet/dear-agent/issues/7/comments", "-f", "body=why", "--silent"},
-				{"api", "-X", "PATCH", "repos/vbonnet/dear-agent/pulls/7", "-f", "state=" + state, "--jq", ".html_url"},
-			}
-			if !slices.EqualFunc(got, want, slices.Equal[[]string]) {
-				t.Fatalf("%s %s = %q\nwant %q", verb, target, got, want)
-			}
+		for _, tc := range tests {
+			t.Run(verb+" by "+tc.name, func(t *testing.T) {
+				t.Setenv("GH_REPO", tc.ghRepo)
+				got, err := restStateCalls(verb, tc.args, fakeReader(testHead))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := [][]string{
+					{"api", "-X", "POST", "repos/" + tc.repo + "/issues/7/comments", "-f", "body=why", "--silent"},
+					{"api", "-X", "PATCH", "repos/" + tc.repo + "/pulls/7", "-f", "state=" + state, "--jq", ".html_url"},
+				}
+				if !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+					t.Fatalf("calls = %q\nwant %q", got, want)
+				}
+			})
 		}
 	}
-	for _, args := range [][]string{{"--comment", "why"}, {"my-branch", "--comment", "why"}, {"7", "8", "--comment", "why"}} {
-		if calls, err := restStateCalls("close", args, fakeReader(testHead)); err == nil {
-			t.Fatalf("restStateCalls(%q) = %q, want an error", args, calls)
+}
+
+func TestRESTStateCallsRefuse(t *testing.T) {
+	const notANumber = "is not a pull request number or URL"
+	for _, tc := range []struct {
+		want string
+		args []string
+	}{
+		{"needs one pull request number or URL", []string{"--comment", "why"}},
+		{"needs one pull request number or URL", []string{"7", "8", "--comment", "why"}},
+		{notANumber, []string{"my-branch", "--comment", "why"}},
+		{notANumber, []string{"+7", "--comment", "why"}},
+		{notANumber, []string{"007", "--comment", "why"}},
+		{notANumber, []string{"https://github.com/o/r/pull/007", "--comment", "why"}},
+		{"--delete-branch is not supported", []string{"7", "--comment", "why", "--delete-branch"}},
+		{"-- is not supported", []string{"--comment", "why", "--", "7"}},
+		{"needs a value", []string{"7", "--comment"}},
+		{"not owner/name", []string{"7", "--comment", "why", "--repo", "a/b/../c"}},
+		{"not owner/name", []string{"7", "--comment", "why", "--repo", "github.com/o/r"}},
+		{"not owner/name", []string{"7", "--comment", "why", "--repo", "o/r/"}},
+		{"finding pull request #404", []string{"404", "--comment", "why"}}, // an issue, say
+	} {
+		if calls, err := restStateCalls("close", tc.args, fakeReader(testHead)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("restStateCalls(%q) = %q, %v, want %q", tc.args, calls, err, tc.want)
 		}
 	}
 }
@@ -177,16 +220,18 @@ func TestRESTStateCalls(t *testing.T) {
 // A cloud session must carry the same trace as any other, and must stop at the
 // first call that fails.
 func TestExecGhInCloudSession(t *testing.T) {
-	const answer = `case "$3 $4" in PATCH*|*/pulls) echo https://github.com/vbonnet/dear-agent/pull/7;; esac`
+	const answer = `case "$3 $4" in PATCH*|*/pulls) echo https://github.com/vbonnet/dear-agent/pull/7;; "--jq .number") echo 7;; esac`
+	const failOn = `case "$3 $4" in "--jq .number") echo 7;; %s*) exit 1;; esac`
 	existing := []string{"https://github.com/vbonnet/dear-agent/pull/7", "--comment", "why"}
 	for _, tc := range []struct {
 		name, verb, script, wantErr string
 		args                        []string
 		wantCalls                   int
 	}{
-		{"closes after commenting", "close", answer, "", existing, 2},
-		{"reopens after commenting", "reopen", answer, "", existing, 2},
-		{"does not close when the comment fails", "close", `exit 1`, "gh pr close failed", existing, 1},
+		{"closes after commenting", "close", answer, "", existing, 3},
+		{"reopens after commenting", "reopen", answer, "", existing, 3},
+		{"does not close when the comment fails", "close", fmt.Sprintf(failOn, "POST"), "gh pr close failed", existing, 2},
+		{"says so when only the comment went through", "close", fmt.Sprintf(failOn, "PATCH"), "gh pr close failed", existing, 3},
 		{"creates a draft", "create", answer, "",
 			[]string{"--title", "T", "--body", "why", "--draft", "--repo", "vbonnet/dear-agent", "--head", "feat/x", "--base", "main"}, 1},
 	} {
@@ -242,10 +287,11 @@ func TestCheckRepoSlug(t *testing.T) {
 	}
 }
 
-// SAFE-PR-22: what REST cannot carry stops the request before the preflight.
-func TestRunRefusesUnsupportedFlagBeforePreflight(t *testing.T) {
+// SAFE-PR-22: what REST cannot carry stops the request before the preflight and
+// before GitHub hears of it.
+func TestRunRefusesBeforePreflight(t *testing.T) {
 	bypassCreateWorktreeProtection(t)
-	captureSafePRAudits(t)
+	audits := captureSafePRAudits(t)
 	t.Setenv("CLAUDE_CODE_REMOTE", "true")
 	dir := t.TempDir()
 	writeWayfinderStatus(t, dir, "test-session", "in-progress")
@@ -259,9 +305,44 @@ func TestRunRefusesUnsupportedFlagBeforePreflight(t *testing.T) {
 		t.Error("GitHub was called")
 		return githubExecution{}, nil
 	}
-	err := runContext(context.Background(), []string{"create", "--wayfinder", dir, "--title", "t", "--draft", "--reviewer", "x"})
-	if err == nil || !strings.Contains(err.Error(), "--reviewer is not supported") {
-		t.Fatalf("runContext() = %v, want the flag refused", err)
+	for want, args := range map[string][]string{
+		"--reviewer is not supported": {"create", "--wayfinder", dir, "--title", "t", "--draft", "--reviewer", "x"},
+		"--web is not supported":      {"close", "--wayfinder", dir, "7", "--comment", "why", "--web"},
+	} {
+		if err := runContext(context.Background(), args); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("runContext(%q) = %v, want %q", args, err, want)
+		}
+	}
+	if len(*audits) != 0 {
+		t.Errorf("audits = %+v, want none for a request that never started", *audits)
+	}
+}
+
+// A close leaves the same audit record in a cloud session as anywhere else,
+// also when GitHub took the comment and then refused the change.
+func TestRunAuditsCloudClose(t *testing.T) {
+	bypassCreateWorktreeProtection(t)
+	const address = "https://github.com/vbonnet/dear-agent/pull/7"
+	for patch, wantExit := range map[string]int{"echo " + address: 0, "exit 1": 1} {
+		audits := captureSafePRAudits(t)
+		dir := t.TempDir()
+		writeWayfinderStatus(t, dir, "test-session", "in-progress")
+		script := "#!/bin/sh\ncase \"$3 $4\" in \"--jq .number\") echo 7;; PATCH*) " + patch + ";; esac\n"
+		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("CLAUDE_CODE_REMOTE", "true")
+		err := runContext(context.Background(), []string{"close", "--wayfinder", dir, address, "--comment", "why"})
+		if (err == nil) != (wantExit == 0) {
+			t.Errorf("%s: runContext() = %v", patch, err)
+		}
+		if len(*audits) != 1 {
+			t.Fatalf("%s: audits = %+v, want one", patch, *audits)
+		}
+		if got := (*audits)[0]; got.Verb != "close" || got.ExitCode != wantExit || got.SessionID != "test-session" || (got.PRURL == address) != (wantExit == 0) {
+			t.Errorf("%s: audit = %+v", patch, got)
+		}
 	}
 }
 
@@ -278,22 +359,34 @@ func TestHeadSHAInCloudSession(t *testing.T) {
 	}
 }
 
-// Each session has to run its own gate, in order, and nothing else.
-func TestPreflightTargetsBySession(t *testing.T) {
-	for remote, want := range map[string]string{"": "preflight-full\n", "true": "preflight\ntest-affected\n"} {
+// Each session has to run its own gate, in order, and nothing else, and a
+// failure has to name the gate that ran.
+func TestPreflightBySession(t *testing.T) {
+	for _, tc := range []struct{ remote, fail, ran, message string }{
+		{"", "", "preflight-full\n", ""},
+		{"true", "", "preflight\ntest-affected\n", ""},
+		{"", "preflight-full", "preflight-full\n", "preflight-full failed"},
+		{"true", "preflight", "preflight\n", "preflight and test-affected failed"},
+		{"true", "test-affected", "preflight\ntest-affected\n", "preflight and test-affected failed"},
+	} {
 		dir := t.TempDir()
-		makefile := "preflight preflight-full test-affected:\n\t@echo $@ >> ran\n"
+		makefile := "preflight preflight-full test-affected:\n\t@echo $@ >> ran\n\t@[ $@ != \"" + tc.fail + "\" ]\n"
 		if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("CLAUDE_CODE_REMOTE", remote)
-		args := append([]string{"-C", dir}, preflightTargets()...)
-		if out, err := exec.Command("make", args...).CombinedOutput(); err != nil {
-			t.Fatalf("make %q: %v\n%s", args, err, out)
+		t.Setenv("CLAUDE_CODE_REMOTE", tc.remote)
+		out, err := preflightCommand(dir).CombinedOutput()
+		if (err == nil) != (tc.message == "") {
+			t.Fatalf("remote %q, %q failing: %v\n%s", tc.remote, tc.fail, err, out)
+		}
+		if err != nil {
+			if got := describePreflightFailure("", err).Error(); !strings.HasPrefix(got, tc.message) {
+				t.Errorf("remote %q, %q failing: message = %q, want %q", tc.remote, tc.fail, got, tc.message)
+			}
 		}
 		ran, err := os.ReadFile(filepath.Join(dir, "ran"))
-		if err != nil || string(ran) != want {
-			t.Fatalf("CLAUDE_CODE_REMOTE=%q ran %q (%v), want %q", remote, ran, err, want)
+		if err != nil || string(ran) != tc.ran {
+			t.Errorf("remote %q, %q failing: ran %q (%v), want %q", tc.remote, tc.fail, ran, err, tc.ran)
 		}
 	}
 }

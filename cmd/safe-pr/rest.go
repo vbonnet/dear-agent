@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -46,6 +47,10 @@ func readLine(ctx context.Context, transaction *safepr.WorktreeTransaction, name
 	}
 	out, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+		}
 		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return strings.TrimSpace(string(out)), nil
@@ -119,6 +124,9 @@ func restCreateCalls(args []string, read lineReader) ([][]string, error) {
 	}
 	if len(operands) > 0 {
 		return nil, fmt.Errorf("unexpected argument %q", operands[0])
+	}
+	if strings.TrimSpace(flags["--title"]) == "" {
+		return nil, fmt.Errorf("--title is empty")
 	}
 	if err := requireCloudDraft(flags["--draft"]); err != nil {
 		return nil, err
@@ -195,6 +203,9 @@ func pushedBranch(repo string, read lineReader) (string, error) {
 		return "", err
 	}
 	remote, err := read("gh", "api", "repos/"+repo+"/commits/"+url.PathEscape("heads/"+branch), "--jq", ".sha")
+	if err != nil && !strings.Contains(err.Error(), "HTTP 404") && !strings.Contains(err.Error(), "HTTP 422") {
+		return "", fmt.Errorf("asking GitHub for branch %s: %w", branch, err)
+	}
 	if err != nil || remote != local {
 		return "", fmt.Errorf("branch %s is not on GitHub at %s; publish it with safe-push first", branch, shortSHA(local))
 	}
@@ -223,12 +234,23 @@ func restStateCalls(verb string, args []string, read lineReader) ([][]string, er
 		}
 	} else {
 		number = strings.TrimPrefix(operands[0], "#")
-		if n, err := strconv.Atoi(number); err != nil || n <= 0 {
-			return nil, fmt.Errorf("%q is not a pull request number or URL; a cloud session cannot look one up by branch", operands[0])
-		}
+	}
+	if n, err := strconv.Atoi(number); err != nil || n <= 0 || strconv.Itoa(n) != number {
+		return nil, fmt.Errorf("%q is not a pull request number or URL; a cloud session cannot look one up by branch", operands[0])
+	}
+	if !ok {
 		if repo, err = restRepo(flags["--repo"], read); err != nil {
 			return nil, err
 		}
+	}
+	// An issue takes the comment as well, so be sure this is a pull request
+	// before anything is posted.
+	found, err := read("gh", "api", "repos/"+repo+"/pulls/"+number, "--jq", ".number")
+	if err != nil {
+		return nil, fmt.Errorf("finding pull request #%s in %s: %w", number, repo, err)
+	}
+	if found != number {
+		return nil, fmt.Errorf("finding pull request #%s in %s: GitHub answered %q", number, repo, found)
 	}
 	state := map[string]string{"close": "closed", "reopen": "open"}[verb]
 	return [][]string{
@@ -241,10 +263,14 @@ func restStateCalls(verb string, args []string, read lineReader) ([][]string, er
 
 var repoSlug = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
 
-// restRepo returns owner/name from --repo, or from origin, which
-// validateRemoteURL has already held to the sanctioned organization.
+// restRepo returns owner/name from --repo, from GH_REPO, or from origin, in the
+// order gh looks. validateRemoteURL has already held origin to the sanctioned
+// organization.
 func restRepo(flag string, read lineReader) (string, error) {
 	repo := flag
+	if repo == "" {
+		repo = os.Getenv("GH_REPO")
+	}
 	if repo == "" {
 		origin, err := read("git", "remote", "get-url", "origin")
 		if err != nil {
