@@ -152,7 +152,7 @@ func findRESTFlag(known []restFlag, name string) (restFlag, bool) {
 
 var restCreateFlags = []restFlag{
 	{long: "--title", short: "-t"},
-	{long: "--body", short: "-b"},
+	{long: "--body", short: "-b", mayBeEmpty: true},
 	{long: "--base", short: "-B"},
 	{long: "--head", short: "-H"},
 	{long: "--repo", short: "-R"},

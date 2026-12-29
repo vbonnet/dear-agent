@@ -96,6 +96,8 @@ func TestRESTCreateCallsRefuse(t *testing.T) {
 		{"a branch GitHub does not answer about", "refused", "asking GitHub for branch feat/x", []string{"--title", "T", "--draft"}},
 		{"an empty title", testHead, "--title is empty", []string{"--title", "", "--draft"}},
 		{"a blank title", testHead, "--title is empty", []string{"--title= \t", "--draft"}},
+		{"an empty repository", testHead, "--repo is empty", []string{"--title", "T", "--draft", "--repo="}},
+		{"an empty base", testHead, "-B is empty", []string{"--title", "T", "--draft", "-B", ""}},
 		{"a flag without its value", testHead, "needs a value", []string{"--title"}},
 	}
 	for _, tc := range tests {
