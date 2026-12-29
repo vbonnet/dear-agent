@@ -25,6 +25,9 @@ func githubCalls(ctx context.Context, req *safepr.Request, transaction *safepr.W
 	if !safegit.RESTOnlySession() {
 		return [][]string{stamped}, nil
 	}
+	if err := checkCloudHost(); err != nil {
+		return nil, err
+	}
 	read := func(name string, args ...string) (string, error) {
 		return readLine(ctx, transaction, name, args...)
 	}
@@ -41,6 +44,9 @@ func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
 	if !safegit.RESTOnlySession() {
 		return nil
 	}
+	if err := checkCloudHost(); err != nil {
+		return err
+	}
 	read := func(name string, args ...string) (string, error) {
 		return readLine(ctx, nil, name, args...)
 	}
@@ -53,6 +59,15 @@ func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
 	}
 	_, err := parseRESTState(req.Verb, args, read)
 	return err
+}
+
+// checkCloudHost keeps the REST calls on github.com, the only host safe-pr works
+// with. gh would send a path without a host to GH_HOST.
+func checkCloudHost() error {
+	if host := os.Getenv("GH_HOST"); host != "" && host != "github.com" {
+		return fmt.Errorf("GH_HOST is %q, but safe-pr only works on github.com; unset it", host)
+	}
+	return nil
 }
 
 // lineReader runs a read-only command and returns its trimmed output.
