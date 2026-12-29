@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -18,8 +19,8 @@ import (
 // runs unchanged and none can be weaker here than elsewhere.
 //
 // An operation without an answer is an error. That includes the paged history
-// snapshot: the thread's whole history arrives as one page here, so the
-// commands never need it.
+// snapshot: restHistoryAnswer settles the history itself and returns it as one
+// page, so the commands never need it.
 
 // recentComments is how many comments the GraphQL queries ask for as a tail.
 const recentComments = 20
@@ -71,9 +72,31 @@ func restListAnswer(ctx context.Context, variables map[string]any) ([]byte, erro
 	})
 }
 
+// maxHistoryReads is how often a thread is read for two equal reads in a row.
+const maxHistoryReads = 4
+
+// restSettledThread reads a thread until two reads in a row are equal. One read
+// takes several requests, so an edit in between can leave a mix of old and new
+// comments that never existed together. Two equal reads rule that out: whatever
+// both of them show was there when the first one ended.
+func restSettledThread(ctx context.Context, threadID any) (safegit.CloudThread, error) {
+	last, err := restThread(ctx, threadID)
+	for reads := 1; err == nil && reads < maxHistoryReads; reads++ {
+		t, readErr := restThread(ctx, threadID)
+		if readErr == nil && reflect.DeepEqual(t, last) {
+			return t, nil
+		}
+		last, err = t, readErr
+	}
+	if err != nil {
+		return safegit.CloudThread{}, err
+	}
+	return safegit.CloudThread{}, fmt.Errorf("thread %v changed during each of %d reads, try again", threadID, maxHistoryReads)
+}
+
 // restHistoryAnswer returns every comment of a thread as the only page.
 func restHistoryAnswer(ctx context.Context, threadID any) ([]byte, error) {
-	t, err := restThread(ctx, threadID)
+	t, err := restSettledThread(ctx, threadID)
 	if err != nil {
 		return nil, err
 	}

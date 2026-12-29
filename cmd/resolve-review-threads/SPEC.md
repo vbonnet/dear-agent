@@ -209,6 +209,8 @@ there the commands use those routes behind the same checks.
 
 **RESOLVE-REVIEW-THREADS-96** While a reply is posted from a Claude Code cloud session, which adds its own line to every comment that does not end with it, the system shall end the reply with that line itself, in place of the source's trailing whitespace and of the same line written with CRLF line breaks, so that the text it checks is the text the provider shows; the rest of the reply shall keep every byte.
 
+**RESOLVE-REVIEW-THREADS-97** While a thread's history is read over REST, which takes several requests, the system shall use the history only after two reads in a row are equal, and shall stop without posting when no two of a bounded number of reads are.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/review_thread_reply_safety.feature`
