@@ -217,11 +217,14 @@ func restPRCommits(ctx context.Context, pr restPull, repo string) (any, error) {
 	dates := make([]map[string]time.Time, 0, len(commits))
 	headDated := false
 	for _, c := range commits {
+		if c.SHA == "" || c.Commit.Committer.Date.IsZero() {
+			return nil, fmt.Errorf("listing commits: an entry is missing its SHA or date")
+		}
 		dates = append(dates, map[string]time.Time{"committedDate": c.Commit.Committer.Date})
-		headDated = headDated || (c.SHA == pr.Head.SHA && !c.Commit.Committer.Date.IsZero())
+		headDated = headDated || c.SHA == pr.Head.SHA
 	}
 	if !headDated {
-		return nil, fmt.Errorf("listing commits: no dated entry for head %s among %d commits", pr.Head.SHA, len(commits))
+		return nil, fmt.Errorf("listing commits: no entry for head %s among %d commits", pr.Head.SHA, len(commits))
 	}
 	return dates, nil
 }

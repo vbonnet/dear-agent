@@ -22,16 +22,19 @@ const (
 // and GraphQL included. It returns the path of its call log.
 func cloudGH(t *testing.T, replies map[string]string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "with space")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	var script strings.Builder
-	script.WriteString("#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + dir + "/log\ncase \"$*\" in\n")
+	fmt.Fprintf(&script, "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s/log'\ncase \"$*\" in\n", dir)
 	i := 0
 	for call, reply := range replies {
 		file := filepath.Join(dir, fmt.Sprintf("reply-%d", i))
 		if err := os.WriteFile(file, []byte(reply), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(&script, "  %q) cat %s ;;\n", call, file)
+		fmt.Fprintf(&script, "  %q) cat '%s' ;;\n", call, file)
 		i++
 	}
 	script.WriteString("  *) echo \"HTTP 403: refused: $*\" >&2; exit 1 ;;\nesac\n")
@@ -226,13 +229,17 @@ func TestCloudSoakInputs(t *testing.T) {
 	commit := func(sha, date string) string {
 		return `[[{"sha":"` + sha + `","commit":{"committer":{"date":"` + date + `"}}}]]`
 	}
+	head := commit(cloudHead, "2026-01-01T00:00:00Z")
 	for reply, want := range map[string]string{
-		commit(cloudHead, "2026-01-01T00:00:00Z"):                "",
+		head: "",
 		commit(cloudHead, time.Now().UTC().Format(time.RFC3339)): "s old",
-		commit(cloudBase, "2026-01-01T00:00:00Z"):                "no dated entry for head",
+		commit(cloudBase, "2026-01-01T00:00:00Z"):                "no entry for head",
 		// Over two pages, with the head on the second.
-		`[[{"sha":"` + cloudBase + `","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}],` + commit(cloudHead, "2026-01-01T00:00:00Z")[1:]: "",
-		"null": "no pages", "[]": "no pages", "[null]": "has no list", "[[]]": "no dated entry for head",
+		`[[{"sha":"` + cloudBase + `","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}],` + head[1:]: "",
+		// A head that is fine beside an entry that is not.
+		strings.TrimSuffix(head, "]]") + `,null]]`:                        "missing its SHA or date",
+		strings.TrimSuffix(head, "]]") + `,{"sha":"` + cloudBase + `"}]]`: "missing its SHA or date",
+		"null": "no pages", "[]": "no pages", "[null]": "has no list", "[[]]": "no entry for head",
 	} {
 		replies := cloudReplies()
 		replies[callCommits] = reply
@@ -310,6 +317,29 @@ func TestCloudPRViewTranslates(t *testing.T) {
 	var got reviewerView
 	if view, err := prViewJSON(context.Background(), 7, "o/r", "reviews"); err != nil || json.Unmarshal(view, &got) != nil || len(got.Reviews) != 2 {
 		t.Errorf("reviews over two pages = %s, %v, want both", view, err)
+	}
+}
+
+func TestCloudPRViewRefusedReads(t *testing.T) {
+	for field, call := range map[string]string{"state": callPull, "commits": callCommits, "reviews": callReviews} {
+		replies := cloudReplies()
+		delete(replies, call)
+		cloudGH(t, replies)
+		if view, err := prViewJSON(context.Background(), 7, "o/r", field); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+			t.Errorf("%s without an answer = %s, %v, want GitHub's refusal", field, view, err)
+		}
+	}
+}
+
+// Only the marker a cloud session sets changes the route.
+func TestPRViewKeepsCLIElsewhere(t *testing.T) {
+	for _, marker := range []string{"", "false", "1"} {
+		log := cloudGH(t, map[string]string{"pr view 7 --repo o/r --json state": `{"state":"OPEN"}`})
+		t.Setenv(cloudSessionEnv, marker)
+		if view, err := prViewJSON(context.Background(), 7, "o/r", "state"); err != nil || string(view) != `{"state":"OPEN"}` {
+			calls, _ := os.ReadFile(log)
+			t.Errorf("marker %q: view = %s, %v after %s", marker, view, err, calls)
+		}
 	}
 }
 
