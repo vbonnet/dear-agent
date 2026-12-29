@@ -610,7 +610,8 @@ func countOpenFileDescriptors(t *testing.T) int {
 	return len(entries)
 }
 
-// countMounts returns the number of mounts in /proc/mounts.
+// countMounts counts the mounts below this test's own temporary directories.
+// Tests of other packages mount sandboxes at the same time.
 func countMounts(t *testing.T) int {
 	t.Helper()
 
@@ -620,9 +621,10 @@ func countMounts(t *testing.T) int {
 		return 0
 	}
 
+	test, _, _ := strings.Cut(t.Name(), "/")
 	count := 0
-	for _, line := range string(data) {
-		if line == '\n' {
+	for mount := range strings.Lines(string(data)) {
+		if strings.Contains(mount, "/"+test) {
 			count++
 		}
 	}

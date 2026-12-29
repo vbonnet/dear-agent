@@ -188,6 +188,10 @@ func testLoadWithConcurrency(t *testing.T, provider sandbox.Provider, numSandbox
 	err := os.WriteFile(testFile, []byte("shared test content"), 0644)
 	require.NoError(t, err)
 
+	// The sandboxes outlive the phase that creates them, so their workspaces
+	// belong to the whole test.
+	workspaceRoot := t.TempDir()
+
 	// Storage for created sandboxes
 	sandboxes := make([]*sandbox.Sandbox, numSandboxes)
 	var sandboxMu sync.Mutex
@@ -201,7 +205,10 @@ func testLoadWithConcurrency(t *testing.T, provider sandbox.Provider, numSandbox
 			g.Go(func() error {
 				start := time.Now()
 
-				workspaceDir := t.TempDir()
+				workspaceDir := filepath.Join(workspaceRoot, fmt.Sprint(i))
+				if err := os.Mkdir(workspaceDir, 0o700); err != nil {
+					return err
+				}
 				sb, err := provider.Create(gctx, sandbox.SandboxRequest{
 					SessionID:    fmt.Sprintf("load-%d", i),
 					LowerDirs:    []string{lowerDir},
@@ -458,7 +465,10 @@ func TestLoadTest_ConcurrentWorkload(t *testing.T) {
 		g.Go(func() error {
 			for j := 0; j < opsPerWorker; j++ {
 				// Alternate between create and destroy
-				if j%2 == 0 || len(activeSandboxes) == 0 {
+				mu.Lock()
+				noneActive := len(activeSandboxes) == 0
+				mu.Unlock()
+				if j%2 == 0 || noneActive {
 					// Create operation
 					start := time.Now()
 					workspaceDir := t.TempDir()
@@ -474,16 +484,16 @@ func TestLoadTest_ConcurrentWorkload(t *testing.T) {
 
 					metrics.RecordCreation(time.Since(start))
 
-					mu.Lock()
-					activeSandboxes[sb.ID] = sb
-					mu.Unlock()
-
-					// Quick validation
+					// Quick validation, before another worker can destroy it
 					start = time.Now()
 					if err := provider.Validate(gctx, sb.ID); err != nil {
 						return fmt.Errorf("validate failed: %w", err)
 					}
 					metrics.RecordValidation(time.Since(start))
+
+					mu.Lock()
+					activeSandboxes[sb.ID] = sb
+					mu.Unlock()
 
 				} else {
 					// Destroy operation - pick a random sandbox
