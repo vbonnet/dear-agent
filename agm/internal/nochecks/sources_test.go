@@ -195,6 +195,8 @@ exit 1
 
 func installSourceFakeGH(t *testing.T, body string) {
 	t.Helper()
+	// The fake answers as gh does outside a cloud session.
+	t.Setenv("CLAUDE_CODE_REMOTE", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gh")
 	script := "#!/bin/sh\nset -eu\n" + body
