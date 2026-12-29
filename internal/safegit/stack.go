@@ -141,6 +141,9 @@ func transportName(stacked bool) string {
 	if stacked {
 		return "asynchronous REST merge"
 	}
+	if RESTOnlySession() {
+		return "REST merge"
+	}
 	return "gh pr merge"
 }
 
@@ -167,6 +170,9 @@ func resolveMergeTransport(ctx context.Context, prNum int, repo string) (bool, e
 func mergeArgsForTransport(stacked bool, prNum int, repo, headSHA string) []string {
 	if stacked {
 		return BuildAsyncMergeArgs(prNum, repo, headSHA)
+	}
+	if RESTOnlySession() {
+		return BuildRESTMergeArgs(prNum, repo, headSHA)
 	}
 	return BuildMergeArgs(prNum, repo, headSHA)
 }
