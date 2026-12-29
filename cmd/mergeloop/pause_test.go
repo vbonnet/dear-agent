@@ -69,8 +69,8 @@ func TestMergeLoopFlagDefaults(t *testing.T) {
 	if opts.maxMergesPerTick != 1 || opts.maxMergesPerDay != 10 {
 		t.Errorf("caps = %d/tick %d/day, want 1 and 10", opts.maxMergesPerTick, opts.maxMergesPerDay)
 	}
-	if opts.pauseVariable != DefaultPauseVariable || !strings.HasSuffix(opts.pauseFile, "mergeloop.paused") {
-		t.Errorf("pause defaults = %q, %q", opts.pauseVariable, opts.pauseFile)
+	if opts.pauseLabel != DefaultPauseLabel || opts.pauseVariable != DefaultPauseVariable || !strings.HasSuffix(opts.pauseFile, "mergeloop.paused") {
+		t.Errorf("pause defaults = %q, %q, %q", opts.pauseLabel, opts.pauseVariable, opts.pauseFile)
 	}
 }
 
@@ -78,7 +78,7 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
 	var opts options
 	fs := newMergeLoopFlagSet("tick", &opts)
-	if err := fs.Parse([]string{"--max-merges-per-day", "4", "--pause-variable", ""}); err != nil {
+	if err := fs.Parse([]string{"--max-merges-per-day", "4", "--pause-variable", "", "--pause-label", ""}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := newDriver("o/r", opts)
@@ -126,5 +126,75 @@ func TestClassifyMergeError(t *testing.T) {
 	other := errors.New("merge confirmation timed out")
 	if got := classifyMergeError(other); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("ambiguous error must keep the allowance: got %v", got)
+	}
+}
+
+// MLC-26
+func TestRepoLabelPause(t *testing.T) {
+	const call = "api repos/o/r/issues?state=open&per_page=1&labels=stop+it"
+	for _, tc := range []struct {
+		name, reply     string
+		paused, wantErr bool
+	}{
+		{"nothing carries it", `[]`, false, false},
+		{"an issue carries it", `[{"number":7}]`, true, false},
+		{"no list", `null`, false, true},
+		{"not a list", `{"message":"x"}`, false, true},
+		{"refused", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replies := map[string]string{call: tc.reply}
+			if tc.reply == "" {
+				replies = nil
+			}
+			installCloudGH(t, replies)
+			paused, reason, err := newRepoLabelPause("o/r", "stop it").Paused(context.Background())
+			if (err != nil) != tc.wantErr || paused != tc.paused {
+				t.Fatalf("paused = %t, %v, want %t, error %t", paused, err, tc.paused, tc.wantErr)
+			}
+			if paused && !strings.Contains(reason, "stop it is on #7") {
+				t.Errorf("reason = %q, want the label and its holder", reason)
+			}
+		})
+	}
+	// GitHub would look for a holder of both labels and find none.
+	if _, _, err := newRepoLabelPause("o/r", "stop,it").Paused(context.Background()); err == nil {
+		t.Error("a name with a comma was accepted")
+	}
+	if paused, _, err := newRepoLabelPause("o/r", "").Paused(context.Background()); paused || err != nil {
+		t.Errorf("without a name: paused = %t, %v", paused, err)
+	}
+}
+
+// MLC-27: in a cloud session the variable is unreadable, and only a person's
+// choice to do without it lets the loop run.
+func TestCloudSessionCannotReadThePauseVariable(t *testing.T) {
+	const label = "api repos/o/r/issues?state=open&per_page=1&labels=mergeloop-paused"
+	t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
+	calls := installCloudGH(t, map[string]string{label: `[]`})
+	paused := func(args ...string) (bool, error) {
+		t.Helper()
+		var opts options
+		if err := newMergeLoopFlagSet("tick", &opts).Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		d, err := newDriver("o/r", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paused, _, err := d.Pause.Paused(context.Background())
+		return paused, err
+	}
+	if _, err := paused(); err == nil || !strings.Contains(err.Error(), "--pause-variable=") || !strings.Contains(err.Error(), DefaultPauseLabel) {
+		t.Errorf("err = %v, want the label and the flag named", err)
+	}
+	if _, err := paused("--pause-label="); err == nil || strings.Contains(err.Error(), "label") {
+		t.Errorf("err = %v, want no label named, since none is watched", err)
+	}
+	if engaged, err := paused("--pause-variable="); engaged || err != nil {
+		t.Errorf("paused = %t, %v, want it running on the label", engaged, err)
+	}
+	if strings.Contains(calls(), "actions/variables") {
+		t.Errorf("a refused route was asked: %s", calls())
 	}
 }
