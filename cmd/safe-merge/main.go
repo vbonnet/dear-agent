@@ -170,7 +170,9 @@ Merge execution uses GitHub auto-merge so protected direct-merge policies and
 merge queues remain supported. A pull request in a stack merges through the
 asynchronous REST merge instead, because the provider refuses the auto-merge
 mutation for those. Either way the exact head SHA is pinned, and diagnostics
-name the interface that was actually used.
+name the interface that was actually used. A Claude Code cloud session refuses
+'gh pr' and GraphQL, so there every gate reads GitHub's REST API, one more gate
+asks GitHub whether it would merge, and the merge is a REST squash merge.
 
 Post-merge: the local worktree is removed and local branch deletion is attempted
 on a best-effort basis; a squash merge leaves the gated head off the local base,
