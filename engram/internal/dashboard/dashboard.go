@@ -3,8 +3,12 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/vbonnet/dear-agent/internal/telemetry/agent"
@@ -59,37 +63,36 @@ func Display(opts DisplayOptions) error {
 	}
 }
 
-// openStorage opens the telemetry database.
+// openStorage opens an existing telemetry database. Opening one through the
+// agent package creates a missing file, so a missing database is reported here
+// first: showing metrics must not leave an empty database behind.
 func openStorage(path string) (*agent.Storage, error) {
-	var storage *agent.Storage
-	var err error
-
 	if path == "" {
-		storage, err = agent.NewStorage()
-	} else {
-		storage, err = agent.NewStorageAt(path)
+		path = agent.DefaultDatabasePath()
 	}
-
+	if databaseMissing(path) {
+		//nolint:revive,staticcheck // multi-line CLI-facing help text
+		return nil, fmt.Errorf("telemetry database not found: %s\n\nRun 'engram-telemetry' to initialize telemetry collection.", path)
+	}
+	storage, err := agent.NewStorageAt(path)
 	if err != nil {
-		// Check if file not found
-		if os.IsNotExist(err) || (path != "" && !fileExists(path)) {
-			dbPath := path
-			if dbPath == "" {
-				dbPath = agent.DefaultDatabasePath()
-			}
-			//nolint:revive,staticcheck // multi-line CLI-facing help text
-			return nil, fmt.Errorf("telemetry database not found: %s\n\nRun 'engram-telemetry' to initialize telemetry collection.", dbPath)
-		}
 		return nil, fmt.Errorf("failed to open telemetry database: %w", err)
 	}
-
 	return storage, nil
 }
 
-// fileExists checks if a file exists.
-func fileExists(path string) bool {
+// databaseMissing reports whether nothing exists at path, which may start with
+// "~/" as agent.NewStorageAt accepts.
+func databaseMissing(path string) bool {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false // NewStorageAt reports this error.
+		}
+		path = filepath.Join(home, rest)
+	}
 	_, err := os.Stat(path)
-	return err == nil
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // checkDataExists verifies the database has data.
