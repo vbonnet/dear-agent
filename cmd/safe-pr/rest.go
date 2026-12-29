@@ -25,6 +25,9 @@ func githubCalls(ctx context.Context, req *safepr.Request, transaction *safepr.W
 	if !safegit.RESTOnlySession() {
 		return [][]string{stamped}, nil
 	}
+	if err := checkCloudHost(); err != nil {
+		return nil, err
+	}
 	read := func(name string, args ...string) (string, error) {
 		return readLine(ctx, transaction, name, args...)
 	}
@@ -41,6 +44,9 @@ func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
 	if !safegit.RESTOnlySession() {
 		return nil
 	}
+	if err := checkCloudHost(); err != nil {
+		return err
+	}
 	read := func(name string, args ...string) (string, error) {
 		return readLine(ctx, nil, name, args...)
 	}
@@ -53,6 +59,15 @@ func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
 	}
 	_, err := parseRESTState(req.Verb, args, read)
 	return err
+}
+
+// checkCloudHost keeps the REST calls on github.com, the only host safe-pr works
+// with. gh would send a path without a host to GH_HOST.
+func checkCloudHost() error {
+	if host := os.Getenv("GH_HOST"); host != "" && host != "github.com" {
+		return fmt.Errorf("GH_HOST is %q, but safe-pr only works on github.com; unset it", host)
+	}
+	return nil
 }
 
 // lineReader runs a read-only command and returns its trimmed output.
@@ -81,6 +96,7 @@ func readLine(ctx context.Context, transaction *safepr.WorktreeTransaction, name
 type restFlag struct {
 	long, short string
 	boolean     bool
+	mayBeEmpty  bool
 }
 
 // parseRESTFlags splits gh arguments into flag values and operands. A flag it
@@ -115,6 +131,11 @@ func parseRESTFlags(args []string, known []restFlag) (map[string]string, []strin
 			}
 			value = strconv.FormatBool(parsed)
 		}
+		// gh reads an empty --repo as none, so a variable that is not set would
+		// send the request to another repository.
+		if value == "" && !flag.mayBeEmpty {
+			return nil, nil, fmt.Errorf("%s is empty", name)
+		}
 		values[flag.long] = value
 	}
 	return values, operands, nil
@@ -131,7 +152,7 @@ func findRESTFlag(known []restFlag, name string) (restFlag, bool) {
 
 var restCreateFlags = []restFlag{
 	{long: "--title", short: "-t"},
-	{long: "--body", short: "-b"},
+	{long: "--body", short: "-b", mayBeEmpty: true},
 	{long: "--base", short: "-B"},
 	{long: "--head", short: "-H"},
 	{long: "--repo", short: "-R"},
@@ -234,7 +255,7 @@ func pushedBranch(repo string, read lineReader) (string, error) {
 }
 
 var restStateFlags = []restFlag{
-	{long: "--comment", short: "-c"},
+	{long: "--comment", short: "-c", mayBeEmpty: true},
 	{long: "--repo", short: "-R"},
 }
 
@@ -307,6 +328,9 @@ func restRepo(flag string, read lineReader) (string, error) {
 		repo = os.Getenv("GH_REPO")
 	}
 	if repo == "" {
+		if err := checkOriginIsDefault(read); err != nil {
+			return "", err
+		}
 		origin, err := read("git", "remote", "get-url", "origin")
 		if err != nil {
 			return "", err
@@ -314,6 +338,34 @@ func restRepo(flag string, read lineReader) (string, error) {
 		repo = strings.TrimSuffix(strings.TrimPrefix(origin, "https://github.com/"), ".git")
 	}
 	return repo, checkRepoSlug(repo)
+}
+
+// checkOriginIsDefault refuses to take origin for the repository where gh would
+// take another: with a default that `gh repo set-default` saved, or with a
+// second remote that gh may put first.
+func checkOriginIsDefault(read lineReader) error {
+	config, err := read("git", "config", "--list", "-z")
+	if err != nil {
+		return err
+	}
+	remotes := make(map[string]bool)
+	chosen := false
+	for entry := range strings.SplitSeq(config, "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		name, isRemote := strings.CutPrefix(key, "remote.")
+		if remote, ok := strings.CutSuffix(name, ".gh-resolved"); isRemote && ok {
+			if remote != "origin" || value != "base" {
+				return fmt.Errorf("gh has another default repository than origin (%s=%s); name the one you mean with --repo", key, value)
+			}
+			chosen = true
+		} else if remote, ok := strings.CutSuffix(name, ".url"); isRemote && ok {
+			remotes[remote] = true
+		}
+	}
+	if !chosen && len(remotes) > 1 {
+		return errors.New("this checkout has more than one remote; name the repository you mean with --repo")
+	}
+	return nil
 }
 
 // checkRepoSlug keeps a repository name from changing the API path it goes
