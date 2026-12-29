@@ -618,24 +618,43 @@ func countOpenFileDescriptors(t *testing.T) int {
 
 // countMounts counts the mount points below root. Tests of other packages mount
 // sandboxes at the same time, so a count of all mounts would include theirs.
+// Workers call it too, so it must not end the test.
 func countMounts(t *testing.T, root string) int {
 	t.Helper()
 
 	root, err := filepath.EvalSymlinks(root)
-	require.NoError(t, err)
+	if !assert.NoError(t, err) {
+		return 0
+	}
 	data, err := os.ReadFile("/proc/mounts")
 	if err != nil {
 		t.Logf("Warning: could not read /proc/mounts: %v", err)
 		return 0
 	}
 
+	return countMountsBelow(string(data), root)
+}
+
+// countMountsBelow counts the records of /proc/mounts whose mount point lies
+// below root. The kernel escapes these four characters in a path.
+func countMountsBelow(mounts, root string) int {
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	count := 0
-	for mount := range strings.Lines(string(data)) {
+	for mount := range strings.Lines(mounts) {
 		fields := strings.Fields(mount)
-		if len(fields) > 1 && strings.HasPrefix(fields[1], root+"/") {
+		if len(fields) > 1 && strings.HasPrefix(unescape.Replace(fields[1]), root+"/") {
 			count++
 		}
 	}
 
 	return count
+}
+
+func TestCountMountsBelow(t *testing.T) {
+	mounts := `overlay /tmp/my\040tests/a\134b/1/merged overlay rw 0 0
+overlay /tmp/my\040tests/a\134b/2/merged overlay rw 0 0
+overlay /tmp/my\040tests/a\134b-sibling/1/merged overlay rw 0 0
+/tmp/my\040tests/a\134b/source /elsewhere ext4 rw 0 0
+`
+	assert.Equal(t, 2, countMountsBelow(mounts, `/tmp/my tests/a\b`))
 }
