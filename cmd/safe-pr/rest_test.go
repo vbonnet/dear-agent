@@ -210,6 +210,8 @@ func TestRESTStateCallsRefuse(t *testing.T) {
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "a/b/../c"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "github.com/o/r"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "o/r/"}},
+		{"--repo is empty", []string{"7", "--comment", "why", "--repo="}},
+		{"-R is empty", []string{"7", "--comment", "why", "-R", ""}},
 		{"finding pull request #404", []string{"404", "--comment", "why"}}, // an issue, say
 	} {
 		if calls, err := restStateCalls("close", tc.args, fakeReader(testHead)); err == nil || !strings.Contains(err.Error(), tc.want) {

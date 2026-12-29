@@ -96,6 +96,7 @@ func readLine(ctx context.Context, transaction *safepr.WorktreeTransaction, name
 type restFlag struct {
 	long, short string
 	boolean     bool
+	mayBeEmpty  bool
 }
 
 // parseRESTFlags splits gh arguments into flag values and operands. A flag it
@@ -129,6 +130,11 @@ func parseRESTFlags(args []string, known []restFlag) (map[string]string, []strin
 				return nil, nil, fmt.Errorf("%s: %w", name, err)
 			}
 			value = strconv.FormatBool(parsed)
+		}
+		// gh reads an empty --repo as none, so a variable that is not set would
+		// send the request to another repository.
+		if value == "" && !flag.mayBeEmpty {
+			return nil, nil, fmt.Errorf("%s is empty", name)
 		}
 		values[flag.long] = value
 	}
@@ -249,7 +255,7 @@ func pushedBranch(repo string, read lineReader) (string, error) {
 }
 
 var restStateFlags = []restFlag{
-	{long: "--comment", short: "-c"},
+	{long: "--comment", short: "-c", mayBeEmpty: true},
 	{long: "--repo", short: "-R"},
 }
 
