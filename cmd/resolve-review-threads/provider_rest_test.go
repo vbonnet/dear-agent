@@ -276,12 +276,24 @@ func unansweredCloudThread(first int64) cloudGHThread {
 	return thread
 }
 
+// longCloudThread has more comments than the tail that the commands look at, so
+// its opening one is outside it. The author has the last word.
+func longCloudThread() cloudGHThread {
+	thread := answeredCloudThread(1)
+	for id := int64(3); id <= 2*recentComments+4; id += 2 {
+		thread.Comments = append(thread.Comments, answeredCloudThread(id).Comments...)
+	}
+	return thread
+}
+
 func TestCloudResolve(t *testing.T) {
 	const thread = "rest/o/r/7/1"
 	const resolve, unresolve = "ccr/comments/1/resolve", "ccr/comments/1/unresolve"
 	unlisted := unansweredCloudThread(1)
 	unlisted.Unlisted = true
 	late := &cloudGHComment{ID: 9, Author: "reviewer[bot]", Body: "wait"}
+	longUnanswered := longCloudThread()
+	longUnanswered.Comments = append(longUnanswered.Comments, cloudGHComment{ID: 99, Author: "reviewer[bot]", Body: "not yet"})
 
 	tests := []struct {
 		name     string
@@ -295,6 +307,10 @@ func TestCloudResolve(t *testing.T) {
 		{"answered", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}},
 			[]string{"resolve", thread}, 0, []string{resolve}, true, "resolved rest/o/r/7/1 (isResolved=true)"},
 		{"unanswered", cloudGHState{Threads: []cloudGHThread{unansweredCloudThread(1)}},
+			[]string{"resolve", thread}, 1, nil, false, "unanswered (last word: @reviewer)"},
+		{"answered, longer than the tail", cloudGHState{Threads: []cloudGHThread{longCloudThread()}},
+			[]string{"resolve", thread}, 0, []string{resolve}, true, "resolved rest/o/r/7/1 (isResolved=true)"},
+		{"unanswered, longer than the tail", cloudGHState{Threads: []cloudGHThread{longUnanswered}},
 			[]string{"resolve", thread}, 1, nil, false, "unanswered (last word: @reviewer)"},
 		{"unanswered but forced", cloudGHState{Threads: []cloudGHThread{unansweredCloudThread(1)}},
 			[]string{"resolve", thread, "--force"}, 0, []string{resolve}, true, "isResolved=true"},

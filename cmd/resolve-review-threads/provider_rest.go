@@ -62,8 +62,9 @@ func restListAnswer(ctx context.Context, variables map[string]any) ([]byte, erro
 	nodes := make([]any, 0, len(threads))
 	for _, t := range threads {
 		if t.Gap != "" {
-			// With only its opening comment the thread reads as unanswered, and
-			// resolve-all reads it again before it decides.
+			// With only its opening comment, which every listed thread has, the
+			// thread reads as unanswered, and resolve-all reads it again before
+			// it decides.
 			t.Comments = t.Comments[:1]
 		}
 		nodes = append(nodes, restThreadJSON(t))
