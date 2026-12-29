@@ -41,6 +41,8 @@ type cloudGHState struct {
 	LateOn string
 	// LateUnlisted keeps that comment out of the thread list.
 	LateUnlisted bool
+	// Rival resolves a thread again right after it is reopened.
+	Rival bool
 	// BlindAfter makes every read fail once this change was asked for.
 	BlindAfter string
 }
@@ -107,7 +109,7 @@ func (s *cloudGHState) answer(call string) (reply string, ok bool) {
 			t.Resolved = true
 			return "{}", true
 		case fmt.Sprintf("ccr/comments/%d/unresolve", t.Comments[0].ID):
-			t.Resolved = false
+			t.Resolved = s.Rival
 			return "{}", true
 		}
 	}
@@ -251,8 +253,10 @@ func TestCloudResolve(t *testing.T) {
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "last comment changed"},
 		{"a late comment the list leaves out", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Late: late, LateOn: resolve, LateUnlisted: true},
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "it was reopened"},
+		{"a late comment the list leaves out, and a rival that resolves", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Late: late, LateOn: resolve, LateUnlisted: true, Rival: true},
+			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, true, "it is still resolved"},
 		{"no way to check afterwards", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, BlindAfter: resolve},
-			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "it was reopened"},
+			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "it may still be resolved, since its state could not be read"},
 		{"a late comment the list leaves out, after a reported failure", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, Late: late, LateOn: resolve, LateUnlisted: true, Drop: "/1/resolve"},
 			[]string{"resolve", thread}, 1, []string{resolve, unresolve}, false, "it was reopened"},
 		{"no way to check afterwards, nor to reopen", cloudGHState{Threads: []cloudGHThread{answeredCloudThread(1)}, BlindAfter: resolve, Refuse: unresolve},
