@@ -51,6 +51,11 @@ func TestApplyNprocLimit_CurrentProcess(t *testing.T) {
 			t.Errorf("restore own RLIMIT_NPROC: %v", err)
 		}
 	})
+	// Start just below it, so that a call that does nothing is noticed.
+	lower := unix.Rlimit{Cur: current.Max - 1, Max: current.Max}
+	if err := unix.Setrlimit(unix.RLIMIT_NPROC, &lower); err != nil {
+		t.Fatalf("lower own RLIMIT_NPROC: %v", err)
+	}
 	if err := ApplyNprocLimit(os.Getpid(), current.Max); err != nil {
 		t.Fatalf("ApplyNprocLimit on self failed: %v", err)
 	}
