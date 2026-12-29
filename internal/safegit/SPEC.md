@@ -20,7 +20,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-02** When building push arguments, the system shall clear inherited credential helpers and install the GitHub CLI helper as the only helper.
 
-**SAFEGIT-03** When a push exceeds its timeout, the system shall return an error that states the push did not complete.
+**SAFEGIT-03** When a push, or the fetch of a rebase, exceeds its timeout, the system shall stop Git and return an error that states it did not complete, without needing a timeout command on the machine.
 
 **SAFEGIT-04** When a rebase targets a protected branch, the system shall reject the rebase before invoking git.
 
