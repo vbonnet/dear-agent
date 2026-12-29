@@ -73,7 +73,7 @@ func cloudReplies() map[string]string {
 		callRules:    `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Build","integration_id":15368}]}}]]`,
 		callBranch:   `{"name":"main","protected":true,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}`,
 		callRuns:     cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":1}}`),
-		callActions:  `[{"total_count":3,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":2},{"workflow_id":8,"event":"pull_request","check_suite_id":3}]}]`,
+		callActions:  `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"pull_request","check_suite_id":1},{"workflow_id":8,"run_number":3,"event":"pull_request","check_suite_id":3}]}]`,
 		callStatuses: `[{"total_count":0,"statuses":[]}]`,
 	}
 }
@@ -110,6 +110,13 @@ func TestCloudGates(t *testing.T) {
 	set := func(call, reply string) func(map[string]string) {
 		return func(r map[string]string) { r[call] = reply }
 	}
+	// twice has the workflow of suite 1 run again, as suite 2.
+	twice := func(runs ...string) func(map[string]string) {
+		return func(r map[string]string) {
+			r[callRuns] = cloudRuns(len(runs), runs...)
+			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"pull_request","check_suite_id":1},{"workflow_id":9,"run_number":2,"event":"pull_request","check_suite_id":2}]}]`
+		}
+	}
 	classic := func(protection string) func(map[string]string) {
 		return set(callBranch, `{"name":"main","protection":`+protection+`}`)
 	}
@@ -138,9 +145,11 @@ func TestCloudGates(t *testing.T) {
 			r[callRuns] = cloudRuns(0)
 			r[callStatuses] = `[{"total_count":1,"statuses":[{"context":"Build","state":"success"}]}]`
 		}, "checks still pending: Build"},
-		{"a rerun replaces the failure", set(callRuns, cloudRuns(2, build(1, "failure", early), build(2, "success", late))), ""},
-		{"a rerun that fails replaces the pass", set(callRuns, cloudRuns(2, build(2, "failure", late), build(1, "success", early))), "checks failed: Build"},
-		{"a rerun still going", set(callRuns, cloudRuns(2, build(1, "success", late), `{"name":"Build","status":"queued","conclusion":null,"app":{"id":15368},"check_suite":{"id":2}}`)), "checks still pending: Build"},
+		{"a rerun replaces the failure", twice(build(1, "failure", early), build(2, "success", late)), ""},
+		{"a rerun that fails replaces the pass", twice(build(2, "failure", late), build(1, "success", early)), "checks failed: Build"},
+		{"a rerun still going", twice(build(1, "success", late), `{"name":"Build","status":"queued","conclusion":null,"app":{"id":15368},"check_suite":{"id":2}}`), "checks still pending: Build"},
+		{"a rerun that has not come to the check yet", twice(build(1, "success", early)), "checks still pending: Build"},
+		{"a run by hand does not count", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"workflow_dispatch","check_suite_id":1}]}]`), "checks still pending: Build"},
 		{"another workflow's failure is not a rerun", set(callRuns, cloudRuns(2, build(3, "failure", early), build(1, "success", late))), "checks failed: Build"},
 		{"an unlisted suite's failure is not a rerun", set(callRuns, cloudRuns(2, build(99, "failure", early), build(1, "success", late))), "checks failed: Build"},
 		{"a count below zero", func(r map[string]string) {
@@ -159,20 +168,21 @@ func TestCloudGates(t *testing.T) {
 		{"a check run without its suite", set(callRuns, cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"success","app":{"id":15368}}`)), "missing its name, status or suite"},
 		{"a completed check with a null conclusion", set(callRuns, cloudRuns(1, `{"name":"Build","status":"completed","conclusion":null,"app":{"id":15368},"check_suite":{"id":1}}`)), "completed without a conclusion"},
 		{"a completed check with an empty conclusion", set(callRuns, cloudRuns(1, build(1, "", early))), "completed without a conclusion"},
-		{"two runs with no telling which is newer", set(callRuns, cloudRuns(2, build(1, "success", early), build(2, "failure", early))), "checks failed: Build"},
+		{"two runs with no telling which is newer", twice(build(1, "success", early), build(2, "failure", early)), "checks failed: Build"},
 		{"a rule without its type", set(callRules, `[[{}]]`), "missing its type"},
 		{"a status without its state", set(callStatuses, `[{"total_count":1,"statuses":[{"context":"x"}]}]`), "missing its context or state"},
 		{"workflow runs over two pages", func(r map[string]string) {
 			r[callRuns] = cloudRuns(2, build(1, "failure", early), build(2, "success", late))
-			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]},{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":2}]}]`
+			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"pull_request","check_suite_id":1}]},{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":2,"event":"pull_request","check_suite_id":2}]}]`
 		}, ""},
-		{"a workflow run without its workflow", set(callActions, `[{"total_count":1,"workflow_runs":[{"event":"pull_request","check_suite_id":1}]}]`), "missing its workflow, event or suite"},
-		{"a workflow run without its event", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"check_suite_id":1}]}]`), "missing its workflow, event or suite"},
-		{"a workflow run without its suite", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"event":"pull_request"}]}]`), "missing its workflow, event or suite"},
-		{"a suite listed twice", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"push","check_suite_id":1}]}]`), ""},
+		{"a workflow run without its workflow", set(callActions, `[{"total_count":1,"workflow_runs":[{"run_number":1,"event":"pull_request","check_suite_id":1}]}]`), "missing its workflow, event, suite or number"},
+		{"a workflow run without its event", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"check_suite_id":1}]}]`), "missing its workflow, event, suite or number"},
+		{"a workflow run without its suite", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"event":"pull_request"}]}]`), "missing its workflow, event, suite or number"},
+		{"a workflow run without its number", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]}]`), "missing its workflow, event, suite or number"},
+		{"a suite listed twice", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"push","check_suite_id":1},{"workflow_id":9,"run_number":1,"event":"push","check_suite_id":1}]}]`), ""},
 		{"another event's failure is not a rerun", func(r map[string]string) {
 			r[callRuns] = cloudRuns(2, build(1, "failure", early), build(2, "success", late))
-			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":2}]}]`
+			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"push","check_suite_id":1},{"workflow_id":9,"run_number":2,"event":"pull_request","check_suite_id":2}]}]`
 		}, "checks failed: Build"},
 		{"a status answers for no app in particular", func(r map[string]string) {
 			r[callRules] = `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Deploy"}]}}]]`
@@ -182,10 +192,10 @@ func TestCloudGates(t *testing.T) {
 			r[callRules] = `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Deploy"}]}}]]`
 			r[callStatuses] = `[{"total_count":1,"statuses":[{"context":"Deploy","state":"failure"}]}]`
 		}, "checks failed: Deploy"},
-		{"a suite of two workflows", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":8,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
-		{"a suite of two workflows, the other way round", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":8,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
-		{"a suite of two events", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":1}]}]`), "suite 1 belongs to both"},
-		{"workflow runs cut short", set(callActions, `[{"total_count":3,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]},{"total_count":3,"workflow_runs":[]}]`), "listing workflow runs: got 1 of 3"},
+		{"a suite of two workflows", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"push","check_suite_id":1},{"workflow_id":8,"run_number":1,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
+		{"a suite of two workflows, the other way round", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":8,"run_number":1,"event":"push","check_suite_id":1},{"workflow_id":9,"run_number":1,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
+		{"a suite of two events", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"push","check_suite_id":1},{"workflow_id":9,"run_number":1,"event":"pull_request","check_suite_id":1}]}]`), "suite 1 belongs to both"},
+		{"workflow runs cut short", set(callActions, `[{"total_count":3,"workflow_runs":[{"workflow_id":9,"run_number":1,"event":"pull_request","check_suite_id":1}]},{"total_count":3,"workflow_runs":[]}]`), "listing workflow runs: got 1 of 3"},
 		{"a base with a slash", func(r map[string]string) {
 			for _, call := range []string{callPull, callRules, callBranch} {
 				reply := r[call]

@@ -272,12 +272,17 @@ type restCheck struct {
 	completed bool
 	started   time.Time
 	source    string // workflow and event, or the suite when it has neither
+
+	// GitHub does not count these toward a required check: a run of a workflow
+	// that a newer run has replaced, and one started by an event that says
+	// nothing about the pull request, such as workflow_dispatch.
+	replaced, ineligible bool
 }
 
 // satisfies reports whether the check answers a required identity. A commit
 // status does not say which app posted it, so it never answers a scoped one.
 func (c restCheck) satisfies(want requiredCheckIdentity) bool {
-	if c.Name != want.Context {
+	if c.Name != want.Context || c.replaced || c.ineligible {
 		return false
 	}
 	return !want.Scoped || (!c.isStatus && c.appID == want.IntegrationID)
@@ -354,7 +359,7 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing check runs: %w", err)
 	}
-	sources, err := restSuiteSources(ctx, repo, sha)
+	suites, err := restWorkflowSuites(ctx, repo, sha)
 	if err != nil {
 		return nil, err
 	}
@@ -374,8 +379,9 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 		if r.StartedAt != nil {
 			check.started = *r.StartedAt
 		}
-		check.source = sources[r.CheckSuite.ID]
-		if check.source == "" {
+		if suite, ok := suites[r.CheckSuite.ID]; ok {
+			check.source, check.replaced, check.ineligible = suite.source, suite.replaced, !requiredCheckEvents[suite.event]
+		} else {
 			check.source = "suite " + strconv.FormatInt(r.CheckSuite.ID, 10)
 		}
 		checks = append(checks, check)
@@ -383,11 +389,26 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 	return checks, nil
 }
 
-// restSuiteSources names the workflow and event behind each check suite, which
+// requiredCheckEvents are the events whose workflow runs GitHub lets answer a
+// required check, as listed under "Troubleshooting required status checks".
+var requiredCheckEvents = map[string]bool{
+	"push": true, "pull_request": true, "pull_request_review": true, "pull_request_target": true,
+	"deployment": true, "deployment_status": true, "merge_group": true,
+}
+
+// workflowSuite is the check suite of one workflow run.
+type workflowSuite struct {
+	source, event string
+	number        int64 // counts up over the runs of a workflow
+	replaced      bool
+}
+
+// restWorkflowSuites names the workflow and event behind each check suite, which
 // is what tells a rerun of a check from a different check of the same name.
-func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, error) {
+func restWorkflowSuites(ctx context.Context, repo, sha string) (map[int64]workflowSuite, error) {
 	type run struct {
 		WorkflowID   int64  `json:"workflow_id"`
+		RunNumber    int64  `json:"run_number"`
 		Event        string `json:"event"`
 		CheckSuiteID int64  `json:"check_suite_id"`
 	}
@@ -407,18 +428,24 @@ func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, 
 	if err != nil {
 		return nil, fmt.Errorf("listing workflow runs: %w", err)
 	}
-	sources := make(map[int64]string)
+	suites := make(map[int64]workflowSuite)
+	newest := make(map[string]int64)
 	for _, r := range runs {
-		if r.WorkflowID == 0 || r.Event == "" || r.CheckSuiteID == 0 {
-			return nil, fmt.Errorf("listing workflow runs: an entry is missing its workflow, event or suite")
+		if r.WorkflowID == 0 || r.Event == "" || r.CheckSuiteID == 0 || r.RunNumber <= 0 {
+			return nil, fmt.Errorf("listing workflow runs: an entry is missing its workflow, event, suite or number")
 		}
-		source := fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
-		if known, ok := sources[r.CheckSuiteID]; ok && known != source {
-			return nil, fmt.Errorf("listing workflow runs: suite %d belongs to both %s and %s", r.CheckSuiteID, known, source)
+		suite := workflowSuite{source: fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event), event: r.Event, number: r.RunNumber}
+		if known, ok := suites[r.CheckSuiteID]; ok && known != suite {
+			return nil, fmt.Errorf("listing workflow runs: suite %d belongs to both %s and %s", r.CheckSuiteID, known.source, suite.source)
 		}
-		sources[r.CheckSuiteID] = source
+		suites[r.CheckSuiteID] = suite
+		newest[suite.source] = max(newest[suite.source], suite.number)
 	}
-	return sources, nil
+	for id, suite := range suites {
+		suite.replaced = suite.number < newest[suite.source]
+		suites[id] = suite
+	}
+	return suites, nil
 }
 
 // latestChecks keeps the newest run per app, name and source, as `gh pr
