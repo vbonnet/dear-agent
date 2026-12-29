@@ -295,12 +295,34 @@ var runPreflightFull = func(dir string, transaction *safepr.WorktreeTransaction)
 	}
 	if err := cmd.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("preflight-full failed — fix issues before creating PR (timed out after %s)", preflightTimeout)
+			return fmt.Errorf("%s failed — fix issues before creating PR (timed out after %s)", preflightName(), preflightTimeout)
 		}
 		return describePreflightFailure(gateLog, err)
 	}
 	return nil
 }
+
+// preflightTargets names the make targets create runs first.
+//
+// A cloud session gets a shorter gate for now. The full suite does not pass
+// there even on an unchanged main (the session runs as root with an older Git),
+// so holding pull requests to it would only stop them. In exchange the pull
+// request has to be a draft (restCreateCalls), and CI still runs the full suite
+// before safe-merge will merge. Once the suite passes in a cloud session,
+// delete the short gate here and requireCloudDraft with it.
+func preflightTargets() []string {
+	if safegit.RESTOnlySession() {
+		return []string{"preflight", "test-affected"}
+	}
+	return []string{"preflight-full"}
+}
+
+func preflightCommand(dir string) *exec.Cmd {
+	// #nosec G204 -- fixed target names; make receives them without a shell.
+	return exec.Command("make", append([]string{"-C", dir}, preflightTargets()...)...)
+}
+
+func preflightName() string { return strings.Join(preflightTargets(), " and ") }
 
 // preflightGateLogEnv names the file scripts/preflight.sh writes its failing
 // gate to. The first line is the gate name; any further lines are details the
@@ -317,13 +339,13 @@ const preflightGateDetailLimit = 10
 func describePreflightFailure(gateLog string, runErr error) error {
 	gate, details := readPreflightGateReport(gateLog)
 	if gate == "" {
-		return fmt.Errorf("preflight-full failed — fix issues before creating PR: %w", runErr)
+		return fmt.Errorf("%s failed — fix issues before creating PR: %w", preflightName(), runErr)
 	}
 	if len(details) == 0 {
-		return fmt.Errorf("preflight-full failed at gate %q — fix it before creating PR", gate)
+		return fmt.Errorf("%s failed at gate %q — fix it before creating PR", preflightName(), gate)
 	}
-	return fmt.Errorf("preflight-full failed at gate %q — fix it before creating PR:\n  %s",
-		gate, strings.Join(details, "\n  "))
+	return fmt.Errorf("%s failed at gate %q — fix it before creating PR:\n  %s",
+		preflightName(), gate, strings.Join(details, "\n  "))
 }
 
 // readPreflightGateReport reads the gate name and its detail lines. A missing
@@ -365,7 +387,7 @@ func runPreflightGuard(dir string) error {
 	if err := closeOnExec(preflightTransactionGuardFD); err != nil {
 		return fmt.Errorf("mark transaction guard close-on-exec: %w", err)
 	}
-	cmd := exec.Command("make", "-C", guardDir, "preflight-full")
+	cmd := preflightCommand(guardDir)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
@@ -739,9 +761,12 @@ Flags:
   -h, --help          show this help
 
 All other arguments pass through to 'gh pr create' / 'gh pr close' / 'gh pr reopen'.
-In a Claude Code cloud session, where 'gh pr' is refused, close and reopen go
-through GitHub's REST API. They take only --comment and --repo there, and
-anything else is refused rather than dropped. create does not work there yet.
+In a Claude Code cloud session, where 'gh pr' is refused, the same steps go
+through GitHub's REST API. There, create takes only --title, --body, --base,
+--head, --repo and --draft, close and reopen take only --comment and --repo, and
+anything else is refused rather than dropped. create runs 'make preflight' and
+'make test-affected' there instead of 'make preflight-full', which does not pass
+in a cloud session yet, so it opens drafts only. CI still runs the full suite.
 The session trace is stamped into the PR body (create) or comment (close/reopen).
 On create, 'make preflight-full' is run first to ensure local build/test/lint
 health before the PR hits CI (shift-left gate). Use --skip-preflight only for

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -27,11 +28,11 @@ func githubCalls(ctx context.Context, req *safepr.Request, transaction *safepr.W
 	if err := checkCloudHost(); err != nil {
 		return nil, err
 	}
-	if req.Verb == "create" {
-		return nil, errCloudCreate
-	}
 	read := func(name string, args ...string) (string, error) {
 		return readLine(ctx, transaction, name, args...)
+	}
+	if req.Verb == "create" {
+		return restCreateCalls(stamped[2:], read)
 	}
 	return restStateCalls(req.Verb, stamped[2:], read)
 }
@@ -46,12 +47,17 @@ func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
 	if err := checkCloudHost(); err != nil {
 		return err
 	}
-	if req.Verb == "create" {
-		return errCloudCreate
-	}
-	_, err := parseRESTState(req.Verb, req.StampedArgs()[2:], func(name string, args ...string) (string, error) {
+	read := func(name string, args ...string) (string, error) {
 		return readLine(ctx, nil, name, args...)
-	})
+	}
+	args := req.StampedArgs()[2:]
+	if req.Verb == "create" {
+		// The preflight can take long, so find out now that the branch is not
+		// on GitHub. githubCalls looks again afterwards.
+		_, err := restCreateCalls(args, read)
+		return err
+	}
+	_, err := parseRESTState(req.Verb, args, read)
 	return err
 }
 
@@ -63,8 +69,6 @@ func checkCloudHost() error {
 	}
 	return nil
 }
-
-var errCloudCreate = errors.New("a cloud session cannot open a pull request yet; only close and reopen go over REST")
 
 // lineReader runs a read-only command and returns its trimmed output.
 type lineReader func(name string, args ...string) (string, error)
@@ -144,6 +148,110 @@ func findRESTFlag(known []restFlag, name string) (restFlag, bool) {
 		}
 	}
 	return restFlag{}, false
+}
+
+var restCreateFlags = []restFlag{
+	{long: "--title", short: "-t"},
+	{long: "--body", short: "-b", mayBeEmpty: true},
+	{long: "--base", short: "-B"},
+	{long: "--head", short: "-H"},
+	{long: "--repo", short: "-R"},
+	{long: "--draft", short: "-d", boolean: true},
+}
+
+func restCreateCalls(args []string, read lineReader) ([][]string, error) {
+	flags, operands, err := parseRESTFlags(args, restCreateFlags)
+	if err != nil {
+		return nil, err
+	}
+	if len(operands) > 0 {
+		return nil, fmt.Errorf("unexpected argument %q", operands[0])
+	}
+	if strings.TrimSpace(flags["--title"]) == "" {
+		return nil, fmt.Errorf("--title is empty")
+	}
+	if err := requireCloudDraft(flags["--draft"]); err != nil {
+		return nil, err
+	}
+	repo, err := restRepo(flags["--repo"], read)
+	if err != nil {
+		return nil, err
+	}
+	head := flags["--head"]
+	if head == "" {
+		if head, err = pushedBranch(repo, read); err != nil {
+			return nil, err
+		}
+	}
+	base := flags["--base"]
+	if base == "" {
+		if base, err = defaultBase(repo, head, read); err != nil {
+			return nil, err
+		}
+	}
+	return [][]string{{
+		"api", "-X", "POST", "repos/" + repo + "/pulls",
+		"-f", "title=" + flags["--title"], "-f", "body=" + flags["--body"],
+		"-f", "base=" + base, "-f", "head=" + head, "-F", "draft=true",
+		"--jq", ".html_url",
+	}}, nil
+}
+
+// defaultBase returns the base gh would pick for head without --base: the one
+// configured for the branch, or else the repository's default branch.
+func defaultBase(repo, head string, read lineReader) (string, error) {
+	branch := head
+	if _, name, ok := strings.Cut(head, ":"); ok {
+		branch = name // gh drops the owner of owner:branch here too
+	}
+	base, err := read("git", "config", "--default", "", "--get", "branch."+branch+".gh-merge-base")
+	if err != nil {
+		return "", fmt.Errorf("reading the merge base configured for %s: %w", branch, err)
+	}
+	if base != "" {
+		return base, nil
+	}
+	if base, err = read("gh", "api", "repos/"+repo, "--jq", ".default_branch // empty"); err != nil {
+		return "", fmt.Errorf("finding the default branch: %w", err)
+	}
+	if base == "" {
+		return "", fmt.Errorf("GitHub does not say what the default branch of %s is; pass --base", repo)
+	}
+	return base, nil
+}
+
+// requireCloudDraft keeps a pull request that has passed only the short gate
+// from reading as ready. It goes away with that gate; see preflightTargets.
+func requireCloudDraft(draft string) error {
+	if draft != "true" {
+		return fmt.Errorf("a cloud session runs only %s, so it opens pull requests as drafts; add --draft", preflightName())
+	}
+	return nil
+}
+
+// pushedBranch returns the current branch once GitHub holds its latest commit.
+// gh makes the same check before it opens a pull request without --head;
+// without it the pull request would show older code than the preflight passed.
+func pushedBranch(repo string, read lineReader) (string, error) {
+	branch, err := read("git", "branch", "--show-current")
+	if err != nil {
+		return "", err
+	}
+	if branch == "" {
+		return "", fmt.Errorf("no branch is checked out; check one out or pass --head")
+	}
+	local, err := read("git", "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	remote, err := read("gh", "api", "repos/"+repo+"/commits/"+url.PathEscape("heads/"+branch), "--jq", ".sha")
+	if err != nil && !strings.Contains(err.Error(), "HTTP 404") && !strings.Contains(err.Error(), "HTTP 422") {
+		return "", fmt.Errorf("asking GitHub for branch %s: %w", branch, err)
+	}
+	if err != nil || remote != local {
+		return "", fmt.Errorf("branch %s is not on GitHub at %s; publish it with safe-push first", branch, shortSHA(local))
+	}
+	return branch, nil
 }
 
 var restStateFlags = []restFlag{
