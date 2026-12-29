@@ -13,8 +13,8 @@ import (
 // A Claude Code cloud session refuses GraphQL, and with it every `gh pr`
 // subcommand, and offers GitHub's REST API plus a few routes of its own. The
 // REST side is in provider_rest.go. The gates parse the same JSON either way,
-// so a gate cannot be stricter on one transport than on the other. The checks
-// still need GraphQL here, so a cloud session stops at the CI gate.
+// so a gate cannot be stricter on one transport than on the other. The review
+// threads still need GraphQL here, so a cloud session stops at that gate.
 
 // cloudSessionEnv is set to "true" by Claude Code in its cloud sessions.
 const cloudSessionEnv = "CLAUDE_CODE_REMOTE"
@@ -34,20 +34,31 @@ func prViewJSON(ctx context.Context, prNum int, repo, fields string) ([]byte, er
 	return runCommand(cmd)
 }
 
-// allChecksJSON returns the JSON array `gh pr checks --json fields` prints.
-func allChecksJSON(ctx context.Context, prNum int, repo, fields string) ([]byte, error) {
+// allChecksJSON returns the name and state of every check on the pull request.
+func allChecksJSON(ctx context.Context, prNum int, repo string) ([]byte, error) {
+	if RESTOnlySession() {
+		return restChecksJSON(ctx, prNum, repo, nil)
+	}
 	return runCheckCommand(exec.CommandContext(ctx, "gh", "pr", "checks",
-		fmt.Sprintf("%d", prNum), "--repo", repo, "--json", fields))
+		fmt.Sprintf("%d", prNum), "--repo", repo, "--json", "name,state"))
 }
 
 // requiredChecksJSON returns the checks the provider holds the pull request to.
-func requiredChecksJSON(ctx context.Context, prNum int, repo string) ([]byte, error) {
+// GraphQL answers that itself; REST has no such answer, so it is worked out
+// from the discovered policy.
+func requiredChecksJSON(ctx context.Context, prNum int, repo string, policy requiredCheckPolicy) ([]byte, error) {
+	if RESTOnlySession() {
+		return restChecksJSON(ctx, prNum, repo, &policy)
+	}
 	return runCheckCommand(exec.CommandContext(ctx, "gh", "pr", "checks",
 		fmt.Sprintf("%d", prNum), "--repo", repo, "--required", "--json", "name,state"))
 }
 
 // flakeChecksJSON returns every check with the link the flake valve reruns by.
 func flakeChecksJSON(prNum int, repo string) ([]byte, error) {
+	if RESTOnlySession() {
+		return restChecksJSON(context.Background(), prNum, repo, nil)
+	}
 	return runCommand(exec.Command("gh", "pr", "checks",
 		fmt.Sprintf("%d", prNum), "--repo", repo, "--json", "name,state,link"))
 }
