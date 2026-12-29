@@ -108,7 +108,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-46** While the session cannot use the provider's GraphQL interface, the system shall answer every merge gate from the provider's REST interface, and shall block the merge when an answer is refused, incomplete, or about another pull request, since an omission would read as a passing gate.
 
-**SAFEGIT-47** While required checks are worked out over REST, the system shall count only the newest run of a check per app, workflow, and event, shall count an unfinished run as pending, and shall accept a context scoped to an integration only from that integration's own check run.
+**SAFEGIT-47** While required checks are worked out over REST, the system shall count only the newest run of a check per app, workflow, and event, shall count an unfinished run as pending, shall ignore a workflow run that a newer run has replaced or that an event GitHub does not evaluate started, and shall accept a context scoped to an integration only from that integration's own check run.
 
 **SAFEGIT-48** While required checks are worked out over REST, when every other gate before base freshness has passed, the system shall block the merge unless the provider itself reports the pull request as mergeable or only behind its base, since REST carries no provider verdict on which checks are required.
 
