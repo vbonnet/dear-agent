@@ -133,12 +133,7 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
   PR title, PR body, or PR comment. It names a private transcript, gives
   reviewers nothing, and squash-merge makes it permanent. `safe-push` and
   `safe-pr` reject it.
-- A Claude Code cloud session starts without these commands. Build them there
-  with `go install ./cmd/safe-push ./cmd/safe-pr ./cmd/safe-merge
-  ./cmd/pr-blockers ./wayfinder/cmd/wayfinder`, add `~/go/bin` to `PATH`, and
-  work in a linked worktree. They use GitHub's REST API there; a raw `gh api`
-  call skips their checks. The full preflight does not pass there yet, so
-  `safe-pr` runs a short one, opens drafts only, and leaves the rest to CI.
+- In a Claude Code cloud session, first follow `docs/cloud-sessions.md`.
 - Publish branches with `safe-push`.
 - Rebase stale branches with `safe-rebase`; do not resolve semantic conflicts
   automatically.
