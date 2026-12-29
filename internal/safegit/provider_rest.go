@@ -23,9 +23,7 @@ func restGet(ctx context.Context, out any, repo, path string, flags ...string) e
 		return err
 	}
 	args := append([]string{"api"}, flags...)
-	cmd := promptDisabledGHCommandContext(ctx, append(args, "repos/"+repoPath+"/"+path)...)
-	cmd.WaitDelay = mergeConfirmationCommandWaitDelay
-	data, err := runCommand(cmd)
+	data, err := readForGate(ctx, append(args, "repos/"+repoPath+"/"+path)...)
 	if err != nil {
 		return err
 	}
@@ -53,6 +51,14 @@ func restList[T any](ctx context.Context, repo, path string) ([]T, error) {
 	pages, err := restPages[[]T](ctx, repo, path)
 	if err != nil {
 		return nil, err
+	}
+	return joinPages(pages)
+}
+
+// joinPages joins the pages of an array reply once each one has its list.
+func joinPages[T any](pages [][]T) ([]T, error) {
+	if len(pages) == 0 {
+		return nil, fmt.Errorf("reply has no pages")
 	}
 	var all []T
 	for i, page := range pages {
@@ -526,65 +532,6 @@ func restClassicRequiredChecks(ctx context.Context, repo, branch string) (requir
 		return newRequiredCheckPolicy(), nil
 	}
 	return parseClassicRequiredChecks(reply.Protection.RequiredStatusChecks)
-}
-
-// restReviewThreads lists review threads through the cloud session's own route,
-// the only one that says which are resolved. The route names comments by number,
-// so their authors and text come from the pull request's comments; every comment
-// that opens a thread must turn up in one, or the list is incomplete.
-func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThread, error) {
-	var listed []struct {
-		Resolved   *bool   `json:"resolved"`
-		Outdated   bool    `json:"outdated"`
-		Path       string  `json:"path"`
-		CommentIDs []int64 `json:"comment_ids"`
-	}
-	if err := restGet(ctx, &listed, repo, fmt.Sprintf("pulls/%d/ccr/review_threads", prNum)); err != nil {
-		return nil, fmt.Errorf("listing review threads: %w", err)
-	}
-	if listed == nil {
-		return nil, fmt.Errorf("listing review threads: reply has no list")
-	}
-	type comment struct {
-		ID        int64  `json:"id"`
-		Body      string `json:"body"`
-		InReplyTo *int64 `json:"in_reply_to_id"`
-		User      struct {
-			Login string `json:"login"`
-		} `json:"user"`
-	}
-	comments, err := restList[comment](ctx, repo, fmt.Sprintf("pulls/%d/comments?per_page=100", prNum))
-	if err != nil {
-		return nil, fmt.Errorf("listing review comments: %w", err)
-	}
-	byID := make(map[int64]comment, len(comments))
-	for _, c := range comments {
-		byID[c.ID] = c
-	}
-	inThread := make(map[int64]bool)
-	threads := make([]ReviewThread, 0, len(listed))
-	for i, l := range listed {
-		if l.Resolved == nil || len(l.CommentIDs) == 0 {
-			return nil, fmt.Errorf("listing review threads: thread #%d does not say whether it is resolved", i+1)
-		}
-		first, ok := byID[l.CommentIDs[0]]
-		if !ok {
-			return nil, fmt.Errorf("listing review threads: comment %d opens a thread but is not among the comments", l.CommentIDs[0])
-		}
-		threads = append(threads, ReviewThread{
-			ID: fmt.Sprintf("comment %d", l.CommentIDs[0]), IsResolved: *l.Resolved, IsOutdated: l.Outdated,
-			Path: l.Path, Author: first.User.Login, Body: first.Body,
-		})
-		for _, id := range l.CommentIDs {
-			inThread[id] = true
-		}
-	}
-	for _, c := range comments {
-		if c.InReplyTo == nil && !inThread[c.ID] {
-			return nil, fmt.Errorf("listing review threads: comment %d opens a thread the list leaves out", c.ID)
-		}
-	}
-	return threads, nil
 }
 
 // restThreadGuidance names no command that resolves a thread. The one sanctioned
