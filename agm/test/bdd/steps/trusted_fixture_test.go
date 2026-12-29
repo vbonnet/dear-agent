@@ -14,13 +14,15 @@ import (
 // directory of another user.
 func trustedFixtureParent(t *testing.T) string {
 	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("find home directory: %v", err)
-	}
 	var rejected []error
-	for _, candidate := range []string{packageSpecBDDRepoRoot(), home} {
-		candidate, err := filepath.EvalSymlinks(candidate)
+	for _, locate := range []func() (string, error){
+		func() (string, error) { return packageSpecBDDRepoRoot(), nil },
+		os.UserHomeDir,
+	} {
+		candidate, err := locate()
+		if err == nil {
+			candidate, err = filepath.EvalSymlinks(candidate)
+		}
 		if err == nil {
 			err = validateTrustedCanonicalAncestry("fixture parent", candidate)
 		}
