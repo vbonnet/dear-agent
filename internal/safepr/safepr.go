@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -274,25 +275,35 @@ func referencesBead(args []string, beadID string) bool {
 	return false
 }
 
-// stampFlag appends trailer to the value of `long`/`short` in args, handling
-// both the split ("--body", "x") and inline ("--body=x") forms; when the flag
-// is absent it is appended with the trailer as its whole value.
+// flagValue reads args[i] as long or short in any form gh takes: "--body x",
+// "--body=x", "-b x", "-b=x". It returns the index of the argument that holds
+// the value and the text in front of the value there. The index is past the end
+// when the value is missing.
+func flagValue(args []string, i int, long, short string) (at int, prefix string, ok bool) {
+	switch a := args[i]; {
+	case a == long || a == short:
+		return i + 1, "", true
+	case strings.HasPrefix(a, long+"="):
+		return i, long + "=", true
+	case strings.HasPrefix(a, short+"="):
+		return i, short + "=", true
+	}
+	return i, "", false
+}
+
+// stampFlag appends trailer to every value of long or short in args; when the
+// flag is absent it is appended with the trailer as its whole value.
 func stampFlag(args []string, long, short, trailer string) []string {
-	out := make([]string, 0, len(args)+2)
+	out := slices.Clone(args)
 	stamped := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case (a == long || a == short) && i+1 < len(args):
-			out = append(out, a, args[i+1]+"\n\n"+trailer)
-			i++
-			stamped = true
-		case strings.HasPrefix(a, long+"="):
-			out = append(out, a+"\n\n"+trailer)
-			stamped = true
-		default:
-			out = append(out, a)
+	for i := 0; i < len(out); i++ {
+		at, _, ok := flagValue(out, i, long, short)
+		if !ok || at == len(out) {
+			continue
 		}
+		out[at] += "\n\n" + trailer
+		stamped = true
+		i = at
 	}
 	if !stamped {
 		out = append(out, long, trailer)
@@ -301,32 +312,29 @@ func stampFlag(args []string, long, short, trailer string) []string {
 }
 
 // hasText reports whether args carry the flag and no value of it is blank. A
-// blank one would leave the trace trailer standing where the text belongs.
+// blank one would leave the trace trailer standing where the text belongs. The
+// form "-cx" does not count: it would go out without the trailer.
 func hasText(args []string, long, short string) bool {
 	found := false
 	for i := 0; i < len(args); i++ {
-		value, inline := strings.CutPrefix(args[i], long+"=")
-		if !inline {
-			if args[i] != long && args[i] != short {
-				continue
-			}
-			if i++; i < len(args) {
-				value = args[i]
-			} else {
-				value = ""
-			}
-		}
-		if strings.TrimSpace(value) == "" {
+		at, prefix, ok := flagValue(args, i, long, short)
+		switch {
+		case !ok && strings.HasPrefix(args[i], short):
+			return false
+		case !ok:
+			continue
+		case at == len(args) || strings.TrimSpace(args[at][len(prefix):]) == "":
 			return false
 		}
 		found = true
+		i = at
 	}
 	return found
 }
 
 func hasFlag(args []string, long, short string) bool {
-	for _, a := range args {
-		if a == long || a == short || strings.HasPrefix(a, long+"=") {
+	for i := range args {
+		if _, _, ok := flagValue(args, i, long, short); ok {
 			return true
 		}
 	}

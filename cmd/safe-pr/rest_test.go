@@ -77,6 +77,7 @@ func TestRESTStateCallsRefuse(t *testing.T) {
 		{"--delete-branch is not supported", []string{"7", "--comment", "why", "--delete-branch"}},
 		{"-- is not supported", []string{"--comment", "why", "--", "7"}},
 		{"needs a value", []string{"7", "--comment"}},
+		{"-cwhy is not supported", []string{"7", "-cwhy"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "a/b/../c"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "github.com/o/r"}},
 		{"not owner/name", []string{"7", "--comment", "why", "--repo", "o/r/"}},
