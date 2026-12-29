@@ -86,6 +86,9 @@ func collectCounted[T any](pages []countedPage[T]) ([]T, error) {
 		if page.total == nil || page.items == nil {
 			return nil, fmt.Errorf("page %d is missing its count or its list", i+1)
 		}
+		if *page.total < 0 {
+			return nil, fmt.Errorf("page %d counts %d entries", i+1, *page.total)
+		}
 		total = max(total, *page.total)
 		all = append(all, page.items...)
 	}
@@ -223,11 +226,14 @@ func restPRCommits(ctx context.Context, pr restPull, repo string) (any, error) {
 	dates := make([]map[string]time.Time, 0, len(commits))
 	headDated := false
 	for _, c := range commits {
+		if c.SHA == "" || c.Commit.Committer.Date.IsZero() {
+			return nil, fmt.Errorf("listing commits: an entry is missing its SHA or date")
+		}
 		dates = append(dates, map[string]time.Time{"committedDate": c.Commit.Committer.Date})
-		headDated = headDated || (c.SHA == pr.Head.SHA && !c.Commit.Committer.Date.IsZero())
+		headDated = headDated || c.SHA == pr.Head.SHA
 	}
 	if !headDated {
-		return nil, fmt.Errorf("listing commits: no dated entry for head %s among %d commits", pr.Head.SHA, len(commits))
+		return nil, fmt.Errorf("listing commits: no entry for head %s among %d commits", pr.Head.SHA, len(commits))
 	}
 	return dates, nil
 }
