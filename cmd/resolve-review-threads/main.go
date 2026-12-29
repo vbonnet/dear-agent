@@ -249,10 +249,12 @@ func loadReplyBody(path string, stdin io.Reader) (string, error) {
 		return "", replyBodyTooLargeError(path)
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
-		return "", errors.New("reply body must not be empty: resolution needs a stated reason")
+		return "", errReplyBodyEmpty
 	}
 	return string(body), nil
 }
+
+var errReplyBodyEmpty = errors.New("reply body must not be empty: resolution needs a stated reason")
 
 func replyBodyTooLargeError(path string) error {
 	return fmt.Errorf(
@@ -272,7 +274,7 @@ func cmdReplyResolve(ctx context.Context, rest []string) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	body, err := loadReplyBody(bodyFile, os.Stdin)
+	body, err := loadSessionReplyBody(bodyFile, os.Stdin)
 	if err != nil {
 		return fail("%v", err)
 	}

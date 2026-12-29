@@ -213,9 +213,6 @@ func threadRemediationGuidance(repo string, pr int) string {
 	if parts := strings.SplitN(repo, "/", 2); len(parts) == 2 {
 		owner, name = parts[0], parts[1]
 	}
-	if RESTOnlySession() {
-		return restThreadGuidance(owner, name, pr)
-	}
 	return fmt.Sprintf(
 		"safe-merge: guidance: address each thread, then close it with its reason.\n"+
 			"Apply the canonical per-thread reply and recovery lifecycle from:\n"+
