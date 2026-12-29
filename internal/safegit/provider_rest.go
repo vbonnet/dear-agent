@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -472,7 +473,13 @@ func latestChecks(checks []restCheck) []restCheck {
 // always win: each is either the newest or not yet decided. Runs that share the
 // newest start time, or have none, all count, since none of them is known to
 // be older.
+//
+// A run whose workflow run was replaced counts only when the newer one has not
+// come to this check, however late its job started or if it still waits.
 func newestRuns(runs []restCheck) []restCheck {
+	if current := slices.DeleteFunc(slices.Clone(runs), func(run restCheck) bool { return run.replaced }); len(current) > 0 {
+		runs = current
+	}
 	var newest time.Time
 	var unfinished []restCheck
 	for _, run := range runs {
