@@ -167,6 +167,18 @@ func TestCloudGates(t *testing.T) {
 		{"a workflow run without its event", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"check_suite_id":1}]}]`), "missing its workflow, event or suite"},
 		{"a workflow run without its suite", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"event":"pull_request"}]}]`), "missing its workflow, event or suite"},
 		{"a suite listed twice", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"push","check_suite_id":1}]}]`), ""},
+		{"another event's failure is not a rerun", func(r map[string]string) {
+			r[callRuns] = cloudRuns(2, build(1, "failure", early), build(2, "success", late))
+			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":2}]}]`
+		}, "checks failed: Build"},
+		{"a status answers for no app in particular", func(r map[string]string) {
+			r[callRules] = `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Deploy"}]}}]]`
+			r[callStatuses] = `[{"total_count":1,"statuses":[{"context":"Deploy","state":"success"}]}]`
+		}, ""},
+		{"a status that fails", func(r map[string]string) {
+			r[callRules] = `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Deploy"}]}}]]`
+			r[callStatuses] = `[{"total_count":1,"statuses":[{"context":"Deploy","state":"failure"}]}]`
+		}, "checks failed: Deploy"},
 		{"a suite of two workflows", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":8,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
 		{"a suite of two workflows, the other way round", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":8,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"push","check_suite_id":1}]}]`), "suite 1 belongs to both"},
 		{"a suite of two events", set(callActions, `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"push","check_suite_id":1},{"workflow_id":9,"event":"pull_request","check_suite_id":1}]}]`), "suite 1 belongs to both"},
@@ -287,7 +299,7 @@ func TestCloudThreadGuidanceKeepsTheWrapper(t *testing.T) {
 // What counts among the runs of one check may not depend on their order.
 func TestLatestChecksInAnyOrder(t *testing.T) {
 	at := func(state string, hour int) restCheck {
-		check := restCheck{Name: "Build", State: state, source: "workflow 9 on pull_request", completed: state != "QUEUED"}
+		check := restCheck{Name: "Build", State: state, source: "workflow 9 on pull_request", completed: state != "QUEUED" && state != "IN_PROGRESS"}
 		if hour > 0 {
 			check.started = time.Date(2026, 1, 1, hour, 0, 0, 0, time.UTC)
 		}
@@ -300,6 +312,7 @@ func TestLatestChecksInAnyOrder(t *testing.T) {
 	}{
 		{"a newer pass after a tie", []restCheck{at("FAILURE", 1), at("FAILURE", 1), at("SUCCESS", 2)}, "SUCCESS"},
 		{"a rerun going after a tie", []restCheck{at("FAILURE", 1), at("SUCCESS", 1), at("QUEUED", 0)}, "QUEUED"},
+		{"two reruns going", []restCheck{at("FAILURE", 1), at("QUEUED", 0), at("IN_PROGRESS", 2)}, "IN_PROGRESS QUEUED"},
 		{"a tie for the newest", []restCheck{at("CANCELLED", 1), at("FAILURE", 2), at("SUCCESS", 2)}, "FAILURE SUCCESS"},
 		{"a run without a start time", []restCheck{at("CANCELLED", 1), at("FAILURE", 0), at("SUCCESS", 2)}, "FAILURE SUCCESS"},
 	} {
@@ -312,6 +325,18 @@ func TestLatestChecksInAnyOrder(t *testing.T) {
 			if got := strings.Join(states, " "); got != tc.want {
 				t.Errorf("%s, order %v: kept %q, want %q", tc.name, order, got, tc.want)
 			}
+		}
+	}
+}
+
+func TestRESTReadersCheckTheRepository(t *testing.T) {
+	cloudGH(t, cloudReplies())
+	for _, repo := range []string{"o", "o/..", "../r", "o/r/x"} {
+		if _, err := restReviewThreads(context.Background(), 7, repo); err == nil || !strings.Contains(err.Error(), "repo") {
+			t.Errorf("restReviewThreads(%q) = %v, want the name refused", repo, err)
+		}
+		if _, err := restClassicRequiredChecks(context.Background(), repo, "main"); err == nil || !strings.Contains(err.Error(), "repo") {
+			t.Errorf("restClassicRequiredChecks(%q) = %v, want the name refused", repo, err)
 		}
 	}
 }

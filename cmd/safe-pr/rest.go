@@ -152,7 +152,7 @@ func restCreateCalls(args []string, read lineReader) ([][]string, error) {
 func defaultBase(repo, head string, read lineReader) (string, error) {
 	branch := head
 	if _, name, ok := strings.Cut(head, ":"); ok {
-		branch = name // --head may be owner:branch
+		branch = name // gh drops the owner of owner:branch here too
 	}
 	base, err := read("git", "config", "--default", "", "--get", "branch."+branch+".gh-merge-base")
 	if err != nil {

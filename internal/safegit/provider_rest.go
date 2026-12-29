@@ -14,9 +14,16 @@ import (
 // Each reader fails when its answer could be incomplete, because an omission
 // would read as "nothing is wrong".
 
-// restGet runs `gh api <args>` and decodes the reply into out.
-func restGet(ctx context.Context, out any, args ...string) error {
-	cmd := promptDisabledGHCommandContext(ctx, append([]string{"api"}, args...)...)
+// restGet reads path, which is below the repository, and decodes the reply into
+// out. Every read goes through here, so none of them can skip the check on the
+// repository name.
+func restGet(ctx context.Context, out any, repo, path string, flags ...string) error {
+	repoPath, err := escapedRepoPath(repo)
+	if err != nil {
+		return err
+	}
+	args := append([]string{"api"}, flags...)
+	cmd := promptDisabledGHCommandContext(ctx, append(args, "repos/"+repoPath+"/"+path)...)
 	cmd.WaitDelay = mergeConfirmationCommandWaitDelay
 	data, err := runCommand(cmd)
 	if err != nil {
@@ -30,9 +37,9 @@ func restGet(ctx context.Context, out any, args ...string) error {
 
 // restPages reads every page of a list. A list with nothing in it still has one
 // page that says so, so no pages at all is a missing answer.
-func restPages[P any](ctx context.Context, endpoint string) ([]P, error) {
+func restPages[P any](ctx context.Context, repo, path string) ([]P, error) {
 	var pages []P
-	if err := restGet(ctx, &pages, "--paginate", "--slurp", endpoint); err != nil {
+	if err := restGet(ctx, &pages, repo, path, "--paginate", "--slurp"); err != nil {
 		return nil, err
 	}
 	if len(pages) == 0 {
@@ -42,8 +49,8 @@ func restPages[P any](ctx context.Context, endpoint string) ([]P, error) {
 }
 
 // restList reads every page of an endpoint whose reply is an array.
-func restList[T any](ctx context.Context, endpoint string) ([]T, error) {
-	pages, err := restPages[[]T](ctx, endpoint)
+func restList[T any](ctx context.Context, repo, path string) ([]T, error) {
+	pages, err := restPages[[]T](ctx, repo, path)
 	if err != nil {
 		return nil, err
 	}
@@ -108,12 +115,8 @@ type restPull struct {
 }
 
 func restReadPull(ctx context.Context, prNum int, repo string) (restPull, error) {
-	repoPath, err := escapedRepoPath(repo)
-	if err != nil {
-		return restPull{}, err
-	}
 	var pr restPull
-	if err := restGet(ctx, &pr, fmt.Sprintf("repos/%s/pulls/%d", repoPath, prNum)); err != nil {
+	if err := restGet(ctx, &pr, repo, fmt.Sprintf("pulls/%d", prNum)); err != nil {
 		return restPull{}, fmt.Errorf("reading PR #%d: %w", prNum, err)
 	}
 	if pr.Number != prNum || !validGitOID(pr.Head.SHA) {
@@ -207,7 +210,7 @@ func restPRCommits(ctx context.Context, pr restPull, repo string) (any, error) {
 			} `json:"committer"`
 		} `json:"commit"`
 	}
-	commits, err := restList[commit](ctx, fmt.Sprintf("repos/%s/pulls/%d/commits?per_page=100", repo, pr.Number))
+	commits, err := restList[commit](ctx, repo, fmt.Sprintf("pulls/%d/commits?per_page=100", pr.Number))
 	if err != nil {
 		return nil, fmt.Errorf("listing commits: %w", err)
 	}
@@ -231,7 +234,7 @@ func restPRReviews(ctx context.Context, prNum int, repo string) (any, error) {
 		State       string     `json:"state"`
 		SubmittedAt *time.Time `json:"submitted_at"`
 	}
-	reviews, err := restList[review](ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, prNum))
+	reviews, err := restList[review](ctx, repo, fmt.Sprintf("pulls/%d/reviews?per_page=100", prNum))
 	if err != nil {
 		return nil, fmt.Errorf("listing reviews: %w", err)
 	}
@@ -333,7 +336,7 @@ func restCheckRuns(ctx context.Context, repo, sha string) ([]restCheck, error) {
 		TotalCount *int  `json:"total_count"`
 		CheckRuns  []run `json:"check_runs"`
 	}
-	replies, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/commits/%s/check-runs?filter=latest&per_page=100", repo, sha))
+	replies, err := restPages[reply](ctx, repo, fmt.Sprintf("commits/%s/check-runs?filter=latest&per_page=100", sha))
 	if err != nil {
 		return nil, fmt.Errorf("listing check runs: %w", err)
 	}
@@ -386,7 +389,7 @@ func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, 
 		TotalCount   *int  `json:"total_count"`
 		WorkflowRuns []run `json:"workflow_runs"`
 	}
-	replies, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&per_page=100", repo, sha))
+	replies, err := restPages[reply](ctx, repo, fmt.Sprintf("actions/runs?head_sha=%s&per_page=100", sha))
 	if err != nil {
 		return nil, fmt.Errorf("listing workflow runs: %w", err)
 	}
@@ -432,19 +435,23 @@ func latestChecks(checks []restCheck) []restCheck {
 	return kept
 }
 
-// newestRuns picks what counts among the runs of one check. An unfinished run
-// always wins: it is either the newest or not yet decided. Runs that share the
+// newestRuns picks what counts among the runs of one check. Unfinished runs
+// always win: each is either the newest or not yet decided. Runs that share the
 // newest start time, or have none, all count, since none of them is known to
 // be older.
 func newestRuns(runs []restCheck) []restCheck {
 	var newest time.Time
+	var unfinished []restCheck
 	for _, run := range runs {
 		if !run.completed {
-			return []restCheck{run}
+			unfinished = append(unfinished, run)
 		}
 		if run.started.After(newest) {
 			newest = run.started
 		}
+	}
+	if len(unfinished) > 0 {
+		return unfinished
 	}
 	var kept []restCheck
 	for _, run := range runs {
@@ -465,7 +472,7 @@ func restStatuses(ctx context.Context, repo, sha string) ([]restCheck, error) {
 		TotalCount *int     `json:"total_count"`
 		Statuses   []status `json:"statuses"`
 	}
-	replies, err := restPages[reply](ctx, fmt.Sprintf("repos/%s/commits/%s/status?per_page=100", repo, sha))
+	replies, err := restPages[reply](ctx, repo, fmt.Sprintf("commits/%s/status?per_page=100", sha))
 	if err != nil {
 		return nil, fmt.Errorf("listing commit statuses: %w", err)
 	}
@@ -500,7 +507,7 @@ func restClassicRequiredChecks(ctx context.Context, repo, branch string) (requir
 			RequiredStatusChecks json.RawMessage `json:"required_status_checks"`
 		} `json:"protection"`
 	}
-	if err := restGet(ctx, &reply, fmt.Sprintf("repos/%s/branches/%s", repo, url.PathEscape(branch))); err != nil {
+	if err := restGet(ctx, &reply, repo, "branches/"+url.PathEscape(branch)); err != nil {
 		return requiredCheckPolicy{}, fmt.Errorf("reading branch %s: %w", branch, err)
 	}
 	if reply.Name != branch || reply.Protection == nil || reply.Protection.Enabled == nil {
@@ -532,7 +539,7 @@ func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 		Path       string  `json:"path"`
 		CommentIDs []int64 `json:"comment_ids"`
 	}
-	if err := restGet(ctx, &listed, fmt.Sprintf("repos/%s/pulls/%d/ccr/review_threads", repo, prNum)); err != nil {
+	if err := restGet(ctx, &listed, repo, fmt.Sprintf("pulls/%d/ccr/review_threads", prNum)); err != nil {
 		return nil, fmt.Errorf("listing review threads: %w", err)
 	}
 	if listed == nil {
@@ -546,7 +553,7 @@ func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 			Login string `json:"login"`
 		} `json:"user"`
 	}
-	comments, err := restList[comment](ctx, fmt.Sprintf("repos/%s/pulls/%d/comments?per_page=100", repo, prNum))
+	comments, err := restList[comment](ctx, repo, fmt.Sprintf("pulls/%d/comments?per_page=100", prNum))
 	if err != nil {
 		return nil, fmt.Errorf("listing review comments: %w", err)
 	}

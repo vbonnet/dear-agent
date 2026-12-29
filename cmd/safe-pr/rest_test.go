@@ -59,6 +59,7 @@ func TestRESTCreateCalls(t *testing.T) {
 		{"named branches", []string{"-d", "-t", "a=b", "-b", "- text\n\ntrace", "-B", "release/v1", "-H", "fork:x"}, want("a=b", "release/v1", "fork:x")},
 		{"configured base", []string{"-d", "-t", "T", "-b", "- text\n\ntrace", "-H", "feat/stacked"}, want("T", "release/v2", "feat/stacked")},
 		{"configured base of a head with its owner", []string{"-d", "-t", "T", "-b", "- text\n\ntrace", "-H", "vbonnet:feat/stacked"}, want("T", "release/v2", "vbonnet:feat/stacked")},
+		{"configured base of a fork head, as gh does it", []string{"-d", "-t", "T", "-b", "- text\n\ntrace", "-H", "fork:feat/stacked"}, want("T", "release/v2", "fork:feat/stacked")},
 		{"base flag over the configured one", []string{"-d", "-t", "T", "-b", "- text\n\ntrace", "-H", "feat/stacked", "-B", "main"}, want("T", "main", "feat/stacked")},
 	}
 	for _, tc := range tests {
@@ -121,6 +122,18 @@ func TestPushedBranchEscapesItsName(t *testing.T) {
 	}
 }
 
+func TestPushedBranchNeedsOneCheckedOut(t *testing.T) {
+	_, err := pushedBranch("o/r", func(name string, _ ...string) (string, error) {
+		if name == "gh" {
+			t.Error("asked GitHub about a detached HEAD")
+		}
+		return "", nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "no branch is checked out") {
+		t.Fatalf("err = %v, want a detached HEAD refused", err)
+	}
+}
+
 func TestDefaultBaseNeedsAnAnswer(t *testing.T) {
 	for name, api := range map[string]func() (string, error){
 		"no default branch": func() (string, error) { return "", nil },
@@ -164,12 +177,18 @@ func TestRESTStateCalls(t *testing.T) {
 // A cloud session must carry the same trace as any other, and must stop at the
 // first call that fails.
 func TestExecGhInCloudSession(t *testing.T) {
+	const answer = `case "$3 $4" in PATCH*|*/pulls) echo https://github.com/vbonnet/dear-agent/pull/7;; esac`
+	existing := []string{"https://github.com/vbonnet/dear-agent/pull/7", "--comment", "why"}
 	for _, tc := range []struct {
-		name, script, wantErr string
-		wantCalls             int
+		name, verb, script, wantErr string
+		args                        []string
+		wantCalls                   int
 	}{
-		{"closes after commenting", `case "$3" in PATCH) echo https://github.com/vbonnet/dear-agent/pull/7;; esac`, "", 2},
-		{"does not close when the comment fails", `exit 1`, "gh pr close failed", 1},
+		{"closes after commenting", "close", answer, "", existing, 2},
+		{"reopens after commenting", "reopen", answer, "", existing, 2},
+		{"does not close when the comment fails", "close", `exit 1`, "gh pr close failed", existing, 1},
+		{"creates a draft", "create", answer, "",
+			[]string{"--title", "T", "--body", "why", "--draft", "--repo", "vbonnet/dear-agent", "--head", "feat/x", "--base", "main"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -181,9 +200,9 @@ func TestExecGhInCloudSession(t *testing.T) {
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("CLAUDE_CODE_REMOTE", "true")
 			req := &safepr.Request{
-				Verb:    "close",
+				Verb:    tc.verb,
 				Session: &safepr.Session{ID: "the-session", ProjectPath: "/p/the-project"},
-				GhArgs:  []string{"https://github.com/vbonnet/dear-agent/pull/7", "--comment", "why"},
+				GhArgs:  tc.args,
 			}
 			outcome, err := execGh(context.Background(), req, 30*time.Second, false, nil)
 			if tc.wantErr == "" && (err != nil || outcome.prURL == "") {
@@ -200,7 +219,7 @@ func TestExecGhInCloudSession(t *testing.T) {
 				t.Fatalf("made %d calls, want %d:\n%s", got, tc.wantCalls, data)
 			}
 			if !strings.Contains(string(data), "Wayfinder-Session: the-session") {
-				t.Fatalf("comment carries no Wayfinder trace:\n%s", data)
+				t.Fatalf("no Wayfinder trace:\n%s", data)
 			}
 		})
 	}
