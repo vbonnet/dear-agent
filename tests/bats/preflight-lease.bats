@@ -10,6 +10,7 @@
 # 6. Fast preflight does not acquire or contend on the lease.
 # 7. Isolated preflight forwards host-scoped lease directory.
 # 8. A process that outlives a full preflight does not keep the lease.
+# 9. A cancelled full preflight keeps the lease until its running check ends.
 
 setup() {
     load '../test_helper/bats-support/load'
@@ -31,6 +32,9 @@ setup() {
 }
 
 teardown() {
+    if [[ -f "$TEST_DIR/daemon.pid" ]]; then
+        kill "$(cat "$TEST_DIR/daemon.pid")" 2>/dev/null || true
+    fi
     # Ensure any lingering background jobs are killed
     if [[ -d "$TEST_DIR" ]]; then
         rm -rf "$TEST_DIR"
@@ -246,20 +250,48 @@ EOF
 }
 
 @test "process left behind by full preflight does not keep the lease" {
-    # The first run leaves a daemon behind, as a tmux server started by a test does.
+    # The tests of the first run leave a daemon behind, as one that starts a
+    # tmux server does. Preflight runs without the descriptor 3 of Bats, which
+    # the daemon would otherwise keep open too.
     cat >"$MOCK_BIN/go" <<EOF
 #!/bin/sh
-if [ "\${1:-}" = "mod" ] && [ ! -e "$TEST_DIR/daemon.pid" ]; then
-    sleep 30 >/dev/null 2>&1 3>&- &
+if [ "\${1:-}" = "test" ] && [ ! -e "$TEST_DIR/daemon.pid" ]; then
+    sleep 60 >/dev/null 2>&1 &
     echo "\$!" >"$TEST_DIR/daemon.pid"
 fi
 exit 0
 EOF
-    run env PATH="$MOCK_BIN:$PATH" "$SCRIPT" --full
+    run env PATH="$MOCK_BIN:$PATH" "$SCRIPT" --full 3>&-
     assert_success
     kill -0 "$(cat "$TEST_DIR/daemon.pid")"
 
-    run env PATH="$MOCK_BIN:$PATH" PREFLIGHT_LEASE_TIMEOUT=2 "$SCRIPT" --full
-    kill "$(cat "$TEST_DIR/daemon.pid")"
+    run env PATH="$MOCK_BIN:$PATH" PREFLIGHT_LEASE_TIMEOUT=2 "$SCRIPT" --full 3>&-
     assert_success
+}
+
+@test "cancelled full preflight keeps the lease while its check still runs" {
+    # The tests ignore the cancellation for a while, as a long go test does.
+    cat >"$MOCK_BIN/go" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "test" ] && [ ! -e "$TEST_DIR/running" ]; then
+    touch "$TEST_DIR/running"
+    sleep 4
+    touch "$TEST_DIR/finished"
+fi
+exit 0
+EOF
+    env PATH="$MOCK_BIN:$PATH" "$SCRIPT" --full >"$TEST_DIR/cancelled.log" 2>&1 3>&- &
+    local cancelled=$!
+    for _ in $(seq 50); do
+        [ -e "$TEST_DIR/running" ] && break
+        sleep 0.1
+    done
+    [ -e "$TEST_DIR/running" ]
+    kill -TERM "$cancelled"
+    wait "$cancelled" || true
+    [ ! -e "$TEST_DIR/finished" ]
+
+    run env PATH="$MOCK_BIN:$PATH" PREFLIGHT_LEASE_TIMEOUT=20 "$SCRIPT" --full 3>&-
+    assert_success
+    [ -e "$TEST_DIR/finished" ]
 }

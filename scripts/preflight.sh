@@ -166,21 +166,14 @@ if [[ "$MODE" == "full" ]]; then
         if ! flock -n -x "$LEASE_FILE" true 2>/dev/null; then
           warn "waiting for full-preflight lease $(format_owner_info)..."
         fi
-        # -o keeps the lock out of the check itself. A daemon that a test leaves
-        # behind, such as a tmux server, would otherwise hold it for good.
-        flock -o -x -w "$LEASE_TIMEOUT" "$LEASE_FILE" "$0" "$@" &
+        flock -x -w "$LEASE_TIMEOUT" "$LEASE_FILE" "$0" "$@" &
         LOCK_PID=$!
         set +e
         wait "$LOCK_PID"
         RC=$?
         set -e
       else
-        # This flock has no -o, so the shell holds the lock and closes it for
-        # the check, for the same reason as above.
-        (
-          flock 9 || exit 1
-          "$0" "$@" 9>&-
-        ) 9>"$LEASE_FILE" &
+        flock "$LEASE_FILE" "$0" "$@" &
         LOCK_PID=$!
         elapsed=0
         while [[ ! -f "$ACQUIRED_FILE" ]]; do
@@ -231,6 +224,20 @@ COMMAND=$0 $*
 EOF
   fi
 fi
+
+# The lock command passes its open lease to everything that runs under it. This
+# shell keeps the lease until it ends, but a daemon that a test leaves behind,
+# such as a tmux server, must not: it would hold the lease for good.
+without_lease() {
+  local fd
+  for fd in /dev/fd/*; do
+    if [[ "$MODE" == "full" && "$fd" -ef "$LEASE_FILE" ]]; then
+      eval '"$@"' "${fd##*/}>&-"
+      return
+    fi
+  done
+  "$@"
+}
 
 # Mirror CI: GOWORK=off so we don't accidentally pull in unrelated modules.
 export GOWORK=off
@@ -345,10 +352,10 @@ if [[ "$MODE" == "tests" || "$MODE" == "race" || "$MODE" == "full" ]]; then
   TEST_LOG="$(mktemp)"
   PREFLIGHT_TMP_FILES+=("$TEST_LOG")
   if [[ "$MODE" == "full" || "$MODE" == "race" ]]; then
-    preflight_run_go_tests "tests failed" "$TEST_LOG" \
+    without_lease preflight_run_go_tests "tests failed" "$TEST_LOG" \
       go test -race -count=1 -timeout="${TEST_TIMEOUT}" ./... || fail_recorded "tests failed"
   else
-    preflight_run_go_tests "tests failed" "$TEST_LOG" \
+    without_lease preflight_run_go_tests "tests failed" "$TEST_LOG" \
       go test -count=1 -timeout="${TEST_TIMEOUT}" ./... || fail_recorded "tests failed"
   fi
   ok "tests pass"
@@ -366,7 +373,7 @@ if [[ "$MODE" == "full" ]]; then
   # enforce while `go test` still exits successfully.
   SLA_LOG="$(mktemp)"
   PREFLIGHT_TMP_FILES+=("$SLA_LOG")
-  preflight_run_go_tests "ordinary performance SLA tests failed" "$SLA_LOG" \
+  without_lease preflight_run_go_tests "ordinary performance SLA tests failed" "$SLA_LOG" \
     env GOFLAGS='' CI='' go test -race=false -short=false -p=1 -count=1 -timeout="${TEST_TIMEOUT}" \
     ./pkg/workflow \
     ./agm/test/performance \
