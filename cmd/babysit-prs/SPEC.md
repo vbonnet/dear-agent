@@ -13,7 +13,7 @@ that require linear history.
 
 **BPR-02** When the open pull-request count exceeds the configured cap, the command shall apply backpressure without attempting a merge.
 
-**BPR-03** When a pull request is behind its base, the command shall request an update-branch rebase before merge evaluation.
+**BPR-03** While the session can use the provider's GraphQL interface, when a pull request is behind its base, the command shall request an update-branch rebase before merge evaluation.
 
 **BPR-04** When a pull request is considered for merge, the command shall delegate the merge predicate and squash operation to `safe-merge`.
 
@@ -24,6 +24,10 @@ that require linear history.
 **BPR-07** When bot review is skipped, the command shall require and forward a non-empty audited reason.
 
 **BPR-08** When dry-run mode is enabled, the command shall forward dry-run behavior to `safe-merge`, shall not perform a merge, and shall not update any pull-request branch.
+
+**BPR-09** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the command shall read the complete list over REST, and shall stop before updating or merging any pull request when that list is refused or incomplete.
+
+**BPR-10** While the session cannot use the provider's GraphQL interface, when a pull request is behind its base, the command shall ask the provider to merge the base into the head it read, instead of a rebase, before merge evaluation.
 
 ## BDD Traceability
 
