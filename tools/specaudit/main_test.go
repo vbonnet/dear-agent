@@ -1628,21 +1628,29 @@ func TestInventoryMissingPromisorObjectDoesNotStartLazyFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controlEnv := make([]string, 0, len(cleanGitEnvironment(executable.Path())))
-	for _, entry := range cleanGitEnvironment(executable.Path()) {
-		if !strings.HasPrefix(entry, "GIT_NO_LAZY_FETCH=") {
-			controlEnv = append(controlEnv, entry)
-		}
+	// readMissingBlobWithout runs Git with the audit's environment minus the
+	// named settings, to show what each of them stops.
+	readMissingBlobWithout := func(names ...string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		read := exec.CommandContext(ctx, executable.Path(), "-c", "protocol.ext.allow=always", "--no-replace-objects", "-C", repo, "cat-file", "blob", missingBlob)
+		read.Dir = repo
+		read.Env = slices.DeleteFunc(cleanGitEnvironment(executable.Path()), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return slices.Contains(names, name)
+		})
+		read.Stdout = io.Discard
+		read.Stderr = io.Discard
+		read.WaitDelay = maxGitWaitDelay
+		_ = read.Run()
 	}
-	controlCtx, controlCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	control := exec.CommandContext(controlCtx, executable.Path(), "-c", "protocol.ext.allow=always", "--no-replace-objects", "-C", repo, "cat-file", "blob", missingBlob)
-	control.Dir = repo
-	control.Env = controlEnv
-	control.Stdout = io.Discard
-	control.Stderr = io.Discard
-	control.WaitDelay = maxGitWaitDelay
-	_ = control.Run()
-	controlCancel()
+	// A Git too old to know GIT_NO_LAZY_FETCH must still start no transport.
+	readMissingBlobWithout("GIT_NO_LAZY_FETCH")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("Git without lazy-fetch control started the promisor transport: %v", err)
+	}
+	readMissingBlobWithout("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL")
 	if _, err := os.Stat(marker); err != nil {
 		t.Skipf("installed Git did not exercise the promisor transport control; deterministic command-policy coverage remains active: %v", err)
 	}

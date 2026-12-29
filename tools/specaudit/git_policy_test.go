@@ -40,6 +40,7 @@ func TestGitCommandPolicyDisablesLazyFetchAndAmbientRouting(t *testing.T) {
 		": > " + gitPolicyProbeStartedMarker,
 		"printf '%s\\n' \"$@\"",
 		"printf 'GIT_NO_LAZY_FETCH=%s\\n' \"${GIT_NO_LAZY_FETCH-}\"",
+		"printf 'GIT_ALLOW_PROTOCOL=%s\\n' \"${GIT_ALLOW_PROTOCOL-unset}\"",
 		"printf 'GIT_NO_REPLACE_OBJECTS=%s\\n' \"${GIT_NO_REPLACE_OBJECTS-}\"",
 		"printf 'GIT_DIR=%s\\n' \"${GIT_DIR-}\"",
 		"printf 'GIT_WORK_TREE=%s\\n' \"${GIT_WORK_TREE-}\"",
@@ -62,8 +63,9 @@ func TestGitCommandPolicyDisablesLazyFetchAndAmbientRouting(t *testing.T) {
 	}
 	policy := string(output)
 	for _, want := range []string{
-		"--no-replace-objects\n--no-lazy-fetch\n-C\n",
-		"GIT_NO_LAZY_FETCH=1",
+		"--no-replace-objects\n-C\n",
+		"GIT_NO_LAZY_FETCH=1\n",
+		"GIT_ALLOW_PROTOCOL=\n",
 		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_DIR=\n",
 		"GIT_WORK_TREE=\n",

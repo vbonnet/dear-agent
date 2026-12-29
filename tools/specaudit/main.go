@@ -3266,7 +3266,7 @@ func gitBytesWithContext(ctx context.Context, executable gitExecutable, root str
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fullArgs := append([]string{"--no-replace-objects", "--no-lazy-fetch", "-C", root}, args...)
+	fullArgs := append([]string{"--no-replace-objects", "-C", root}, args...)
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	output := &boundedCommandBuffer{limit: outputLimit, cancel: cancel}
@@ -3998,7 +3998,10 @@ func cleanGitEnvironment(executable string) []string {
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_SYSTEM=" + os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1",
+		// The same switch as --no-lazy-fetch, which Git before 2.45 rejects.
+		// A Git that knows neither can still reach no transport.
 		"GIT_NO_LAZY_FETCH=1",
+		"GIT_ALLOW_PROTOCOL=",
 		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_PAGER=cat",
