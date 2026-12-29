@@ -24,6 +24,9 @@ func githubCalls(ctx context.Context, req *safepr.Request, transaction *safepr.W
 	if !safegit.RESTOnlySession() {
 		return [][]string{stamped}, nil
 	}
+	if err := checkCloudHost(); err != nil {
+		return nil, err
+	}
 	if req.Verb == "create" {
 		return nil, errCloudCreate
 	}
@@ -40,6 +43,9 @@ func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
 	if !safegit.RESTOnlySession() {
 		return nil
 	}
+	if err := checkCloudHost(); err != nil {
+		return err
+	}
 	if req.Verb == "create" {
 		return errCloudCreate
 	}
@@ -47,6 +53,15 @@ func checkCloudRequest(ctx context.Context, req *safepr.Request) error {
 		return readLine(ctx, nil, name, args...)
 	})
 	return err
+}
+
+// checkCloudHost keeps the REST calls on github.com, the only host safe-pr works
+// with. gh would send a path without a host to GH_HOST.
+func checkCloudHost() error {
+	if host := os.Getenv("GH_HOST"); host != "" && host != "github.com" {
+		return fmt.Errorf("GH_HOST is %q, but safe-pr only works on github.com; unset it", host)
+	}
+	return nil
 }
 
 var errCloudCreate = errors.New("a cloud session cannot open a pull request yet; only close and reopen go over REST")

@@ -136,6 +136,24 @@ func TestExecGhInCloudSession(t *testing.T) {
 	}
 }
 
+func TestCloudSessionStaysOnGitHub(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_REMOTE", "true")
+	req := &safepr.Request{Verb: "close", Session: &safepr.Session{ID: "s"}, GhArgs: []string{"https://github.com/o/r/pull/7", "--comment", "why"}}
+	for _, host := range []string{"", "github.com"} {
+		t.Setenv("GH_HOST", host)
+		if err := checkCloudRequest(context.Background(), req); err != nil {
+			t.Errorf("GH_HOST=%q: %v", host, err)
+		}
+	}
+	t.Setenv("GH_HOST", "github.example.com")
+	if err := checkCloudRequest(context.Background(), req); err == nil || !strings.Contains(err.Error(), "GH_HOST") {
+		t.Errorf("checkCloudRequest() = %v, want another host refused", err)
+	}
+	if calls, err := githubCalls(context.Background(), req, nil); err == nil || !strings.Contains(err.Error(), "GH_HOST") {
+		t.Errorf("githubCalls() = %q, %v, want another host refused", calls, err)
+	}
+}
+
 func TestCheckRepoSlug(t *testing.T) {
 	for _, repo := range []string{"o/r", "vbonnet/dear-agent", "o/.github", "o/r.js"} {
 		if err := checkRepoSlug(repo); err != nil {
