@@ -173,7 +173,8 @@ func TestCloudGates(t *testing.T) {
 		{"a check run without its suite", set(callRuns, cloudRuns(1, `{"name":"Build","status":"completed","conclusion":"success","app":{"id":15368}}`)), "missing its name, status or suite"},
 		{"a completed check with a null conclusion", set(callRuns, cloudRuns(1, `{"name":"Build","status":"completed","conclusion":null,"app":{"id":15368},"check_suite":{"id":1}}`)), "completed without a conclusion"},
 		{"a completed check with an empty conclusion", set(callRuns, cloudRuns(1, build(1, "", early))), "completed without a conclusion"},
-		{"two runs with no telling which is newer", twice(build(1, "success", early), build(2, "failure", early)), "checks failed: Build"},
+		{"two jobs with no telling which is newer", set(callRuns, cloudRuns(2, build(1, "success", early), build(1, "failure", early))), "checks failed: Build"},
+		{"the same two the other way round", set(callRuns, cloudRuns(2, build(1, "failure", early), build(1, "success", early))), "checks failed: Build"},
 		{"a rule without its type", set(callRules, `[[{}]]`), "missing its type"},
 		{"a status without its state", set(callStatuses, `[{"total_count":1,"statuses":[{"context":"x"}]}]`), "missing its context or state"},
 		{"workflow runs over two pages", func(r map[string]string) {
