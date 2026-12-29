@@ -534,12 +534,16 @@ func restReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 	return threads, nil
 }
 
-func restThreadGuidance(repo string, pr int) string {
+// restThreadGuidance names no command that resolves a thread. The one sanctioned
+// for that, resolve-review-threads, checks its evidence against edit revisions
+// that only GraphQL reports, and the raw route checks nothing.
+func restThreadGuidance(owner, name string, pr int) string {
 	return fmt.Sprintf(
-		"safe-merge: guidance: address each thread, reply on it with what changed, then resolve it with:\n"+
-			"  gh api -X POST repos/%s/pulls/%d/ccr/comments/<comment number above>/resolve\n"+
-			"Then re-run safe-merge. (resolve-review-threads needs GraphQL, which this cloud session refuses.)\n",
-		repo, pr)
+		"safe-merge: guidance: address each thread and reply on it with what changed. resolve-review-threads needs GraphQL,\n"+
+			"which this cloud session refuses, so resolve the answered threads from a session on another machine:\n"+
+			"  resolve-review-threads resolve-all %s %s %d\n"+
+			"Then re-run safe-merge.\n",
+		owner, name, pr)
 }
 
 // checkProviderAgreement asks GitHub whether it would merge the pull request

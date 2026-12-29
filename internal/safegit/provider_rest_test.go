@@ -239,6 +239,19 @@ func TestBuildRESTMergeArgsNeedsHead(t *testing.T) {
 	BuildRESTMergeArgs(7, "o/r", "")
 }
 
+// The raw resolve route skips the evidence resolve-review-threads checks, so
+// the guidance must send the caller to that tool and never to the route.
+func TestCloudThreadGuidanceKeepsTheWrapper(t *testing.T) {
+	t.Setenv(cloudSessionEnv, "true")
+	got := threadRemediationGuidance("o/r", 7)
+	if !strings.Contains(got, "resolve-review-threads resolve-all o r 7") {
+		t.Errorf("guidance does not name the sanctioned tool: %s", got)
+	}
+	if strings.Contains(got, "gh api") || strings.Contains(got, "/resolve\n") {
+		t.Errorf("guidance reconstructs the tool's raw call: %s", got)
+	}
+}
+
 func TestCloudPRViewRefusesUnknownField(t *testing.T) {
 	cloudGH(t, cloudReplies())
 	if out, err := prViewJSON(context.Background(), 7, "o/r", "state,autoMergeRequest"); err == nil {

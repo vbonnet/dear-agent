@@ -114,6 +114,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-49** While the session cannot use the provider's GraphQL interface, when an unstacked pull request is merged, the system shall request one squash merge over REST pinned to the exact gated head.
 
+**SAFEGIT-50** While the session cannot use the provider's GraphQL interface, when open review threads block a merge, the system shall name `resolve-review-threads` on another machine as the way to resolve them, and shall not name the provider route that resolves a thread without checking its answer.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`

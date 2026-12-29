@@ -214,7 +214,7 @@ func threadRemediationGuidance(repo string, pr int) string {
 		owner, name = parts[0], parts[1]
 	}
 	if RESTOnlySession() {
-		return restThreadGuidance(repo, pr)
+		return restThreadGuidance(owner, name, pr)
 	}
 	return fmt.Sprintf(
 		"safe-merge: guidance: address each thread, then close it with its reason.\n"+
