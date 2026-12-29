@@ -207,6 +207,9 @@ func TestCloudGates(t *testing.T) {
 		{"classic protection not stated", set(callBranch, `{"name":"main"}`), "does not say whether"},
 		{"classic protection without its checks", classic(`{"enabled":true}`), "required checks are missing"},
 
+		{"no comments and no threads", func(r map[string]string) {
+			r[callComments], r[callThreads] = `[[]]`, `[]`
+		}, ""},
 		{"open thread", set(callThreads, `[{"resolved":false,"outdated":true,"path":"a.go","comment_ids":[1,2]}]`), `@reviewer (outdated): "fix this" [comment 1]`},
 		{"thread left out", set(callThreads, `[]`), "comment 1 opens a thread the list leaves out"},
 		{"thread whose opening comment is missing", set(callThreads, `[{"resolved":true,"path":"a.go","comment_ids":[9]},{"resolved":true,"path":"a.go","comment_ids":[1,2]}]`), "comment 9 opens a thread but is not among the comments"},
@@ -291,7 +294,7 @@ func TestCloudMergeUsesPinnedREST(t *testing.T) {
 		t.Fatal(err)
 	}
 	patched := strings.Replace(string(script), "case \"$*\" in\n", fmt.Sprintf(
-		"if [ \"$*\" = %q ]; then touch %[2]s.done; exit 0; fi\nif [ -e %[2]s.done ] && [ \"$*\" = %q ]; then cat %[2]s; exit 0; fi\ncase \"$*\" in\n",
+		"if [ \"$*\" = %q ]; then touch '%[2]s.done'; exit 0; fi\nif [ -e '%[2]s.done' ] && [ \"$*\" = %q ]; then cat '%[2]s'; exit 0; fi\ncase \"$*\" in\n",
 		callMerge, merged, callPull), 1)
 	if err := os.WriteFile(gh, []byte(patched), 0o700); err != nil {
 		t.Fatal(err)
@@ -500,5 +503,10 @@ func TestCloudReviewerAndFlakeInputs(t *testing.T) {
 	}
 	if calls, err := os.ReadFile(log); err != nil || string(calls) != rerun+"\n" {
 		t.Fatalf("calls = %q, err = %v, want only %q", calls, err, rerun)
+	}
+	delete(replies, rerun)
+	cloudGH(t, replies)
+	if err := RerunFailed("42", "o/r"); err == nil || !strings.Contains(err.Error(), "run 42 with `gh "+rerun+"`") {
+		t.Fatalf("refused rerun: err = %v, want the run and the call that failed", err)
 	}
 }
