@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,10 +54,19 @@ func TestGitOutputBounded_KillsProducerOnOverflow(t *testing.T) {
 }
 
 // TestBoundedGitStopsWrappedProducer covers a git on PATH that starts the real
-// one as a child. Stopping only the wrapper used to leave the review waiting.
+// one as a child. Stopping only the wrapper used to leave the review waiting,
+// and must not leave the child running either.
 func TestBoundedGitStopsWrappedProducer(t *testing.T) {
 	blob := gitBlobRequest{Path: "SPEC.md", ObjectID: strings.Repeat("a", 40)}
 	oversize := "printf '" + blob.ObjectID + " blob 1000000\\n'; while :; do printf 'xxxxxxxxxxxxxxxx'; done"
+	readOutput := func(ctx context.Context) error {
+		_, err := gitOutputBounded(ctx, 64, "version")
+		return err
+	}
+	readBlob := func(ctx context.Context) error {
+		_, err := gitTextBlobsBounded(ctx, []gitBlobRequest{blob}, 64, 64)
+		return err
+	}
 	tests := []struct {
 		name     string
 		producer string
@@ -63,22 +74,15 @@ func TestBoundedGitStopsWrappedProducer(t *testing.T) {
 		run      func(context.Context) error
 		want     string
 	}{
-		{"output limit", oversize, time.Minute, func(ctx context.Context) error {
-			_, err := gitOutputBounded(ctx, 64, "version")
-			return err
-		}, errGitOutputLimit.Error()},
-		{"blob limit", oversize, time.Minute, func(ctx context.Context) error {
-			_, err := gitTextBlobsBounded(ctx, []gitBlobRequest{blob}, 64, 64)
-			return err
-		}, "git blob exceeds the review limit"},
-		{"deadline", "sleep 60", 200 * time.Millisecond, func(ctx context.Context) error {
-			_, err := gitOutputBounded(ctx, 64, "version")
-			return err
-		}, "timed out"},
+		{"output limit", oversize, time.Minute, readOutput, errGitOutputLimit.Error()},
+		{"blob limit", oversize, time.Minute, readBlob, "git blob exceeds the review limit"},
+		{"output deadline", "sleep 60 & wait", time.Second, readOutput, "timed out"},
+		{"blob deadline", "sleep 60 & wait", time.Second, readBlob, "read git cat-file header"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			installReviewGit(t, "sh -c \""+tt.producer+"\"\nexit $?\n")
+			alive := openLifeline(t)
+			installReviewGit(t, "sh -c \"exec 3>'"+alive.Name()+"'; echo started >&3; "+tt.producer+"\"\nexit $?\n")
 			ctx, cancel := context.WithTimeout(context.Background(), tt.timeout)
 			defer cancel()
 			done := make(chan error, 1)
@@ -91,7 +95,40 @@ func TestBoundedGitStopsWrappedProducer(t *testing.T) {
 			case <-time.After(8 * time.Second):
 				t.Fatal("bounded git still waits for the wrapped producer")
 			}
+			requireProducerEnded(t, alive)
 		})
+	}
+}
+
+// openLifeline returns the read end of a named pipe. It reads as ended only
+// once every process that opened it for writing is gone.
+func openLifeline(t *testing.T) *os.File {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "lifeline")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lifeline, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lifeline.Close() })
+	return lifeline
+}
+
+// requireProducerEnded fails unless the producer started and it and its
+// children are gone soon after Git was stopped.
+func requireProducerEnded(t *testing.T, lifeline *os.File) {
+	t.Helper()
+	if err := lifeline.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	written, err := io.ReadAll(lifeline)
+	if string(written) != "started\n" {
+		t.Fatalf("producer wrote %q, want proof that it started", written)
+	}
+	if err != nil {
+		t.Fatalf("the producer outlived the bounded git command: %v", err)
 	}
 }
 
