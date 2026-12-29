@@ -400,32 +400,52 @@ func restSuiteSources(ctx context.Context, repo, sha string) (map[int64]string, 
 	}
 	sources := make(map[int64]string)
 	for _, r := range runs {
+		if r.WorkflowID == 0 || r.Event == "" || r.CheckSuiteID == 0 {
+			return nil, fmt.Errorf("listing workflow runs: an entry is missing its workflow, event or suite")
+		}
 		sources[r.CheckSuiteID] = fmt.Sprintf("workflow %d on %s", r.WorkflowID, r.Event)
 	}
 	return sources, nil
 }
 
-// latestChecks keeps one entry per app, name and source, as `gh pr checks`
-// does, so a check that failed and was run again counts by its new result. An
-// unfinished run always wins: it is either the newest or not yet decided. When
-// the start times do not say which of two runs is newer, both count.
+// latestChecks keeps the newest run per app, name and source, as `gh pr
+// checks` does, so a check that failed and was run again counts by its new
+// result.
 func latestChecks(checks []restCheck) []restCheck {
-	index := make(map[string]int)
-	var kept []restCheck
+	runs := make(map[string][]restCheck)
+	var order []string
 	for _, check := range checks {
 		key := fmt.Sprintf("%d\x00%s\x00%s", check.appID, check.Name, check.source)
-		at, seen := index[key]
-		switch {
-		case !seen:
-			index[key] = len(kept)
-			kept = append(kept, check)
-		case !kept[at].completed:
-		case !check.completed:
-			kept[at] = check
-		case check.started.IsZero() || kept[at].started.IsZero() || check.started.Equal(kept[at].started):
-			kept = append(kept, check)
-		case check.started.After(kept[at].started):
-			kept[at] = check
+		if _, seen := runs[key]; !seen {
+			order = append(order, key)
+		}
+		runs[key] = append(runs[key], check)
+	}
+	var kept []restCheck
+	for _, key := range order {
+		kept = append(kept, newestRuns(runs[key])...)
+	}
+	return kept
+}
+
+// newestRuns picks what counts among the runs of one check. An unfinished run
+// always wins: it is either the newest or not yet decided. Runs that share the
+// newest start time, or have none, all count, since none of them is known to
+// be older.
+func newestRuns(runs []restCheck) []restCheck {
+	var newest time.Time
+	for _, run := range runs {
+		if !run.completed {
+			return []restCheck{run}
+		}
+		if run.started.After(newest) {
+			newest = run.started
+		}
+	}
+	var kept []restCheck
+	for _, run := range runs {
+		if run.started.IsZero() || run.started.Equal(newest) {
+			kept = append(kept, run)
 		}
 	}
 	return kept

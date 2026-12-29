@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,9 @@ func TestCloudGates(t *testing.T) {
 			r[callRuns] = cloudRuns(2, build(1, "failure", early), build(2, "success", late))
 			r[callActions] = `[{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]},{"total_count":2,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":2}]}]`
 		}, ""},
+		{"a workflow run without its workflow", set(callActions, `[{"total_count":1,"workflow_runs":[{"event":"pull_request","check_suite_id":1}]}]`), "missing its workflow, event or suite"},
+		{"a workflow run without its event", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"check_suite_id":1}]}]`), "missing its workflow, event or suite"},
+		{"a workflow run without its suite", set(callActions, `[{"total_count":1,"workflow_runs":[{"workflow_id":9,"event":"pull_request"}]}]`), "missing its workflow, event or suite"},
 		{"workflow runs cut short", set(callActions, `[{"total_count":3,"workflow_runs":[{"workflow_id":9,"event":"pull_request","check_suite_id":1}]},{"total_count":3,"workflow_runs":[]}]`), "listing workflow runs: got 1 of 3"},
 		{"a base with a slash", func(r map[string]string) {
 			for _, call := range []string{callPull, callRules, callBranch, callBaseRef} {
@@ -268,6 +272,38 @@ func TestCloudThreadGuidanceKeepsTheWrapper(t *testing.T) {
 	}
 	if strings.Contains(got, "gh api") || strings.Contains(got, "/resolve\n") {
 		t.Errorf("guidance reconstructs the tool's raw call: %s", got)
+	}
+}
+
+// What counts among the runs of one check may not depend on their order.
+func TestLatestChecksInAnyOrder(t *testing.T) {
+	at := func(state string, hour int) restCheck {
+		check := restCheck{Name: "Build", State: state, source: "workflow 9 on pull_request", completed: state != "QUEUED"}
+		if hour > 0 {
+			check.started = time.Date(2026, 1, 1, hour, 0, 0, 0, time.UTC)
+		}
+		return check
+	}
+	for _, tc := range []struct {
+		name string
+		runs []restCheck
+		want string
+	}{
+		{"a newer pass after a tie", []restCheck{at("FAILURE", 1), at("FAILURE", 1), at("SUCCESS", 2)}, "SUCCESS"},
+		{"a rerun going after a tie", []restCheck{at("FAILURE", 1), at("SUCCESS", 1), at("QUEUED", 0)}, "QUEUED"},
+		{"a tie for the newest", []restCheck{at("CANCELLED", 1), at("FAILURE", 2), at("SUCCESS", 2)}, "FAILURE SUCCESS"},
+		{"a run without a start time", []restCheck{at("CANCELLED", 1), at("FAILURE", 0), at("SUCCESS", 2)}, "FAILURE SUCCESS"},
+	} {
+		for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+			var states []string
+			for _, check := range latestChecks([]restCheck{tc.runs[order[0]], tc.runs[order[1]], tc.runs[order[2]]}) {
+				states = append(states, check.State)
+			}
+			slices.Sort(states)
+			if got := strings.Join(states, " "); got != tc.want {
+				t.Errorf("%s, order %v: kept %q, want %q", tc.name, order, got, tc.want)
+			}
+		}
 	}
 }
 

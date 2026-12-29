@@ -206,6 +206,42 @@ func TestExecGhInCloudSession(t *testing.T) {
 	}
 }
 
+// SAFE-PR-22: what REST cannot carry stops the request before the preflight.
+func TestRunRefusesUnsupportedFlagBeforePreflight(t *testing.T) {
+	bypassCreateWorktreeProtection(t)
+	captureSafePRAudits(t)
+	t.Setenv("CLAUDE_CODE_REMOTE", "true")
+	dir := t.TempDir()
+	writeWayfinderStatus(t, dir, "test-session", "in-progress")
+	preflight, github := runPreflightFull, executeGitHub
+	t.Cleanup(func() { runPreflightFull, executeGitHub = preflight, github })
+	runPreflightFull = func(string, *safepr.WorktreeTransaction) error {
+		t.Error("the preflight ran")
+		return nil
+	}
+	executeGitHub = func(context.Context, *safepr.Request, time.Duration, bool, *safepr.WorktreeTransaction) (githubExecution, error) {
+		t.Error("GitHub was called")
+		return githubExecution{}, nil
+	}
+	err := runContext(context.Background(), []string{"create", "--wayfinder", dir, "--title", "t", "--draft", "--reviewer", "x"})
+	if err == nil || !strings.Contains(err.Error(), "--reviewer is not supported") {
+		t.Fatalf("runContext() = %v, want the flag refused", err)
+	}
+}
+
+func TestHeadSHAInCloudSession(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\n[ \"$*\" = \"api repos/o/r/pulls/7 --jq .head.sha\" ] && echo " + testHead + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_CODE_REMOTE", "true")
+	if got := ghHeadSHA(context.Background(), "o/r", "7", nil); got != testHead {
+		t.Fatalf("ghHeadSHA() = %q, want %q", got, testHead)
+	}
+}
+
 // Each session has to run its own gate, in order, and nothing else.
 func TestPreflightTargetsBySession(t *testing.T) {
 	for remote, want := range map[string]string{"": "preflight-full\n", "true": "preflight\ntest-affected\n"} {
