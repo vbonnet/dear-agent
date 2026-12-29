@@ -187,6 +187,9 @@ func joinCloudThreads(listed []listedThread, comments []restComment, repo string
 	byID := make(map[int64]restComment, len(comments))
 	inRoot := make(map[int64]int)
 	for _, c := range comments {
+		if c.ID < 1 {
+			return nil, fmt.Errorf("a review comment has no number")
+		}
 		byID[c.ID] = c
 		inRoot[c.root()]++
 	}
@@ -199,6 +202,9 @@ func joinCloudThreads(listed []listedThread, comments []restComment, repo string
 		first, ok := byID[l.CommentIDs[0]]
 		if !ok {
 			return nil, fmt.Errorf("comment %d opens a thread but is not among the comments", l.CommentIDs[0])
+		}
+		if _, ok := byID[first.root()]; ok && first.ID != first.root() {
+			return nil, fmt.Errorf("comment %d opens a thread whose list leaves it out", first.root())
 		}
 		if known[first.root()] {
 			return nil, fmt.Errorf("comment %d is in two threads", first.root())
