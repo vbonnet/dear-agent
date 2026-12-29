@@ -207,6 +207,8 @@ there the commands use those routes behind the same checks.
 
 **RESOLVE-REVIEW-THREADS-95** While a reply is posted over REST, the system shall pass its body to the provider client through standard input only.
 
+**RESOLVE-REVIEW-THREADS-96** While a reply is posted from a Claude Code cloud session, which adds its own line to every comment that does not end with it, the system shall end the reply with that line itself, in place of the source's trailing whitespace, so that the text it checks is the text the provider shows; the rest of the reply shall keep every byte.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/review_thread_reply_safety.feature`
