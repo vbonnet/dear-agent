@@ -402,6 +402,28 @@ func TestLatestChecksInAnyOrder(t *testing.T) {
 	}
 }
 
+// A job of a replaced workflow run may still wait, or start after the newer
+// run's. The newer run's result counts either way.
+func TestReplacedRunHidesNothing(t *testing.T) {
+	early, late := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	want := requiredCheckIdentity{Context: "Build"}
+	for _, state := range []string{"SUCCESS", "FAILURE"} {
+		current := restCheck{Name: "Build", State: state, source: "workflow 9 on pull_request", completed: true, started: early}
+		for name, old := range map[string]restCheck{
+			"waiting":        {Name: "Build", State: "QUEUED", source: current.source, replaced: true},
+			"started later":  {Name: "Build", State: "CANCELLED", source: current.source, replaced: true, completed: true, started: late},
+			"without a time": {Name: "Build", State: "FAILURE", source: current.source, replaced: true, completed: true},
+		} {
+			for _, runs := range [][]restCheck{{old, current}, {current, old}} {
+				got := latestChecks(runs)
+				if len(got) != 1 || got[0].State != state || !got[0].satisfies(want) {
+					t.Errorf("%s beside %s: kept %+v, want only the newer run", name, state, got)
+				}
+			}
+		}
+	}
+}
+
 func TestRESTReadersCheckTheRepository(t *testing.T) {
 	cloudGH(t, cloudReplies())
 	for _, repo := range []string{"o", "o/..", "../r", "o/r/x"} {
