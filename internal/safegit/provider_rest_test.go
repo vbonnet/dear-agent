@@ -143,6 +143,10 @@ func TestCloudGates(t *testing.T) {
 		{"a rerun still going", set(callRuns, cloudRuns(2, build(1, "success", late), `{"name":"Build","status":"queued","conclusion":null,"app":{"id":15368},"check_suite":{"id":2}}`)), "checks still pending: Build"},
 		{"another workflow's failure is not a rerun", set(callRuns, cloudRuns(2, build(3, "failure", early), build(1, "success", late))), "checks failed: Build"},
 		{"an unlisted suite's failure is not a rerun", set(callRuns, cloudRuns(2, build(99, "failure", early), build(1, "success", late))), "checks failed: Build"},
+		{"a count below zero", func(r map[string]string) {
+			r[callRules], r[callRuns] = `[[]]`, cloudRuns(-1)
+			r[callStatuses] = `[{"total_count":1,"statuses":[{"context":"Build","state":"success"}]}]`
+		}, "page 1 counts -1 entries"},
 		{"check runs cut short", set(callRuns, cloudRuns(2, build(1, "success", early))), "got 1 of 2"},
 		{"no required checks and an answer without check runs", func(r map[string]string) {
 			r[callRules], r[callRuns] = `[[]]`, `[{}]`
@@ -194,6 +198,7 @@ func TestCloudGates(t *testing.T) {
 
 		{"classic protection adds a check", classic(`{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["Lint"],"checks":[{"context":"Lint","app_id":null}]}}`), "checks still pending: Lint"},
 		{"classic protection without checks", classic(`{"enabled":true,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}`), ""},
+		{"classic protection of another branch", set(callBranch, `{"name":"release","protection":{"enabled":false}}`), "does not say whether"},
 		{"classic protection not stated", set(callBranch, `{"name":"main"}`), "does not say whether"},
 		{"classic protection without its checks", classic(`{"enabled":true}`), "required checks are missing"},
 	}

@@ -80,6 +80,9 @@ func collectCounted[T any](pages []countedPage[T]) ([]T, error) {
 		if page.total == nil || page.items == nil {
 			return nil, fmt.Errorf("page %d is missing its count or its list", i+1)
 		}
+		if *page.total < 0 {
+			return nil, fmt.Errorf("page %d counts %d entries", i+1, *page.total)
+		}
 		total = max(total, *page.total)
 		all = append(all, page.items...)
 	}
