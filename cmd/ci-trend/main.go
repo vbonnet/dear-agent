@@ -1,9 +1,10 @@
-// Command ci-trend reports the workflows of a repository that stopped working.
+// Command ci-trend reports whether a repository's CI is getting slower, dearer,
+// or badly timed.
 //
 // It is a sibling of cmd/gate-health and shares its contract: read only, exit
 // 0 healthy / 1 degraded / 2 down / 3 usage, and --json. gate-health and the
-// main-health watchdog see checks that fail on main or block the queue. ci-trend
-// sees the rest, like a workflow that GitHub refuses to start.
+// main-health watchdog see checks that fail. ci-trend sees the ones that pass
+// more slowly than they used to, never start, or throw their work away.
 //
 // Usage:
 //
@@ -13,7 +14,7 @@
 //
 // Exit codes:
 //
-//	0  healthy  - nothing to report
+//	0  healthy  - nothing got worse
 //	1  degraded - at least one finding
 //	2  down     - the saved runs could not be read
 //	3  usage    - bad flags

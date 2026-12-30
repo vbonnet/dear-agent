@@ -59,6 +59,200 @@ func wantKinds(t *testing.T, r Report, want string) {
 	}
 }
 
+func TestSteadyRunsAreHealthy(t *testing.T) {
+	rep := evaluate(history(60, func(i int) float64 { return 20 + float64(i%5) })...)
+	wantKinds(t, rep, "")
+	if len(rep.Metrics) != 1 || rep.Metrics[0].LongestJob != 22 {
+		t.Errorf("metrics = %+v", rep.Metrics)
+	}
+}
+
+func TestSlowerNamesTheFirstSlowRun(t *testing.T) {
+	runs := history(60, func(i int) float64 {
+		if i < 20 {
+			return 18
+		}
+		return 14
+	})
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "slower")
+	if f := rep.Findings[0]; f.Example != runs[19].ID || f.Now != 18 || f.Before != 14 {
+		t.Errorf("finding = %+v, want the run %d, 18 against 14", f, runs[19].ID)
+	}
+}
+
+func TestSmallJumpsAreIgnored(t *testing.T) {
+	// Twice as slow, but only two minutes more.
+	wantKinds(t, evaluate(history(60, func(i int) float64 {
+		if i < 20 {
+			return 4
+		}
+		return 2
+	})...), "")
+}
+
+func TestTooFewRunsAreNotEvidence(t *testing.T) {
+	wantKinds(t, evaluate(history(7, steady(90))...), "")
+}
+
+func TestCreep(t *testing.T) {
+	runs := history(60, steady(22))
+	for i := range 20 {
+		runs = append(runs, build(int64(i), time.Duration(95+i)*24*time.Hour, 13))
+	}
+	wantKinds(t, evaluate(runs...), "creep")
+}
+
+func TestDearerCountsMacTime(t *testing.T) {
+	runs := history(60, steady(10))
+	for i := range 20 {
+		runs[i].Jobs = append(runs[i].Jobs, job("mac", Mac, runs[i].Created, 0, 5))
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "dearer")
+	if !strings.Contains(rep.Findings[0].Summary, "most of it is mac") {
+		t.Errorf("summary = %q", rep.Findings[0].Summary)
+	}
+}
+
+func TestDearerNamesTheJobThatMoved(t *testing.T) {
+	runs := history(60, steady(10))
+	for i := range 20 {
+		runs[i].Jobs[0].OS = Mac // just as fast there
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "dearer")
+	if !strings.Contains(rep.Findings[0].Summary, "most of it is job 0") {
+		t.Errorf("summary = %q", rep.Findings[0].Summary)
+	}
+}
+
+func TestBranchFarSlowerThanTheRest(t *testing.T) {
+	runs := history(40, steady(12))
+	slow := []Run{build(2001, 40*time.Minute, 25), build(2000, 50*time.Minute, 24)}
+	slow[0].Branch, slow[1].Branch = "feat/x", "feat/x"
+
+	wantKinds(t, evaluate(append(runs, slow[0])...), "") // once can be a slow machine
+	rep := evaluate(append(runs, slow...)...)
+	wantKinds(t, rep, "branch")
+	if f := rep.Findings[0]; f.Branch != "feat/x" || f.Now != 24 {
+		t.Errorf("finding = %+v", f)
+	}
+	slow[0].Branch, slow[1].Branch = "main", "main" // of a fork
+	wantKinds(t, evaluate(append(runs, slow...)...), "branch")
+	slow[0].Event, slow[1].Event = "push", "push"
+	wantKinds(t, evaluate(append(runs, slow...)...), "")
+}
+
+func TestBranchIsSeenOnABusyWorkflow(t *testing.T) {
+	runs := []Run{build(5001, 40*time.Minute, 25)}
+	for i := range 80 {
+		runs = append(runs, build(int64(4000-i), time.Hour+time.Duration(i)*time.Minute, 10))
+	}
+	runs = append(runs, build(3000, 3*time.Hour, 25))
+	runs[0].Branch, runs[81].Branch = "feat/x", "feat/x"
+	wantKinds(t, evaluate(runs...), "branch")
+}
+
+func TestBranchIsSeenInAQuietWeek(t *testing.T) {
+	runs := []Run{build(5002, time.Hour, 25), build(5001, 2*time.Hour, 25)}
+	runs[0].Branch, runs[1].Branch = "feat/x", "feat/x"
+	for i := range 40 {
+		runs = append(runs, build(int64(4000-i), 8*24*time.Hour+time.Duration(i)*time.Minute, 10))
+	}
+	wantKinds(t, evaluate(runs...), "branch")
+}
+
+// A nightly run does more than a pull request's. More of them is no slowdown.
+func TestTriggersAreNotCompared(t *testing.T) {
+	runs := history(60, func(i int) float64 {
+		if i < 20 {
+			return 20
+		}
+		return 2
+	})
+	for i := range 20 {
+		runs[i].Event = "schedule"
+	}
+	wantKinds(t, evaluate(runs...), "")
+}
+
+func TestQueue(t *testing.T) {
+	runs := history(20, steady(10))
+	for i := range runs {
+		runs[i].Jobs = append(runs[i].Jobs, job("mac", Mac, runs[i].Created, 13, 1))
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "queue")
+	if !strings.Contains(rep.Findings[0].Summary, "for mac") {
+		t.Errorf("summary = %q", rep.Findings[0].Summary)
+	}
+}
+
+// The caller may read every success but only a sample of the cancelled runs.
+func TestCancelledTimeFromASample(t *testing.T) {
+	runs := history(100, steady(10))
+	for i := range runs {
+		if i%5 < 2 {
+			runs[i].Conclusion = "cancelled"
+			if i%4 != 0 {
+				runs[i].Jobs = nil
+			}
+		}
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "cancelled")
+	if got := rep.Findings[0].Now; got < 0.399 || got > 0.401 {
+		t.Errorf("share = %v, want 0.4", got)
+	}
+}
+
+// The caller may also read every failure, and failures can take long.
+func TestCancelledTimeCountsEachOutcomeByItself(t *testing.T) {
+	runs := history(100, steady(1))
+	for i := range runs {
+		took := 1.0
+		switch i % 10 {
+		case 0, 1, 2, 3:
+			runs[i].Conclusion, took = "cancelled", 10
+		case 4:
+			runs[i].Conclusion, took = "failure", 30
+		}
+		if runs[i].Jobs = nil; i%3 == 0 || runs[i].Conclusion == "failure" {
+			runs[i].Jobs = []Job{job("build", Linux, runs[i].Created, 0, took)}
+		}
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "cancelled")
+	if got := rep.Findings[0].Now; got < 0.53 || got > 0.54 { // 400 of 750 minutes
+		t.Errorf("share = %v, want 0.533", got)
+	}
+}
+
+func TestCancelledTimeNeedsBothSides(t *testing.T) {
+	runs := history(100, steady(10))
+	for i := range runs {
+		if runs[i].Conclusion = "cancelled"; i >= 20 {
+			runs[i].Conclusion, runs[i].Jobs = "success", nil
+		}
+	}
+	wantKinds(t, evaluate(runs...), "")
+}
+
+func TestCancelledTime(t *testing.T) {
+	runs := history(40, steady(10))
+	for i := range runs {
+		if i%2 == 0 {
+			runs[i].Conclusion = "cancelled"
+		}
+	}
+	wantKinds(t, evaluate(runs...), "cancelled")
+	for i := range runs {
+		runs[i].Conclusion = "cancelled"
+	}
+	wantKinds(t, evaluate(runs...), "cancelled")
+}
+
 // outcome is n finished runs an hour apart with the given event and branches.
 func outcome(n int, conclusion, event string, branch func(i int) string) []Run {
 	runs := history(n, steady(1))
@@ -474,11 +668,9 @@ func TestDisabled(t *testing.T) {
 }
 
 func TestRunsAfterNowAreIgnored(t *testing.T) {
-	runs := outcome(5, "success", "schedule", on("main"))
-	for i := range 5 {
-		r := build(int64(5000+i), -time.Duration(i+1)*time.Hour, 1)
-		r.Conclusion, r.Event, r.Branch = "failure", "schedule", "main"
-		runs = append(runs, r)
+	runs := history(60, steady(14))
+	for i := range 20 {
+		runs = append(runs, build(int64(5000+i), -time.Duration(i+1)*time.Hour, 60))
 	}
 	wantKinds(t, evaluate(runs...), "")
 }

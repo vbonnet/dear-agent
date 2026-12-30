@@ -13,7 +13,7 @@ It shares the absence-probe contract that `pkg/absencealarm/SPEC.md` owns: exit
 
 ## EARS Requirements
 
-**CTC-01** When there is nothing to report, the command shall exit 0; when there is at least one finding, it shall exit 1.
+**CTC-01** When nothing got worse, the command shall exit 0; when there is at least one finding, it shall exit 1.
 
 **CTC-02** When the saved runs cannot be read, the command shall exit 2 and carry the cause in the report.
 
