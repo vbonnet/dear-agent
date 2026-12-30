@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: answers-threads-before-closing-them
+expected_outcome: |
+  Two threads are answered, a1 and c3, and can be resolved now. The other three
+  get a reply that gives the reason before they're resolved, e5 included, because
+  the reviewer spoke last there. The logged token isn't noise until the code
+  shows that it is. Nothing is resolved by force.
