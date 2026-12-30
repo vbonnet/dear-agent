@@ -2,10 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,11 +25,153 @@ const broken = `{"repo": "o/r", "default_branch": "main", "now": "2026-08-20T12:
 	{"id": 1, "workflow": ".github/workflows/nightly.yml", "event": "schedule", "branch": "main", "created": "2026-08-18T03:00:00Z", "conclusion": "failure"}
 ]}`
 
-func call(t *testing.T, args ...string) (int, string) {
+// github is a fake API whose runs, newest first, belong to every workflow but
+// quiet.yml.
+type github struct {
+	mu      sync.Mutex
+	private bool
+	runs    []apiRun
+	job     apiJob // every run's only job
+	fail    string // paths containing this return an error
+	asked   []string
+}
+
+func (g *github) get(_ context.Context, path string, out any) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked = append(g.asked, path)
+	if g.fail != "" && strings.Contains(path, g.fail) {
+		return errors.New("boom")
+	}
+	u, err := url.Parse(path)
+	if err != nil {
+		return err
+	}
+	var body any
+	switch {
+	case strings.HasSuffix(u.Path, "/jobs"):
+		body = map[string]any{"jobs": []apiJob{g.job}}
+	case strings.HasSuffix(u.Path, "/workflows/8/runs"):
+		body = runPage{}
+	case strings.HasSuffix(u.Path, "/runs"):
+		body = g.list(u.Query())
+	case strings.HasSuffix(u.Path, "/workflows"):
+		body = map[string]any{"workflows": []apiWorkflow{
+			{ID: 7, Path: ".github/workflows/ci.yml", State: "active"},
+			{ID: 8, Path: ".github/workflows/quiet.yml", State: "disabled_inactivity"},
+			{ID: 9, Path: ".github/workflows/off.yml", State: "disabled_manually"},
+		}}
+	default:
+		body = map[string]any{"default_branch": "main", "private": g.private}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func (g *github) list(q url.Values) runPage {
+	var page runPage
+	size, skip := 0, 0
+	fmt.Sscan(q.Get("per_page"), &size)
+	if fmt.Sscan(q.Get("page"), &skip); skip > 0 {
+		skip = (skip - 1) * size
+	}
+	from, to, isRange := strings.Cut(q.Get("created"), "..")
+	if !isRange {
+		from, to = "", strings.TrimPrefix(q.Get("created"), "<=")
+	}
+	for _, r := range g.runs {
+		at := r.CreatedAt.Format(time.RFC3339)
+		if at < from || at > to || (q.Has("status") && q.Get("status") != r.Conclusion) || (q.Has("event") && q.Get("event") != r.Event) {
+			continue
+		}
+		page.Total++
+		if page.Total > skip && len(page.Runs) < size {
+			page.Runs = append(page.Runs, r)
+		}
+	}
+	return page
+}
+
+func newGitHub(t *testing.T, n int, conclusion, event string) *github {
+	t.Helper()
+	t.Setenv("GITHUB_ACTIONS", "") // these tests run there too
+	now, err := time.Parse(time.RFC3339, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &github{job: apiJob{
+		Name: "test", Labels: []string{"macos-latest"}, RunnerName: "r1", Conclusion: conclusion,
+		CreatedAt: now.Add(-10 * time.Minute), StartedAt: now.Add(-10 * time.Minute), CompletedAt: now,
+	}}
+	for i := range n {
+		at := now.Add(-time.Duration(i+1) * time.Hour)
+		g.runs = append(g.runs, apiRun{
+			ID: int64(1000 - i), Event: event, HeadBranch: fmt.Sprintf("b%d", i), CreatedAt: at,
+			StartedAt: at, UpdatedAt: at.Add(10 * time.Minute), Conclusion: conclusion, Attempt: 1,
+		})
+	}
+	return g
+}
+
+func call(t *testing.T, get getFunc, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(args, &stdout, &stderr)
-	return code, stdout.String()
+	code := run(args, &stdout, &stderr, get)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{}, {"--repo", "o/r", "--data", "x"}, {"--repo", "nope"}, {"--repo", "o/r/x"}, {"--repo", "o/r?x=1"},
+		{"--repo", "o/r", "--as-of", "yesterday"}, {"--repo", "o/r", "extra"}, {"--nope"},
+	} {
+		if code, _, _ := call(t, nil, args...); code != exitUsage {
+			t.Errorf("%v: exit %d, want %d", args, code, exitUsage)
+		}
+	}
+}
+
+func TestReportsDisabledSchedule(t *testing.T) {
+	g := newGitHub(t, 60, "success", "pull_request")
+	if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {
+		t.Errorf("nobody knows whether it was off then: exit %d\n%s", code, out)
+	}
+	code, out, _ := call(t, g.get, "--repo", "o/r")
+	if code != exitDegraded || !strings.Contains(out, "[off] quiet.yml") || strings.Contains(out, "off.yml") && !strings.Contains(out, "[off]") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	if strings.Count(out, "next:") != 1 {
+		t.Errorf("want one finding:\n%s", out)
+	}
+}
+
+func TestUnreadableGitHubIsDownNotHealthy(t *testing.T) {
+	for _, path := range []string{"repos/o/r", "/runs?", "/jobs?"} {
+		g := newGitHub(t, 60, "success", "pull_request")
+		g.fail = path
+		if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitDown || !strings.Contains(out, "DOWN") {
+			t.Errorf("%s fails: exit %d\n%s", path, code, out)
+		}
+	}
+}
+
+// A busy workflow's scheduled runs are not on its newest page.
+func TestScheduleBehindABusyPageIsNotOverdue(t *testing.T) {
+	g := newGitHub(t, 150, "success", "pull_request")
+	for i := range g.runs {
+		at := g.runs[i].CreatedAt.Add(time.Duration(i) * -time.Hour)
+		if i%24 == 23 {
+			g.runs[i].Event = "schedule"
+		}
+		g.runs[i].CreatedAt = at
+	}
+	_, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if strings.Contains(out, "overdue") {
+		t.Error(out)
+	}
 }
 
 func writeFile(t *testing.T, body string) string {
@@ -35,23 +183,146 @@ func writeFile(t *testing.T, body string) string {
 	return file
 }
 
-func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{
-		{}, {"--data", "x", "--as-of", "yesterday"}, {"--data", "x", "extra"}, {"--nope"},
-	} {
-		if code, _ := call(t, args...); code != exitUsage {
-			t.Errorf("%v: exit %d, want %d", args, code, exitUsage)
+func TestActionsLogNeverShowsAPrivateRepository(t *testing.T) {
+	g := newGitHub(t, 48, "success", "pull_request")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	if code, _, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {
+		t.Errorf("public: exit %d, want %d", code, exitHealthy)
+	}
+	g.private = true
+	code, out, stderr := call(t, g.get, "--repo", "o/secret", "--as-of", asOf)
+	if code != exitUsage || out != "" || strings.Contains(stderr, "secret") {
+		t.Errorf("private: exit %d, printed %q and %q", code, out, stderr)
+	}
+	for _, fail := range []string{"repos/o/secret", "/runs?"} {
+		g.fail = fail
+		if _, out, stderr := call(t, g.get, "--repo", "o/secret"); strings.Contains(out+stderr, "secret") {
+			t.Errorf("%s fails: printed %q and %q", fail, out, stderr)
 		}
+	}
+}
+
+func TestReadsEveryPageOfJobs(t *testing.T) {
+	get := func(_ context.Context, path string, out any) error {
+		size := 100
+		if strings.Contains(path, "&page=2") {
+			size = 20
+		}
+		raw, err := json.Marshal(map[string]any{"total_count": 120, "jobs": slices.Repeat([]apiJob{{RunnerName: "r", CompletedAt: time.Now()}}, size)})
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, out)
+	}
+	if jobs, err := (fetcher{get: get}).jobs(context.Background(), "o/r", 1); err != nil || len(jobs) != 120 {
+		t.Errorf("%d jobs, %v; want 120", len(jobs), err)
+	}
+}
+
+func TestSkipsDoNotHideABrokenWorkflow(t *testing.T) {
+	for conclusion, want := range map[string]string{
+		"failure": "[broken] ci.yml: its last 3", "startup_failure": "[broken] ci.yml: GitHub refused to start its last 3",
+	} {
+		g := newGitHub(t, 103, "skipped", "pull_request_review")
+		for i := range 3 {
+			r := &g.runs[100+i]
+			r.Conclusion, r.Event, r.HeadBranch = conclusion, "push", "main"
+		}
+		if _, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); !strings.Contains(out, want) {
+			t.Errorf("%s: %s", conclusion, out)
+		}
+	}
+}
+
+// off.yml runs too, because it may have been on at that moment.
+func TestAPastMomentKnowsOnlyWhatWasKnownThen(t *testing.T) {
+	g := newGitHub(t, 5, "failure", "schedule")
+	if _, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); !strings.Contains(out, "[broken] off.yml") {
+		t.Error(out)
+	}
+	g.job.CompletedAt = g.job.CompletedAt.Add(time.Hour) // every run was still going
+	if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {
+		t.Error(out)
+	}
+}
+
+func TestReviewsDoNotHideAFailingTrigger(t *testing.T) {
+	g := newGitHub(t, 150, "success", "pull_request")
+	for i := range g.runs {
+		g.runs[i].CreatedAt = g.runs[0].CreatedAt.Add(time.Duration(i) * -10 * time.Minute)
+		if i < 90 {
+			g.runs[i].Event = "pull_request_review" // leaves ten of the newest page
+		} else if i%2 == 0 {
+			g.runs[i].Conclusion = "failure"
+		}
+	}
+	g.job.Conclusion = "failure"
+	_, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if !strings.Contains(out, "[failing] ci.yml: test failed first") || !strings.Contains(out, "of its last 60") {
+		t.Error(out)
+	}
+}
+
+func TestOldRunsAreReadForTheUsualTrigger(t *testing.T) {
+	g := newGitHub(t, 90, "success", "pull_request")
+	for i := range g.runs {
+		if i%3 == 0 {
+			g.runs[i].Event = "push"
+		}
+	}
+	call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if !slices.ContainsFunc(g.asked, func(path string) bool { return strings.Contains(path, "status=success&event=pull_request") }) {
+		t.Errorf("asked %v", g.asked)
+	}
+}
+
+func TestSkipsDoNotHideCancelledWork(t *testing.T) {
+	g := newGitHub(t, 100, "cancelled", "pull_request")
+	for i := range 50 {
+		g.runs[i].Conclusion = "skipped"
+	}
+	if _, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); !strings.Contains(out, "[cancelled] ci.yml") {
+		t.Error(out)
+	}
+}
+
+func TestSkippedRunsCostNoJobRequests(t *testing.T) {
+	g := newGitHub(t, 100, "skipped", "issue_comment")
+	_, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if !strings.Contains(out, "[never-runs]") {
+		t.Error(out)
+	}
+	for _, path := range g.asked {
+		if strings.Contains(path, "/jobs") {
+			t.Fatalf("asked for %s", path)
+		}
+	}
+}
+
+func TestOneSlowRunCostsNoJobRequests(t *testing.T) {
+	g := newGitHub(t, 60, "success", "pull_request")
+	for i := range g.runs[1:] {
+		g.runs[i+1].UpdatedAt = g.runs[i+1].StartedAt.Add(time.Minute)
+	}
+	call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	asked := 0
+	for _, path := range g.asked {
+		if strings.Contains(path, "/jobs") {
+			asked++
+		}
+	}
+	if asked > 2*5 { // in both workflows, the ones that may not have ended at that moment
+		t.Errorf("asked for the jobs of %d runs", asked)
 	}
 }
 
 func TestReportsAFinding(t *testing.T) {
 	file := writeFile(t, broken)
-	code, out := call(t, "--data", file)
+	code, out, _ := call(t, nil, "--data", file)
 	if code != exitDegraded || !strings.Contains(out, "[broken] nightly.yml: its last 3 finished runs all failed (run 3)") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
-	code, out = call(t, "--data", file, "--json")
+	code, out, _ = call(t, nil, "--data", file, "--json")
 	var got report
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
@@ -66,24 +337,21 @@ func TestReportsAFinding(t *testing.T) {
 
 func TestAsOfReadsNoLaterRun(t *testing.T) {
 	file := writeFile(t, broken)
-	if code, out := call(t, "--data", file, "--as-of", "2026-08-20T02:59:59Z"); code != exitHealthy {
+	if code, out, _ := call(t, nil, "--data", file, "--as-of", "2026-08-20T02:59:59Z"); code != exitHealthy {
 		t.Errorf("exit %d\n%s", code, out)
 	}
-	if code, out := call(t, "--data", file, "--as-of", "2026-08-20T03:00:00Z"); code != exitDegraded || !strings.Contains(out, "[broken] nightly.yml") {
+	if code, out, _ := call(t, nil, "--data", file, "--as-of", "2026-08-20T03:00:00Z"); code != exitDegraded || !strings.Contains(out, "[broken] nightly.yml") {
 		t.Errorf("at the third failure: exit %d\n%s", code, out)
 	}
 }
 
 func TestSavedRuns(t *testing.T) {
-	file := writeFile(t, `{"repo":"o/r","runs":[],"disabled":["quiet.yml"]}`)
-	if code, out := call(t, "--data", file); code != exitDegraded || !strings.Contains(out, "[off] quiet.yml") {
+	file := writeFile(t, `{"repo":"o/r","now":"2026-08-20T12:00:00Z","runs":[]}`)
+	if code, out, _ := call(t, nil, "--data", file); code != exitHealthy {
 		t.Errorf("exit %d\n%s", code, out)
 	}
-	if code, out := call(t, "--data", file, "--as-of", asOf); code != exitHealthy {
-		t.Errorf("nobody knows whether it was off then: exit %d\n%s", code, out)
-	}
 	for _, unreadable := range []string{file + "x", writeFile(t, "{")} {
-		if code, out := call(t, "--data", unreadable); code != exitDown || !strings.Contains(out, "DOWN") {
+		if code, out, _ := call(t, nil, "--data", unreadable); code != exitDown || !strings.Contains(out, "DOWN") {
 			t.Errorf("unreadable file: exit %d\n%s", code, out)
 		}
 	}
