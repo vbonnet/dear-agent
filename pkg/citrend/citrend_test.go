@@ -9,13 +9,34 @@ import (
 
 var now = time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 
-// build is one successful run, started ago.
-func build(id int64, ago time.Duration) Run {
-	return Run{
+// build is one successful run, started ago, whose jobs take the given minutes.
+func build(id int64, ago time.Duration, minutes ...float64) Run {
+	r := Run{
 		ID: id, Workflow: "ci.yml", Event: "pull_request", Branch: fmt.Sprintf("b%d", id),
 		Created: now.Add(-ago), Conclusion: "success", Attempt: 1,
 	}
+	for i, m := range minutes {
+		r.Jobs = append(r.Jobs, job(fmt.Sprintf("job %d", i), Linux, r.Created, 0, m))
+	}
+	return r
 }
+
+func job(name, os string, created time.Time, wait, minutes float64) Job {
+	started := created.Add(time.Duration(wait * float64(time.Minute)))
+	return Job{Name: name, OS: os, Created: created, Started: started, Conclusion: "success",
+		Ended: started.Add(time.Duration(minutes * float64(time.Minute)))}
+}
+
+// history is n runs an hour apart, newest first, each taking minutes(i).
+func history(n int, minutes func(i int) float64) []Run {
+	runs := make([]Run, 0, n)
+	for i := range n {
+		runs = append(runs, build(int64(1000-i), time.Duration(i+1)*time.Hour, minutes(i)))
+	}
+	return runs
+}
+
+func steady(m float64) func(int) float64 { return func(int) float64 { return m } }
 
 func evaluate(runs ...Run) Report {
 	return Evaluate(Input{Repo: "o/r", Default: "main", Now: now, Runs: runs}, DefaultConfig())
@@ -38,11 +59,9 @@ func wantKinds(t *testing.T, r Report, want string) {
 
 // outcome is n finished runs an hour apart with the given event and branches.
 func outcome(n int, conclusion, event string, branch func(i int) string) []Run {
-	runs := make([]Run, 0, n)
-	for i := range n {
-		r := build(int64(1000-i), time.Duration(i+1)*time.Hour)
-		r.Conclusion, r.Event, r.Branch = conclusion, event, branch(i)
-		runs = append(runs, r)
+	runs := history(n, steady(1))
+	for i := range runs {
+		runs[i].Conclusion, runs[i].Event, runs[i].Branch, runs[i].Jobs = conclusion, event, branch(i), nil
 	}
 	return runs
 }
@@ -127,6 +146,113 @@ func TestBrokenSaysWhyNoJobRan(t *testing.T) {
 	}
 }
 
+func TestFailingCountsTheJobThatFailedFirst(t *testing.T) {
+	runs := history(40, steady(1))
+	for i := range runs {
+		if i%4 != 1 {
+			continue
+		}
+		at := runs[i].Created
+		runs[i].Conclusion = "failure"
+		scan, gate := job("scan", Linux, at, 0, 1), job("gate", Linux, at, 5, 1)
+		scan.Conclusion, gate.Conclusion = "failure", "failure"
+		runs[i].Jobs = []Job{gate, scan}
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "failing")
+	if !strings.HasPrefix(rep.Findings[0].Summary, "scan failed first in 10 of its last 40") {
+		t.Errorf("summary = %q", rep.Findings[0].Summary)
+	}
+}
+
+func TestFailingIsNotHiddenByAnotherTrigger(t *testing.T) {
+	runs := history(100, steady(1)) // most runs are reviews, which only pass
+	for i := range runs {
+		runs[i].Event = "pull_request_review"
+		if i%5 == 0 {
+			runs[i].Event = "pull_request"
+		}
+		if i%10 == 0 {
+			runs[i].Conclusion = "failure"
+			runs[i].Jobs[0].Conclusion = "failure"
+		}
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "failing")
+	if !strings.Contains(rep.Findings[0].Summary, "in 10 of its last 20") {
+		t.Errorf("summary = %q", rep.Findings[0].Summary)
+	}
+}
+
+func TestFailingSkipsAJobThatFailsOnOneBranch(t *testing.T) {
+	runs := history(50, steady(1))
+	for i := range runs {
+		name := "shared"
+		if i%4 == 2 {
+			name, runs[i].Branch = "mine", "feat/x"
+		}
+		if i%4 == 1 || i%4 == 2 {
+			runs[i].Conclusion, runs[i].Jobs[0].Name, runs[i].Jobs[0].Conclusion = "failure", name, "failure"
+		}
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "failing")
+	if !strings.HasPrefix(rep.Findings[0].Summary, "shared failed first") {
+		t.Errorf("summary = %q", rep.Findings[0].Summary)
+	}
+}
+
+func TestFailingIsNotCrowdedOut(t *testing.T) {
+	var runs []Run // a hundred reviews on top of forty pull request runs
+	for i := range 140 {
+		r := build(int64(1000-i), time.Duration(i+1)*time.Hour, 1)
+		if i < 100 {
+			r.Event = "pull_request_review"
+		} else if i%4 == 0 {
+			r.Conclusion, r.Jobs[0].Conclusion = "failure", "failure"
+		}
+		runs = append(runs, r)
+	}
+	wantKinds(t, evaluate(runs...), "failing")
+}
+
+func TestManySeparateFailuresAreNormal(t *testing.T) {
+	runs := history(40, steady(1))
+	for i := range runs {
+		if i%4 == 1 {
+			runs[i].Conclusion = "failure"
+			j := job(fmt.Sprintf("test %d", i%3), Linux, runs[i].Created, 0, 1)
+			j.Conclusion = "failure"
+			runs[i].Jobs = []Job{j}
+		}
+	}
+	wantKinds(t, evaluate(runs...), "")
+}
+
+func TestOverdue(t *testing.T) {
+	var runs []Run
+	for i := range 5 {
+		r := build(int64(i), time.Duration(80+24*i)*time.Hour, 1)
+		r.Event = "schedule"
+		runs = append(runs, r)
+	}
+	wantKinds(t, evaluate(runs...), "overdue")
+	running := runs[0]
+	running.ID, running.Created, running.Conclusion = 9, now.Add(-time.Minute), ""
+	wantKinds(t, evaluate(append(runs, running)...), "")
+	runs[0].Created = now.Add(-40 * time.Hour) // GitHub starts schedules late
+	wantKinds(t, evaluate(runs...), "")
+}
+
+func TestNeverRuns(t *testing.T) {
+	skips := outcome(100, "skipped", "issue_comment", many)
+	wantKinds(t, evaluate(skips...), "never-runs")
+	ran := build(1, 20*24*time.Hour, 1)
+	wantKinds(t, evaluate(append(skips, ran)...), "")
+	ran.Created, ran.Conclusion = now.Add(-time.Minute), ""
+	wantKinds(t, evaluate(append(skips, ran)...), "")
+}
+
 func TestDisabled(t *testing.T) {
 	rep := Evaluate(Input{Now: now, Disabled: []string{"nightly.yml"}}, DefaultConfig())
 	wantKinds(t, rep, "off")
@@ -135,7 +261,7 @@ func TestDisabled(t *testing.T) {
 func TestRunsAfterNowAreIgnored(t *testing.T) {
 	runs := outcome(5, "success", "schedule", on("main"))
 	for i := range 5 {
-		r := build(int64(5000+i), -time.Duration(i+1)*time.Hour)
+		r := build(int64(5000+i), -time.Duration(i+1)*time.Hour, 1)
 		r.Conclusion, r.Event, r.Branch = "failure", "schedule", "main"
 		runs = append(runs, r)
 	}
@@ -144,8 +270,43 @@ func TestRunsAfterNowAreIgnored(t *testing.T) {
 
 func TestARunStillGoingAtThatMomentHasNoOutcome(t *testing.T) {
 	runs := outcome(3, "failure", "schedule", on("main"))
-	runs[0].Jobs = []Job{{Ended: now.Add(10 * time.Minute)}}
+	runs[0].Jobs = []Job{job("test", Linux, runs[0].Created, 0, 90)}
 	wantKinds(t, evaluate(runs...), "")
-	runs[0].Jobs = []Job{{Ended: now.Add(-10 * time.Minute)}}
+	runs[0].Jobs = []Job{job("test", Linux, runs[0].Created, 0, 30)}
 	wantKinds(t, evaluate(runs...), "broken")
+}
+
+func TestAllowance(t *testing.T) {
+	at := func(day int) time.Time { return time.Date(2026, 12, day, 23, 0, 0, 0, time.UTC) }
+	tests := []struct {
+		name string
+		used []Usage
+		day  int
+		want string // part of the summary; empty for no finding
+	}{
+		{"on pace", []Usage{{Repo: "a", Minutes: 1500, LastDay: 60}}, 20, ""},
+		{"too early to say", []Usage{{Repo: "a", Minutes: 600, LastDay: 600}}, 2, ""},
+		{"a burst after a quiet month", []Usage{{Repo: "a", Minutes: 400, LastDay: 250}, {Repo: "b", Minutes: 800, LastDay: 350}}, 26, "around December 29"},
+		{"used up", []Usage{{Repo: "a", Minutes: 2950}}, 28, "is used up"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, ok := Allowance(tt.used, at(tt.day), 3000)
+			if ok != (tt.want != "") || !strings.Contains(f.Summary, tt.want) {
+				t.Errorf("got %v %q, want %q", ok, f.Summary, tt.want)
+			}
+		})
+	}
+	if _, ok := Allowance([]Usage{{Minutes: 9000}}, at(9), 0); ok {
+		t.Error("no allowance given, want no finding")
+	}
+}
+
+func TestBilledRoundsEachJobUp(t *testing.T) {
+	r := build(1, time.Hour, 0.1, 1.2)
+	r.Jobs = append(r.Jobs, job("mac", Mac, r.Created, 0, 0.5))
+	r.Jobs = append(r.Jobs, job("own", SelfHosted, r.Created, 0, 60)) // free
+	if got := r.Billed(); got != 1+2+10.3 {
+		t.Errorf("Billed() = %v, want 13.3", got)
+	}
 }
