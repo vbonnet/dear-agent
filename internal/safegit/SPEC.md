@@ -20,7 +20,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-02** When building push arguments, the system shall clear inherited credential helpers and install the GitHub CLI helper as the only helper.
 
-**SAFEGIT-03** When a push exceeds its timeout, the system shall return an error that states the push did not complete.
+**SAFEGIT-03** When a push, or the fetch of a rebase, exceeds its timeout, the system shall stop Git and return an error that states it did not complete, without needing a timeout command on the machine.
 
 **SAFEGIT-04** When a rebase targets a protected branch, the system shall reject the rebase before invoking git.
 
@@ -117,6 +117,10 @@ used by agents instead of raw git or raw GitHub merge commands.
 **SAFEGIT-50** While the session cannot use the provider's GraphQL interface, when open review threads block a merge, the system shall name `resolve-review-threads` as the way to resolve them, as it does elsewhere, and shall not name the provider route that resolves a thread without checking its answer.
 
 **SAFEGIT-51** While the session cannot use the provider's GraphQL interface, when review threads are listed, the system shall join the session's thread list with the pull request's review comments, shall fail when a thread or an opening comment is in only one of them, and shall mark a thread whose replies differ between them, since a decision on its last comment could miss one.
+
+**SAFEGIT-52** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the system shall read every page of the provider's REST list, shall fail when a page or a pull request is incomplete or listed twice, and shall report a pull request as coming from another repository unless the provider names its head repository as this one.
+
+**SAFEGIT-53** While the session cannot use the provider's GraphQL interface, when a consumer asks for one pull request's author, labels, or origin, the system shall answer from the provider's REST interface in the form its GraphQL client prints, and shall fail when the reply has no list of labels, since a label can hold a merge.
 
 **SAFEGIT-54** When a pull request to merge has open pull requests below it in its stack, the system shall name them and refuse the merge unless the operator asked for the stack, since the provider merges them along with it.
 

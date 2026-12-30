@@ -459,6 +459,27 @@ func TestCloudPRViewTranslates(t *testing.T) {
 			t.Errorf("%s: prViewJSON() = %s, %v, want %s", tc.new, got, err, tc.want)
 		}
 	}
+	const base, fields = `"base":{"ref":"main"}`, "author,isCrossRepository,labels"
+	for name, tc := range map[string]struct{ base, head, more, want string }{
+		"own branch": {`{"full_name":"o/r"}`, `"full_name":"O/r",`, `"labels":[{"name":"needs-human"}],"user":{"login":"o","type":"User"},`,
+			`{"author":{"login":"o"},"isCrossRepository":false,"labels":[{"name":"needs-human"}]}`},
+		"bot": {`{"full_name":"o/r"}`, `"full_name":"o/r",`, `"labels":[],"user":{"login":"dependabot[bot]","type":"Bot"},`,
+			`{"author":{"login":"app/dependabot"},"isCrossRepository":false,"labels":[]}`},
+		"fork":                 {`{"full_name":"o/r"}`, `"full_name":"x/r",`, `"labels":[],`, `{"author":{"login":""},"isCrossRepository":true,"labels":[]}`},
+		"head without a name":  {`{"full_name":"o/r"}`, ``, `"labels":[],`, `{"author":{"login":""},"isCrossRepository":true,"labels":[]}`},
+		"base without a name":  {`null`, `"full_name":"o/r",`, `"labels":[],`, `{"author":{"login":""},"isCrossRepository":true,"labels":[]}`},
+		"no labels":            {`{"full_name":"o/r"}`, `"full_name":"o/r",`, ``, ""},
+		"a label with no name": {`{"full_name":"o/r"}`, `"full_name":"o/r",`, `"labels":[{}],`, ""},
+	} {
+		replies := cloudReplies()
+		replies[callPull] = strings.NewReplacer(base, tc.more+`"base":{"ref":"main","repo":`+tc.base+`}`,
+			`"repo":{"name":"r"`, `"repo":{`+tc.head+`"name":"r"`).Replace(replies[callPull])
+		cloudGH(t, replies)
+		got, err := CloudPRView(context.Background(), 7, "o/r", fields)
+		if string(got) != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("%s: CloudPRView() = %s, %v, want %s", name, got, err, tc.want)
+		}
+	}
 	replies := cloudReplies()
 	replies[callReviews] = `[[{"user":{"login":"a"},"state":"APPROVED","submitted_at":"2026-01-01T00:00:00Z"}],[{"user":{"login":"b"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"}]]`
 	cloudGH(t, replies)

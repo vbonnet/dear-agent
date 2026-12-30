@@ -16,7 +16,8 @@ import (
 // PRRebaseConfig selects a pull request to bring up to date with its base by a
 // server-side rebase. It needs no local checkout: GitHub performs the rebase,
 // refuses it on conflicts, and refuses it when the head has moved since it was
-// read (expectedHeadOid).
+// read (expectedHeadOid). A session without GraphQL has GitHub merge the base
+// into the head instead, see mergeBaseIntoPR.
 type PRRebaseConfig struct {
 	Repo    string        // OWNER/REPO
 	PR      int           // pull request number
@@ -30,6 +31,9 @@ type PRRebaseResult struct {
 	BaseRef string // the branch it was rebased onto
 	HeadSHA string // the head the rebase was made against
 	Updated bool   // whether GitHub accepted the rebase
+	// AlreadyCurrent means that the head holds the base's newest commit, so
+	// nothing was requested. Only a session without GraphQL looks first.
+	AlreadyCurrent bool
 }
 
 // GHRunner runs one gh command and returns its stdout. It is a seam for tests.
@@ -96,6 +100,10 @@ func SafeRebasePR(ctx context.Context, cfg PRRebaseConfig, run GHRunner) (*PRReb
 		return res, err
 	}
 
+	if RESTOnlySession() {
+		return res, mergeBaseIntoPR(ctx, cfg, res, run)
+	}
+
 	if cfg.DryRun {
 		fmt.Fprintf(os.Stderr, "[dry-run] would rebase PR #%d (%s @ %s) onto %s on GitHub\n",
 			cfg.PR, pr.Head.Ref, shortHead(pr.Head.SHA), pr.Base.Ref)
@@ -113,6 +121,69 @@ func SafeRebasePR(ctx context.Context, cfg PRRebaseConfig, run GHRunner) (*PRReb
 	appendRebaseAudit(pr.Head.Ref, pr.Base.Ref, "pr_rebased",
 		fmt.Sprintf("PR #%d rebased on GitHub from head %s", cfg.PR, shortHead(pr.Head.SHA)), nil)
 	return res, nil
+}
+
+// mergeBaseIntoPR brings the head up to date where GraphQL is refused. GitHub
+// rebases a pull request only through GraphQL; REST merges the base into the
+// head, as safe-merge already asks it to. The caller has applied every guard of
+// the rebase, and the request carries the same expected head. No commit is
+// rewritten, and a squash merge lands the same change either way.
+func mergeBaseIntoPR(ctx context.Context, cfg PRRebaseConfig, res *PRRebaseResult, run GHRunner) error {
+	repoPath, err := escapedRepoPath(cfg.Repo)
+	if err != nil {
+		return err
+	}
+	current, err := headContainsBase(ctx, repoPath, res.BaseRef, res.HeadSHA, run)
+	if err != nil {
+		appendRebaseAudit(res.HeadRef, res.BaseRef, "error", err.Error(), nil)
+		return fmt.Errorf("comparing PR #%d with %s: %w", cfg.PR, res.BaseRef, err)
+	}
+	if current {
+		res.AlreadyCurrent = true
+		return nil
+	}
+	if cfg.DryRun {
+		fmt.Fprintf(os.Stderr, "[dry-run] would merge %s into PR #%d (%s @ %s) on GitHub\n",
+			res.BaseRef, cfg.PR, res.HeadRef, shortHead(res.HeadSHA))
+		return nil
+	}
+	if _, err := run(ctx, "api", "-X", "PUT",
+		fmt.Sprintf("repos/%s/pulls/%d/update-branch", repoPath, cfg.PR),
+		"-f", "expected_head_sha="+res.HeadSHA); err != nil {
+		appendRebaseAudit(res.HeadRef, res.BaseRef, "error", err.Error(), nil)
+		return fmt.Errorf("GitHub refused to update PR #%d (conflict, moved head, or API error): %w", cfg.PR, err)
+	}
+	res.Updated = true
+	appendRebaseAudit(res.HeadRef, res.BaseRef, "pr_base_merged",
+		fmt.Sprintf("%s merged into PR #%d on GitHub from head %s", res.BaseRef, cfg.PR, shortHead(res.HeadSHA)), nil)
+	return nil
+}
+
+// headContainsBase proves whether head holds the newest commit of base. GitHub
+// answers an update of a current head with an error, which would otherwise look
+// like a refusal.
+func headContainsBase(ctx context.Context, repoPath, base, head string, run GHRunner) (bool, error) {
+	if !validGitOID(head) {
+		return false, fmt.Errorf("head %q is not a commit ID", head)
+	}
+	out, err := run(ctx, "api", liveRefEndpoint(repoPath, base))
+	if err != nil {
+		return false, err
+	}
+	baseOID, err := parseLiveRefOID(out, "refs/heads/"+base)
+	if err != nil {
+		return false, err
+	}
+	out, err = run(ctx, "api", fmt.Sprintf("repos/%s/compare/%s...%s", repoPath, baseOID, head))
+	if err != nil {
+		return false, err
+	}
+	result, err := parseCompareResult(out, baseOID)
+	if err != nil {
+		return false, err
+	}
+	contains, _, err := interpretCompareResult(result, baseOID)
+	return contains, err
 }
 
 func checkPRRebasable(cfg PRRebaseConfig, pr prView) error {

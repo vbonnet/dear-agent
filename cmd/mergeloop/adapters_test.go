@@ -192,8 +192,6 @@ esac
 
 func installMergeLoopFakeGH(t *testing.T, body string) {
 	t.Helper()
-	// The fake answers as gh does outside a cloud session.
-	t.Setenv("CLAUDE_CODE_REMOTE", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gh")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body), 0o700); err != nil {
@@ -327,6 +325,15 @@ func TestFlattenChangedFilesMarksProviderCap(t *testing.T) {
 	}
 	if _, _, err := flattenChangedFiles([][]restChangedFile{{{PreviousFilename: "a"}}}); err == nil {
 		t.Fatal("entry with no filename accepted")
+	}
+	// A missing list must not read as a pull request that changes nothing.
+	for _, pages := range [][][]restChangedFile{nil, {page[:1], nil}} {
+		if _, _, err := flattenChangedFiles(pages); err == nil {
+			t.Fatalf("%d pages with a missing list accepted", len(pages))
+		}
+	}
+	if files, _, err := flattenChangedFiles([][]restChangedFile{{}}); err != nil || len(files) != 0 {
+		t.Fatalf("empty list: %v, %v", files, err)
 	}
 }
 
