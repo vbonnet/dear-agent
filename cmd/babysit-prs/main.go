@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,8 +54,7 @@ Flags:
   --cap <n>                       Abort if open-PR count > cap (backpressure, default: 50)
   --timeout <dur>                 Timeout per PR for pending checks passed to safe-merge (default: 45m)
   --dry-run                       Print what would happen without changing any PR (passed to safe-merge)
-  --skip-bot-review               Bypass Gemini bot-review gate (requires --skip-bot-review-reason)
-  --skip-bot-review-reason <s>    Justification for skipping; passed to safe-merge and recorded in audit log
+  -h, --help                      Print this help and do nothing else, wherever it is given
 
 babysit-prs lists every open non-draft PR and leaves alone any that is from a
 fork or that neither the repository owner nor Dependabot opened. It rebases
@@ -74,26 +74,23 @@ func main() {
 }
 
 type config struct {
-	Repo                string
-	Limit               int
-	Cap                 int
-	Timeout             time.Duration
-	DryRun              bool
-	SkipBotReview       bool
-	SkipBotReviewReason string
+	Repo    string
+	Limit   int
+	Cap     int
+	Timeout time.Duration
+	DryRun  bool
 }
 
 func run(argv []string) error {
-	if len(argv) > 0 && (argv[0] == "-h" || argv[0] == "--help") {
+	// Looked for before anything is parsed: a run merges pull requests, so a
+	// request for help must never turn into one, whatever else is given.
+	if slices.Contains(argv, "-h") || slices.Contains(argv, "--help") {
 		fmt.Print(usage)
 		return nil
 	}
 	cfg, err := parseFlags(argv)
 	if err != nil {
 		return err
-	}
-	if cfg.SkipBotReview && strings.TrimSpace(cfg.SkipBotReviewReason) == "" {
-		return fmt.Errorf("--skip-bot-review requires --skip-bot-review-reason")
 	}
 	if cfg.Repo == "" {
 		cfg.Repo, err = detectRepo()
@@ -147,9 +144,6 @@ func parseFlags(argv []string) (config, error) {
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
 		switch arg {
-		case "-h", "--help":
-			fmt.Print(usage)
-			return cfg, nil
 		case "--repo":
 			val, err := parseStringFlag(argv, i, "--repo")
 			if err != nil {
@@ -180,15 +174,6 @@ func parseFlags(argv []string) (config, error) {
 			i++
 		case "--dry-run":
 			cfg.DryRun = true
-		case "--skip-bot-review":
-			cfg.SkipBotReview = true
-		case "--skip-bot-review-reason":
-			val, err := parseStringFlag(argv, i, "--skip-bot-review-reason")
-			if err != nil {
-				return cfg, err
-			}
-			cfg.SkipBotReviewReason = val
-			i++
 		default:
 			if len(arg) > 0 && arg[0] == '-' {
 				return cfg, fmt.Errorf("unknown flag %q\n\n%s", arg, usage)
@@ -279,9 +264,6 @@ func callSafeMerge(cfg config, prNum int) error {
 	args := []string{"--pr", strconv.Itoa(prNum), "--repo", cfg.Repo}
 	if cfg.DryRun {
 		args = append(args, "--dry-run")
-	}
-	if cfg.SkipBotReview {
-		args = append(args, "--skip-bot-review", "--skip-bot-review-reason", cfg.SkipBotReviewReason)
 	}
 
 	// Context timeout kills a stuck safe-merge. We do not pass --watch to
