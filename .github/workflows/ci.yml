@@ -44,9 +44,40 @@ jobs:
     name: Change Detection
     uses: ./.github/workflows/changed-paths.yml
 
+  # A merge pushes the files that its pull request passed with, and Macs are
+  # scarce: GitHub runs 5 at once for this account. This job asks GitHub whether
+  # these exact files passed every macOS test on the pull request. If it can't
+  # tell, or fails, the shards run on both systems.
+  tested-on-pr:
+    name: Look for macOS tests of the same files
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      systems: ${{ steps.find.outputs.systems }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: false
+
+      - name: Find the pull request's macOS tests
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./cmd/changed-paths -tested-on-pr
+
   ci:
     name: Tests (${{ matrix.os }}, ${{ matrix.shard }} of 2)
-    needs: changes
+    needs: [changes, tested-on-pr]
     # Scoped at the job level: none of these check names is required, so a
     # documentation PR takes no runner. `build-and-test` below reports the
     # required contexts. See ADR-039 for the `!cancelled()` and
@@ -61,7 +92,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Both systems, unless this is a push of files that passed on macOS.
+        os: ${{ fromJSON(needs.tested-on-pr.outputs.systems || '["ubuntu-latest","macos-latest"]') }}
         # cmd/test-shard splits the packages, and every package is in exactly
         # one shard. The last shard also runs the steps that don't test.
         # GitHub runs at most 5 macOS jobs at once for this account, so a third
@@ -244,7 +276,7 @@ jobs:
           OUTCOME: ${{ needs.ci.result }}/${{ needs.changes.result }}/${{ needs.changes.outputs.go }}
         run: |
           case "$OUTCOME" in
-            success/*) echo "Every test shard passed." ;;
+            success/*) echo "Every test shard that had to run passed." ;;
             skipped/success/false) echo "::notice ::No Go source, build metadata or embedded build input changed, so nothing was tested. See ADR-039." ;;
             *) echo "::error ::Test shards / change detection / Go changed: $OUTCOME"; exit 1 ;;
           esac
