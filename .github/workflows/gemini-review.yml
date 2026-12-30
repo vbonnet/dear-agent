@@ -368,83 +368,21 @@ jobs:
               }
             }' > .gemini/request.json
 
+      # Builds the request command from the trusted base checkout, never from the
+      # pull request, because it receives the API key.
+      - name: Set up Go
+        if: steps.gate.outputs.skip != 'true' && steps.attestation.outputs.valid != 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Run Gemini PR review
         if: steps.gate.outputs.skip != 'true' && steps.attestation.outputs.valid != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-        run: |
-          case "$GEMINI_MODEL" in
-            ''|*[!A-Za-z0-9._-]*)
-              echo "::error::GEMINI_MODEL is empty or invalid."
-              exit 1
-              ;;
-          esac
-          # Name each quota that refused the request and what it allows. Google
-          # puts them in the error details, and its message leaves the number out.
-          quotas='[.error.details[]? | (.metadata?, .violations[]?) | objects
-            | select(.quota_limit // .quotaId)
-            | {limit: (.quota_limit // .quotaId),
-               value: ((.quota_limit_value // .quotaValue // "unknown") | tostring),
-               region: (.quota_location // .quotaDimensions.location // "unknown")}] | unique'
-          # Gemini enforces a regional requests-per-minute window. Retry only
-          # after an explicit 429/5xx response. A timeout or other transport
-          # failure has an ambiguous server outcome, so replaying that POST
-          # could duplicate a paid generation and must fail immediately.
-          for attempt in 1 2 3 4; do
-            if ! http_status="$(
-              curl --silent --show-error \
-                --connect-timeout 15 \
-                --max-time 180 \
-                --write-out '%{http_code}' \
-                -H 'Content-Type: application/json' \
-                -H "x-goog-api-key: ${GEMINI_API_KEY}" \
-                --data-binary @.gemini/request.json \
-                --output .gemini/response.json \
-                "https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent"
-            )"
-            then
-              echo "::error::Gemini request ended without an HTTP response; refusing to replay it."
-              exit 1
-            fi
-            case "$http_status" in
-              200)
-                break
-                ;;
-              429|5??)
-                jq -r "$quotas"' | .[]
-                  | "Quota \(.limit) allows \(.value), region \(.region)."' \
-                  .gemini/response.json || true
-                # Waiting cannot lift a quota of zero. The owner of the key's
-                # Google project has to.
-                if jq -e "$quotas"' | any(.value == "0")' \
-                  .gemini/response.json >/dev/null 2>&1
-                then
-                  jq -r '.error.message // .' .gemini/response.json >&2 || true
-                  echo "::error title=Not reviewed by Gemini::The quota above is zero for the Google project behind GEMINI_API_KEY. Check that project and its limits in Google AI Studio."
-                  exit 1
-                fi
-                if [ "$attempt" -eq 4 ]; then
-                  jq -r '.error.message // .' .gemini/response.json >&2 || true
-                  echo "::error title=Not reviewed by Gemini::Gemini remained unavailable after explicit retryable HTTP responses."
-                  exit 1
-                fi
-                sleep 60
-                ;;
-              *)
-                jq -r '.error.message // .' .gemini/response.json >&2 || true
-                echo "::error::Gemini returned non-retryable HTTP status ${http_status}."
-                exit 1
-                ;;
-            esac
-          done
-          jq -er \
-            '.candidates[0]
-              | select(.finishReason == "STOP")
-              | [.content.parts[]?.text]
-              | join("\n")
-              | select(length > 0)' \
-            .gemini/response.json > .gemini/review.md
+        run: go run ./cmd/gemini-review-request --request .gemini/request.json --out .gemini/review.md
 
       - name: Submit Gemini PR review
         if: steps.gate.outputs.skip != 'true' && steps.attestation.outputs.valid != 'true'
