@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -24,6 +25,13 @@ const (
 	conclusionNeutral   = "neutral"
 )
 
+// Runner systems. A job's cost depends on its system, see weight.
+const (
+	Linux   = "linux"
+	Windows = "windows"
+	Mac     = "mac"
+)
+
 // Job is one job of a run. Skipped jobs are left out by the caller.
 type Job struct {
 	Name       string    `json:"name"`
@@ -33,6 +41,8 @@ type Job struct {
 	Ended      time.Time `json:"ended"`
 	Conclusion string    `json:"conclusion"`
 }
+
+func (j Job) minutes() float64 { return max(0, j.Ended.Sub(j.Started).Minutes()) }
 
 // Run is one workflow run. Jobs is nil when they were not fetched, which is
 // different from a run that started no job.
@@ -63,14 +73,19 @@ type Input struct {
 // Config holds the limits. DefaultConfig's values come from replaying this
 // repository's own history.
 type Config struct {
-	BaseAge             time.Duration // how far back a run still counts
+	RecentAge, BaseAge  time.Duration // how far back a run still counts
 	FailingBranches     int           // branches a check must fail on
+	FailingShare        float64       // share of finished runs that failed
 	ScheduledFailStreak int           // scheduled failures in a row
 }
 
 // DefaultConfig returns the shipped limits.
 func DefaultConfig() Config {
-	return Config{BaseAge: 30 * 24 * time.Hour, FailingBranches: 8, ScheduledFailStreak: 3}
+	const day = 24 * time.Hour
+	return Config{
+		RecentAge: 7 * day, BaseAge: 30 * day,
+		FailingBranches: 8, FailingShare: 0.15, ScheduledFailStreak: 3,
+	}
 }
 
 // Kind names what is wrong.
@@ -79,12 +94,14 @@ type Kind string
 // The kinds, in the order a reader should meet them.
 const (
 	KindBroken    Kind = "broken"     // nothing succeeds any more
+	KindFailing   Kind = "failing"    // fails on many branches at once
 	KindSwitchOff Kind = "off"        // GitHub disabled the schedule
 	KindOverdue   Kind = "overdue"    // a schedule stopped firing
 	KindIdle      Kind = "never-runs" // starts and always skips
+	KindAllowance Kind = "allowance"  // the account's included time runs out
 )
 
-var kindOrder = []Kind{KindBroken, KindSwitchOff, KindOverdue, KindIdle}
+var kindOrder = []Kind{KindAllowance, KindBroken, KindFailing, KindSwitchOff, KindOverdue, KindIdle}
 
 // Finding is one problem with what it rests on.
 type Finding struct {
@@ -100,6 +117,19 @@ type Finding struct {
 // Report is the result of one evaluation.
 type Report struct {
 	Findings []Finding `json:"findings"`
+}
+
+// weight converts a runner minute to Linux minutes, from GitHub's published
+// rates for its standard machines.
+func weight(os string) float64 {
+	switch os {
+	case Mac:
+		return 10.3
+	case Windows:
+		return 1.7
+	default:
+		return 1
+	}
 }
 
 // Evaluate reports what stopped working as of in.Now.
@@ -155,6 +185,9 @@ func median(v []float64) float64 {
 func plural(n int, one string) string {
 	if n == 1 {
 		return "1 " + one
+	}
+	if strings.HasSuffix(one, "ch") {
+		return fmt.Sprintf("%d %ses", n, one)
 	}
 	return fmt.Sprintf("%d %ss", n, one)
 }

@@ -2,6 +2,7 @@ package citrend
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 )
@@ -18,6 +19,8 @@ func (w workflow) outcomes() []Finding {
 		return []Finding{f}
 	}
 	if f, ok := w.broken(recent); ok {
+		out = append(out, f)
+	} else if f, ok := w.failingByEvent(recent); ok {
 		out = append(out, f)
 	}
 	if f, ok := w.overdue(); ok {
@@ -102,6 +105,80 @@ func (w workflow) broken(recent []Run) (Finding, bool) {
 		f.Next = "Read the job's annotation. On a private repository this usually means that the account's included time is used up."
 	}
 	return f, true
+}
+
+// failingByEvent judges each trigger by itself. A workflow can pass without
+// doing anything on one trigger, which would hide its failures on another.
+func (w workflow) failingByEvent(recent []Run) (Finding, bool) {
+	byEvent := map[string][]Run{}
+	for _, r := range recent {
+		byEvent[r.Event] = append(byEvent[r.Event], r)
+	}
+	for _, event := range slices.Sorted(maps.Keys(byEvent)) {
+		if f, ok := w.failing(byEvent[event]); ok {
+			return f, true
+		}
+	}
+	return Finding{}, false
+}
+
+// failing looks for one job that fails on many branches while others pass: a
+// shared cause, not many separate mistakes. A run counts for the job that
+// failed first, because a job that sums up the others always fails with them.
+func (w workflow) failing(recent []Run) (Finding, bool) {
+	type tally struct {
+		runs     int
+		branches map[string]bool
+		last     Run
+	}
+	total := 0
+	jobs := map[string]*tally{}
+	for _, r := range recent {
+		if !finished(r) || w.age(r) > w.cfg.RecentAge {
+			continue
+		}
+		total++
+		name := firstFailure(r)
+		if name == "" {
+			continue
+		}
+		if jobs[name] == nil {
+			jobs[name] = &tally{branches: map[string]bool{}, last: r}
+		}
+		jobs[name].runs++
+		jobs[name].branches[r.Branch] = true
+	}
+	worst := ""
+	for name, t := range jobs {
+		if worst == "" || t.runs > jobs[worst].runs || (t.runs == jobs[worst].runs && name < worst) {
+			worst = name
+		}
+	}
+	if worst == "" {
+		return Finding{}, false
+	}
+	t := jobs[worst]
+	if len(t.branches) < w.cfg.FailingBranches || float64(t.runs) < w.cfg.FailingShare*float64(total) {
+		return Finding{}, false
+	}
+	return Finding{
+		Kind: KindFailing, Workflow: w.path, Example: t.last.ID,
+		Summary: fmt.Sprintf("%s failed first in %d of its last %d finished runs, on %s", worst, t.runs, total, plural(len(t.branches), "branch")),
+		Next:    "Compare two failures from different branches. The same message on both means one shared cause.",
+	}, true
+}
+
+func firstFailure(r Run) string {
+	name, ended := "", time.Time{}
+	for _, j := range r.Jobs {
+		if j.Conclusion != "failure" && j.Conclusion != "timed_out" {
+			continue
+		}
+		if name == "" || j.Ended.Before(ended) {
+			name, ended = j.Name, j.Ended
+		}
+	}
+	return name
 }
 
 // overdue compares the time since the last scheduled run with the usual gap.
