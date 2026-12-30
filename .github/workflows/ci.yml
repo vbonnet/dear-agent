@@ -104,8 +104,29 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
-          cache: true
-          cache-dependency-path: "go.sum"
+          # setup-go keeps one cache per operating system and go.sum. The first
+          # job to finish fills it, and no later job can. On Linux that was a
+          # small job, so this one compiled nearly everything with -race again.
+          cache: false
+
+      - name: Name this shard's Go cache
+        id: go-cache-name
+        run: echo "prefix=go-tests-${{ matrix.os }}-${{ matrix.shard }}-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore this shard's Go cache
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &go-cache-paths |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/Library/Caches/go-build
+          # The run ID never matches, so this restores the newest cache: one for
+          # the same go.sum if there is one, or else the one before it.
+          key: ${{ steps.go-cache-name.outputs.prefix }}${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.go-cache-name.outputs.prefix }}${{ hashFiles('go.mod', 'go.sum') }}-
+            ${{ steps.go-cache-name.outputs.prefix }}
 
       - name: Install tmux (macOS)
         if: matrix.os == 'macos-latest'
@@ -182,6 +203,19 @@ jobs:
           # but don't save, so transient PR branches can't churn or evict the
           # shared 10 GB Actions cache that main's hot path depends on.
           skip-save-cache: ${{ github.event_name != 'push' }}
+
+      - name: Save this shard's Go cache
+        # Never from a PR: only main's caches are visible to every PR, and the
+        # repository has 10 GB for all of them. A daily refresh, and one more
+        # when go.sum changes, keeps them close to main.
+        if: >-
+          ${{ github.event_name != 'pull_request'
+          && (github.event_name != 'push'
+          || !contains(steps.go-cache.outputs.cache-matched-key, hashFiles('go.mod', 'go.sum'))) }}
+        uses: actions/cache/save@v6
+        with:
+          path: *go-cache-paths
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   # Reports the required "Build & Test (<os>)" contexts for the shards above.
   # It always runs, on Linux for both names, and passes only when every shard
@@ -269,8 +303,16 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
-          cache: true
-          cache-dependency-path: "go.sum"
+          cache: false # see the Tests job
+
+      - name: Restore the first test shard's Go cache
+        uses: actions/cache/restore@v6
+        with:
+          path: *go-cache-paths
+          key: go-tests-ubuntu-latest-1-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            go-tests-ubuntu-latest-1-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-tests-ubuntu-latest-1-
 
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y tmux

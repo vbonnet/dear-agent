@@ -127,6 +127,57 @@ func TestSlowPackagesExist(t *testing.T) {
 	}
 }
 
+type workflowStep struct {
+	Name, Run, Uses, If string
+	With                map[string]string
+}
+
+// setup-go's cache belongs to the first job that finishes, and a cache saved by
+// a pull request is invisible to every other one.
+func TestWorkflowKeepsAGoCachePerShard(t *testing.T) {
+	raw, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct{ Steps []workflowStep }
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	steps := map[string]workflowStep{}
+	for _, step := range wf.Jobs["ci"].Steps {
+		action, _, _ := strings.Cut(step.Uses, "@")
+		steps[action] = step
+	}
+	restore, save := steps["actions/cache/restore"], steps["actions/cache/save"]
+	if steps["actions/setup-go"].With["cache"] != "false" {
+		t.Error("setup-go must not restore its shared cache over the shard's own")
+	}
+	if restore.With["path"] == "" || restore.With["path"] != save.With["path"] {
+		t.Errorf("restored paths %q and saved paths %q must be the same, or GitHub never matches the cache", restore.With["path"], save.With["path"])
+	}
+	if !strings.Contains(save.If, "github.event_name != 'pull_request'") {
+		t.Errorf("a pull request must not save the cache, but the condition is %q", save.If)
+	}
+	var name workflowStep
+	for _, step := range wf.Jobs["ci"].Steps {
+		if strings.Contains(step.Run, "prefix=") {
+			name = step
+		}
+	}
+	for _, step := range wf.Jobs["integration-tests"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/cache/restore@") && step.With["path"] != save.With["path"] {
+			t.Errorf("the integration job restores %q, but the shards save %q", step.With["path"], save.With["path"])
+		}
+	}
+	for _, axis := range []string{"matrix.os", "matrix.shard"} {
+		if !strings.Contains(name.Run, axis) {
+			t.Errorf("the cache name %q doesn't hold %s", name.Run, axis)
+		}
+	}
+}
+
 // The workflow writes the number of shards three times: in the matrix, in the
 // -of flag and in the check name. A matrix that is one short would leave a
 // whole shard untested with every check green.
@@ -144,7 +195,7 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 					Shard []int    `yaml:"shard"`
 				}
 			}
-			Steps []struct{ Name, Run, If string }
+			Steps []workflowStep
 		}
 	}
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
