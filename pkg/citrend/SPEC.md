@@ -8,7 +8,7 @@
 timed. It compares recent runs with earlier ones, so it needs no database:
 GitHub keeps the history, and any past day can be judged again.
 
-It is a set of pure functions. The caller reads GitHub.
+It is a set of pure functions. `cmd/ci-trend` owns the output.
 
 ## Relationship to the other monitors
 

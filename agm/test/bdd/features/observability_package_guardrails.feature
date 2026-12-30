@@ -15,6 +15,7 @@
 # RELATED-SPEC: cmd/sweep-health/SPEC.md
 # RELATED-SPEC: pkg/recoveryloop/SPEC.md
 # RELATED-SPEC: pkg/citrend/SPEC.md
+# RELATED-SPEC: cmd/ci-trend/SPEC.md
 Feature: Observability package guardrails
   Observability packages must keep executable SPEC traceability because quota,
   drift, trace, and agent-runtime monitoring need the same contracts across
@@ -27,6 +28,7 @@ Feature: Observability package guardrails
 
     Examples:
       | package                       |
+      | cmd/ci-trend                  |
       | cmd/gate-health               |
       | cmd/bead-health               |
       | cmd/sweep-health              |
@@ -62,5 +64,6 @@ Feature: Observability package guardrails
       | cmd/gate-health             | GHC-03         | exit 2                  |
       | cmd/bead-health             | BH-05          | in the future           |
       | cmd/sweep-health            | SWEEP-05       | in the future           |
+      | cmd/ci-trend                | CTC-02         | exit 2                  |
       | pkg/citrend                 | CITREND-09     | too few runs            |
       | pkg/recoveryloop            | RL-21          | bound execution with a timeout |
