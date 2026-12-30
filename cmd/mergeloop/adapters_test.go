@@ -192,6 +192,8 @@ esac
 
 func installMergeLoopFakeGH(t *testing.T, body string) {
 	t.Helper()
+	// The fake answers as gh does outside a cloud session.
+	t.Setenv("CLAUDE_CODE_REMOTE", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gh")
 	defaultBranch := `if [ "$*" = "api repos/owner/repo --jq .default_branch" ]; then echo "${DEFAULT_BRANCH:-main}"; exit; fi

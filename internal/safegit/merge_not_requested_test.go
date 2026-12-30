@@ -396,7 +396,7 @@ func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *t
 	}
 }
 
-// SAFEGIT-46: a push between the caller's checks and the merge brings in code
+// SAFEGIT-57: a push between the caller's checks and the merge brings in code
 // the caller never saw. The head it did check still reaches the merge command.
 func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
 	const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

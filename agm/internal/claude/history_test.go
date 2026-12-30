@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/testutil"
 )
 
 func TestParseHistory(t *testing.T) {
@@ -113,6 +115,7 @@ func TestParseHistory(t *testing.T) {
 }
 
 func TestParseHistory_PermissionDenied(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	// Create a file with no read permissions
 	tmpFile := filepath.Join(t.TempDir(), "noperm.jsonl")
 	if err := os.WriteFile(tmpFile, []byte(`{"sessionId":"test","timestamp":1000}`), 0000); err != nil {
