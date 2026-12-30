@@ -84,17 +84,26 @@ func TestCloudRun_RefusedUpdateGoesOn(t *testing.T) {
 	}
 }
 
-// BPR-10: a fork's branch is not babysit-prs's to change.
-func TestCloudRun_LeavesForkBranch(t *testing.T) {
-	list := "[[" + listedPR(7, false) + "]]"
-	fork := strings.Replace(cloudGH(list, oldBase), `"repo":{"full_name":"o/r"}},"base":{"ref":"main","repo":{"default_branch"`,
-		`"repo":{"full_name":"x/r"}},"base":{"ref":"main","repo":{"default_branch"`, 1)
-	log, err := cloudRun(t, fork)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(fork, "x/r") || strings.Contains(log, "update-branch") || !strings.Contains(log, "safe-merge --pr 7 --repo o/r\n") {
-		t.Errorf("made these calls:\n%s", log)
+// BPR-10: a fork's branch and a protected one are not babysit-prs's to change,
+// and safe-merge still decides about the pull request.
+func TestCloudRun_LeavesBranchAlone(t *testing.T) {
+	gh := cloudGH("[["+listedPR(7, false)+"]]", oldBase)
+	for name, change := range map[string][2]string{
+		"fork":      {`"repo":{"full_name":"o/r"}},"base":{"ref":"main","repo":{"default_branch"`, `"repo":{"full_name":"x/r"}},"base":{"ref":"main","repo":{"default_branch"`},
+		"protected": {`"node_id":"PR_x","state":"open","head":{"ref":"b"`, `"node_id":"PR_x","state":"open","head":{"ref":"master"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(gh, change[0]) {
+				t.Fatalf("%s is not in %s", change[0], gh)
+			}
+			log, err := cloudRun(t, strings.Replace(gh, change[0], change[1], 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(log, "update-branch") || !strings.Contains(log, "safe-merge --pr 7 --repo o/r\n") {
+				t.Errorf("made these calls:\n%s", log)
+			}
+		})
 	}
 }
 
