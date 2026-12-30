@@ -61,6 +61,7 @@ func TestStackMergeGatesEveryPullRequestItLands(t *testing.T) {
 		noStack bool
 		change  func(map[string]string)
 		want    string // empty when every gate passes
+		never   string // must not be in the error
 	}{
 		{name: "both pass"},
 		{name: "not asked for", noStack: true, want: "GitHub would also merge #6 from below PR #7"},
@@ -69,7 +70,8 @@ func TestStackMergeGatesEveryPullRequestItLands(t *testing.T) {
 		{name: "a failed check below", change: edit("api --paginate --slurp repos/o/r/commits/"+lowerHead+"/check-runs?filter=latest&per_page=100", `"success"`, `"failure"`), want: "PR #6 below it: CI gate"},
 		{name: "an open thread below", change: edit("api repos/o/r/pulls/6/ccr/review_threads", `"resolved":true`, `"resolved":false`), want: "PR #6 below it: review-thread gate"},
 		{name: "a fresh commit below", change: edit("api --paginate --slurp repos/o/r/pulls/6/commits?per_page=100", "2026-01-01T00:00:00Z", time.Now().UTC().Format(time.RFC3339)), want: "PR #6 below it: soak gate"},
-		{name: "the stack is behind main", change: set(callLowerCmp, `{"status":"diverged","base_commit":{"sha":"`+cloudBase+`"},"merge_base_commit":{"sha":"`+lowerHead+`"}}`), want: "PR #6 below it doesn't contain its base"},
+		{name: "the stack is behind main", change: set(callLowerCmp, `{"status":"diverged","base_commit":{"sha":"`+cloudBase+`"},"merge_base_commit":{"sha":"`+lowerHead+`"}}`), want: "rebase the stack"},
+		{name: "no comparison with main", change: func(r map[string]string) { delete(r, callLowerCmp) }, want: "cannot prove PR #6", never: "rebase"},
 		{name: "a new head below", change: edit(callStack, lowerHead, "6666"), want: "PR #6 moved from head 6666"},
 		{name: "a new head on top", change: edit(callStack, cloudHead, "6666"), want: "not the gated"},
 		{name: "closed below", change: edit(callStack, `{"number":6,"state":"open"`, `{"number":6,"state":"closed"`), want: "PR #6 below it is closed without being merged"},
@@ -92,6 +94,8 @@ func TestStackMergeGatesEveryPullRequestItLands(t *testing.T) {
 				t.Fatalf("blocked: %v", err)
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 				t.Fatalf("got %v, want an error with %q", err, tc.want)
+			case tc.never != "" && strings.Contains(err.Error(), tc.never):
+				t.Fatalf("got %v, which must not mention %q", err, tc.never)
 			}
 			calls, readErr := os.ReadFile(log)
 			if readErr != nil {
@@ -144,6 +148,25 @@ func TestStackMergeAuditsEachPullRequest(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", dir)
 	replies := stackReplies()
+
+	// PR 4 goes below PR 6, so that the order of the comparisons shows.
+	const bottomHead = "4444444444444444444444444444444444444444"
+	bottom := strings.NewReplacer("pulls/6", "pulls/4", `"number":6`, `"number":4`, "pull/6", "pull/4", lowerHead, bottomHead, `"ref":"lower"`, `"ref":"bottom"`)
+	for call, reply := range maps.Clone(replies) {
+		if strings.Contains(call, "pulls/6") || strings.Contains(call, "commits/"+lowerHead) || strings.Contains(call, "head_sha="+lowerHead) || call == callLowerCmp {
+			replies[bottom.Replace(call)] = bottom.Replace(reply)
+		}
+	}
+	for _, call := range []string{"api --paginate --slurp repos/o/r/rules/branches/%s?per_page=100", "api repos/o/r/branches/%s", "api repos/o/r/git/ref/heads%%2F%s"} {
+		reply := replies[fmt.Sprintf(call, "lower")]
+		replies[fmt.Sprintf(call, "bottom")] = strings.NewReplacer("lower", "bottom", lowerHead, bottomHead).Replace(reply)
+	}
+	replies[callLowerPull] = strings.Replace(replies[callLowerPull], `"base":{"ref":"main"}`, `"base":{"ref":"bottom"}`, 1)
+	const callMiddleCmp = "api repos/o/r/compare/" + bottomHead + "..." + lowerHead
+	replies[callMiddleCmp] = `{"status":"ahead","base_commit":{"sha":"` + bottomHead + `"},"merge_base_commit":{"sha":"` + bottomHead + `"}}`
+	delete(replies, callLowerCmp)
+	replies[callStack] = strings.Replace(replies[callStack], `{"number":6,`, `{"number":4,"state":"open","head":{"sha":"`+bottomHead+`"}},{"number":6,`, 1)
+
 	const callAsync = "api -X PUT repos/o/r/pulls/7/merge-async -f merge_method=squash -f sha=" + cloudHead
 	replies[callAsync] = `{}`
 	log := cloudGH(t, replies)
@@ -177,8 +200,8 @@ func TestStackMergeAuditsEachPullRequest(t *testing.T) {
 			landed = append(landed, entry.PR)
 		}
 	}
-	if !slices.Equal(landed, []int{7, 6}) {
-		t.Errorf("the audit log says that %v merged, want 7 and 6:\n%s", landed, audit)
+	if !slices.Equal(landed, []int{7, 4, 6}) {
+		t.Errorf("the audit log says that %v merged, want 7, 4 and 6:\n%s", landed, audit)
 	}
 
 	calls, err := os.ReadFile(log)
@@ -187,12 +210,18 @@ func TestStackMergeAuditsEachPullRequest(t *testing.T) {
 	}
 	before, _, _ := strings.Cut(string(calls), callAsync)
 	reads := strings.Split(strings.TrimSpace(before), "\n")
-	last := slices.Index(reads, callLowerCmp)
-	if last < 0 || last < slices.Index(reads, "api repos/o/r/compare/"+lowerHead+"..."+cloudHead) {
-		t.Errorf("PR 6 must be compared with main after PR 7 with its branch:\n%s", before)
+	var compared []string
+	for _, read := range reads {
+		if strings.Contains(read, "/compare/") {
+			compared = append(compared, read)
+		}
 	}
-	for _, read := range reads[max(last, 0)+1:] {
-		if read != callLowerPull && read != callBaseRef {
+	const withMain = "api repos/o/r/compare/" + cloudBase + "..." + bottomHead
+	if want := []string{"api repos/o/r/compare/" + lowerHead + "..." + cloudHead, callMiddleCmp, withMain}; !slices.Equal(compared, want) {
+		t.Errorf("compared %q, want the stack from the top down %q", compared, want)
+	}
+	for _, read := range reads[slices.Index(reads, withMain)+1:] {
+		if read != "api repos/o/r/pulls/4" && read != callBaseRef {
 			t.Errorf("%q comes between the comparison with main and the merge", read)
 		}
 	}

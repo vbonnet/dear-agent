@@ -132,7 +132,7 @@ func checkLowerStack(ctx context.Context, cfg MergeConfig, now time.Time, stackN
 func checkLowerFreshness(ctx context.Context, repo string, lower []stackedPR) error {
 	for _, pr := range slices.Backward(lower) {
 		if _, err := checkBranchFreshness(ctx, pr.Number, repo, pr.baseRef, pr.Head.SHA, true); err != nil {
-			return fmt.Errorf("PR #%d below it doesn't contain its base: %w", pr.Number, err)
+			return fmt.Errorf("PR #%d below it: %w", pr.Number, err)
 		}
 	}
 	return nil

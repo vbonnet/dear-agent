@@ -107,7 +107,7 @@ func checkFreshnessGate(ctx context.Context, cfg MergeConfig, baseRef, headSHA s
 			return err
 		}
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "freshness: "+err.Error())
-		if stacked {
+		if stacked && isStaleHead(err) {
 			err = errors.Join(err, errRebaseStack)
 		}
 		return fmt.Errorf("base-freshness gate: %w", err)
