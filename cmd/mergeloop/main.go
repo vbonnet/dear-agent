@@ -169,9 +169,11 @@ func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 	}
 
 	variablePause := newRepoVariablePause(repo, opts.pauseVariable)
-	variablePause.others = "the pause file"
 	if opts.pauseLabel != "" {
-		variablePause.others = fmt.Sprintf("the label %q and the pause file", opts.pauseLabel)
+		variablePause.others = append(variablePause.others, fmt.Sprintf("the label %q", opts.pauseLabel))
+	}
+	if opts.pauseFile != "" {
+		variablePause.others = append(variablePause.others, "the pause file "+opts.pauseFile)
 	}
 
 	return &mergeloop.Driver{

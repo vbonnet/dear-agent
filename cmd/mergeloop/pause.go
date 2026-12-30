@@ -66,8 +66,8 @@ func (p *repoLabelPause) Paused(ctx context.Context) (bool, string, error) {
 type repoVariablePause struct {
 	repo string
 	name string
-	// others names the switches that a cloud session can read.
-	others string
+	// others names the switches in use that a cloud session can read.
+	others []string
 	fetch  func(ctx context.Context, args []string) ([]byte, error)
 }
 
@@ -84,7 +84,10 @@ func (p *repoVariablePause) Paused(ctx context.Context) (bool, string, error) {
 	if safegit.RESTOnlySession() {
 		// The session refuses every Actions variable, so nothing here can tell
 		// whether the switch is on. Running anyway has to be a person's choice.
-		return false, "", fmt.Errorf("a cloud session may not read the repo variable %s; to rely on %s instead, pass --pause-variable=", p.name, p.others)
+		if len(p.others) == 0 {
+			return false, "", fmt.Errorf("a cloud session may not read the repo variable %s, and no other switch is on; set --pause-label or --pause-file, so that something can stop the loop", p.name)
+		}
+		return false, "", fmt.Errorf("a cloud session may not read the repo variable %s; to rely on %s instead, pass --pause-variable=", p.name, strings.Join(p.others, " and "))
 	}
 	out, err := p.fetch(ctx, []string{"api", fmt.Sprintf("repos/%s/actions/variables/%s", p.repo, p.name)})
 	if err != nil {

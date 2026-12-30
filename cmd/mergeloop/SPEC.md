@@ -61,7 +61,7 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-26** When the pause label is configured, the command shall treat the label on any open issue or pull request as paused, and any failure to read it, a name with a comma included, as paused, since the provider reads a comma as two labels.
 
-**MLC-27** While the session cannot read repository variables, when the pause variable is configured, the command shall treat the switch as unreadable, and shall name the switches that it can read and the flag with which a person can choose to rely on them.
+**MLC-27** While the session cannot read repository variables, when the pause variable is configured, the command shall treat the switch as unreadable, and shall name the switches in use that it can read and the flag with which a person can choose to rely on them, or shall ask for one when none is in use.
 
 ## BDD Traceability
 

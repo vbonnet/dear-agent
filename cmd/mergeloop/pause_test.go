@@ -185,11 +185,30 @@ func TestCloudSessionCannotReadThePauseVariable(t *testing.T) {
 		paused, _, err := d.Pause.Paused(context.Background())
 		return paused, err
 	}
-	if _, err := paused(); err == nil || !strings.Contains(err.Error(), "--pause-variable=") || !strings.Contains(err.Error(), DefaultPauseLabel) {
-		t.Errorf("err = %v, want the label and the flag named", err)
-	}
-	if _, err := paused("--pause-label="); err == nil || strings.Contains(err.Error(), "label") {
-		t.Errorf("err = %v, want no label named, since none is watched", err)
+	const labelSwitch, file, flag = `the label "mergeloop-paused"`, "the pause file", "pass --pause-variable="
+	for _, tc := range []struct {
+		args          []string
+		named, silent []string
+	}{
+		{nil, []string{labelSwitch, file, flag}, nil},
+		{[]string{"--pause-label="}, []string{file, flag}, []string{"label"}},
+		{[]string{"--pause-file="}, []string{labelSwitch, flag}, []string{"file"}},
+		{[]string{"--pause-label=", "--pause-file="}, []string{"no other switch is on"}, []string{flag}},
+	} {
+		_, err := paused(tc.args...)
+		if err == nil {
+			t.Fatalf("%v: the variable read as off", tc.args)
+		}
+		for _, want := range tc.named {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%v: err = %v, want %q named", tc.args, err, want)
+			}
+		}
+		for _, unused := range tc.silent {
+			if strings.Contains(err.Error(), unused) {
+				t.Errorf("%v: err = %v, want %q left out", tc.args, err, unused)
+			}
+		}
 	}
 	if engaged, err := paused("--pause-variable="); engaged || err != nil {
 		t.Errorf("paused = %t, %v, want it running on the label", engaged, err)
