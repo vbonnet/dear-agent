@@ -144,7 +144,7 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 					Shard []int    `yaml:"shard"`
 				}
 			}
-			Steps []struct{ Name, Run string }
+			Steps []struct{ Name, Run, If string }
 		}
 	}
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
@@ -173,6 +173,17 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 	}
 	if !slices.Equal(shards, want) {
 		t.Errorf("matrix.shard is %v, want %v for -of %d", shards, want, of)
+	}
+	// The split leaves time for these on the last shard, so they must run there
+	// and nowhere else.
+	conditions := map[string]string{}
+	for _, step := range job.Steps {
+		conditions[step.Name] = step.If
+	}
+	for _, name := range []string{"Build", "Vet", "Validate tracked AI skills", "Verify AGM plugin hashes", "Lint"} {
+		if got, want := conditions[name], fmt.Sprintf("matrix.shard == %d", of); got != want {
+			t.Errorf("step %q runs if %q, want %q", name, got, want)
+		}
 	}
 	if suffix := fmt.Sprintf(" of %d)", of); !strings.HasSuffix(job.Name, suffix) {
 		t.Errorf("job name %q doesn't end in %q", job.Name, suffix)

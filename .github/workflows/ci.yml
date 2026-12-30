@@ -19,6 +19,13 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The race detector lets every process sleep a second before it exits, to
+  # catch a race in its last moment. Tests that run themselves as a fake command
+  # do so hundreds of times: cmd/resolve-review-threads took 306 seconds with
+  # that pause and 23 with this shorter one.
+  GORACE: atexit_sleep_ms=50
+
 jobs:
   # Shared change detection. The conditions below consume these outputs.
   #
@@ -118,17 +125,17 @@ jobs:
         run: go install ./agm/cmd/agm
 
       - name: Test
-        # -other-work is what the steps below cost the last shard: about 150 to
-        # 250 seconds of the whole machine, which tests 4 packages at a time.
+        # -other-work is what the steps below cost the last shard: about 75
+        # seconds of the whole machine, which tests 4 packages at a time.
         run: |
-          go run ./cmd/test-shard -shard ${{ matrix.shard }} -of 2 -other-work 800 > "$RUNNER_TEMP/packages.txt"
+          go run ./cmd/test-shard -shard ${{ matrix.shard }} -of 2 -other-work 300 > "$RUNNER_TEMP/packages.txt"
           go test ${{ matrix.race }} -count=1 -timeout=20m $(cat "$RUNNER_TEMP/packages.txt")
         env:
           # Skip tmux-dependent tests on macOS CI
           CI_SKIP_TMUX: ${{ matrix.os == 'macos-latest' && 'true' || 'false' }}
 
       - name: Build
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+        if: matrix.shard == 2
         # The first three binaries collide with same-named directories
         # under the repo root (./agm, ./agm-reaper exists as a dir, etc.),
         # so go build refuses to write the executable next to the source
@@ -145,19 +152,19 @@ jobs:
           go build ./...
 
       - name: Vet
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+        if: matrix.shard == 2
         run: go vet ./...
 
       - name: Validate tracked AI skills
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+        if: matrix.shard == 2
         run: go run ./tools/skill-lint -repo .
 
       - name: Verify AGM plugin hashes
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+        if: matrix.shard == 2
         run: make plugin-verify-hashes
 
       - name: Lint
-        if: ${{ !cancelled() && matrix.shard == 2 }}
+        if: matrix.shard == 2
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9
         with:
           # Pin to a specific version so linter upgrades are deliberate, not
