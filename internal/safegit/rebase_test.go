@@ -1,6 +1,7 @@
 package safegit
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,33 +128,51 @@ func TestRunNetworkGit_StopsAtTimeout(t *testing.T) {
 	fakeGit(t, "exec /bin/sleep 60")
 	start := time.Now()
 	err := runNetworkGit(200*time.Millisecond, "fetch")
-	if err == nil || !strings.Contains(err.Error(), "exceeded 200ms") {
-		t.Errorf("error = %v, want one that names the timeout", err)
+	if err == nil || !strings.Contains(err.Error(), "exceeded 200ms") || !strings.Contains(err.Error(), "did not complete") {
+		t.Errorf("error = %v, want one that names the timeout and says git did not complete", err)
 	}
 	if took := time.Since(start); took > 30*time.Second {
 		t.Errorf("stopped after %s", took)
 	}
 }
 
-func TestRunNetworkGit_InterruptStopsGitAndItsHelpers(t *testing.T) {
-	dir := t.TempDir()
-	ready, stopped := filepath.Join(dir, "ready"), filepath.Join(dir, "stopped")
-	// The helper ends by itself after about 30 seconds, should the test fail.
-	fakeGit(t, `(trap ': >"`+stopped+`"; exit' TERM
-: >"`+ready+`"
+func TestRunNetworkGit_InterruptEndsHelpersThatIgnoreSignals(t *testing.T) {
+	// The helper alone holds this pipe open, so end of file means it is gone.
+	lifeline := filepath.Join(t.TempDir(), "lifeline")
+	if err := syscall.Mkfifo(lifeline, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// It ends by itself after about 30 seconds, should the test fail.
+	fakeGit(t, `(trap '' TERM INT
+exec 3>"`+lifeline+`"
 i=0; while [ $i -lt 300 ]; do /bin/sleep 0.1; i=$((i+1)); done) &
 wait`)
 
+	helperUp, helperGone := make(chan struct{}), make(chan struct{})
+	go func() {
+		pipe, err := os.Open(lifeline) // blocks until the helper opens it
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = pipe.Close() }()
+		close(helperUp)
+		if _, err := io.Copy(io.Discard, pipe); err != nil {
+			t.Error(err)
+		}
+		close(helperGone)
+	}()
 	done := make(chan error, 1)
 	go func() { done <- runNetworkGit(time.Minute, "fetch") }()
-	waitForFile(t, ready)
+
+	await(t, helperUp, "the helper to start")
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "interrupted") {
 		t.Errorf("error = %v, want one that says it was interrupted", err)
 	}
-	waitForFile(t, stopped)
+	await(t, helperGone, "the helper to end")
 }
 
 // fakeGit makes PATH a directory with only a git, which runs the shell script.
@@ -166,14 +185,13 @@ func fakeGit(t *testing.T, script string) {
 	t.Setenv("PATH", bin)
 }
 
-func waitForFile(t *testing.T, path string) {
+func await(t *testing.T, event <-chan struct{}, what string) {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
+	select {
+	case <-event:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("gave up waiting for %s", what)
 	}
-	t.Fatalf("%s never appeared", filepath.Base(path))
 }
 
 func commitFile(t *testing.T, sandbox *gittest.Sandbox, dir, name string) {

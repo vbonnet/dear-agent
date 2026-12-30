@@ -170,16 +170,13 @@ func fetchBranch(dir, branch string, timeout time.Duration) error {
 	return runNetworkGit(timeout, "-C", dir, "fetch", "origin", branch)
 }
 
-// networkGitWaitDelay is how long a stopped git gets to remove its lock files
-// before it is killed.
-const networkGitWaitDelay = 5 * time.Second
-
-// runNetworkGit runs git with prompts off and stops it at timeout. Go keeps the
+// runNetworkGit runs git with prompts off and kills it at timeout. Go keeps the
 // limit, because macOS ships no timeout command and Linux has no gtimeout.
 //
-// git gets its own process group so that stopping it also reaches the helpers
-// it starts: the one that hangs is usually a credential helper. A terminal's
-// Ctrl-C doesn't reach that group, so an interrupt is passed on.
+// git gets its own process group so that one kill also ends the helpers it
+// starts: the one that hangs is usually a credential helper, and it may ignore
+// a request to stop. A terminal's Ctrl-C doesn't reach that group, so an
+// interrupt is passed on.
 func runNetworkGit(timeout time.Duration, args ...string) error {
 	interruptible, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -193,14 +190,14 @@ func runNetworkGit(timeout time.Duration, args ...string) error {
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		// macOS answers EPERM, not ESRCH, when only an exited git is left.
 		if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
 			return os.ErrProcessDone
 		}
 		return err
 	}
-	cmd.WaitDelay = networkGitWaitDelay
+	cmd.WaitDelay = time.Second
 
 	err := cmd.Run()
 	switch {
