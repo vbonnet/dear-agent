@@ -49,11 +49,19 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-20** When the repository pause variable is configured, the command shall treat a missing variable as not paused, a value of 1, true, yes, on or paused (case-insensitive) as paused, any other value as not paused, and any other read failure as paused.
 
-**MLC-21** When `tick` or `run` is invoked without cap or kill-switch flags, the command shall cap merges at one per pass and ten per rolling 24 hours, and shall honour the pause file in the dear-agent state directory and the `MERGELOOP_PAUSED` repository variable.
+**MLC-21** When `tick` or `run` is invoked without cap or kill-switch flags, the command shall cap merges at one per pass and ten per rolling 24 hours, and shall honour the pause file in the dear-agent state directory, the `mergeloop-paused` label and the `MERGELOOP_PAUSED` repository variable.
 
 **MLC-22** When the rebase command exits unsuccessfully with a diagnostic on stderr, the command shall report its exit status and a bounded, single-line UTF-8 excerpt of the diagnostic.
 
 **MLC-23** When safe-merge reports that a merge attempt stopped before the merge request, the command shall treat the merge as not started and return its merge allowance, so a pull request that fails a late gate on every pass cannot use up the daily merge cap; any failure without that report, whatever its wording, shall keep the allowance spent, since the provider may have accepted the request.
+
+**MLC-24** While the session cannot use the provider's GraphQL interface, the command shall list open pull requests and read each trusted one that is not a draft over REST, shall apply to them every rule of this specification, shall treat a pull request as having changes requested while any reviewer, with write access or not, has requested them and neither approved it later nor had that request dismissed, since REST gives no review decision, and shall keep a pull request pending when it cannot be read in full.
+
+**MLC-25** While the session cannot use the provider's GraphQL interface, the command shall read and resolve review threads through the routes the session offers, shall apply to them every rule of this specification, shall take a comment's update time as its last edit, since REST has no edit history, shall treat a thread that it cannot read whole as truncated, and shall fail the read when a comment has no text or no time.
+
+**MLC-26** When the pause label is configured, the command shall treat the label on any open issue or pull request as paused, and any failure to read it, a name with a comma included, as paused, since the provider reads a comma as two labels.
+
+**MLC-27** While the session cannot read repository variables, when the pause variable is configured, the command shall treat the switch as unreadable, and shall name the switches in use that it can read and the flag with which a person can choose to rely on them, or shall ask for one when none is in use.
 
 **MLC-28** When `--require-reviews` is set, the command shall require clean latest Codex and Gemini results on the head or an earlier commit with the identical diff against the PR's target branch. Results from before the PR last changed its target branch, or that branch's history was rewritten, do not count. Only the owner or repository workflow may post Gemini's verdict. Missing times and conflicting simultaneous results hold the merge. A completed Codex summary explicitly reporting no findings can establish coverage. A finding on the same commit requires a fresh clean receipt and the separate thread checks still apply. Any active security review must finish cleanly on that commit. Dependabot PRs need neither review. An owner's request for changes holds any PR until dismissal or later owner approval.
 

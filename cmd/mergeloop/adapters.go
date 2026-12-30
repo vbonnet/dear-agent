@@ -50,6 +50,10 @@ type ghPR struct {
 		Login string `json:"login"`
 	} `json:"author"`
 	IsCrossRepository bool `json:"isCrossRepository"`
+
+	// unread says why only the list's own fields are known. Labels, merge state
+	// and reviews are then missing, so the pull request has to wait.
+	unread string
 }
 
 // dependabotLogin is how `gh pr list` names Dependabot.
@@ -73,7 +77,11 @@ func trustedPRAuthor(r ghPR, repo string) bool {
 // incomplete.
 const restChangedFileCap = 3000
 
-func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
+// listOpenPRs returns every open PR up to maxOpen+1.
+func listOpenPRs(ctx context.Context, repo string, maxOpen int) ([]ghPR, error) {
+	if safegit.RESTOnlySession() {
+		return cloudOpenPRs(ctx, repo, maxOpen)
+	}
 	args := []string{
 		"pr", "list", "--state", "open",
 		"--json", "number,title,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
@@ -90,6 +98,14 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	if err := json.Unmarshal(out, &listed); err != nil {
 		return nil, fmt.Errorf("parsing gh pr list: %w", err)
 	}
+	return listed, nil
+}
+
+func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
+	listed, err := listOpenPRs(ctx, repo, maxOpen)
+	if err != nil {
+		return nil, err
+	}
 	// Backpressure counts every open PR, so decide overflow before filtering
 	// by author: dropping strangers' PRs first could bring the count under the
 	// cap and let the tick act. Above the cap the driver acts on nothing, so
@@ -101,21 +117,9 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 		}
 		return prs, nil
 	}
-	if len(listed) == 0 {
-		return nil, nil
-	}
-	target, err := defaultBranch(ctx, repo)
+	raw, err := mergeCandidates(ctx, repo, listed)
 	if err != nil {
 		return nil, err
-	}
-	raw := make([]ghPR, 0, len(listed))
-	for _, r := range listed {
-		// A PR stacked on another one waits until it targets the default
-		// branch. The other PR's branch has no required checks, can be
-		// force-pushed at any moment, and would absorb the change.
-		if trustedPRAuthor(r, repo) && r.BaseRefName == target {
-			raw = append(raw, r)
-		}
 	}
 	prs := make([]mergeloop.PR, 0, len(raw))
 	project := g.project
@@ -128,6 +132,11 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	}
 	for _, r := range raw {
 		pr := toPR(r, nil)
+		if r.unread != "" {
+			pr.ChangedFilesError, pr.CheckProjectionError = r.unread, r.unread
+			prs = append(prs, pr)
+			continue
+		}
 		files, truncated, err := fetchFiles(ctx, r.Number, repo)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -158,6 +167,27 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 		prs = append(prs, pr)
 	}
 	return prs, nil
+}
+
+// mergeCandidates keeps the PRs by trusted authors that target the default
+// branch. A PR stacked on another one waits until it does: the other PR's
+// branch has no required checks, can be force-pushed at any moment, and would
+// absorb the change.
+func mergeCandidates(ctx context.Context, repo string, listed []ghPR) ([]ghPR, error) {
+	if len(listed) == 0 {
+		return nil, nil
+	}
+	target, err := defaultBranch(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]ghPR, 0, len(listed))
+	for _, r := range listed {
+		if trustedPRAuthor(r, repo) && r.BaseRefName == target {
+			kept = append(kept, r)
+		}
+	}
+	return kept, nil
 }
 
 func defaultBranch(ctx context.Context, repo string) (string, error) {
@@ -228,9 +258,15 @@ func ghChangedFiles(ctx context.Context, pr int, repo string) ([]string, bool, e
 // flattenChangedFiles returns every path on either side of each change and
 // whether the list reached the provider's cap.
 func flattenChangedFiles(pages [][]restChangedFile) ([]string, bool, error) {
+	if len(pages) == 0 {
+		return nil, false, errors.New("changed-file reply has no pages")
+	}
 	var paths []string
 	count := 0
-	for _, page := range pages {
+	for i, page := range pages {
+		if page == nil {
+			return nil, false, fmt.Errorf("changed-file page %d has no list", i+1)
+		}
 		for _, f := range page {
 			count++
 			if f.Filename == "" {

@@ -49,7 +49,7 @@ func TestRequireReviewsCodexEvidence(t *testing.T) {
 			serveCodexEvidence(t, tc.summary, tc.finding, tc.receiptMinute, tc.answered)
 			t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
 			var opts options
-			if err := newMergeLoopFlagSet("tick", &opts).Parse([]string{"--require-reviews", "--dry-run", "--pause-variable="}); err != nil {
+			if err := newMergeLoopFlagSet("tick", &opts).Parse([]string{"--require-reviews", "--dry-run", "--pause-variable=", "--pause-label="}); err != nil {
 				t.Fatal(err)
 			}
 			d, err := newDriver("owner/repo", opts)
