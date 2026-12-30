@@ -192,8 +192,7 @@ func (e *unreadChangeError) Error() string {
 func (e *unreadChangeError) Unwrap() error { return e.cause }
 
 func restChangeThread(ctx context.Context, ref safegit.CloudThreadRef, action string) error {
-	path := fmt.Sprintf("repos/%s/pulls/%d/ccr/comments/%d/%s", ref.Repo, ref.PR, ref.CommentID, action)
-	_, err := runProvider(ctx, false, nil, "api", "-X", "POST", path)
+	_, err := runProvider(ctx, false, nil, ref.ChangeArgs(action)...)
 	return err
 }
 
