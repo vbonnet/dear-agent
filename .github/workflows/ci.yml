@@ -86,8 +86,15 @@ jobs:
       ${{ !cancelled()
       && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     # matrix.os stays the label in the job name, because the required context
-    # is "Build & Test (ubuntu-latest)". matrix.runner is the machine.
-    runs-on: ${{ matrix.runner }}
+    # is "Build & Test (ubuntu-latest)".
+    #
+    # The Linux leg is pinned to ubuntu-24.04. On 2026-10-28 ubuntu-latest
+    # became ubuntu-26.04 and main went red on the same commit with three
+    # environment-only failures: TestBubblewrap_NetworkIsolation,
+    # TestCallerGOFLAGSAreOpaqueToMake (GNU make 4.4) and
+    # TestRealTmuxReadinessPinsLivenessAndDeliveryToActivePane (tmux 3.6a).
+    # Unpin once those pass on 26.04.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -99,28 +106,15 @@ jobs:
         # GitHub runs at most 5 macOS jobs at once for this account, so a third
         # shard would make busy days slower.
         shard: [1, 2]
-        # Run the race detector on Linux only. Data races are
-        # platform-independent in practice, so the ubuntu leg catches them;
-        # the macOS leg runs the same suite without -race. This trims ~5 min
-        # off every PR's macOS job and removes the instrumentation-induced
-        # timing pressure that made the sub-millisecond timing tests flaky on
-        # macOS. (A matrix var, not an inline `&& '' || '-race'` ternary,
-        # because GitHub treats '' as falsy and the ternary would wrongly
-        # re-add -race on macOS.)
-        #
-        # The Linux leg is pinned to ubuntu-24.04. On 2026-10-28 ubuntu-latest
-        # became ubuntu-26.04 and main went red on the same commit with three
-        # environment-only failures: TestBubblewrap_NetworkIsolation,
-        # TestCallerGOFLAGSAreOpaqueToMake (GNU make 4.4) and
-        # TestRealTmuxReadinessPinsLivenessAndDeliveryToActivePane (tmux 3.6a).
-        # Unpin once those pass on 26.04.
-        include:
-          - os: ubuntu-latest
-            runner: ubuntu-24.04
-            race: "-race"
-          - os: macos-latest
-            runner: macos-latest
-            race: ""
+        # No `include` here: an entry for a system that isn't in the list above
+        # would bring that system back, in a job without a shard.
+    env:
+      # Run the race detector on Linux only. Data races are platform-independent
+      # in practice, so the ubuntu leg catches them; the macOS leg runs the same
+      # suite without -race. This trims ~5 min off every PR's macOS job and
+      # removes the instrumentation-induced timing pressure that made the
+      # sub-millisecond timing tests flaky on macOS.
+      RACE: ${{ matrix.os == 'ubuntu-latest' && '-race' || '' }}
 
     steps:
       - name: Checkout
@@ -188,7 +182,7 @@ jobs:
         # seconds of the whole machine, which tests 4 packages at a time.
         run: |
           go run ./cmd/test-shard -shard ${{ matrix.shard }} -of 2 -other-work 300 > "$RUNNER_TEMP/packages.txt"
-          go test ${{ matrix.race }} -count=1 -timeout=20m $(cat "$RUNNER_TEMP/packages.txt")
+          go test $RACE -count=1 -timeout=20m $(cat "$RUNNER_TEMP/packages.txt")
         env:
           # Skip tmux-dependent tests on macOS CI
           CI_SKIP_TMUX: ${{ matrix.os == 'macos-latest' && 'true' || 'false' }}
@@ -299,7 +293,7 @@ jobs:
   # exclusion the unit-test job already encodes via CI_SKIP_TMUX.
   integration-tests:
     name: Integration Tests (affected)
-    # Pinned with Build & Test; see the note on its matrix.
+    # Pinned with Build & Test; see the note on its runs-on.
     runs-on: ubuntu-24.04
     # The sequential runner bounds are 20m for go list plus 55m for go test.
     # This 100m ultimate backstop leaves 25m around those phases; the BDD gate
@@ -382,7 +376,7 @@ jobs:
       ${{ !cancelled()
       && (needs.changes.result != 'success'
       || (needs.changes.outputs.go == 'true' && needs.changes.outputs.agm == 'true')) }}
-    # Pinned with Build & Test; see the note on its matrix.
+    # Pinned with Build & Test; see the note on its runs-on.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 

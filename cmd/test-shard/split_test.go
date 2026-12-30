@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -215,8 +216,9 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 			Name, If string
 			Strategy struct {
 				Matrix struct {
-					OS    yaml.Node `yaml:"os"`
-					Shard []int     `yaml:"shard"`
+					OS    yaml.Node            `yaml:"os"`
+					Shard []int                `yaml:"shard"`
+					Other map[string]yaml.Node `yaml:",inline"`
 				}
 			}
 			Steps []workflowStep
@@ -262,6 +264,11 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 	}
 	if suffix := fmt.Sprintf(" of %d)", of); !strings.HasSuffix(job.Name, suffix) {
 		t.Errorf("job name %q doesn't end in %q", job.Name, suffix)
+	}
+	// An include entry for a system that os leaves out would add a job for it,
+	// without a shard.
+	if len(job.Strategy.Matrix.Other) != 0 {
+		t.Errorf("the matrix also has %v; only os and shard may be in it", slices.Collect(maps.Keys(job.Strategy.Matrix.Other)))
 	}
 	// An empty answer from tested-on-pr, which every pull request gets because
 	// the job is skipped there, must mean both systems.
