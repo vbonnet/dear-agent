@@ -67,16 +67,34 @@ type MergeConfig struct {
 	// possible. Prefer resolving threads via resolve-review-threads instead.
 	SkipReviewCheck bool
 
+	// Stack allows a merge that also lands the unmerged pull requests below
+	// this one. GitHub always merges those with it, so without Stack a pull
+	// request that has any is refused.
+	Stack bool
+
 	// ConfigPath overrides where the P4 .safe-merge.yml is read from. Empty →
 	// look for ConfigFileName at the repo root; absent there → P4 gates skipped.
 	ConfigPath string
 
 	// config is the loaded P4 config (nil/empty → P4 gates skipped). flakeState
-	// tracks per-check reruns across watch attempts so max_retries is honoured.
+	// tracks per-check reruns across watch attempts so max_retries is honoured,
+	// and does so for each PR, since a stack merge judges more than one.
 	// Both are populated by SafeMergeContext; flakeState is a reference type so
 	// it survives the by-value copy into watchMerge/attemptMerge.
 	config     *Config
-	flakeState map[string]int
+	flakeState map[int]map[string]int
+}
+
+// flakeRetries returns the rerun counts of cfg.PRNumber, which stay the same map
+// for the whole run.
+func (cfg MergeConfig) flakeRetries() map[string]int {
+	if cfg.flakeState == nil {
+		return map[string]int{} // Only without SafeMergeContext, in tests.
+	}
+	if cfg.flakeState[cfg.PRNumber] == nil {
+		cfg.flakeState[cfg.PRNumber] = map[string]int{}
+	}
+	return cfg.flakeState[cfg.PRNumber]
 }
 
 // AuditEntry is written to the JSONL audit log on each merge attempt.
@@ -156,7 +174,7 @@ func SafeMergeContext(ctx context.Context, cfg MergeConfig) error {
 		return stoppedBeforeRequest(cfg.PRNumber, fmt.Errorf("loading %s: %w", ConfigFileName, err))
 	}
 	cfg.config = loaded
-	cfg.flakeState = map[string]int{}
+	cfg.flakeState = map[int]map[string]int{}
 
 	if cfg.Watch {
 		return watchMerge(ctx, cfg)
@@ -279,6 +297,23 @@ func runGate(ctx context.Context, name string, fn func() error) error {
 	return err
 }
 
+// mergeFailureError records why the merge transaction failed and names it.
+func mergeFailureError(cfg MergeConfig, failure *providerMergeFailure, transport string) error {
+	switch failure.stage {
+	case providerMergePreparationStage:
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "preparing merge: "+failure.err.Error())
+		return fmt.Errorf("preparing merge: %w", failure.err)
+	case providerMergeCommandStage:
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "merge failed: "+failure.err.Error())
+		return fmt.Errorf("%s failed: %w", transport, failure.err)
+	case providerMergeConfirmationStage:
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "merge_pending", failure.err.Error())
+		return failure.err
+	default:
+		return fmt.Errorf("provider merge transaction: %w", failure.err)
+	}
+}
+
 // attemptMerge checks all gates and, unless DryRun is set, executes the merge.
 func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	now := cfg.Now
@@ -305,148 +340,26 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		span.End()
 	}()
 
-	fmt.Fprintf(os.Stderr, "safe-merge: checking PR #%d in %s\n", cfg.PRNumber, cfg.Repo)
-	var attemptState PRState
-
-	// Gate 0: deterministic PR state. Closed/merged, draft, and conflicts are
-	// visible from one `gh pr view` and each has one exact fix, so fail fast
-	// with that fix instead of arming auto-merge and letting the completion
-	// wait time out 45 minutes later with no cause named. BEHIND is
-	// deliberately NOT a fail here: safe-merge advances behind branches itself
-	// (base-freshness gate, ce-gdy60), so failing early on it would defeat
-	// that remediation; pr-blockers still reports BEHIND for diagnosis.
-	if err := runGate(ctx, "state", func() error {
-		st, err := FetchPRState(ctx, cfg.PRNumber, cfg.Repo)
-		if err != nil {
-			return err
-		}
-		attemptState = st
-		if st.BaseRefName == "" {
-			return fmt.Errorf("PR #%d state omitted baseRefName; cannot anchor target branch", cfg.PRNumber)
-		}
-		if s := strings.ToUpper(st.State); s != "OPEN" {
-			return fmt.Errorf("PR #%d is %s; nothing to merge", cfg.PRNumber, s)
-		}
-		var lines []string
-		for _, b := range StateBlockers(st, cfg.Repo) {
-			if b.Code == BlockBehind {
-				continue
-			}
-			lines = append(lines, fmt.Sprintf("  • %s: %s\n    fix: %s", b.Code, b.Detail, b.Fix))
-		}
-		if len(lines) == 0 {
-			return nil
-		}
-		return fmt.Errorf("PR state blocks merging:\n%s", strings.Join(lines, "\n"))
-	}); err != nil {
-		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "state: "+err.Error())
-		fmt.Fprintf(os.Stderr, "safe-merge: guidance: run `pr-blockers %d --repo %s` for the full diagnosis\n", cfg.PRNumber, cfg.Repo)
-		return fmt.Errorf("state gate: %w", err)
-	}
-	fmt.Fprintln(os.Stderr, "safe-merge: ✓ PR state mergeable (open, not draft, no conflicts)")
-
-	// Gate 1: every provider-effective required CI check must pass.
-	if err := runGate(ctx, "ci", func() error {
-		return checkAllCIContextForBase(ctx, cfg.PRNumber, cfg.Repo, attemptState.BaseRefName)
-	}); err != nil {
-		// P4 flake valve: when flaky_checks are configured, give a failing
-		// flaky check one sanctioned rerun before treating it as a real block.
-		// The valve has the final say only when it actually finds a failing
-		// check; if CI failed for another reason (e.g. still-pending checks),
-		// the valve returns nil and we surface the original CI error.
-		if cfg.config != nil && len(cfg.config.FlakyChecks) > 0 {
-			if fvErr := runGate(ctx, "flake", func() error {
-				return checkFlakeValve(cfg.PRNumber, cfg.Repo, cfg.config, cfg.flakeState)
-			}); fvErr != nil {
-				appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "flake-valve: "+fvErr.Error())
-				fmt.Fprintln(os.Stderr, "safe-merge: flake valve: "+fvErr.Error())
-				return fmt.Errorf("flake-valve gate: %w", fvErr)
-			}
-		}
-		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "CI: "+err.Error())
-		fmt.Fprintf(os.Stderr, "safe-merge: guidance: run `gh pr checks %d --repo %s --watch`\n", cfg.PRNumber, cfg.Repo)
-		return fmt.Errorf("CI gate: %w", err)
-	}
-	fmt.Fprintln(os.Stderr, "safe-merge: ✓ all provider-required CI checks pass")
-
-	// Gate 2: no unresolved review threads.
-	if cfg.SkipReviewCheck {
-		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "threads: SKIPPED via --skip-review-check")
-		fmt.Fprintln(os.Stderr, "safe-merge: ⚠ review-thread gate skipped (--skip-review-check)")
-	} else {
-		if err := runGate(ctx, "threads", func() error { return checkReviewThreads(ctx, cfg.PRNumber, cfg.Repo) }); err != nil {
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "threads: "+err.Error())
-			fmt.Fprint(os.Stderr, threadRemediationGuidance(cfg.Repo, cfg.PRNumber))
-			return fmt.Errorf("review-thread gate: %w", err)
-		}
-		fmt.Fprintln(os.Stderr, "safe-merge: ✓ no unresolved review threads")
-	}
-
-	// Gate 3: minimum soak time + bot review.
-	if err := runGate(ctx, "soak", func() error { return checkSoak(cfg.PRNumber, cfg.Repo, now) }); err != nil {
-		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "soak: "+err.Error())
-		return fmt.Errorf("soak gate: %w", err)
-	}
-	fmt.Fprintln(os.Stderr, "safe-merge: ✓ soak time OK")
-
-	// Gate 4 (P4): expected reviewers must have a review newer than the head
-	// push. Runs only when .safe-merge.yml lists expected_reviewers; otherwise
-	// the built-in soak gate's bot check is the only reviewer requirement.
-	if cfg.config != nil && len(cfg.config.ExpectedReviewers) > 0 {
-		if err := runGate(ctx, "reviewers", func() error {
-			return checkExpectedReviewers(cfg.PRNumber, cfg.Repo, cfg.config.ExpectedReviewers, now)
-		}); err != nil {
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "reviewers: "+err.Error())
-			fmt.Fprintf(os.Stderr, "safe-merge: guidance: expected reviewers (%s) must review the latest push\n",
-				reviewerLogins(cfg.config.ExpectedReviewers))
-			return fmt.Errorf("expected-reviewer gate: %w", err)
-		}
-		fmt.Fprintln(os.Stderr, "safe-merge: ✓ expected reviewers have fresh reviews")
-	}
-
-	headInfo := prHeadResult{SHA: attemptState.HeadRefOid, Branch: attemptState.HeadRefName, Repo: attemptState.HeadRepo()}
-	if headInfo.SHA == "" || headInfo.Branch == "" {
-		return fmt.Errorf("state gate returned no headRefOid or headRefName; cannot anchor merge")
-	}
-
-	if err := runGate(ctx, "provider", func() error {
-		return checkProviderAgreement(ctx, cfg.PRNumber, cfg.Repo)
-	}); err != nil {
-		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "provider: "+err.Error())
-		return fmt.Errorf("provider-agreement gate: %w", err)
-	}
-
-	// Runs before Gate 5 so no provider round trip separates the freshness
-	// proof from the merge. See resolveMergeTransport.
-	stacked, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
+	attemptState, err := checkPullRequestGates(ctx, cfg, now)
 	if err != nil {
 		return err
 	}
+	headInfo := prHeadResult{SHA: attemptState.HeadRefOid, Branch: attemptState.HeadRefName, Repo: attemptState.HeadRepo()}
 
-	// Gate 5: independently resolve the live base and prove it is an ancestor of
-	// the exact gated head. Running this last means a branch update and subsequent
-	// CI cycle are only ever requested for a PR that cleared every other gate.
-	var liveBase liveBaseSnapshot
-	if err := runGate(ctx, "freshness", func() error {
-		var err error
-		liveBase, err = checkBranchFreshness(ctx, cfg.PRNumber, cfg.Repo,
-			attemptState.BaseRefName, headInfo.SHA, cfg.DryRun)
+	// Runs before Gate 5 so no provider round trip separates the freshness
+	// proof from the merge. See resolveMergeTransport.
+	stackNumber, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
+	if err != nil {
 		return err
-	}); err != nil {
-		if errors.Is(err, ErrBranchUpdateRequested) {
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "branch_update_requested",
-				fmt.Sprintf("requested live-base update from head=%s", headInfo.SHA))
-			fmt.Fprintf(os.Stderr,
-				"safe-merge: ↻ PR #%d did not contain its live base; provider update requested\n"+
-					"safe-merge: guidance: wait for the update and required checks, then re-run with --watch\n",
-				cfg.PRNumber)
-			return err
-		}
-		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "freshness: "+err.Error())
-		return fmt.Errorf("base-freshness gate: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "safe-merge: ✓ snapshot: head %s contains live base %s@%s\n",
-		headInfo.SHA, liveBase.Branch, liveBase.OID)
+	stacked := stackNumber != 0
+	lower, err := checkStackGate(ctx, cfg, now, stackNumber, headInfo.SHA)
+	if err != nil {
+		return err
+	}
+	if err := checkFreshnessGate(ctx, cfg, attemptState.BaseRefName, headInfo.SHA, stacked, lower); err != nil {
+		return err
+	}
 
 	if cfg.DryRun {
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "dry_run", "all gates passed; merge skipped")
@@ -486,6 +399,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "merged",
 				fmt.Sprintf("squash merge complete (head=%s)", headInfo.SHA))
 			fmt.Fprintln(os.Stderr, "safe-merge: ✓ merge complete")
+			reportLowerMerged(cfg, lower)
 			// The REST routes carry no --delete-branch. safe-merge does not
 			// delete the remote head itself: the provider offers no atomic
 			// conditional delete, and a fork's head lives in another repository.
@@ -501,19 +415,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	if failure != nil {
 		mergeSpan.RecordError(failure.err)
 		mergeSpan.SetStatus(codes.Error, failure.err.Error())
-		switch failure.stage {
-		case providerMergePreparationStage:
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "preparing merge: "+failure.err.Error())
-			return fmt.Errorf("preparing merge: %w", failure.err)
-		case providerMergeCommandStage:
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "merge failed: "+failure.err.Error())
-			return fmt.Errorf("%s failed: %w", transportName(stacked), failure.err)
-		case providerMergeConfirmationStage:
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "merge_pending", failure.err.Error())
-			return failure.err
-		default:
-			return fmt.Errorf("provider merge transaction: %w", failure.err)
-		}
+		return mergeFailureError(cfg, failure, transportName(stacked))
 	}
 	return nil
 }
