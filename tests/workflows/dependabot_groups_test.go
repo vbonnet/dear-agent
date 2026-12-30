@@ -1,8 +1,10 @@
 package workflows_test
 
 import (
+	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -22,6 +24,39 @@ func TestDependabotGroupsMinorAndPatchGoModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := checkDependabotGroups(raw); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDependabotGroupsCheckReadsEveryEntry(t *testing.T) {
+	const (
+		actions     = "{package-ecosystem: github-actions}"
+		goModules   = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*'], update-types: [minor, patch]}}}"
+		withMajors  = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*']}}}"
+		someModules = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['golang*'], update-types: [minor, patch]}}}"
+		grouped     = "{package-ecosystem: github-actions, groups: {all: {patterns: ['*']}}}"
+	)
+	for _, tc := range []struct {
+		name    string
+		entries []string
+		want    string
+	}{
+		{"both as they should be", []string{goModules, actions, goModules}, ""},
+		{"majors in the first entry", []string{withMajors, goModules, actions}, "want minor and patch only"},
+		{"some modules only", []string{someModules, actions}, "want every version update"},
+		{"grouped Actions in the first entry", []string{grouped, actions, goModules}, "without a group"},
+		{"no Actions", []string{goModules}, "github-actions is not updated"},
+		{"no Go modules", []string{actions}, "gomod is not updated"},
+	} {
+		err := checkDependabotGroups([]byte("updates: [" + strings.Join(tc.entries, ", ") + "]"))
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func checkDependabotGroups(raw []byte) error {
 	var config struct {
 		Updates []struct {
 			Ecosystem string                     `yaml:"package-ecosystem"`
@@ -29,24 +64,32 @@ func TestDependabotGroupsMinorAndPatchGoModules(t *testing.T) {
 		} `yaml:"updates"`
 	}
 	if err := yaml.Unmarshal(raw, &config); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	groups := map[string]map[string]dependabotGroup{}
+	missing := []string{"github-actions", "gomod"}
 	for _, update := range config.Updates {
-		groups[update.Ecosystem] = update.Groups
-	}
-	if got, ok := groups["github-actions"]; !ok || len(got) != 0 {
-		t.Errorf("github-actions must be updated without a group, got %v", got)
-	}
-	if len(groups["gomod"]) != 1 {
-		t.Fatalf("gomod has %d groups, want 1", len(groups["gomod"]))
-	}
-	for name, group := range groups["gomod"] {
-		if group.AppliesTo != "version-updates" || !slices.Equal(group.Patterns, []string{"*"}) {
-			t.Errorf("group %s covers %q %q, want every version update", name, group.AppliesTo, group.Patterns)
+		missing = slices.DeleteFunc(missing, func(name string) bool { return name == update.Ecosystem })
+		switch update.Ecosystem {
+		case "github-actions":
+			if len(update.Groups) != 0 {
+				return fmt.Errorf("github-actions must be updated without a group, got %v", update.Groups)
+			}
+		case "gomod":
+			if len(update.Groups) != 1 {
+				return fmt.Errorf("a gomod entry has %d groups, want 1", len(update.Groups))
+			}
 		}
-		if !slices.Equal(group.UpdateTypes, []string{"minor", "patch"}) {
-			t.Errorf("group %s takes %q, want minor and patch only", name, group.UpdateTypes)
+		for name, group := range update.Groups {
+			if group.AppliesTo != "version-updates" || !slices.Equal(group.Patterns, []string{"*"}) {
+				return fmt.Errorf("group %s covers %q %q, want every version update", name, group.AppliesTo, group.Patterns)
+			}
+			if !slices.Equal(group.UpdateTypes, []string{"minor", "patch"}) {
+				return fmt.Errorf("group %s takes %q, want minor and patch only", name, group.UpdateTypes)
+			}
 		}
 	}
+	if len(missing) != 0 {
+		return fmt.Errorf("%s is not updated", missing[0])
+	}
+	return nil
 }
