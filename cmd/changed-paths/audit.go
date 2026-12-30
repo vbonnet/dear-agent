@@ -100,10 +100,11 @@ func Audit(in AuditInput) AuditReport {
 		job string
 		run bool
 	}{
-		// `ci` carries no selection in its job-level `if:`; it always runs and
-		// gates its own steps, because a skipped matrix job never emits the
-		// expanded "Build & Test (<os>)" contexts branch protection requires.
-		{"ci", true},
+		// `ci` holds the test shards. `build-and-test` reports the required
+		// "Build & Test (<os>)" contexts for them and is never skipped, because
+		// a skipped matrix job never emits its expanded names.
+		{"ci", selGo},
+		{"build-and-test", true},
 		{"integration-tests", in.EventName == "pull_request" && selGo},
 		{"agm-codex-contracts", selGo && selAGM},
 		{"engram-storage-hardening", selGo && selEngram},

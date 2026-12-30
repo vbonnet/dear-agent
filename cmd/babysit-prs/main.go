@@ -13,6 +13,14 @@
 //  4. After each merge all remaining PRs fall BEHIND; the next iteration
 //     re-runs update-branch for them.
 //
+// With --dry-run, no pull request is changed: step 3a only says what it would
+// do, and safe-merge checks its gates without merging.
+//
+// A Claude Code cloud session has no GraphQL, and so no `gh pr`. There the
+// list and the branch update go through internal/safegit's REST route, which
+// merges the base into the branch because REST offers no rebase. The squash
+// merge leaves the same single commit on the base either way.
+//
 // Usage:
 //
 //	babysit-prs [--repo owner/name] [--limit N] [--cap N] [--timeout dur] [--dry-run]
@@ -28,6 +36,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 const usage = `babysit-prs — serial PR updater + merger
@@ -40,13 +50,15 @@ Flags:
   --limit <n>                     Max PRs to merge per run (default: 10)
   --cap <n>                       Abort if open-PR count > cap (backpressure, default: 50)
   --timeout <dur>                 Timeout per PR for pending checks passed to safe-merge (default: 45m)
-  --dry-run                       Update-branch and print checks without merging (passed to safe-merge)
+  --dry-run                       Print what would happen without changing any PR (passed to safe-merge)
   --skip-bot-review               Bypass Gemini bot-review gate (requires --skip-bot-review-reason)
   --skip-bot-review-reason <s>    Justification for skipping; passed to safe-merge and recorded in audit log
 
 babysit-prs lists every open non-draft PR, rebases any that are BEHIND, then
 delegates each merge to the safe-merge binary (which enforces all guards and
-performs a TOCTOU-safe squash merge).
+performs a TOCTOU-safe squash merge). In a Claude Code cloud session, a PR
+that is BEHIND gets its base merged in instead, because GitHub offers no
+rebase there.
 
 See docs/design-safe-merge.md for the merge predicate details.
 `
@@ -184,7 +196,7 @@ func parseFlags(argv []string) (config, error) {
 	return cfg, nil
 }
 
-// openPR is the minimal PR record we need from gh pr list.
+// openPR is the minimal PR record we need from the list of open PRs.
 type openPR struct {
 	Number      int    `json:"number"`
 	Title       string `json:"title"`
@@ -221,7 +233,7 @@ func babysit(cfg config) error {
 
 		// Attempt to bring the PR up to date with main. Silently tolerate
 		// "already up to date" responses — safe-merge will catch any issues.
-		if err := updateBranch(cfg.Repo, pr.Number); err != nil {
+		if err := updateBranch(cfg.Repo, pr.Number, cfg.DryRun); err != nil {
 			fmt.Printf("  update-branch: %v (proceeding anyway)\n", err)
 		}
 
@@ -277,7 +289,16 @@ func callSafeMerge(cfg config, prNum int) error {
 }
 
 // updateBranch calls `gh pr update-branch --rebase` to rebase a PR onto main.
-func updateBranch(repo string, prNum int) error {
+// A dry run only says so, since the update rewrites the PR's branch and starts
+// its checks again.
+func updateBranch(repo string, prNum int, dryRun bool) error {
+	if safegit.RESTOnlySession() {
+		return cloudUpdateBranch(repo, prNum, dryRun)
+	}
+	if dryRun {
+		fmt.Printf("  [dry-run] would rebase PR #%d if it is behind its base\n", prNum)
+		return nil
+	}
 	args := []string{"pr", "update-branch", "--rebase", strconv.Itoa(prNum)}
 	if repo != "" {
 		args = append(args, "--repo", repo)
@@ -304,6 +325,9 @@ func updateBranch(repo string, prNum int) error {
 // listOpenPRs returns open, non-draft PRs up to limit. Pass cap+1 to ensure
 // the backpressure check is accurate when open-PR count equals cap exactly.
 func listOpenPRs(repo string, limit int) ([]openPR, error) {
+	if safegit.RESTOnlySession() {
+		return cloudListOpenPRs(repo)
+	}
 	args := []string{
 		"pr", "list",
 		"--state", "open",
