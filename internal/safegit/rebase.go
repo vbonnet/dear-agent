@@ -2,13 +2,17 @@ package safegit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -163,12 +167,48 @@ func currentBranch(dir string) (string, error) {
 }
 
 func fetchBranch(dir, branch string, timeout time.Duration) error {
-	cmd := exec.Command("gtimeout", fmt.Sprintf("%.0f", timeout.Seconds()),
-		"git", "-C", dir, "fetch", "origin", branch)
+	return runNetworkGit(timeout, "-C", dir, "fetch", "origin", branch)
+}
+
+// runNetworkGit runs git with prompts off and kills it at timeout. Go keeps the
+// limit, because macOS ships no timeout command and Linux has no gtimeout.
+//
+// git gets its own process group so that one kill also ends the helpers it
+// starts: the one that hangs is usually a credential helper, and it may ignore
+// a request to stop. A terminal's Ctrl-C doesn't reach that group, so an
+// interrupt is passed on.
+func runNetworkGit(timeout time.Duration, args ...string) error {
+	interruptible, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(interruptible, timeout)
+	defer cancel()
+
+	// #nosec G204 -- fixed git subcommands and a branch name; exec runs no shell.
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// macOS answers EPERM, not ESRCH, when only an exited git is left.
+		if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = time.Second
+
+	err := cmd.Run()
+	switch {
+	case err == nil:
+		return nil
+	case interruptible.Err() != nil:
+		return errors.New("interrupted; git was stopped and did not complete")
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("git exceeded %s and was stopped; it did not complete", timeout)
+	}
+	return err
 }
 
 func countAhead(dir, base, branch string) int {
@@ -225,15 +265,10 @@ func forcePushFeatureBranch(dir, branch string, timeout time.Duration) error {
 		return fmt.Errorf("refusing to force-push protected branch %q", branch)
 	}
 
-	cmd := exec.Command("gtimeout", fmt.Sprintf("%.0f", timeout.Seconds()),
-		"git", "-C", dir,
+	return runNetworkGit(timeout, "-C", dir,
 		"-c", "credential.helper=",
 		"-c", "credential.helper=!gh auth git-credential",
 		"push", "--force-with-lease", "-u", "origin", branch)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
 }
 
 func runPreflight(dir string) error {
