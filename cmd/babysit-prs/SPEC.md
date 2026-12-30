@@ -23,7 +23,7 @@ that require linear history.
 
 **BPR-07** When bot review is skipped, the command shall require and forward a non-empty audited reason.
 
-**BPR-08** When dry-run mode is enabled, the command shall forward dry-run behavior to `safe-merge` and shall not perform a merge.
+**BPR-08** When dry-run mode is enabled, the command shall forward dry-run behavior to `safe-merge`, shall not perform a merge, and shall not update any pull-request branch.
 
 ## BDD Traceability
 
