@@ -46,6 +46,9 @@ func TestGeminiFallbackAttestation(t *testing.T) {
 		valid                                           bool
 	}{
 		{"current Agy", "owner", head, "COMMENTED", body, agy, true},
+		// The form docs/policies/autonomous-merge.ai.md asks for on a draft.
+		{"review of a draft", "owner", head, "COMMENTED", strings.Replace(body, "Gemini quota fallback attestation", "Gemini review", 1), agy, true},
+		{"another heading", "owner", head, "COMMENTED", strings.Replace(body, "Gemini quota fallback attestation", "Codex review", 1), agy, false},
 		{"second approved model", "owner", head, "COMMENTED", strings.Replace(body, agy, "gemini-4-neon-medium", 1), agy + ",gemini-4-neon-medium", true},
 		{"model prefix", "owner", head, "COMMENTED", body, agy + "er,gemini-4-neon-medium", false},
 		{"spaced allowlist", "owner", head, "COMMENTED", body, "gemini-4-neon-medium, " + agy + "\n", true},

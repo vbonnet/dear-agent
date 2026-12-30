@@ -191,7 +191,9 @@ jobs:
       # quota incidents. A repository-owner review proves that a named Gemini
       # surface reviewed the complete diff at this exact revision. The strict
       # author, commit, and body markers prevent stale or PR-authored comments
-      # from bypassing the API review.
+      # from bypassing the API review. "Gemini review" is the heading agents use
+      # on a draft, before this check runs. Only the attestation heading starts
+      # the check again, so use that one on a ready PR.
       - name: Detect revision-bound Gemini fallback attestation
         id: attestation
         if: steps.gate.outputs.skip != 'true'
@@ -219,7 +221,8 @@ jobs:
                   ((.body // "") | gsub("\r\n"; "\n") | split("\n")) as $lines
                   | $lines[0] == ("Reviewed head: " + $head)
                   and $lines[1] == ""
-                  and $lines[2] == "Gemini quota fallback attestation"
+                  and ($lines[2] == "Gemini quota fallback attestation"
+                    or $lines[2] == "Gemini review")
                   and (
                     $lines[3] == "Reviewer: Gemini Flash-Lite web"
                     or any($agy | split(",")[] | gsub("^\\s+|\\s+$"; "");
