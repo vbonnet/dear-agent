@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -127,6 +128,80 @@ func TestSlowPackagesExist(t *testing.T) {
 	}
 }
 
+type workflowStep struct {
+	Name, Run, Uses, If string
+	With, Env           map[string]string
+}
+
+// setup-go's cache belongs to the first job that finishes, and a cache saved by
+// a pull request is invisible to every other one.
+func TestWorkflowKeepsAGoCachePerShard(t *testing.T) {
+	raw, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct{ Steps []workflowStep }
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	steps := map[string]workflowStep{}
+	for _, step := range wf.Jobs["ci"].Steps {
+		action, _, _ := strings.Cut(step.Uses, "@")
+		steps[action] = step
+	}
+	restore, save := steps["actions/cache/restore"], steps["actions/cache/save"]
+	if steps["actions/setup-go"].With["cache"] != "false" {
+		t.Error("setup-go must not restore its shared cache over the shard's own")
+	}
+	if restore.With["path"] == "" || restore.With["path"] != save.With["path"] {
+		t.Errorf("restored paths %q and saved paths %q must be the same, or GitHub never matches the cache", restore.With["path"], save.With["path"])
+	}
+	if !strings.Contains(save.If, "github.event_name != 'pull_request'") {
+		t.Errorf("a pull request must not save the cache, but the condition is %q", save.If)
+	}
+	var name workflowStep
+	for _, step := range wf.Jobs["ci"].Steps {
+		if strings.Contains(step.Run, "prefix=%s") {
+			name = step
+		}
+	}
+	integration := map[string]workflowStep{}
+	for _, step := range wf.Jobs["integration-tests"].Steps {
+		action, _, _ := strings.Cut(step.Uses, "@")
+		integration[action] = step
+	}
+	if got := integration["actions/setup-go"].With["cache"]; got != "false" {
+		t.Errorf("the integration job's setup-go has cache %q, want false", got)
+	}
+	if got := integration["actions/cache/restore"].With; got["path"] != save.With["path"] || !strings.HasPrefix(got["key"], "go-tests-ubuntu-latest-1-") {
+		t.Errorf("the integration job restores %q from key %q, but the first Linux shard saves %q", got["path"], got["key"], save.With["path"])
+	}
+	for _, axis := range []string{"matrix.os", "matrix.shard"} {
+		if !strings.Contains(name.Env["PREFIX"], axis) {
+			t.Errorf("the cache name %q doesn't hold %s", name.Env["PREFIX"], axis)
+		}
+	}
+	output := filepath.Join(t.TempDir(), "output")
+	cmd := exec.Command("bash", "-e", "-c", name.Run)
+	cmd.Env = append(os.Environ(), "PREFIX=go-tests-linux-1-", "SUMS=abc", "GITHUB_RUN_ID=9", "GITHUB_RUN_ATTEMPT=2", "GITHUB_OUTPUT="+output)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("naming the cache: %v: %s", err, out)
+	}
+	if got, err := os.ReadFile(output); err != nil || string(got) != "prefix=go-tests-linux-1-\nsums=abc\nkey=go-tests-linux-1-abc-9-2\n" {
+		t.Errorf("the naming step wrote %q (%v)", got, err)
+	}
+	const key = "${{ steps.go-cache-name.outputs.key }}"
+	if restore.With["key"] != key || save.With["key"] != key {
+		t.Errorf("restore uses key %q and save uses %q, want %s", restore.With["key"], save.With["key"], key)
+	}
+	// Restoring first would let the saved cache grow from day to day.
+	if restore.If != "github.event_name != 'schedule'" {
+		t.Errorf("the daily run must start without a cache, but the condition is %q", restore.If)
+	}
+}
+
 // The workflow writes the number of shards three times: in the matrix, in the
 // -of flag and in the check name. A matrix that is one short would leave a
 // whole shard untested with every check green.
@@ -144,7 +219,7 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 					Shard []int    `yaml:"shard"`
 				}
 			}
-			Steps []struct{ Name, Run, If string }
+			Steps []workflowStep
 		}
 	}
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
