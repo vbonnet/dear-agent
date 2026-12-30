@@ -15,7 +15,7 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-03** When a pull request is behind, the command shall rebase it only through `safe-rebase --pr --repo`, and shall report an error rather than fall back to an unguarded update-branch when `safe-rebase` is not installed.
 
-**MLC-24** When `tick` or `run` is invoked without an update limit, the command shall keep at most two behind pull requests up to date at a time.
+**MLC-29** When `tick` or `run` is invoked without an update limit, the command shall keep at most two behind pull requests up to date at a time.
 
 **MLC-04** When a green pull request is merged, the command shall delegate irreversible execution to the shared safe-merge library.
 
