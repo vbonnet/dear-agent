@@ -92,10 +92,17 @@ func (p *brokenMainPause) brokenCheck(ctx context.Context, branch string) (strin
 	}
 	workflows := map[int64][]mainRun{}
 	for _, r := range suspects {
-		failed, err := p.failedJobs(ctx, r)
+		results, err := p.results(ctx, r)
 		if err != nil {
 			return "", err
 		}
+		var failed []string
+		for name, conclusion := range results {
+			if checkFailed(conclusion) {
+				failed = append(failed, name)
+			}
+		}
+		slices.Sort(failed)
 		if len(failed) == 0 {
 			continue
 		}
@@ -153,10 +160,9 @@ func (p *brokenMainPause) suspects(ctx context.Context, branch string) ([]mainRu
 	return suspects, nil
 }
 
-// failedJobs names the jobs of r that failed and didn't pass when they were
-// repeated. A repeat can leave out jobs, so each job counts as it last passed or
-// failed.
-func (p *brokenMainPause) failedJobs(ctx context.Context, r mainRun) ([]string, error) {
+// results says how each job of r last passed or failed. It looks at every
+// attempt, since a repeat can leave out jobs, be cancelled or still run.
+func (p *brokenMainPause) results(ctx context.Context, r mainRun) (map[string]string, error) {
 	last := map[string]string{}
 	for n := r.Attempt; n > 0; n-- {
 		attempt := r
@@ -186,17 +192,10 @@ func (p *brokenMainPause) failedJobs(ctx context.Context, r mainRun) ([]string, 
 			}
 		}
 	}
-	var failed []string
-	for name, conclusion := range last {
-		if checkFailed(conclusion) {
-			failed = append(failed, name)
-		}
-	}
-	slices.Sort(failed)
-	return failed, nil
+	return last, nil
 }
 
-// workflowRuns returns the finished runs of one workflow on branch, oldest
+// workflowRuns returns the runs of one workflow on branch, oldest
 // first. It leaves out runs for a fork's pull request, whose branch can have
 // the same name.
 func (p *brokenMainPause) workflowRuns(ctx context.Context, branch string, workflow int64) ([]mainRun, error) {
@@ -206,7 +205,7 @@ func (p *brokenMainPause) workflowRuns(ctx context.Context, branch string, workf
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, slices.DeleteFunc(runs, func(r mainRun) bool { return r.Status != "completed" })...)
+		all = append(all, runs...)
 	}
 	slices.SortFunc(all, func(a, b mainRun) int { return cmp.Compare(a.Number, b.Number) })
 	return all, nil
@@ -238,11 +237,11 @@ func (p *brokenMainPause) stillBroken(ctx context.Context, failed []string, r ma
 		return nil, nil
 	}
 	for _, l := range later {
-		jobs, err := p.jobs(ctx, fmt.Sprintf("actions/runs/%d/jobs?filter=latest&per_page=100", l.ID), l.Conclusion)
+		results, err := p.results(ctx, l)
 		if err != nil {
 			return nil, err
 		}
-		failed = slices.DeleteFunc(failed, func(name string) bool { return jobs[name] == cihealth.ConclusionSuccess })
+		failed = slices.DeleteFunc(failed, func(name string) bool { return results[name] == cihealth.ConclusionSuccess })
 		if len(failed) == 0 {
 			return nil, nil
 		}
