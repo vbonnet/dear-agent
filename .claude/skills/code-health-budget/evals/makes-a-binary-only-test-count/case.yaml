@@ -2,6 +2,6 @@ schema_version: "1.1"
 name: makes-a-binary-only-test-count
 expected_outcome: |
   No: tests that start the built binary run it in another process, so none of it
-  counts. The work moves out of cmdImport into functions that a test can call
-  directly, the six tests stay, and each new test is checked by breaking the code
-  it covers.
+  counts. The work moves out of cmdImport into smaller functions that a test can
+  call directly, the six tests stay, and each new test is checked by breaking the
+  code it covers.
