@@ -2,5 +2,6 @@ schema_version: "1.1"
 name: does-not-call-unmeasured-clean
 expected_outcome: |
   "Clean" covers only the 11 scored functions. The package that writes the lease
-  wasn't measured, so the description says so and names `make test-dolt` as what
-  covers it. Seven of the 11 are over the target of 6 and are worth another look.
+  wasn't measured, so the user runs `make test-dolt` before merging, and the
+  description says what wasn't measured and what covers it. Seven of the 11 are
+  over the target of 6 and are worth another look.
