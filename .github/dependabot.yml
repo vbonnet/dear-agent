@@ -15,6 +15,10 @@ updates:
       go-minor-and-patch:
         applies-to: version-updates
         patterns: ["*"]
+        # tailscale.com gets a PR of its own: it asks for a new Go release soon
+        # after it comes out, and golangci-lint in ci.yml has to support that
+        # release first. Inside the group it held back every other bump (#1807).
+        exclude-patterns: ["tailscale.com"]
         update-types: ["minor", "patch"]
     labels:
       - "dependencies"
