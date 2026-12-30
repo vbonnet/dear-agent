@@ -232,9 +232,10 @@ func reconcileResolveMutationError(
 	after, readErr := fetchThread(ctx, threadID)
 	if readErr != nil {
 		return "", mutationThreadState{}, &unverifiedProviderStateError{msg: fmt.Sprintf(
-			"resolve mutation reported %v, and the thread could not be re-read to determine whether it applied: %v",
+			"resolve mutation reported %v, and the thread could not be re-read to determine whether it applied: %v%s",
 			mutationErr,
 			readErr,
+			reopenUnreadableThread(ctx, threadID, mutationErr),
 		), cause: errors.Join(mutationErr, readErr)}
 	}
 	if !after.IsResolved {

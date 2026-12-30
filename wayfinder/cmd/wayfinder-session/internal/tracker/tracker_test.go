@@ -40,7 +40,13 @@ func TestNew_CreatesFile(t *testing.T) {
 }
 
 func TestNew_InvalidPath(t *testing.T) {
-	t.Setenv("ENGRAM_TELEMETRY_PATH", "/nonexistent/dir/telemetry.jsonl")
+	// A file where a directory is needed stops every user. A missing directory
+	// doesn't: New creates it, and root may do that anywhere.
+	notADirectory := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADirectory, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENGRAM_TELEMETRY_PATH", filepath.Join(notADirectory, "telemetry.jsonl"))
 	_, err := New("test-session")
 	if err == nil {
 		t.Error("expected error for unwritable path")
