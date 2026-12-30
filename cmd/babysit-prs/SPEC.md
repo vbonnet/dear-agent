@@ -9,7 +9,7 @@ that require linear history.
 
 ## EARS Requirements
 
-**BPR-01** When open pull requests are listed, the command shall exclude drafts and process at most the configured limit.
+**BPR-01** When open pull requests are listed, the command shall exclude drafts, and shall stop once it has merged the configured limit. A pull request that is not merged, as in a dry run, does not count toward the limit.
 
 **BPR-02** When the open pull-request count exceeds the configured cap, the command shall apply backpressure without attempting a merge.
 

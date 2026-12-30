@@ -119,6 +119,31 @@ func TestCloudRun_CapStops(t *testing.T) {
 	}
 }
 
+// BPR-01: the limit counts merges, over every page.
+func TestCloudRun_LimitCountsMerges(t *testing.T) {
+	list := "[[" + listedPR(9, false) + "],[" + listedPR(7, false) + "]]"
+	for _, tc := range []struct {
+		name, unmergeable string
+		flags             []string
+		wantTried         int
+	}{
+		{"first merged", "", nil, 1},
+		{"first not merged", "9", nil, 2},
+		{"dry run", "", []string{"--dry-run"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FAKE_UNMERGEABLE", tc.unmergeable)
+			log, err := cloudRun(t, cloudGH(list, oldBase), append(tc.flags, "--limit", "1")...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(log, "safe-merge --pr"); got != tc.wantTried || !strings.Contains(log, "safe-merge --pr 9 ") {
+				t.Errorf("tried %d pull requests, want %d:\n%s", got, tc.wantTried, log)
+			}
+		})
+	}
+}
+
 // BPR-09: a list that may be incomplete stops the run before any change.
 func TestCloudRun_IncompleteListStops(t *testing.T) {
 	good := listedPR(7, false)
