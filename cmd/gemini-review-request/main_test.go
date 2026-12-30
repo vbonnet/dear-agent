@@ -81,28 +81,23 @@ func TestReview(t *testing.T) {
 			}))
 			defer server.Close()
 
-			log, out, err := runAgainst(t, server.URL, "gemini-test", testKey)
+			log, out, code := runAgainst(t, server.URL, "gemini-test", testKey)
 			if got := calls.Load(); got != tc.calls {
 				t.Errorf("called Google %d times, want %d", got, tc.calls)
 			}
 			if !strings.Contains(log, tc.log) {
 				t.Errorf("log lacks %q:\n%s", tc.log, log)
 			}
-			if strings.Contains(log, testKey) || strings.Contains(log, "\n::") {
-				t.Errorf("log holds the key or a workflow command:\n%s", log)
+			if strings.Contains(log, testKey) {
+				t.Errorf("log holds the key:\n%s", log)
 			}
 			if tc.failure == "" {
-				if err != nil || out != review {
-					t.Errorf("got review %q, error %v", out, err)
+				if code != 0 || out != review || len(workflowCommands(log)) != 0 {
+					t.Errorf("exit code %d, review %q, log:\n%s", code, out, log)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.failure) || strings.Contains(err.Error(), testKey) {
-				t.Errorf("error is %v, want one with %q", err, tc.failure)
-			}
-			if out != "" {
-				t.Errorf("a failure left a review to post: %q", out)
-			}
+			wantOneError(t, log, out, code, tc.failure)
 		})
 	}
 }
@@ -117,34 +112,61 @@ func TestReviewDoesNotRepeatATimeout(t *testing.T) {
 	defer server.Close()
 	defer close(release)
 
-	_, out, err := runAgainst(t, server.URL, "gemini-test", testKey)
-	if err == nil || !strings.Contains(err.Error(), "not repeated") || out != "" || calls.Load() != 1 {
-		t.Errorf("got %q, %v after %d calls", out, err, calls.Load())
+	log, out, code := runAgainst(t, server.URL, "gemini-test", testKey)
+	wantOneError(t, log, out, code, "not repeated")
+	if calls.Load() != 1 {
+		t.Errorf("called Google %d times", calls.Load())
 	}
 }
 
 func TestReviewNeedsItsSettings(t *testing.T) {
-	for name, tc := range map[string]struct{ model, key string }{
-		"no key":        {"gemini-test", ""},
-		"no model":      {"", testKey},
-		"path in model": {"../files", testKey},
+	for name, tc := range map[string]struct{ model, key, failure string }{
+		"no key":        {"gemini-test", "", "GEMINI_API_KEY is empty"},
+		"no model":      {"", testKey, "GEMINI_MODEL is empty"},
+		"path in model": {"../files", testKey, "GEMINI_MODEL is empty or invalid"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("Google was called") }))
 			defer server.Close()
-			if _, out, err := runAgainst(t, server.URL, tc.model, tc.key); err == nil || out != "" {
-				t.Errorf("got %q, %v", out, err)
-			}
+			log, out, code := runAgainst(t, server.URL, tc.model, tc.key)
+			wantOneError(t, log, out, code, tc.failure)
 		})
 	}
-	if err := run(t.Context(), client{}, "", "out"); err == nil {
-		t.Error("a missing --request passed")
+	for name, args := range map[string][]string{"no flags": nil, "no output": {"--request", "x"}, "unknown flag": {"--nope"}} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			code := command(t.Context(), client{log: &log}, args)
+			wantOneError(t, log.String(), "", code, "")
+		})
 	}
 }
 
-// runAgainst returns the log, the review file's text ("" when there is no
-// file) and the error.
-func runAgainst(t *testing.T, base, model, key string) (string, string, error) {
+// wantOneError checks what the workflow sees of a failure: a non-zero exit, no
+// review to post, and one error line that nothing in Google's text can add to.
+func wantOneError(t *testing.T, log, out string, code int, reason string) {
+	t.Helper()
+	if code == 0 || out != "" {
+		t.Errorf("exit code %d with review %q", code, out)
+	}
+	got := workflowCommands(log)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "::error title=Not reviewed by Gemini::") || !strings.Contains(got[0], reason) {
+		t.Errorf("want one error line with %q, got %q in log:\n%s", reason, got, log)
+	}
+}
+
+// workflowCommands returns the lines that GitHub would act on.
+func workflowCommands(log string) (commands []string) {
+	for line := range strings.Lines(log) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "::") {
+			commands = append(commands, line)
+		}
+	}
+	return commands
+}
+
+// runAgainst runs the command as the workflow does. It returns what was
+// printed, the review file's text ("" when there is no file) and the exit code.
+func runAgainst(t *testing.T, base, model, key string) (string, string, int) {
 	t.Helper()
 	dir := t.TempDir()
 	request, out := filepath.Join(dir, "request.json"), filepath.Join(dir, "review.md")
@@ -153,10 +175,10 @@ func runAgainst(t *testing.T, base, model, key string) (string, string, error) {
 	}
 	var log bytes.Buffer
 	c := client{base: base, key: key, model: model, http: newHTTPClient(time.Second), attempts: 4, wait: time.Millisecond, log: &log}
-	runErr := run(t.Context(), c, request, out)
+	code := command(t.Context(), c, []string{"--request", request, "--out", out})
 	review, err := os.ReadFile(out)
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	return log.String(), string(review), runErr
+	return log.String(), string(review), code
 }

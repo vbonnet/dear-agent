@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
 	"time"
 )
@@ -25,13 +24,7 @@ import (
 const geminiAPI = "https://generativelanguage.googleapis.com"
 
 func main() {
-	requestPath := flag.String("request", "", "file with the generateContent request body")
-	outPath := flag.String("out", "", "file to write the review text to")
-	flag.Parse()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	c := client{
+	os.Exit(command(context.Background(), client{
 		base:     geminiAPI,
 		key:      os.Getenv("GEMINI_API_KEY"),
 		model:    os.Getenv("GEMINI_MODEL"),
@@ -39,13 +32,26 @@ func main() {
 		attempts: 4,
 		wait:     time.Minute,
 		log:      os.Stdout,
+	}, os.Args[1:]))
+}
+
+// command runs one request and returns the exit code. Everything it prints
+// goes to c.log, which the workflow reads for its commands.
+func command(ctx context.Context, c client, args []string) int {
+	flags := flag.NewFlagSet("gemini-review-request", flag.ContinueOnError)
+	flags.SetOutput(c.log)
+	requestPath := flags.String("request", "", "file with the generateContent request body")
+	outPath := flags.String("out", "", "file to write the review text to")
+	err := flags.Parse(args)
+	if err == nil {
+		err = run(ctx, c, *requestPath, *outPath)
 	}
-	if err := run(ctx, c, *requestPath, *outPath); err != nil {
-		// One line, so that nothing in it can start a workflow command.
-		fmt.Printf("::error title=Not reviewed by Gemini::%s\n", oneLine(err.Error()))
-		stop()
-		os.Exit(1) //nolint:gocritic // stop has run
+	if err != nil {
+		// One line, so that nothing in it can start another workflow command.
+		fmt.Fprintf(c.log, "::error title=Not reviewed by Gemini::%s\n", oneLine(err.Error()))
+		return 1
 	}
+	return 0
 }
 
 func run(ctx context.Context, c client, requestPath, outPath string) error {
