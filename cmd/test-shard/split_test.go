@@ -167,10 +167,16 @@ func TestWorkflowKeepsAGoCachePerShard(t *testing.T) {
 			name = step
 		}
 	}
+	integration := map[string]workflowStep{}
 	for _, step := range wf.Jobs["integration-tests"].Steps {
-		if strings.HasPrefix(step.Uses, "actions/cache/restore@") && step.With["path"] != save.With["path"] {
-			t.Errorf("the integration job restores %q, but the shards save %q", step.With["path"], save.With["path"])
-		}
+		action, _, _ := strings.Cut(step.Uses, "@")
+		integration[action] = step
+	}
+	if got := integration["actions/setup-go"].With["cache"]; got != "false" {
+		t.Errorf("the integration job's setup-go has cache %q, want false", got)
+	}
+	if got := integration["actions/cache/restore"].With; got["path"] != save.With["path"] || !strings.HasPrefix(got["key"], "go-tests-ubuntu-latest-1-") {
+		t.Errorf("the integration job restores %q from key %q, but the first Linux shard saves %q", got["path"], got["key"], save.With["path"])
 	}
 	for _, axis := range []string{"matrix.os", "matrix.shard"} {
 		if !strings.Contains(name.Env["PREFIX"], axis) {
@@ -179,11 +185,11 @@ func TestWorkflowKeepsAGoCachePerShard(t *testing.T) {
 	}
 	output := filepath.Join(t.TempDir(), "output")
 	cmd := exec.Command("bash", "-e", "-c", name.Run)
-	cmd.Env = append(os.Environ(), "PREFIX=go-tests-linux-1-", "SUMS=abc", "GITHUB_RUN_ID=9", "GITHUB_OUTPUT="+output)
+	cmd.Env = append(os.Environ(), "PREFIX=go-tests-linux-1-", "SUMS=abc", "GITHUB_RUN_ID=9", "GITHUB_RUN_ATTEMPT=2", "GITHUB_OUTPUT="+output)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("naming the cache: %v: %s", err, out)
 	}
-	if got, err := os.ReadFile(output); err != nil || string(got) != "prefix=go-tests-linux-1-\nsums=abc\nkey=go-tests-linux-1-abc-9\n" {
+	if got, err := os.ReadFile(output); err != nil || string(got) != "prefix=go-tests-linux-1-\nsums=abc\nkey=go-tests-linux-1-abc-9-2\n" {
 		t.Errorf("the naming step wrote %q (%v)", got, err)
 	}
 	const key = "${{ steps.go-cache-name.outputs.key }}"
