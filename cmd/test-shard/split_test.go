@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -212,11 +213,12 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 	}
 	var wf struct {
 		Jobs map[string]struct {
-			Name     string
+			Name, If string
 			Strategy struct {
 				Matrix struct {
-					OS    []string `yaml:"os"`
-					Shard []int    `yaml:"shard"`
+					OS    yaml.Node            `yaml:"os"`
+					Shard []int                `yaml:"shard"`
+					Other map[string]yaml.Node `yaml:",inline"`
 				}
 			}
 			Steps []workflowStep
@@ -263,8 +265,23 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 	if suffix := fmt.Sprintf(" of %d)", of); !strings.HasSuffix(job.Name, suffix) {
 		t.Errorf("job name %q doesn't end in %q", job.Name, suffix)
 	}
-	if want := []string{"ubuntu-latest", "macos-latest"}; !slices.Equal(job.Strategy.Matrix.OS, want) || !slices.Equal(wf.Jobs["build-and-test"].Strategy.Matrix.OS, want) {
-		t.Errorf("the shards and the job that reports them must both cover %v", want)
+	// An include entry for a system that os leaves out would add a job for it,
+	// without a shard.
+	if len(job.Strategy.Matrix.Other) != 0 {
+		t.Errorf("the matrix also has %v; only os and shard may be in it", slices.Collect(maps.Keys(job.Strategy.Matrix.Other)))
+	}
+	// An empty answer from tested-on-pr, which every pull request gets because
+	// the job is skipped there, must mean both systems.
+	if got, want := job.Strategy.Matrix.OS.Value, `${{ fromJSON(needs.tested-on-pr.outputs.systems || '["ubuntu-latest","macos-latest"]') }}`; got != want {
+		t.Errorf("the shards run on %q, want %q", got, want)
+	}
+	if got, want := wf.Jobs["tested-on-pr"].If, "github.event_name == 'push' && github.ref == 'refs/heads/main'"; got != want {
+		t.Errorf("tested-on-pr runs if %q, want %q", got, want)
+	}
+	var reported []string
+	reporting := wf.Jobs["build-and-test"].Strategy.Matrix.OS
+	if err := reporting.Decode(&reported); err != nil || !slices.Equal(reported, []string{"ubuntu-latest", "macos-latest"}) {
+		t.Errorf("both required contexts must be reported, got %q (%v)", reported, err)
 	}
 	for outcome, pass := range map[string]bool{
 		"success/success/true":    true,

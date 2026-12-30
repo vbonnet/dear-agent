@@ -32,13 +32,21 @@ import (
 
 func main() {
 	var (
-		repo  = flag.String("repo", ".", "path to the repository checkout")
-		audit = flag.Bool("audit", false, "run the CI Gateway skip audit instead of change detection")
+		repo   = flag.String("repo", ".", "path to the repository checkout")
+		audit  = flag.Bool("audit", false, "run the CI Gateway skip audit instead of change detection")
+		tested = flag.Bool("tested-on-pr", false, "name the systems that a push to main still has to be tested on")
 	)
 	flag.Parse()
 
 	if *audit {
 		if err := runAudit(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *tested {
+		if err := runTestedOnPR(os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -96,13 +104,17 @@ func detect(out *os.File, repo string) Selection {
 }
 
 func writeOutputs(sel Selection) error {
-	path := os.Getenv("GITHUB_OUTPUT")
-	if path == "" {
-		return nil
-	}
 	var b strings.Builder
 	for _, k := range Keys {
 		fmt.Fprintf(&b, "%s=%t\n", k, sel.Values[k])
+	}
+	return appendOutput(b.String())
+}
+
+func appendOutput(lines string) error {
+	path := os.Getenv("GITHUB_OUTPUT")
+	if path == "" {
+		return nil
 	}
 	// $GITHUB_OUTPUT is set by the Actions runner to a file inside its own
 	// temp directory; requiring an absolute, already-clean path keeps a
@@ -115,7 +127,7 @@ func writeOutputs(sel Selection) error {
 	if err != nil {
 		return fmt.Errorf("open GITHUB_OUTPUT: %w", err)
 	}
-	if _, err := f.WriteString(b.String()); err != nil {
+	if _, err := f.WriteString(lines); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("write GITHUB_OUTPUT: %w", err)
 	}
