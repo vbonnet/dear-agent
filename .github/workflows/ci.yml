@@ -100,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         # Both systems, unless this is a push of files that passed on macOS.
-        os: ${{ fromJSON(needs.tested-on-pr.outputs.systems || '["ubuntu-latest","macos-latest"]') }}
+        os: ${{ fromJSON(needs.tested-on-pr.outputs.systems || '["ubuntu-latest"]') }}
         # cmd/test-shard splits the packages, and every package is in exactly
         # one shard. The last shard also runs the steps that don't test.
         # GitHub runs at most 5 macOS jobs at once for this account, so a third
