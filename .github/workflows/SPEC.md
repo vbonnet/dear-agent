@@ -22,7 +22,7 @@
 
 **DECL-WORKFLOW-09** When a workflow creates an issue carrying a label, the workflow shall first ensure that the label exists in the repository, so a missing label cannot stop the alert from being filed. It shall leave an existing label as it is, and a failure to create the label shall not stop the step from updating an existing issue.
 
-**DECL-WORKFLOW-10** When a Gemini quota fallback is claimed, the system shall accept only a nonempty review from the configured reviewer on the exact head that attests to the complete diff against the exact base and names the supported web reviewer or an explicitly allowed Gemini model in Agy, whether its heading is the quota fallback attestation or the Gemini review that agents post on a draft.
+**DECL-WORKFLOW-10** When a Gemini quota fallback is claimed, the system shall accept only a nonempty review from the configured reviewer on the exact head that attests to the complete diff against the exact base and names the supported web reviewer or an explicitly allowed Gemini model in Agy, whether its heading is the quota fallback attestation or the Gemini review that agents post on a draft, and shall run the check again when such a review is submitted, edited or dismissed.
 
 **DECL-WORKFLOW-17** When a cross-platform clean install starts, the system shall supersede an older run only for the same pull request and keep unrelated pull requests, scheduled runs and manual dispatches independent.
 

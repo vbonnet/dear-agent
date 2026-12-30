@@ -53,25 +53,25 @@ concurrency:
               github.event.action == 'submitted' &&
               github.event.review.state == 'commented' &&
               startsWith(github.event.review.body, 'Reviewed head: ') &&
-              contains(github.event.review.body, 'Gemini quota fallback attestation')
+              contains(github.event.review.body, 'Input: complete exact diff')
             ) ||
             (
               github.event.action == 'edited' &&
               (
                 (
                   startsWith(github.event.review.body, 'Reviewed head: ') &&
-                  contains(github.event.review.body, 'Gemini quota fallback attestation')
+                  contains(github.event.review.body, 'Input: complete exact diff')
                 ) ||
                 (
                   startsWith(github.event.changes.body.from, 'Reviewed head: ') &&
-                  contains(github.event.changes.body.from, 'Gemini quota fallback attestation')
+                  contains(github.event.changes.body.from, 'Input: complete exact diff')
                 )
               )
             ) ||
             (
               github.event.action == 'dismissed' &&
               startsWith(github.event.review.body, 'Reviewed head: ') &&
-              contains(github.event.review.body, 'Gemini quota fallback attestation')
+              contains(github.event.review.body, 'Input: complete exact diff')
             )
           )
         )
@@ -100,25 +100,25 @@ jobs:
                 github.event.action == 'submitted' &&
                 github.event.review.state == 'commented' &&
                 startsWith(github.event.review.body, 'Reviewed head: ') &&
-                contains(github.event.review.body, 'Gemini quota fallback attestation')
+                contains(github.event.review.body, 'Input: complete exact diff')
               ) ||
               (
                 github.event.action == 'edited' &&
                 (
                   (
                     startsWith(github.event.review.body, 'Reviewed head: ') &&
-                    contains(github.event.review.body, 'Gemini quota fallback attestation')
+                    contains(github.event.review.body, 'Input: complete exact diff')
                   ) ||
                   (
                     startsWith(github.event.changes.body.from, 'Reviewed head: ') &&
-                    contains(github.event.changes.body.from, 'Gemini quota fallback attestation')
+                    contains(github.event.changes.body.from, 'Input: complete exact diff')
                   )
                 )
               ) ||
               (
                 github.event.action == 'dismissed' &&
                 startsWith(github.event.review.body, 'Reviewed head: ') &&
-                contains(github.event.review.body, 'Gemini quota fallback attestation')
+                contains(github.event.review.body, 'Input: complete exact diff')
               )
             )
           )
@@ -144,25 +144,25 @@ jobs:
                     github.event.action == 'submitted' &&
                     github.event.review.state == 'commented' &&
                     startsWith(github.event.review.body, 'Reviewed head: ') &&
-                    contains(github.event.review.body, 'Gemini quota fallback attestation')
+                    contains(github.event.review.body, 'Input: complete exact diff')
                   ) ||
                   (
                     github.event.action == 'edited' &&
                     (
                       (
                         startsWith(github.event.review.body, 'Reviewed head: ') &&
-                        contains(github.event.review.body, 'Gemini quota fallback attestation')
+                        contains(github.event.review.body, 'Input: complete exact diff')
                       ) ||
                       (
                         startsWith(github.event.changes.body.from, 'Reviewed head: ') &&
-                        contains(github.event.changes.body.from, 'Gemini quota fallback attestation')
+                        contains(github.event.changes.body.from, 'Input: complete exact diff')
                       )
                     )
                   ) ||
                   (
                     github.event.action == 'dismissed' &&
                     startsWith(github.event.review.body, 'Reviewed head: ') &&
-                    contains(github.event.review.body, 'Gemini quota fallback attestation')
+                    contains(github.event.review.body, 'Input: complete exact diff')
                   )
                 )
               )
@@ -192,8 +192,8 @@ jobs:
       # surface reviewed the complete diff at this exact revision. The strict
       # author, commit, and body markers prevent stale or PR-authored comments
       # from bypassing the API review. "Gemini review" is the heading agents use
-      # on a draft, before this check runs. Only the attestation heading starts
-      # the check again, so use that one on a ready PR.
+      # on a draft. The event conditions above match the "Input" line, which
+      # both headings need, so a change to either review runs this check again.
       - name: Detect revision-bound Gemini fallback attestation
         id: attestation
         if: steps.gate.outputs.skip != 'true'

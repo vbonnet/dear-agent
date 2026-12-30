@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -98,4 +99,114 @@ func TestGeminiFallbackAttestation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Submitting, editing or dismissing a review that the check accepts has to run
+// the check again, or a withdrawn review keeps it green. Three expressions
+// decide that, so evaluate all three as GitHub would.
+func TestGeminiReviewChangesRerunTheCheck(t *testing.T) {
+	raw, err := os.ReadFile("../../.github/workflows/gemini-review.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Concurrency struct{ Group string }
+		Jobs        map[string]struct {
+			Name  string
+			Steps []struct {
+				ID  string
+				Env map[string]string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	selectors := map[string]string{"concurrency group": wf.Concurrency.Group, "job name": wf.Jobs["review"].Name}
+	for _, step := range wf.Jobs["review"].Steps {
+		if step.ID == "gate" {
+			selectors["gate"] = step.Env["APPLICABLE_EVENT"]
+		}
+	}
+	if len(selectors) != 3 {
+		t.Fatal("missing the gate step")
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is required on hosted runners")
+	}
+
+	review := func(heading string) string {
+		return "Reviewed head: 0123\n\n" + heading + "\nReviewer: gemini-4-neon-high via Agy\nInput: complete exact diff\nBase SHA: abcd\n\nNo findings."
+	}
+	draft, fallback := review("Gemini review"), review("Gemini quota fallback attestation")
+	for _, tc := range []struct {
+		name, action, login, state, body, before string
+		reruns                                   bool
+	}{
+		{"draft review submitted", "submitted", "owner", "commented", draft, "", true},
+		{"draft review edited away", "edited", "owner", "commented", "Withdrawn.", draft, true},
+		{"draft review edited in", "edited", "owner", "commented", draft, "Pending.", true},
+		{"draft review dismissed", "dismissed", "owner", "dismissed", draft, "", true},
+		{"fallback submitted", "submitted", "owner", "commented", fallback, "", true},
+		{"fallback edited away", "edited", "owner", "commented", "Withdrawn.", fallback, true},
+		{"fallback dismissed", "dismissed", "owner", "dismissed", fallback, "", true},
+		{"another reviewer", "submitted", "outsider", "commented", draft, "", false},
+		{"approval", "submitted", "owner", "approved", draft, "", false},
+		{"ordinary comment", "submitted", "owner", "commented", "Looks good.", "", false},
+	} {
+		event := map[string]any{
+			"github": map[string]any{"event_name": "pull_request_review", "event": map[string]any{
+				"action":  tc.action,
+				"review":  map[string]any{"user": map[string]string{"login": tc.login}, "state": tc.state, "body": tc.body},
+				"changes": map[string]any{"body": map[string]string{"from": tc.before}},
+			}},
+			"vars": map[string]string{"GEMINI_FALLBACK_REVIEWER": "owner"},
+		}
+		for selector, expression := range selectors {
+			t.Run(tc.name+"/"+selector, func(t *testing.T) {
+				if got := selectsEvent(t, expression, event); got != tc.reruns {
+					t.Errorf("selected = %v, want %v", got, tc.reruns)
+				}
+			})
+		}
+	}
+}
+
+var (
+	lastExpression  = regexp.MustCompile(`(?s)\$\{\{((?:[^}]|\}[^}])*)\}\}\s*$`)
+	chosenValues    = regexp.MustCompile(`(?s)&&\s*'[^']*'\s*\|\|\s*(?:'[^']*'|[\w.]+)\s*$`)
+	textFunction    = regexp.MustCompile(`(startsWith|contains)\(([\w.]+), ('[^']*')\)`)
+	contextVariable = regexp.MustCompile(`\b(github|vars)\.`)
+)
+
+// selectsEvent evaluates the condition of a GitHub expression by rewriting it
+// in jq. The value that the condition chooses, such as a job name, is dropped.
+func selectsEvent(t *testing.T, expression string, event map[string]any) bool {
+	t.Helper()
+	found := lastExpression.FindStringSubmatch(expression)
+	if found == nil {
+		t.Fatalf("no expression in %q", expression)
+	}
+	filter := chosenValues.ReplaceAllString(found[1], "")
+	filter = textFunction.ReplaceAllString(filter, `($2 | $1($3))`)
+	filter = contextVariable.ReplaceAllString(filter, ".$1.")
+	filter = strings.NewReplacer("startsWith", "startswith", "'", `"`, "&&", "and", "||", "or").Replace(filter)
+	input, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "jq", filter)
+	cmd.Stdin = strings.NewReader(string(input))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("evaluate %s: %v\n%s", filter, err, out)
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "true":
+		return true
+	case "false":
+		return false
+	}
+	t.Fatalf("condition returned %q", out)
+	return false
 }
