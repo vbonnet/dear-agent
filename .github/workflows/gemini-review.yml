@@ -380,6 +380,13 @@ jobs:
               exit 1
               ;;
           esac
+          # Name each quota that refused the request and what it allows. Google
+          # puts them in the error details, and its message leaves the number out.
+          quotas='[.error.details[]? | (.metadata?, .violations[]?) | objects
+            | select(.quota_limit // .quotaId)
+            | {limit: (.quota_limit // .quotaId),
+               value: ((.quota_limit_value // .quotaValue // "unknown") | tostring),
+               region: (.quota_location // .quotaDimensions.location // "unknown")}] | unique'
           # Gemini enforces a regional requests-per-minute window. Retry only
           # after an explicit 429/5xx response. A timeout or other transport
           # failure has an ambiguous server outcome, so replaying that POST
@@ -405,9 +412,21 @@ jobs:
                 break
                 ;;
               429|5??)
+                jq -r "$quotas"' | .[]
+                  | "Quota \(.limit) allows \(.value), region \(.region)."' \
+                  .gemini/response.json || true
+                # Waiting cannot lift a quota of zero. The owner of the key's
+                # Google project has to.
+                if jq -e "$quotas"' | any(.value == "0")' \
+                  .gemini/response.json >/dev/null 2>&1
+                then
+                  jq -r '.error.message // .' .gemini/response.json >&2 || true
+                  echo "::error title=Not reviewed by Gemini::The quota above is zero for the Google project behind GEMINI_API_KEY. Check that project and its limits in Google AI Studio."
+                  exit 1
+                fi
                 if [ "$attempt" -eq 4 ]; then
                   jq -r '.error.message // .' .gemini/response.json >&2 || true
-                  echo "::error::Gemini remained unavailable after explicit retryable HTTP responses."
+                  echo "::error title=Not reviewed by Gemini::Gemini remained unavailable after explicit retryable HTTP responses."
                   exit 1
                 fi
                 sleep 60

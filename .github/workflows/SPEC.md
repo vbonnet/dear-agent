@@ -26,6 +26,8 @@
 
 **DECL-WORKFLOW-17** When a cross-platform clean install starts, the system shall supersede an older run only for the same pull request and keep unrelated pull requests, scheduled runs and manual dispatches independent.
 
+**DECL-WORKFLOW-19** If Google refuses a Gemini review request because of a quota, then the system shall log each named quota with its limit and region, shall fail with an error titled as not reviewed, and shall post no review. If a named limit is zero, the system shall not retry.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/declarative_runtime_guardrails.feature`
@@ -41,4 +43,5 @@
   observable result protocol.
 - Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.
 - Gemini fallback (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` exercises the review step with paginated GitHub responses.
+- Gemini quota refusal (DECL-WORKFLOW-19): `tests/workflows/gemini_review_test.go` replays the request step against refused, busy and answered requests.
 - Clean-install scheduling (DECL-WORKFLOW-17) is exercised by `tests/workflows/cross_platform_test.go` with the workflow's actual event filters and group expression.
