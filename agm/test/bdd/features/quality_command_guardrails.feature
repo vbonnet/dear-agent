@@ -2,6 +2,7 @@
 # RELATED-SPEC: cmd/ears-to-bdd/SPEC.md
 # RELATED-SPEC: cmd/coverage-ratchet/SPEC.md
 # RELATED-SPEC: cmd/test-affected/SPEC.md
+# RELATED-SPEC: cmd/test-shard/SPEC.md
 # RELATED-SPEC: cmd/repo-health/SPEC.md
 # RELATED-SPEC: cmd/structural-health/SPEC.md
 # RELATED-SPEC: cmd/src-health/SPEC.md
@@ -22,6 +23,7 @@ Feature: Quality command guardrails
       | cmd/ears-to-bdd           |
       | cmd/coverage-ratchet      |
       | cmd/test-affected         |
+      | cmd/test-shard            |
       | cmd/repo-health           |
       | cmd/structural-health     |
       | cmd/src-health            |

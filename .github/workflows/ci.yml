@@ -19,6 +19,13 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The race detector lets every process sleep a second before it exits, to
+  # catch a race in its last moment. Tests that run themselves as a fake command
+  # do so hundreds of times: cmd/resolve-review-threads took 306 seconds with
+  # that pause and 23 with this shorter one.
+  GORACE: atexit_sleep_ms=50
+
 jobs:
   # Shared change detection. The conditions below consume these outputs.
   #
@@ -38,33 +45,15 @@ jobs:
     uses: ./.github/workflows/changed-paths.yml
 
   ci:
-    name: Build & Test (${{ matrix.os }})
+    name: Tests (${{ matrix.os }}, ${{ matrix.shard }} of 2)
     needs: changes
-    # This job is scoped at the STEP level, not the job level, and that is
-    # load-bearing rather than stylistic.
-    #
-    # GitHub does not expand `strategy.matrix` for a job whose job-level `if:`
-    # is false. The skipped job reports ONE check run under the literal,
-    # unexpanded name — verified in this repo's own history: `AGM E2E Install
-    # (${{ matrix.distro }})` appears as the skipped check name on PR runs,
-    # while a push run reports `AGM E2E Install (ubuntu)` / `(debian)`. A
-    # job-level `if:` here would therefore never emit `Build & Test
-    # (ubuntu-latest)` or `Build & Test (macos-latest)`, and branch protection
-    # would sit at "Expected — Waiting for status to be reported" forever.
-    #
-    # So the job always runs, emits both required contexts, and skips its own
-    # steps on a docs-only PR. The residual cost is runner startup (~30s),
-    # against ~30 minutes saved.
-    #
-    # `!cancelled()` rather than a bare omission: with no `if:` at all, a
-    # FAILED `changes` job would skip this one, and a skipped required check
-    # satisfies branch protection just as well as a passing one.
-    if: ${{ !cancelled() }}
-    env:
-      # The one place selection is decided for this job. A detector that did
-      # not succeed publishes no outputs, and that means "run everything", not
-      # "run nothing".
-      RUN_BUILD: ${{ needs.changes.result != 'success' || needs.changes.outputs.go == 'true' }}
+    # Scoped at the job level: none of these check names is required, so a
+    # documentation PR takes no runner. `build-and-test` below reports the
+    # required contexts. See ADR-039 for the `!cancelled()` and
+    # `result != 'success'` clauses: a failed detector runs everything.
+    if: >-
+      ${{ !cancelled()
+      && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     # matrix.os stays the label in the job name, because the required context
     # is "Build & Test (ubuntu-latest)". matrix.runner is the machine.
     runs-on: ${{ matrix.runner }}
@@ -73,6 +62,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # cmd/test-shard splits the packages, and every package is in exactly
+        # one shard. The last shard also runs the steps that don't test.
+        # GitHub runs at most 5 macOS jobs at once for this account, so a third
+        # shard would make busy days slower.
+        shard: [1, 2]
         # Run the race detector on Linux only. Data races are
         # platform-independent in practice, so the ubuntu leg catches them;
         # the macOS leg runs the same suite without -race. This trims ~5 min
@@ -98,7 +92,6 @@ jobs:
 
     steps:
       - name: Checkout
-        if: env.RUN_BUILD == 'true'
         uses: actions/checkout@v7
         with:
           # Full history required for two reasons:
@@ -108,7 +101,6 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Go
-        if: env.RUN_BUILD == 'true'
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
@@ -116,19 +108,34 @@ jobs:
           cache-dependency-path: "go.sum"
 
       - name: Install tmux (macOS)
-        if: env.RUN_BUILD == 'true' && matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-latest'
         run: brew install tmux
 
       - name: Install bubblewrap (Linux)
-        if: env.RUN_BUILD == 'true' && matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
 
       - name: Download dependencies
-        if: env.RUN_BUILD == 'true'
         run: go mod download
 
+      - name: Install agm
+        # testscript_test.go in agm/test/e2e looks up agm at $HOME/go/bin/agm
+        # before falling back to `go install <import-path>`; the install
+        # fallback can fail in CI (proxy/sandbox), so pre-install here.
+        run: go install ./agm/cmd/agm
+
+      - name: Test
+        # -other-work is what the steps below cost the last shard: about 75
+        # seconds of the whole machine, which tests 4 packages at a time.
+        run: |
+          go run ./cmd/test-shard -shard ${{ matrix.shard }} -of 2 -other-work 300 > "$RUNNER_TEMP/packages.txt"
+          go test ${{ matrix.race }} -count=1 -timeout=20m $(cat "$RUNNER_TEMP/packages.txt")
+        env:
+          # Skip tmux-dependent tests on macOS CI
+          CI_SKIP_TMUX: ${{ matrix.os == 'macos-latest' && 'true' || 'false' }}
+
       - name: Build
-        if: env.RUN_BUILD == 'true'
+        if: matrix.shard == 2
         # The first three binaries collide with same-named directories
         # under the repo root (./agm, ./agm-reaper exists as a dir, etc.),
         # so go build refuses to write the executable next to the source
@@ -143,32 +150,21 @@ jobs:
           go build -ldflags="${LDFLAGS}" -o build/agm-reaper ./agm/cmd/agm-reaper
           go build -ldflags="${LDFLAGS}" -o build/agm-mcp-server ./agm/cmd/agm-mcp-server
           go build ./...
-          # testscript_test.go in agm/test/e2e looks up agm at $HOME/go/bin/agm
-          # before falling back to `go install <import-path>`; the install
-          # fallback can fail in CI (proxy/sandbox), so pre-install here.
-          go install ./agm/cmd/agm
 
       - name: Vet
-        if: env.RUN_BUILD == 'true'
+        if: matrix.shard == 2
         run: go vet ./...
 
       - name: Validate tracked AI skills
-        if: env.RUN_BUILD == 'true'
+        if: matrix.shard == 2
         run: go run ./tools/skill-lint -repo .
 
       - name: Verify AGM plugin hashes
-        if: env.RUN_BUILD == 'true'
+        if: matrix.shard == 2
         run: make plugin-verify-hashes
 
-      - name: Test
-        if: env.RUN_BUILD == 'true'
-        run: go test ${{ matrix.race }} -count=1 -timeout=20m ./...
-        env:
-          # Skip tmux-dependent tests on macOS CI
-          CI_SKIP_TMUX: ${{ matrix.os == 'macos-latest' && 'true' || 'false' }}
-
       - name: Lint
-        if: env.RUN_BUILD == 'true'
+        if: matrix.shard == 2
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9
         with:
           # Pin to a specific version so linter upgrades are deliberate, not
@@ -187,13 +183,31 @@ jobs:
           # shared 10 GB Actions cache that main's hot path depends on.
           skip-save-cache: ${{ github.event_name != 'push' }}
 
-      - name: Explain skipped build
-        if: env.RUN_BUILD != 'true'
+  # Reports the required "Build & Test (<os>)" contexts for the shards above.
+  # It always runs, on Linux for both names, and passes only when every shard
+  # passed or when the detector itself said that no build input changed. A shard
+  # that fails on either system turns both contexts red; the failing "Tests (…)"
+  # check says which one it was.
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    needs: [changes, ci]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Report the test shards
+        env:
+          OUTCOME: ${{ needs.ci.result }}/${{ needs.changes.result }}/${{ needs.changes.outputs.go }}
         run: |
-          echo "::notice ::Build & Test skipped its steps: this PR changes no Go"
-          echo "::notice ::source, no build metadata, and no embedded or verified"
-          echo "::notice ::build input. The context is still reported so branch"
-          echo "::notice ::protection stays satisfiable. See ADR-039."
+          case "$OUTCOME" in
+            success/*) echo "Every test shard passed." ;;
+            skipped/success/false) echo "::notice ::No Go source, build metadata or embedded build input changed, so nothing was tested. See ADR-039." ;;
+            *) echo "::error ::Test shards / change detection / Go changed: $OUTCOME"; exit 1 ;;
+          esac
 
   # Smart integration-test selection. The selector (cmd/test-affected)
   # walks the dependency graph from this branch vs. origin/main and runs
@@ -202,7 +216,7 @@ jobs:
   # Makefile, .github/workflows/, the selector source) deliberately fall
   # back to a full integration run — see cmd/test-affected/main.go.
   #
-  # This is *additive*. The "Build & Test" job above still runs the full
+  # This is *additive*. The "Tests" shards above still run the full
   # unit-test surface on every PR that touches a build input — Go source,
   # build metadata, or an embedded/hash-verified asset (ADR-039); this job
   # just narrows the integration suite down to what the PR actually
@@ -442,6 +456,7 @@ jobs:
     needs:
       - changes
       - ci
+      - build-and-test
       - integration-tests
       - agm-codex-contracts
       - engram-storage-hardening
