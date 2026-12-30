@@ -38,6 +38,8 @@ excludes a relevant job must turn CI red, not silently absent.
 
 **CHANGED-PATHS-09** When a job the audit expected to run reports `skipped` or is absent from `NEEDS_JSON`, the system shall record a violation naming that job and shall fail the audit.
 
+**CHANGED-PATHS-11** When the audit re-derives its expectations, the system shall expect the test shards (`ci`) to run whenever `go` is true and shall expect the job that reports the required "Build & Test" contexts (`build-and-test`) to run on every event.
+
 **CHANGED-PATHS-10** When the audit completes with no failures and no violations, the system shall exit zero and report that every job either ran or was legitimately out of scope.
 
 ## BDD Traceability
