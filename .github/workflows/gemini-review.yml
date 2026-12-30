@@ -174,7 +174,7 @@ jobs:
           if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
             echo "::notice::Fork pull request has no repository secrets; skipping Gemini review."
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          elif [ "$DRAFT" = "true" ] && [ "$HEAD_REPOSITORY" = "probe-only" ]; then
+          elif [ "$DRAFT" = "true" ]; then
             echo "::notice::Draft pull request is deferred until ready_for_review."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           elif [ "$APPLICABLE_EVENT" != "true" ]; then
