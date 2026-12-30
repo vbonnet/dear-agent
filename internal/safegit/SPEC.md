@@ -118,6 +118,10 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-51** While the session cannot use the provider's GraphQL interface, when review threads are listed, the system shall join the session's thread list with the pull request's review comments, shall fail when a thread or an opening comment is in only one of them, and shall mark a thread whose replies differ between them, since a decision on its last comment could miss one.
 
+**SAFEGIT-54** When a pull request to merge has open pull requests below it in its stack, the system shall name them and refuse the merge unless the operator asked for the stack, since the provider merges them along with it.
+
+**SAFEGIT-55** When the operator asks for the stack, the system shall check every open pull request below the requested one against the same gates and base freshness before it asks for the merge, shall refuse the merge when one fails, was closed without merging or moved meanwhile, shall never request a branch update for a lower one, and shall write an audit entry for each one merged.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`

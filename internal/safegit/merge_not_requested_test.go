@@ -338,6 +338,8 @@ case "$*" in
   "api repos/owner/repo/pulls/7")
     if [ -z "$FAKE_STACK" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     printf '{"number":7,"stack":%s}\n' "$FAKE_STACK" ;;
+  "api repos/owner/repo/stacks/43")
+    printf '%s\n' '{"number":43,"pull_requests":[{"number":7,"state":"open","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}' ;;
   "api repos/owner/repo/git/ref/heads%2Fmain")
     printf '%s\n' '{"ref":"refs/heads/main","object":{"sha":"cccccccccccccccccccccccccccccccccccccccc","type":"commit"}}' ;;
   "api repos/owner/repo/compare/cccccccccccccccccccccccccccccccccccccccc...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -361,7 +363,7 @@ esac
 func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *testing.T) {
 	for _, tc := range []struct{ name, stack, mergeCall string }{
 		{"ordinary route", "null", "pr merge "},
-		{"asynchronous route", "{}", "/merge"},
+		{"asynchronous route", `{"number":43}`, "/merge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			callLog := installMergeProvider(t, mergeProviderScenario{stack: tc.stack})

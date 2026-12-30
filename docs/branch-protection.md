@@ -134,6 +134,26 @@ to an organization and enabling the merge queue is the correct fix, and
 with a queue). Until then, `--auto` plus `update-branch` is the sanctioned
 path.
 
+Pull requests that build on each other don't have to pay for this churn one by
+one. Registered as a **GitHub stack**, they land in one request, one squash
+commit each, and `main` moves once. The stack then waits for one round of
+checks, not one per pull request:
+
+```bash
+# Register them, bottom first (or use the `gh stack` extension).
+gh api -X POST repos/vbonnet/dear-agent/stacks \
+  -F 'pull_requests[]=101' -F 'pull_requests[]=102' -F 'pull_requests[]=103'
+
+# Merge the top one, and every open one below it.
+safe-merge --pr 103 --repo vbonnet/dear-agent --stack
+```
+
+GitHub merges a stack from the bottom, so merging one of its pull requests also
+merges every open one below. `safe-merge` therefore refuses a pull request with
+open ones below it unless it gets `--stack`, and then runs every gate on each of
+them first. A stack has to stay linear: rebase it (`gh stack rebase`, or "Rebase
+stack" on GitHub) and never use `update-branch` on one of its branches.
+
 ## Retiring classic branch protection
 
 The legacy classic protection has already been retired. Do not recreate it: the

@@ -67,6 +67,11 @@ type MergeConfig struct {
 	// possible. Prefer resolving threads via resolve-review-threads instead.
 	SkipReviewCheck bool
 
+	// Stack allows a merge that also lands the unmerged pull requests below
+	// this one. GitHub always merges those with it, so without Stack a pull
+	// request that has any is refused.
+	Stack bool
+
 	// ConfigPath overrides where the P4 .safe-merge.yml is read from. Empty →
 	// look for ConfigFileName at the repo root; absent there → P4 gates skipped.
 	ConfigPath string
@@ -279,33 +284,8 @@ func runGate(ctx context.Context, name string, fn func() error) error {
 	return err
 }
 
-// attemptMerge checks all gates and, unless DryRun is set, executes the merge.
-func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
-	now := cfg.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	ctx, span := otel.Tracer(tracerName).Start(ctx, "safemerge.attempt",
-		trace.WithAttributes(
-			attribute.Int("pr.number", cfg.PRNumber),
-			attribute.String("pr.repo", cfg.Repo),
-			attribute.Bool("dry_run", cfg.DryRun),
-		))
-	// A gate or local preparation failure proves no merge request was
-	// issued. A command or confirmation error may follow an accepted request.
-	mergeRequested := false
-	defer func() {
-		if retErr != nil && !mergeRequested {
-			retErr = stoppedBeforeRequest(cfg.PRNumber, retErr)
-		}
-		if retErr != nil {
-			span.SetStatus(codes.Error, retErr.Error())
-		}
-		span.End()
-	}()
-
-	fmt.Fprintf(os.Stderr, "safe-merge: checking PR #%d in %s\n", cfg.PRNumber, cfg.Repo)
+// checkStateGate is gate 0. It returns the state that later gates anchor to.
+func checkStateGate(ctx context.Context, cfg MergeConfig) (PRState, error) {
 	var attemptState PRState
 
 	// Gate 0: deterministic PR state. Closed/merged, draft, and conflicts are
@@ -341,13 +321,17 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	}); err != nil {
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "state: "+err.Error())
 		fmt.Fprintf(os.Stderr, "safe-merge: guidance: run `pr-blockers %d --repo %s` for the full diagnosis\n", cfg.PRNumber, cfg.Repo)
-		return fmt.Errorf("state gate: %w", err)
+		return attemptState, fmt.Errorf("state gate: %w", err)
 	}
 	fmt.Fprintln(os.Stderr, "safe-merge: ✓ PR state mergeable (open, not draft, no conflicts)")
+	return attemptState, nil
+}
 
+// checkCIGate is gate 1, with the flake valve.
+func checkCIGate(ctx context.Context, cfg MergeConfig, baseRef string) error {
 	// Gate 1: every provider-effective required CI check must pass.
 	if err := runGate(ctx, "ci", func() error {
-		return checkAllCIContextForBase(ctx, cfg.PRNumber, cfg.Repo, attemptState.BaseRefName)
+		return checkAllCIContextForBase(ctx, cfg.PRNumber, cfg.Repo, baseRef)
 	}); err != nil {
 		// P4 flake valve: when flaky_checks are configured, give a failing
 		// flaky check one sanctioned rerun before treating it as a real block.
@@ -368,6 +352,74 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		return fmt.Errorf("CI gate: %w", err)
 	}
 	fmt.Fprintln(os.Stderr, "safe-merge: ✓ all provider-required CI checks pass")
+	return nil
+}
+
+// checkFreshnessGate is gate 5, the last provider read before the merge.
+func checkFreshnessGate(ctx context.Context, cfg MergeConfig, baseRef, headSHA string, lower []stackedPR) error {
+	// Gate 5: independently resolve the live base and prove it is an ancestor of
+	// the exact gated head. Running this last means a branch update and subsequent
+	// CI cycle are only ever requested for a PR that cleared every other gate.
+	// A PR with open ones below it is never updated: that adds a merge commit,
+	// and a stack has to be linear to merge.
+	var liveBase liveBaseSnapshot
+	if err := runGate(ctx, "freshness", func() error {
+		var err error
+		liveBase, err = checkBranchFreshness(ctx, cfg.PRNumber, cfg.Repo,
+			baseRef, headSHA, cfg.DryRun || len(lower) > 0)
+		return err
+	}); err != nil {
+		if errors.Is(err, ErrBranchUpdateRequested) {
+			appendAuditEntry(cfg.Repo, cfg.PRNumber, "branch_update_requested",
+				fmt.Sprintf("requested live-base update from head=%s", headSHA))
+			fmt.Fprintf(os.Stderr,
+				"safe-merge: ↻ PR #%d did not contain its live base; provider update requested\n"+
+					"safe-merge: guidance: wait for the update and required checks, then re-run with --watch\n",
+				cfg.PRNumber)
+			return err
+		}
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "freshness: "+err.Error())
+		if len(lower) > 0 {
+			err = errors.Join(err, errRebaseStack)
+		}
+		return fmt.Errorf("base-freshness gate: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "safe-merge: ✓ snapshot: head %s contains live base %s@%s\n",
+		headSHA, liveBase.Branch, liveBase.OID)
+	return nil
+}
+
+// mergeFailureError records why the merge transaction failed and names it.
+func mergeFailureError(cfg MergeConfig, failure *providerMergeFailure, transport string) error {
+	switch failure.stage {
+	case providerMergePreparationStage:
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "preparing merge: "+failure.err.Error())
+		return fmt.Errorf("preparing merge: %w", failure.err)
+	case providerMergeCommandStage:
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "merge failed: "+failure.err.Error())
+		return fmt.Errorf("%s failed: %w", transport, failure.err)
+	case providerMergeConfirmationStage:
+		appendAuditEntry(cfg.Repo, cfg.PRNumber, "merge_pending", failure.err.Error())
+		return failure.err
+	default:
+		return fmt.Errorf("provider merge transaction: %w", failure.err)
+	}
+}
+
+// checkPullRequestGates runs every gate that judges one pull request by itself:
+// state, CI, review threads, soak time, expected reviewers and the provider's
+// own word. The base-freshness gate is separate, because it must stay the last
+// provider read before the merge.
+func checkPullRequestGates(ctx context.Context, cfg MergeConfig, now time.Time) (PRState, error) {
+	fmt.Fprintf(os.Stderr, "safe-merge: checking PR #%d in %s\n", cfg.PRNumber, cfg.Repo)
+
+	attemptState, err := checkStateGate(ctx, cfg)
+	if err != nil {
+		return attemptState, err
+	}
+	if err := checkCIGate(ctx, cfg, attemptState.BaseRefName); err != nil {
+		return attemptState, err
+	}
 
 	// Gate 2: no unresolved review threads.
 	if cfg.SkipReviewCheck {
@@ -377,7 +429,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		if err := runGate(ctx, "threads", func() error { return checkReviewThreads(ctx, cfg.PRNumber, cfg.Repo) }); err != nil {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "threads: "+err.Error())
 			fmt.Fprint(os.Stderr, threadRemediationGuidance(cfg.Repo, cfg.PRNumber))
-			return fmt.Errorf("review-thread gate: %w", err)
+			return attemptState, fmt.Errorf("review-thread gate: %w", err)
 		}
 		fmt.Fprintln(os.Stderr, "safe-merge: ✓ no unresolved review threads")
 	}
@@ -385,7 +437,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	// Gate 3: minimum soak time + bot review.
 	if err := runGate(ctx, "soak", func() error { return checkSoak(cfg.PRNumber, cfg.Repo, now) }); err != nil {
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "soak: "+err.Error())
-		return fmt.Errorf("soak gate: %w", err)
+		return attemptState, fmt.Errorf("soak gate: %w", err)
 	}
 	fmt.Fprintln(os.Stderr, "safe-merge: ✓ soak time OK")
 
@@ -399,54 +451,70 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "reviewers: "+err.Error())
 			fmt.Fprintf(os.Stderr, "safe-merge: guidance: expected reviewers (%s) must review the latest push\n",
 				reviewerLogins(cfg.config.ExpectedReviewers))
-			return fmt.Errorf("expected-reviewer gate: %w", err)
+			return attemptState, fmt.Errorf("expected-reviewer gate: %w", err)
 		}
 		fmt.Fprintln(os.Stderr, "safe-merge: ✓ expected reviewers have fresh reviews")
 	}
 
-	headInfo := prHeadResult{SHA: attemptState.HeadRefOid, Branch: attemptState.HeadRefName, Repo: attemptState.HeadRepo()}
-	if headInfo.SHA == "" || headInfo.Branch == "" {
-		return fmt.Errorf("state gate returned no headRefOid or headRefName; cannot anchor merge")
+	if attemptState.HeadRefOid == "" || attemptState.HeadRefName == "" {
+		return attemptState, fmt.Errorf("state gate returned no headRefOid or headRefName; cannot anchor merge")
 	}
 
 	if err := runGate(ctx, "provider", func() error {
 		return checkProviderAgreement(ctx, cfg.PRNumber, cfg.Repo)
 	}); err != nil {
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "provider: "+err.Error())
-		return fmt.Errorf("provider-agreement gate: %w", err)
+		return attemptState, fmt.Errorf("provider-agreement gate: %w", err)
+	}
+	return attemptState, nil
+}
+
+// attemptMerge checks all gates and, unless DryRun is set, executes the merge.
+func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
+	now := cfg.Now
+	if now.IsZero() {
+		now = time.Now()
 	}
 
-	// Runs before Gate 5 so no provider round trip separates the freshness
-	// proof from the merge. See resolveMergeTransport.
-	stacked, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
+	ctx, span := otel.Tracer(tracerName).Start(ctx, "safemerge.attempt",
+		trace.WithAttributes(
+			attribute.Int("pr.number", cfg.PRNumber),
+			attribute.String("pr.repo", cfg.Repo),
+			attribute.Bool("dry_run", cfg.DryRun),
+		))
+	// A gate or local preparation failure proves no merge request was
+	// issued. A command or confirmation error may follow an accepted request.
+	mergeRequested := false
+	defer func() {
+		if retErr != nil && !mergeRequested {
+			retErr = stoppedBeforeRequest(cfg.PRNumber, retErr)
+		}
+		if retErr != nil {
+			span.SetStatus(codes.Error, retErr.Error())
+		}
+		span.End()
+	}()
+
+	attemptState, err := checkPullRequestGates(ctx, cfg, now)
 	if err != nil {
 		return err
 	}
+	headInfo := prHeadResult{SHA: attemptState.HeadRefOid, Branch: attemptState.HeadRefName, Repo: attemptState.HeadRepo()}
 
-	// Gate 5: independently resolve the live base and prove it is an ancestor of
-	// the exact gated head. Running this last means a branch update and subsequent
-	// CI cycle are only ever requested for a PR that cleared every other gate.
-	var liveBase liveBaseSnapshot
-	if err := runGate(ctx, "freshness", func() error {
-		var err error
-		liveBase, err = checkBranchFreshness(ctx, cfg.PRNumber, cfg.Repo,
-			attemptState.BaseRefName, headInfo.SHA, cfg.DryRun)
+	// Runs before Gate 5 so no provider round trip separates the freshness
+	// proof from the merge. See resolveMergeTransport.
+	stackNumber, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
+	if err != nil {
 		return err
-	}); err != nil {
-		if errors.Is(err, ErrBranchUpdateRequested) {
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "branch_update_requested",
-				fmt.Sprintf("requested live-base update from head=%s", headInfo.SHA))
-			fmt.Fprintf(os.Stderr,
-				"safe-merge: ↻ PR #%d did not contain its live base; provider update requested\n"+
-					"safe-merge: guidance: wait for the update and required checks, then re-run with --watch\n",
-				cfg.PRNumber)
-			return err
-		}
-		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "freshness: "+err.Error())
-		return fmt.Errorf("base-freshness gate: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "safe-merge: ✓ snapshot: head %s contains live base %s@%s\n",
-		headInfo.SHA, liveBase.Branch, liveBase.OID)
+	stacked := stackNumber != 0
+	lower, err := checkStackGate(ctx, cfg, now, stackNumber, headInfo.SHA)
+	if err != nil {
+		return err
+	}
+	if err := checkFreshnessGate(ctx, cfg, attemptState.BaseRefName, headInfo.SHA, lower); err != nil {
+		return err
+	}
 
 	if cfg.DryRun {
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "dry_run", "all gates passed; merge skipped")
@@ -486,6 +554,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "merged",
 				fmt.Sprintf("squash merge complete (head=%s)", headInfo.SHA))
 			fmt.Fprintln(os.Stderr, "safe-merge: ✓ merge complete")
+			reportLowerMerged(cfg, lower)
 			// The REST routes carry no --delete-branch. safe-merge does not
 			// delete the remote head itself: the provider offers no atomic
 			// conditional delete, and a fork's head lives in another repository.
@@ -501,19 +570,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	if failure != nil {
 		mergeSpan.RecordError(failure.err)
 		mergeSpan.SetStatus(codes.Error, failure.err.Error())
-		switch failure.stage {
-		case providerMergePreparationStage:
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "preparing merge: "+failure.err.Error())
-			return fmt.Errorf("preparing merge: %w", failure.err)
-		case providerMergeCommandStage:
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "error", "merge failed: "+failure.err.Error())
-			return fmt.Errorf("%s failed: %w", transportName(stacked), failure.err)
-		case providerMergeConfirmationStage:
-			appendAuditEntry(cfg.Repo, cfg.PRNumber, "merge_pending", failure.err.Error())
-			return failure.err
-		default:
-			return fmt.Errorf("provider merge transaction: %w", failure.err)
-		}
+		return mergeFailureError(cfg, failure, transportName(stacked))
 	}
 	return nil
 }
