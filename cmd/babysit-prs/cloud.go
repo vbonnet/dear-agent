@@ -11,18 +11,20 @@ import (
 // The two steps that go through `gh pr` elsewhere, for a session where GitHub
 // refuses it. Both use internal/safegit, which stops on an incomplete answer.
 
-const (
-	cloudListTimeout   = 60 * time.Second
-	cloudUpdateTimeout = 60 * time.Second
-)
+const cloudUpdateTimeout = 60 * time.Second
 
-// cloudListOpenPRs returns every open, non-draft PR, newest first. The list is
-// always complete, so the backpressure check needs no limit here.
+var cloudListTimeout = 60 * time.Second // shorter in a test
+
+// cloudListOpenPRs returns the open, non-draft PRs from every page of the list,
+// newest first, so the backpressure check needs no limit here.
 func cloudListOpenPRs(repo string) ([]openPR, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), cloudListTimeout)
 	defer cancel()
 	all, err := safegit.CloudOpenPRs(ctx, repo)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("timed out after %s", cloudListTimeout)
+		}
 		return nil, err
 	}
 	var ready []openPR
@@ -35,7 +37,8 @@ func cloudListOpenPRs(repo string) ([]openPR, error) {
 }
 
 // cloudUpdateBranch brings a PR's branch up to date by merging its base in,
-// pinned to the head commit it read.
+// pinned to the head commit it read. SafeRebasePR refuses a fork's branch and a
+// protected one; safe-merge then still decides what happens to that PR.
 func cloudUpdateBranch(repo string, prNum int, dryRun bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), cloudUpdateTimeout)
 	defer cancel()

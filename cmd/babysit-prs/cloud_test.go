@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -83,6 +84,20 @@ func TestCloudRun_RefusedUpdateGoesOn(t *testing.T) {
 	}
 }
 
+// BPR-10: a fork's branch is not babysit-prs's to change.
+func TestCloudRun_LeavesForkBranch(t *testing.T) {
+	list := "[[" + listedPR(7, false) + "]]"
+	fork := strings.Replace(cloudGH(list, oldBase), `"repo":{"full_name":"o/r"}},"base":{"ref":"main","repo":{"default_branch"`,
+		`"repo":{"full_name":"x/r"}},"base":{"ref":"main","repo":{"default_branch"`, 1)
+	log, err := cloudRun(t, fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fork, "x/r") || strings.Contains(log, "update-branch") || !strings.Contains(log, "safe-merge --pr 7 --repo o/r\n") {
+		t.Errorf("made these calls:\n%s", log)
+	}
+}
+
 // BPR-02: the cap counts ready pull requests from every page.
 func TestCloudRun_CapStops(t *testing.T) {
 	list := "[[" + listedPR(9, false) + "],[" + listedPR(8, true) + "," + listedPR(7, false) + "]]"
@@ -111,6 +126,15 @@ func TestCloudRun_IncompleteListStops(t *testing.T) {
 			}
 		})
 	}
+	t.Run("late", func(t *testing.T) {
+		old := cloudListTimeout
+		cloudListTimeout = 200 * time.Millisecond
+		t.Cleanup(func() { cloudListTimeout = old })
+		log, err := cloudRun(t, `"api "*) exec sleep 20 ;;`)
+		if err == nil || !strings.Contains(err.Error(), "timed out") || strings.Count(log, "\n") != 1 {
+			t.Errorf("err = %v, calls:\n%s", err, log)
+		}
+	})
 	t.Run("refused", func(t *testing.T) {
 		log, err := cloudRun(t, `none) ;;`)
 		if err == nil || strings.Count(log, "\n") != 1 {

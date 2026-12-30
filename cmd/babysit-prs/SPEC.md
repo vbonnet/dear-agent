@@ -25,9 +25,9 @@ that require linear history.
 
 **BPR-08** When dry-run mode is enabled, the command shall forward dry-run behavior to `safe-merge`, shall not perform a merge, and shall not update any pull-request branch.
 
-**BPR-09** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the command shall read the complete list over REST, and shall stop before updating or merging any pull request when that list is refused or incomplete.
+**BPR-09** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the command shall read every page of the list over REST, and shall stop before updating or merging any pull request when a page is refused, late, or incomplete.
 
-**BPR-10** While the session cannot use the provider's GraphQL interface, when a pull request is behind its base, the command shall ask the provider to merge the base into the head it read, instead of a rebase, before merge evaluation.
+**BPR-10** While the session cannot use the provider's GraphQL interface, when a pull request is behind its base and its head is an unprotected branch of the same repository, the command shall ask the provider to merge the base into the head it read, instead of a rebase, before merge evaluation.
 
 ## BDD Traceability
 
