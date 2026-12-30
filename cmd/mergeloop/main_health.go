@@ -159,16 +159,10 @@ func (p *brokenMainPause) brokenWorkflow(ctx context.Context, branch string, run
 	if oldestFailure < 0 {
 		return "", nil
 	}
-	runs = slices.Clone(runs[:oldestFailure+1])
-	for _, event := range []string{"schedule", "workflow_dispatch"} {
-		others, err := p.runs(ctx, fmt.Sprintf("actions/workflows/%d/runs", runs[0].WorkflowID), branch, event, 20)
-		if err != nil {
-			return "", err
-		}
-		oldest := runs[len(runs)-1].Number
-		runs = append(slices.DeleteFunc(others, func(r mainRun) bool { return r.Number < oldest }), runs...)
+	runs, err := p.withOtherRuns(ctx, branch, runs[:oldestFailure+1])
+	if err != nil {
+		return "", err
 	}
-	slices.SortFunc(runs, newestFirst)
 
 	passedLater := map[string]bool{}
 	for _, r := range runs {
@@ -181,14 +175,8 @@ func (p *brokenMainPause) brokenWorkflow(ctx context.Context, branch string, run
 		}
 		// In a cancelled run a job can fail just because the ones that it
 		// waits for were cancelled.
-		var failed []string
-		for name, conclusion := range jobs {
-			if r.Event == "push" && checkFailed(r.Conclusion) && checkFailed(conclusion) && !passedLater[name] {
-				failed = append(failed, name)
-			}
-		}
-		if len(failed) > 0 {
-			slices.Sort(failed)
+		countsAsFailed := r.Event == "push" && checkFailed(r.Conclusion)
+		if failed := failedJobs(jobs, passedLater); countsAsFailed && len(failed) > 0 {
 			return fmt.Sprintf("%s failed on %.7s (%s)", r.Name, r.HeadSHA, strings.Join(failed, ", ")), nil
 		}
 		for name, conclusion := range jobs {
@@ -196,6 +184,33 @@ func (p *brokenMainPause) brokenWorkflow(ctx context.Context, branch string, run
 		}
 	}
 	return "", nil
+}
+
+// failedJobs names the jobs that failed and haven't passed later, in order.
+func failedJobs(jobs map[string]string, passedLater map[string]bool) []string {
+	var failed []string
+	for name, conclusion := range jobs {
+		if checkFailed(conclusion) && !passedLater[name] {
+			failed = append(failed, name)
+		}
+	}
+	slices.Sort(failed)
+	return failed
+}
+
+// withOtherRuns adds to the runs of one workflow the newer ones that a schedule
+// or a person started on branch.
+func (p *brokenMainPause) withOtherRuns(ctx context.Context, branch string, pushes []mainRun) ([]mainRun, error) {
+	runs, oldest := slices.Clone(pushes), pushes[len(pushes)-1]
+	for _, event := range []string{"schedule", "workflow_dispatch"} {
+		others, err := p.runs(ctx, fmt.Sprintf("actions/workflows/%d/runs", oldest.WorkflowID), branch, event, 20)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(slices.DeleteFunc(others, func(r mainRun) bool { return r.Number < oldest.Number }), runs...)
+	}
+	slices.SortFunc(runs, newestFirst)
+	return runs, nil
 }
 
 // startOfRun stands for getting as far as the jobs, which a broken workflow file

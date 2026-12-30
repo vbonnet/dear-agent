@@ -24,11 +24,10 @@ type fakeRun struct {
 func fakeMain(runs ...fakeRun) func(context.Context, []string) ([]byte, error) {
 	return func(_ context.Context, args []string) ([]byte, error) {
 		call := strings.Join(args, " ")
-		switch call {
-		case "api repos/o/r":
+		if call == "api repos/o/r" {
 			return []byte(`{"default_branch":"trunk"}`), nil
 		}
-		var wanted, workflow = "push", int64(0)
+		wanted, workflow := "push", int64(0)
 		if call != "api -X GET repos/o/r/actions/runs -f branch=trunk -f event=push -f per_page=100" {
 			_, _ = fmt.Sscanf(call, "api -X GET repos/o/r/actions/workflows/%d/runs -f branch=trunk -f event=%s -f per_page=20", &workflow, &wanted)
 		}
