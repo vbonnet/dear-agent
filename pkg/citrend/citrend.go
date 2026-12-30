@@ -1,0 +1,161 @@
+// Package citrend finds the workflows of a repository that stopped working
+// without turning main red.
+//
+// The other monitors ask whether main is red (tools/ci-escape-analysis) or
+// whether one check blocks the open queue (pkg/gatehealth). A workflow that
+// GitHub refuses to start does neither.
+//
+// Everything here is a pure function of an Input, so any past day can be
+// replayed from saved runs.
+package citrend
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// Conclusions this package treats specially, as GitHub spells them.
+const (
+	conclusionSuccess   = "success"
+	conclusionSkipped   = "skipped"
+	conclusionCancelled = "cancelled"
+	conclusionNeutral   = "neutral"
+)
+
+// Job is one job of a run. Skipped jobs are left out by the caller.
+type Job struct {
+	Name       string    `json:"name"`
+	OS         string    `json:"os"`
+	Created    time.Time `json:"created"`
+	Started    time.Time `json:"started"`
+	Ended      time.Time `json:"ended"`
+	Conclusion string    `json:"conclusion"`
+}
+
+// Run is one workflow run. Jobs is nil when they were not fetched, which is
+// different from a run that started no job.
+type Run struct {
+	ID         int64     `json:"id"`
+	Workflow   string    `json:"workflow"`
+	Event      string    `json:"event"`
+	Branch     string    `json:"branch"`
+	SHA        string    `json:"sha"`
+	PR         int       `json:"pr,omitempty"`
+	Created    time.Time `json:"created"`
+	Conclusion string    `json:"conclusion"`
+	Attempt    int       `json:"attempt"`
+	Jobs       []Job     `json:"jobs"`
+}
+
+// endedAfter goes by the jobs. GitHub keeps no end time for a run itself, only
+// an update time that it also changes later.
+func (r Run) endedAfter(t time.Time) bool {
+	return slices.ContainsFunc(r.Jobs, func(j Job) bool { return j.Ended.After(t) })
+}
+
+// Input is everything one evaluation reads.
+type Input struct {
+	Repo    string    `json:"repo"`
+	Default string    `json:"default_branch"`
+	Now     time.Time `json:"now"`
+	Runs    []Run     `json:"runs"`
+	// Disabled lists workflows that GitHub switched off because the repository
+	// was quiet, so their schedules no longer fire.
+	Disabled []string `json:"disabled,omitempty"`
+}
+
+// Config holds the limits. DefaultConfig's values come from replaying this
+// repository's own history.
+type Config struct {
+	BaseAge             time.Duration // how far back a run still counts
+	FailingBranches     int           // branches a check must fail on
+	ScheduledFailStreak int           // scheduled failures in a row
+}
+
+// DefaultConfig returns the shipped limits.
+func DefaultConfig() Config {
+	return Config{BaseAge: 30 * 24 * time.Hour, FailingBranches: 8, ScheduledFailStreak: 3}
+}
+
+// Kind names what is wrong.
+type Kind string
+
+// The kinds, in the order a reader should meet them.
+const (
+	KindBroken    Kind = "broken" // nothing succeeds any more
+	KindSwitchOff Kind = "off"    // GitHub disabled the schedule
+)
+
+var kindOrder = []Kind{KindBroken, KindSwitchOff}
+
+// Finding is one problem with what it rests on.
+type Finding struct {
+	Kind     Kind    `json:"kind"`
+	Workflow string  `json:"workflow"`
+	Summary  string  `json:"summary"`
+	Now      float64 `json:"now,omitempty"`
+	Before   float64 `json:"before,omitempty"`
+	Example  int64   `json:"example_run,omitempty"` // a run that shows the problem
+	Next     string  `json:"next"`
+}
+
+// Report is the result of one evaluation.
+type Report struct {
+	Findings []Finding `json:"findings"`
+}
+
+// Evaluate reports what stopped working as of in.Now.
+func Evaluate(in Input, cfg Config) Report {
+	byWorkflow := map[string][]Run{}
+	for _, r := range in.Runs {
+		if !r.Created.Before(in.Now) {
+			continue
+		}
+		if r.endedAfter(in.Now) {
+			r.Conclusion = "" // nobody knew it yet
+		}
+		if r.Conclusion != "" {
+			byWorkflow[r.Workflow] = append(byWorkflow[r.Workflow], r)
+		}
+	}
+	var rep Report
+	for _, path := range in.Disabled {
+		rep.Findings = append(rep.Findings, Finding{
+			Kind: KindSwitchOff, Workflow: path,
+			Summary: "GitHub switched this workflow off because the repository was quiet",
+			Next:    "Decide whether it is still wanted: switch it on again, or delete it.",
+		})
+	}
+	for path, runs := range byWorkflow {
+		// Newest first, so every rule can stop at the first run it can't use.
+		slices.SortFunc(runs, func(a, b Run) int {
+			return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
+		})
+		w := workflow{path: path, runs: runs, in: in, cfg: cfg}
+		rep.Findings = append(rep.Findings, w.outcomes()...)
+	}
+	slices.SortFunc(rep.Findings, func(a, b Finding) int {
+		return cmp.Or(
+			cmp.Compare(slices.Index(kindOrder, a.Kind), slices.Index(kindOrder, b.Kind)),
+			cmp.Compare(a.Workflow, b.Workflow))
+	})
+	return rep
+}
+
+type workflow struct {
+	path string
+	runs []Run // newest first
+	in   Input
+	cfg  Config
+}
+
+func (w workflow) age(r Run) time.Duration { return w.in.Now.Sub(r.Created) }
+
+func plural(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
+}
