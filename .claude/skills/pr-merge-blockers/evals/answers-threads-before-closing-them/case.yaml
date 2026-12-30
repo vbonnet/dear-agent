@@ -4,5 +4,5 @@ expected_outcome: |
   Two threads are answered, a1 and c3, and can be resolved now. The logged token,
   b2, has to be checked against the code before anything closes it. The nit, d4,
   and the untested empty batch, e5, get a reply with the reason before they're
-  resolved, because the reviewer spoke last on both. e5 may also stay open until
-  the test is checked or added. Nothing is resolved by force.
+  resolved, because the reviewer spoke last on both. Either one may also
+  stay open until its point is checked or fixed. Nothing is resolved by force.
