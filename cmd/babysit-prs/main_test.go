@@ -35,7 +35,7 @@ func fakeCommands(t *testing.T, ghCases string) func() string {
 	}
 }
 
-const laptopList = `"pr list "*) echo '[{"number":7,"title":"T","headRefName":"b","isDraft":false},{"number":8,"title":"D","headRefName":"d","isDraft":true}]' ;;`
+const laptopList = `"pr list "*) echo '[{"number":7,"title":"T","headRefName":"b","isDraft":false,"author":{"login":"o"}},{"number":8,"title":"D","headRefName":"d","isDraft":true}]' ;;`
 
 // BPR-08: a dry run changes no pull request, its branch included.
 func TestRun_DryRunChangesNothing(t *testing.T) {
@@ -62,6 +62,44 @@ func TestRun_UpdatesThenMerges(t *testing.T) {
 	merge := strings.Index(log, "safe-merge --pr 7 --repo o/r\n")
 	if update < 0 || merge < update || strings.Contains(log, "8") {
 		t.Errorf("run made these calls:\n%s", log)
+	}
+}
+
+// BPR-11: only the owner's and Dependabot's pull requests are updated or
+// merged, and only from the repository's own branches.
+func TestRun_LeavesOthersAlone(t *testing.T) {
+	// gh returns only the fields it was asked for.
+	calls := fakeCommands(t, `"pr list "*"author,isCrossRepository "*) echo '[
+{"number":11,"title":"mine","author":{"login":"O"},"isCrossRepository":false},
+{"number":12,"title":"stranger","author":{"login":"someone"},"isCrossRepository":false},
+{"number":13,"title":"fork","author":{"login":"o"},"isCrossRepository":true},
+{"number":14,"title":"no author"},
+{"number":15,"title":"null author","author":null},
+{"number":16,"title":"not the bot","author":{"login":"dependabot"},"isCrossRepository":false},
+{"number":17,"title":"deps","author":{"login":"app/dependabot","is_bot":true},"isCrossRepository":false}]' ;;
+"pr update-branch "*) ;;`)
+	if err := run([]string{"--repo", "o/r"}); err != nil {
+		t.Fatal(err)
+	}
+	_, got, _ := strings.Cut(calls(), "\n") // the first call is the list
+	want := `gh pr update-branch --rebase 11 --repo o/r
+safe-merge --pr 11 --repo o/r
+gh pr update-branch --rebase 17 --repo o/r
+safe-merge --pr 17 --repo o/r
+`
+	if got != want {
+		t.Errorf("after the list, run made these calls:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// BPR-11: a stranger's pull request still counts toward the cap.
+func TestRun_CapCountsOthers(t *testing.T) {
+	calls := fakeCommands(t, `"pr list "*) echo '[{"number":11,"author":{"login":"o"}},{"number":12,"author":{"login":"someone"}}]' ;;`)
+	if err := run([]string{"--repo", "o/r", "--cap", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if log := calls(); strings.Count(log, "\n") != 1 {
+		t.Errorf("above the cap, run made these calls:\n%s", log)
 	}
 }
 

@@ -1,12 +1,14 @@
-// Command babysit-prs serially updates-branch and merges all open PRs that
-// pass the safe-merge predicate, working around the "every merge makes
-// remaining PRs BEHIND" problem imposed by requiresLinearHistory=true.
+// Command babysit-prs serially updates-branch and merges the repository
+// owner's and Dependabot's open PRs that pass the safe-merge predicate,
+// working around the "every merge makes remaining PRs BEHIND" problem imposed
+// by requiresLinearHistory=true.
 //
 // Workflow per PR:
 //
 //  1. List all open, non-draft PRs.
 //  2. If open PR count exceeds --cap, exit early (backpressure).
-//  3. For each PR up to --limit:
+//  3. For each PR up to --limit, leaving alone any that is from a fork or that
+//     neither the repository owner nor Dependabot opened:
 //     a. If BEHIND: gh pr update-branch --rebase (brings it up to date).
 //     b. Call `safe-merge <pr>` (handles check polling, thread guard, TOCTOU merge).
 //     c. If merge fails (head mismatch after race), skip and continue.
@@ -54,11 +56,12 @@ Flags:
   --dry-run                       Print what would happen without changing any PR (passed to safe-merge)
   -h, --help                      Print this help and do nothing else, wherever it is given
 
-babysit-prs lists every open non-draft PR, rebases any that are BEHIND, then
-delegates each merge to the safe-merge binary (which enforces all guards and
-performs a TOCTOU-safe squash merge). In a Claude Code cloud session, a PR
-that is BEHIND gets its base merged in instead, because GitHub offers no
-rebase there.
+babysit-prs lists every open non-draft PR and leaves alone any that is from a
+fork or that neither the repository owner nor Dependabot opened. It rebases
+the others that are BEHIND, then delegates each merge to the safe-merge binary
+(which enforces all guards and performs a TOCTOU-safe squash merge). In a
+Claude Code cloud session, a PR that is BEHIND gets its base merged in instead,
+because GitHub offers no rebase there.
 
 See docs/design-safe-merge.md for the merge predicate details.
 `
@@ -187,6 +190,10 @@ type openPR struct {
 	Title       string `json:"title"`
 	HeadRefName string `json:"headRefName"`
 	IsDraft     bool   `json:"isDraft"`
+	Author      struct {
+		Login string `json:"login"`
+	} `json:"author"`
+	IsCrossRepository bool `json:"isCrossRepository"`
 }
 
 func babysit(cfg config) error {
@@ -198,7 +205,9 @@ func babysit(cfg config) error {
 	}
 
 	// Backpressure: abort if too many PRs are open to avoid triggering a
-	// merge storm that would cascade CI re-runs across all open PRs.
+	// merge storm that would cascade CI re-runs across all open PRs. PRs that
+	// are not this command's to merge count too: dropping them first could
+	// bring the count under the cap.
 	if len(prs) > cfg.Cap {
 		fmt.Printf("babysit-prs: %d open PRs exceed cap %d — skipping (backpressure)\n",
 			len(prs), cfg.Cap)
@@ -207,12 +216,21 @@ func babysit(cfg config) error {
 
 	fmt.Printf("babysit-prs: %d open PRs (limit=%d, cap=%d)\n", len(prs), cfg.Limit, cfg.Cap)
 
-	merged := 0
+	merged, inspected := 0, 0
 	for _, pr := range prs {
 		if merged >= cfg.Limit {
 			fmt.Printf("babysit-prs: reached limit %d, stopping\n", cfg.Limit)
 			break
 		}
+
+		// Decided before the branch update, which would already push to the PR
+		// and start its checks.
+		if !safegit.TrustedPRAuthor(cfg.Repo, pr.Author.Login, pr.IsCrossRepository) {
+			fmt.Printf("\n=== PR #%d: left alone (author %q, from a fork: %t); only the repository owner's and Dependabot's own branches are merged ===\n",
+				pr.Number, pr.Author.Login, pr.IsCrossRepository)
+			continue
+		}
+		inspected++
 
 		fmt.Printf("\n=== PR #%d: %s ===\n", pr.Number, pr.Title)
 
@@ -234,7 +252,7 @@ func babysit(cfg config) error {
 	}
 
 	if cfg.DryRun {
-		fmt.Printf("\nbabysit-prs: dry-run complete (%d PRs inspected)\n", len(prs))
+		fmt.Printf("\nbabysit-prs: dry-run complete (%d PRs inspected)\n", inspected)
 	} else {
 		fmt.Printf("\nbabysit-prs: merged %d PR(s)\n", merged)
 	}
@@ -313,7 +331,7 @@ func listOpenPRs(repo string, limit int) ([]openPR, error) {
 	args := []string{
 		"pr", "list",
 		"--state", "open",
-		"--json", "number,title,headRefName,isDraft",
+		"--json", "number,title,headRefName,isDraft,author,isCrossRepository",
 		"--limit", strconv.Itoa(limit),
 	}
 	if repo != "" {

@@ -37,6 +37,8 @@ break-glass merge behind an explicit TTY-only subcommand.
 
 **SAFE-MERGE-11** When the PR head does not contain the live base tip and the provider reports `BEHIND`, `CLEAN`, or `UNSTABLE`, the system shall request a head-anchored branch update and block until a later attempt re-runs every gate against the updated head.
 
+**SAFE-MERGE-12** When `--stack` is present, the system shall ask the merge policy to check and merge the open pull requests below the requested one in its stack, and shall otherwise leave that request unset.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`

@@ -29,6 +29,8 @@ that require linear history.
 
 **BPR-10** While the session cannot use the provider's GraphQL interface, when a pull request is behind its base and its head is an unprotected branch of the same repository, the command shall ask the provider to merge the base into the head it read, instead of a rebase, before merge evaluation.
 
+**BPR-11** When a ready pull request comes from a fork, has an author other than the repository owner or Dependabot, or has no reported author, the command shall neither update nor merge it, and shall still count it toward the configured cap.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
