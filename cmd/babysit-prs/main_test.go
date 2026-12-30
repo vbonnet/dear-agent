@@ -17,7 +17,7 @@ func fakeCommands(t *testing.T, ghCases string) func() string {
 	scripts := map[string]string{
 		"gh": "case \"$*\" in\n" + ghCases + "\n*) echo \"HTTP 403: refused: $*\" >&2; exit 1 ;;\nesac\n",
 		// Without this, a test could reach the real safe-merge.
-		"safe-merge": "exit 0\n",
+		"safe-merge": "[ \"$2\" != \"$FAKE_UNMERGEABLE\" ]\n",
 	}
 	for name, body := range scripts {
 		script := "#!/bin/sh\nprintf '%s\\n' \"" + name + " $*\" >> '" + log + "'\n" + body
