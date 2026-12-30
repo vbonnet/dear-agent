@@ -21,9 +21,9 @@ that require linear history.
 
 **BPR-06** When a per-pull-request timeout expires, the command shall terminate the child operation and return a contextual timeout error.
 
-**BPR-07** When bot review is skipped, the command shall require and forward a non-empty audited reason.
-
 **BPR-08** When dry-run mode is enabled, the command shall forward dry-run behavior to `safe-merge`, shall not perform a merge, and shall not update any pull-request branch.
+
+**BPR-12** When help is requested, the command shall print its usage and shall neither list, update, nor merge a pull request, whatever other arguments are given and in whatever order.
 
 **BPR-09** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the command shall read every page of the list over REST, and shall stop before updating or merging any pull request when a page is refused, late, or incomplete.
 
@@ -33,3 +33,7 @@ that require linear history.
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
 - Package tests: `cmd/babysit-prs/*_test.go`
+
+## Retired requirement IDs
+
+`BPR-07` covered forwarding a reason for skipping bot review. `safe-merge` dropped that bypass in #489, and `pretool-bypass-guard` refuses it: the bot is waited for, or the merge is escalated as `docs/adr/ADR-031-agent-escalation-path.md` describes. The ID is retired with no replacement.

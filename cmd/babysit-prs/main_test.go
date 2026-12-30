@@ -98,9 +98,45 @@ func TestParseRepoFromURL_Invalid(t *testing.T) {
 
 // --- run flag parsing ---
 
+// BPR-12: help never turns into a run, wherever it is asked for.
 func TestRun_Help(t *testing.T) {
-	if err := run([]string{"--help"}); err != nil {
-		t.Errorf("--help should not error, got %v", err)
+	for _, argv := range [][]string{
+		{"--help"},
+		{"-h"},
+		{"--repo", "o/r", "--help"},
+		{"--repo", "o/r", "-h", "--limit", "1"},
+		{"--dry-run", "--help"},
+		{"--limit", "5", "--repo", "--help"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			calls := fakeCommands(t, laptopList+`
+"pr update-branch "*) ;;`)
+			if err := run(argv); err != nil {
+				t.Errorf("help should not error, got %v", err)
+			}
+			if log := calls(); log != "" {
+				t.Errorf("help made these calls:\n%s", log)
+			}
+		})
+	}
+}
+
+// safe-merge refuses a flag it does not have, so one that babysit-prs accepted
+// and passed on would fail every merge. #489 removed its bot-review bypass.
+func TestRun_NoBotReviewBypass(t *testing.T) {
+	for _, argv := range [][]string{
+		{"--skip-bot-review", "--skip-bot-review-reason", "r"},
+		{"--skip-bot-review-reason", "r"},
+	} {
+		calls := fakeCommands(t, laptopList+`
+"pr update-branch "*) ;;`)
+		err := run(append([]string{"--repo", "o/r"}, argv...))
+		if err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Errorf("%v: err = %v, want an unknown flag", argv, err)
+		}
+		if log := calls(); log != "" {
+			t.Errorf("%v made these calls:\n%s", argv, log)
+		}
 	}
 }
 
@@ -128,27 +164,5 @@ func TestRun_CapParsed(t *testing.T) {
 func TestRun_TimeoutParsed(t *testing.T) {
 	if err := run([]string{"--timeout", "notaduration"}); err == nil {
 		t.Error("expected error for invalid timeout")
-	}
-}
-
-func TestRun_SkipBotReviewRequiresReason(t *testing.T) {
-	err := run([]string{"--skip-bot-review"})
-	if err == nil {
-		t.Error("expected error when --skip-bot-review given without --skip-bot-review-reason")
-	}
-	if err != nil && !strings.Contains(err.Error(), "--skip-bot-review-reason") {
-		t.Errorf("error should name the missing flag, got: %v", err)
-	}
-}
-
-func TestRun_SkipBotReviewReasonWithoutFlag(t *testing.T) {
-	// --skip-bot-review-reason alone (without --skip-bot-review) must not error at
-	// flag-parse time; SkipBotReview=false means the reason is a no-op.
-	cfg, err := parseFlags([]string{"--skip-bot-review-reason", "some reason", "--repo", "a/b"})
-	if err != nil {
-		t.Errorf("parseFlags should not error for --skip-bot-review-reason alone, got: %v", err)
-	}
-	if cfg.SkipBotReview {
-		t.Error("SkipBotReview should be false when only --skip-bot-review-reason is given")
 	}
 }
