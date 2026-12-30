@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -129,7 +130,7 @@ func TestSlowPackagesExist(t *testing.T) {
 
 type workflowStep struct {
 	Name, Run, Uses, If string
-	With                map[string]string
+	With, Env           map[string]string
 }
 
 // setup-go's cache belongs to the first job that finishes, and a cache saved by
@@ -162,7 +163,7 @@ func TestWorkflowKeepsAGoCachePerShard(t *testing.T) {
 	}
 	var name workflowStep
 	for _, step := range wf.Jobs["ci"].Steps {
-		if strings.Contains(step.Run, "prefix=") {
+		if strings.Contains(step.Run, "prefix=%s") {
 			name = step
 		}
 	}
@@ -172,9 +173,26 @@ func TestWorkflowKeepsAGoCachePerShard(t *testing.T) {
 		}
 	}
 	for _, axis := range []string{"matrix.os", "matrix.shard"} {
-		if !strings.Contains(name.Run, axis) {
-			t.Errorf("the cache name %q doesn't hold %s", name.Run, axis)
+		if !strings.Contains(name.Env["PREFIX"], axis) {
+			t.Errorf("the cache name %q doesn't hold %s", name.Env["PREFIX"], axis)
 		}
+	}
+	output := filepath.Join(t.TempDir(), "output")
+	cmd := exec.Command("bash", "-e", "-c", name.Run)
+	cmd.Env = append(os.Environ(), "PREFIX=go-tests-linux-1-", "SUMS=abc", "GITHUB_RUN_ID=9", "GITHUB_OUTPUT="+output)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("naming the cache: %v: %s", err, out)
+	}
+	if got, err := os.ReadFile(output); err != nil || string(got) != "prefix=go-tests-linux-1-\nsums=abc\nkey=go-tests-linux-1-abc-9\n" {
+		t.Errorf("the naming step wrote %q (%v)", got, err)
+	}
+	const key = "${{ steps.go-cache-name.outputs.key }}"
+	if restore.With["key"] != key || save.With["key"] != key {
+		t.Errorf("restore uses key %q and save uses %q, want %s", restore.With["key"], save.With["key"], key)
+	}
+	// Restoring first would let the saved cache grow from day to day.
+	if restore.If != "github.event_name != 'schedule'" {
+		t.Errorf("the daily run must start without a cache, but the condition is %q", restore.If)
 	}
 }
 
