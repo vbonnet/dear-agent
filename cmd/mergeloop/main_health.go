@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -58,7 +59,8 @@ func checkFailed(conclusion string) bool {
 // forever.
 const lookBack = 14 * 24 * time.Hour
 
-// Statuses to ask GitHub for. A run that is being repeated, or whose repeat was
+// Statuses to ask GitHub for. Its documentation leaves out startup_failure, but
+// it does filter by it. A run that is being repeated, or whose repeat was
 // cancelled, no longer shows that it failed.
 var (
 	failedStatuses = []string{cihealth.ConclusionFailure, cihealth.ConclusionTimedOut,
@@ -81,12 +83,8 @@ func (p *brokenMainPause) Paused(ctx context.Context) (bool, string, error) {
 
 // brokenCheck says which check of branch fails, or "" when none does.
 func (p *brokenMainPause) brokenCheck(ctx context.Context, branch string) (string, error) {
-	passed, err := p.runs(ctx, "actions/runs", branch, "push", "status=success", "per_page=1")
-	if err != nil {
+	if err := p.somethingPassed(ctx, branch); err != nil {
 		return "", err
-	}
-	if len(passed) == 0 {
-		return "", errors.New("none has passed lately, so nothing says whether it works")
 	}
 	suspects, err := p.suspects(ctx, branch)
 	if err != nil {
@@ -117,12 +115,33 @@ func (p *brokenMainPause) brokenCheck(ctx context.Context, branch string) (strin
 	return "", nil
 }
 
+// somethingPassed returns an error when no run for a push to branch has passed,
+// since a list without failures says nothing then.
+func (p *brokenMainPause) somethingPassed(ctx context.Context, branch string) error {
+	var reply struct {
+		Runs []mainRun `json:"workflow_runs"`
+	}
+	if err := p.get(ctx, &reply, "api", "-X", "GET", fmt.Sprintf("repos/%s/actions/runs", p.repo),
+		"-f", "branch="+branch, "-f", "event=push", "-f", "per_page=1", "-f", "created=>="+p.since(), "-f", "status=success"); err != nil {
+		return err
+	}
+	if len(reply.Runs) == 0 || reply.Runs[0].Conclusion != cihealth.ConclusionSuccess {
+		return errors.New("none has passed lately, so nothing says whether it works")
+	}
+	return nil
+}
+
+// since is the day from which failures count.
+func (p *brokenMainPause) since() string {
+	return p.now().Add(-lookBack).UTC().Format(time.DateOnly)
+}
+
 // suspects returns the runs that a push to branch started and that failed, or
 // may have failed before they were repeated, newest first.
 func (p *brokenMainPause) suspects(ctx context.Context, branch string) ([]mainRun, error) {
 	var suspects []mainRun
 	for _, status := range slices.Concat(failedStatuses, unsettledStatuses) {
-		runs, err := p.runs(ctx, "actions/runs", branch, "push", "status="+status, "per_page=100")
+		runs, err := p.runs(ctx, "actions/runs", branch, "push", "status="+status)
 		if err != nil {
 			return nil, err
 		}
@@ -134,9 +153,11 @@ func (p *brokenMainPause) suspects(ctx context.Context, branch string) ([]mainRu
 	return suspects, nil
 }
 
-// failedJobs names the jobs that failed in the last attempt of r that passed or
+// failedJobs names the jobs of r that failed and didn't pass when they were
+// repeated. A repeat can leave out jobs, so each job counts as it last passed or
 // failed.
 func (p *brokenMainPause) failedJobs(ctx context.Context, r mainRun) ([]string, error) {
+	last := map[string]string{}
 	for n := r.Attempt; n > 0; n-- {
 		attempt := r
 		path := fmt.Sprintf("actions/runs/%d/attempts/%d", r.ID, n)
@@ -149,29 +170,30 @@ func (p *brokenMainPause) failedJobs(ctx context.Context, r mainRun) ([]string, 
 				return nil, fmt.Errorf("attempt %d of run %d has no result", n, r.ID)
 			}
 		}
-		if attempt.Conclusion == cihealth.ConclusionSuccess {
-			return nil, nil
-		}
-		if !checkFailed(attempt.Conclusion) {
+		if attempt.Conclusion == "" {
 			continue
 		}
-		jobs, err := p.jobs(ctx, path+"/jobs?per_page=100")
+		jobs, err := p.jobs(ctx, path+"/jobs?per_page=100", attempt.Conclusion)
 		if err != nil {
 			return nil, err
 		}
-		var failed []string
 		for name, conclusion := range jobs {
-			if checkFailed(conclusion) {
-				failed = append(failed, name)
+			// In a cancelled run a job can fail just because the ones that it
+			// waits for were cancelled.
+			counts := conclusion == cihealth.ConclusionSuccess || (checkFailed(conclusion) && checkFailed(attempt.Conclusion))
+			if last[name] == "" && counts {
+				last[name] = conclusion
 			}
 		}
-		if len(failed) == 0 {
-			return []string{startOfRun}, nil
-		}
-		slices.Sort(failed)
-		return failed, nil
 	}
-	return nil, nil
+	var failed []string
+	for name, conclusion := range last {
+		if checkFailed(conclusion) {
+			failed = append(failed, name)
+		}
+	}
+	slices.Sort(failed)
+	return failed, nil
 }
 
 // workflowRuns returns the finished runs of one workflow on branch, oldest
@@ -180,7 +202,7 @@ func (p *brokenMainPause) failedJobs(ctx context.Context, r mainRun) ([]string, 
 func (p *brokenMainPause) workflowRuns(ctx context.Context, branch string, workflow int64) ([]mainRun, error) {
 	var all []mainRun
 	for _, event := range []string{"push", "schedule", "workflow_dispatch"} {
-		runs, err := p.runs(ctx, fmt.Sprintf("actions/workflows/%d/runs", workflow), branch, event, "per_page=100")
+		runs, err := p.runs(ctx, fmt.Sprintf("actions/workflows/%d/runs", workflow), branch, event)
 		if err != nil {
 			return nil, err
 		}
@@ -216,12 +238,9 @@ func (p *brokenMainPause) stillBroken(ctx context.Context, failed []string, r ma
 		return nil, nil
 	}
 	for _, l := range later {
-		jobs, err := p.jobs(ctx, fmt.Sprintf("actions/runs/%d/jobs?filter=latest&per_page=100", l.ID))
+		jobs, err := p.jobs(ctx, fmt.Sprintf("actions/runs/%d/jobs?filter=latest&per_page=100", l.ID), l.Conclusion)
 		if err != nil {
 			return nil, err
-		}
-		if len(jobs) > 0 {
-			jobs[startOfRun] = cihealth.ConclusionSuccess
 		}
 		failed = slices.DeleteFunc(failed, func(name string) bool { return jobs[name] == cihealth.ConclusionSuccess })
 		if len(failed) == 0 {
@@ -231,39 +250,46 @@ func (p *brokenMainPause) stillBroken(ctx context.Context, failed []string, r ma
 	return failed, nil
 }
 
-// runs lists the latest runs on branch that event started within lookBack.
+// runs lists the runs on branch that event started within lookBack.
 func (p *brokenMainPause) runs(ctx context.Context, path, branch, event string, fields ...string) ([]mainRun, error) {
 	// -X GET because gh turns a call with fields into a POST.
-	args := []string{"api", "-X", "GET", fmt.Sprintf("repos/%s/%s", p.repo, path)}
-	for _, field := range append([]string{"branch=" + branch, "event=" + event,
-		"created=>=" + p.now().Add(-lookBack).UTC().Format(time.DateOnly)}, fields...) {
+	args := []string{"api", "--paginate", "--slurp", "-X", "GET", fmt.Sprintf("repos/%s/%s", p.repo, path)}
+	for _, field := range append([]string{"branch=" + branch, "event=" + event, "per_page=100",
+		"created=>=" + p.since()}, fields...) {
 		args = append(args, "-f", field)
 	}
-	var reply struct {
+	var pages []struct {
 		Runs []mainRun `json:"workflow_runs"`
 	}
-	if err := p.get(ctx, &reply, args...); err != nil {
+	if err := p.get(ctx, &pages, args...); err != nil {
 		return nil, err
 	}
-	if reply.Runs == nil {
+	if len(pages) == 0 {
 		return nil, fmt.Errorf("the reply for %s has no list of runs", path)
 	}
-	for _, r := range reply.Runs {
+	var runs []mainRun
+	for _, page := range pages {
+		if page.Runs == nil {
+			return nil, fmt.Errorf("the reply for %s has no list of runs", path)
+		}
+		runs = append(runs, page.Runs...)
+	}
+	for _, r := range runs {
 		if r.ID == 0 || r.Event != event || r.WorkflowID == 0 || r.Number == 0 || r.Attempt == 0 ||
 			r.Status == "" || (r.Status == "completed" && r.Conclusion == "") {
 			return nil, fmt.Errorf("run %d of %q is missing its event, workflow, number or result", r.ID, r.Name)
 		}
 	}
-	return reply.Runs, nil
+	return runs, nil
 }
 
 // startOfRun stands for getting as far as the jobs, which a broken workflow file
 // prevents. Such a run has failed without a failed job.
 const startOfRun = "before any job"
 
-// jobs returns the conclusion of each job at path, which belongs to a finished
-// run.
-func (p *brokenMainPause) jobs(ctx context.Context, path string) (map[string]string, error) {
+// jobs returns the conclusion of each job at path, and of startOfRun. The path
+// belongs to a finished run with this conclusion.
+func (p *brokenMainPause) jobs(ctx context.Context, path, runConclusion string) (map[string]string, error) {
 	var pages []struct {
 		Jobs []struct {
 			Name       string `json:"name"`
@@ -289,6 +315,11 @@ func (p *brokenMainPause) jobs(ctx context.Context, path string) (map[string]str
 	}
 	if len(pages) == 0 {
 		return nil, fmt.Errorf("the reply for %s has no list of jobs", path)
+	}
+	if checkFailed(runConclusion) && !slices.ContainsFunc(slices.Collect(maps.Values(jobs)), checkFailed) {
+		jobs[startOfRun] = runConclusion
+	} else if len(jobs) > 0 {
+		jobs[startOfRun] = cihealth.ConclusionSuccess
 	}
 	return jobs, nil
 }
