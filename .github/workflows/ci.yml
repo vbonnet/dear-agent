@@ -44,9 +44,40 @@ jobs:
     name: Change Detection
     uses: ./.github/workflows/changed-paths.yml
 
+  # A merge pushes the files that its pull request passed with, and Macs are
+  # scarce: GitHub runs 5 at once for this account. This job asks GitHub whether
+  # these exact files passed every macOS test on the pull request. If it can't
+  # tell, or fails, the shards run on both systems.
+  tested-on-pr:
+    name: Look for macOS tests of the same files
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      systems: ${{ steps.find.outputs.systems }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: false
+
+      - name: Find the pull request's macOS tests
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./cmd/changed-paths -tested-on-pr
+
   ci:
     name: Tests (${{ matrix.os }}, ${{ matrix.shard }} of 2)
-    needs: changes
+    needs: [changes, tested-on-pr]
     # Scoped at the job level: none of these check names is required, so a
     # documentation PR takes no runner. `build-and-test` below reports the
     # required contexts. See ADR-039 for the `!cancelled()` and
@@ -55,40 +86,35 @@ jobs:
       ${{ !cancelled()
       && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     # matrix.os stays the label in the job name, because the required context
-    # is "Build & Test (ubuntu-latest)". matrix.runner is the machine.
-    runs-on: ${{ matrix.runner }}
+    # is "Build & Test (ubuntu-latest)".
+    #
+    # The Linux leg is pinned to ubuntu-24.04. On 2026-10-28 ubuntu-latest
+    # became ubuntu-26.04 and main went red on the same commit with three
+    # environment-only failures: TestBubblewrap_NetworkIsolation,
+    # TestCallerGOFLAGSAreOpaqueToMake (GNU make 4.4) and
+    # TestRealTmuxReadinessPinsLivenessAndDeliveryToActivePane (tmux 3.6a).
+    # Unpin once those pass on 26.04.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Both systems, unless this is a push of files that passed on macOS.
+        os: ${{ fromJSON(needs.tested-on-pr.outputs.systems || '["ubuntu-latest","macos-latest"]') }}
         # cmd/test-shard splits the packages, and every package is in exactly
         # one shard. The last shard also runs the steps that don't test.
         # GitHub runs at most 5 macOS jobs at once for this account, so a third
         # shard would make busy days slower.
         shard: [1, 2]
-        # Run the race detector on Linux only. Data races are
-        # platform-independent in practice, so the ubuntu leg catches them;
-        # the macOS leg runs the same suite without -race. This trims ~5 min
-        # off every PR's macOS job and removes the instrumentation-induced
-        # timing pressure that made the sub-millisecond timing tests flaky on
-        # macOS. (A matrix var, not an inline `&& '' || '-race'` ternary,
-        # because GitHub treats '' as falsy and the ternary would wrongly
-        # re-add -race on macOS.)
-        #
-        # The Linux leg is pinned to ubuntu-24.04. On 2026-10-28 ubuntu-latest
-        # became ubuntu-26.04 and main went red on the same commit with three
-        # environment-only failures: TestBubblewrap_NetworkIsolation,
-        # TestCallerGOFLAGSAreOpaqueToMake (GNU make 4.4) and
-        # TestRealTmuxReadinessPinsLivenessAndDeliveryToActivePane (tmux 3.6a).
-        # Unpin once those pass on 26.04.
-        include:
-          - os: ubuntu-latest
-            runner: ubuntu-24.04
-            race: "-race"
-          - os: macos-latest
-            runner: macos-latest
-            race: ""
+        # No `include` here: an entry for a system that isn't in the list above
+        # would bring that system back, in a job without a shard.
+    env:
+      # Run the race detector on Linux only. Data races are platform-independent
+      # in practice, so the ubuntu leg catches them; the macOS leg runs the same
+      # suite without -race. This trims ~5 min off every PR's macOS job and
+      # removes the instrumentation-induced timing pressure that made the
+      # sub-millisecond timing tests flaky on macOS.
+      RACE: ${{ matrix.os == 'ubuntu-latest' && '-race' || '' }}
 
     steps:
       - name: Checkout
@@ -156,7 +182,7 @@ jobs:
         # seconds of the whole machine, which tests 4 packages at a time.
         run: |
           go run ./cmd/test-shard -shard ${{ matrix.shard }} -of 2 -other-work 300 > "$RUNNER_TEMP/packages.txt"
-          go test ${{ matrix.race }} -count=1 -timeout=20m $(cat "$RUNNER_TEMP/packages.txt")
+          go test $RACE -count=1 -timeout=20m $(cat "$RUNNER_TEMP/packages.txt")
         env:
           # Skip tmux-dependent tests on macOS CI
           CI_SKIP_TMUX: ${{ matrix.os == 'macos-latest' && 'true' || 'false' }}
@@ -244,7 +270,7 @@ jobs:
           OUTCOME: ${{ needs.ci.result }}/${{ needs.changes.result }}/${{ needs.changes.outputs.go }}
         run: |
           case "$OUTCOME" in
-            success/*) echo "Every test shard passed." ;;
+            success/*) echo "Every test shard that had to run passed." ;;
             skipped/success/false) echo "::notice ::No Go source, build metadata or embedded build input changed, so nothing was tested. See ADR-039." ;;
             *) echo "::error ::Test shards / change detection / Go changed: $OUTCOME"; exit 1 ;;
           esac
@@ -267,7 +293,7 @@ jobs:
   # exclusion the unit-test job already encodes via CI_SKIP_TMUX.
   integration-tests:
     name: Integration Tests (affected)
-    # Pinned with Build & Test; see the note on its matrix.
+    # Pinned with Build & Test; see the note on its runs-on.
     runs-on: ubuntu-24.04
     # The sequential runner bounds are 20m for go list plus 55m for go test.
     # This 100m ultimate backstop leaves 25m around those phases; the BDD gate
@@ -350,7 +376,7 @@ jobs:
       ${{ !cancelled()
       && (needs.changes.result != 'success'
       || (needs.changes.outputs.go == 'true' && needs.changes.outputs.agm == 'true')) }}
-    # Pinned with Build & Test; see the note on its matrix.
+    # Pinned with Build & Test; see the note on its runs-on.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
