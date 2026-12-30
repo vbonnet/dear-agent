@@ -4,12 +4,9 @@
 
 ## Purpose
 
-`pkg/citrend` finds the workflows of a repository that stopped working without
-turning `main` red. It reads runs that GitHub already keeps, so it needs no
-database, and any past day can be judged again.
-
-It also warns when the check time that an account includes for private
-repositories will run out before the month does.
+`pkg/citrend` decides whether a repository's CI got slower, dearer, or badly
+timed. It compares recent runs with earlier ones, so it needs no database:
+GitHub keeps the history, and any past day can be judged again.
 
 It is a set of pure functions. The caller reads GitHub.
 
@@ -18,20 +15,26 @@ It is a set of pure functions. The caller reads GitHub.
 - `ci-health-monitor.yml` and `tools/ci-escape-analysis` ask whether `main` is
   red.
 - `pkg/gatehealth` asks whether one required check blocks the open queue now.
-- This package asks which workflows stopped working, required or not, on any
-  branch or schedule.
+- This package asks what changed over days and months, for every workflow,
+  required or not. A check that passes twice as slowly is its case alone.
 
 ## How the limits were chosen
 
 The limits in `DefaultConfig` were replayed over this repository's own runs, one
 evaluation a day, for June 20 to September 20 and December 8 to 29, 2026.
 
-- **Broken, on 8 branches or 3 times on a schedule:** failures of one pull
-  request say nothing about the workflow, however many there are.
+- **Jump, 1.25 times:** at 1.3 the replay missed the July jump of the slowest
+  job from 14 to 18 minutes; at 1.2 it only
+  raised the same alarm again. It raised one alarm that
+  was gone a day later, on December 19.
+- **Slow growth, 1.5 times in 90 days:** the slowest job grew from 13 to 22
+  minutes between June and September without one large step.
+- **One branch, 1.5 times the others, twice in a row:** of 179 December branches
+  with two successful runs, none came near it, so a branch that does is news.
 - **Failing, one job first on 8 branches and in 15% of runs:** this raised four
   alarms over the summer. Counting failed runs of any cause raised nine.
-- **Overdue, twice the usual gap plus a day:** GitHub often starts schedules
-  hours late.
+- **Waiting, 10 minutes:** a wait that lasts one evening can fall between two
+  evaluations and is missed.
 
 ## EARS Requirements
 
@@ -50,6 +53,24 @@ evaluation a day, for June 20 to September 20 and December 8 to 29, 2026.
 **CITREND-06** When a schedule has been silent for more than twice its usual gap plus a day, the package shall report it as `overdue`.
 
 **CITREND-07** When GitHub switched a workflow off for inactivity, the package shall report it as `off`.
+
+### Speed and machine time
+
+**CITREND-08** When comparing speed, the package shall use successful first attempts only, and shall measure jobs from their own start and end rather than from the run's update time, which GitHub changes on old runs.
+
+**CITREND-09** When either group has too few runs, the package shall draw no conclusion from the comparison.
+
+**CITREND-10** When the median slowest job grew by a quarter and by three minutes against the runs before, the package shall report `slower` and name the first slow run.
+
+**CITREND-11** When there was no such jump and the median slowest job is half again what it was ninety days before, the package shall report `creep`.
+
+**CITREND-12** When there was no jump and a run's machine time grew by half, the package shall report `dearer` and name the job that added the most.
+
+**CITREND-13** When a branch's two newest successful runs are both far slower than the other branches' runs, the package shall report `branch`.
+
+**CITREND-14** When runs usually wait ten minutes for a machine, the package shall report `queue`, and shall keep that wait out of every speed comparison.
+
+**CITREND-15** When cancelled runs used at least 40% of the recent machine time, the package shall report `cancelled`.
 
 ### Allowance
 

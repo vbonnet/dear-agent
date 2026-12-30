@@ -62,5 +62,5 @@ Feature: Observability package guardrails
       | cmd/gate-health             | GHC-03         | exit 2                  |
       | cmd/bead-health             | BH-05          | in the future           |
       | cmd/sweep-health            | SWEEP-05       | in the future           |
-      | pkg/citrend                 | CITREND-02     | one pull request's failures |
+      | pkg/citrend                 | CITREND-09     | too few runs            |
       | pkg/recoveryloop            | RL-21          | bound execution with a timeout |
