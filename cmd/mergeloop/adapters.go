@@ -313,7 +313,7 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
 // ErrMergeNotRequested and ErrBranchUpdateRequested both establish that
 // no merge command ran. A soft gate among those becomes ErrNotReady.
 // Other failures carrying either marker become ErrMergeNotStarted. An
-// unmarked failure keeps the allowance spent whatever its wording, since a
+// unmarked failure uses up the tick's merge whatever its wording, since a
 // confirmation that times out with "merge is pending" follows a request
 // GitHub may still carry out (MLC-23).
 func classifyMergeError(err error) error {
