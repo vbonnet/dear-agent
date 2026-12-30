@@ -178,6 +178,8 @@ func TestBrokenMainPause(t *testing.T) {
 		"passed when it ran again":              {[]fakeRun{green, {number: 2, results: []string{"failure", "success"}, jobs: []string{fail, pass}}}, ""},
 		"repeat cancelled":                      {[]fakeRun{green, {number: 2, results: []string{"failure", "cancelled"}, jobs: []string{fail, "test=cancelled"}}}, "CI failed on c2-0000 (gate, test)"},
 		"two repeats cancelled":                 {[]fakeRun{green, {number: 2, results: []string{"failure", "cancelled", "cancelled"}, jobs: []string{fail, "", ""}}}, "CI failed on c2-0000 (gate, test)"},
+		"repeat passed without the job":         {[]fakeRun{green, {number: 2, results: []string{"failure", "success"}, jobs: []string{"mac=failure test=success", "test=success"}}}, ""},
+		"and was cancelled when repeated again": {[]fakeRun{green, {number: 2, results: []string{"failure", "success", "cancelled"}, jobs: []string{"mac=failure test=success", "test=success", ""}}}, ""},
 		"repeat of a cancelled run":             {[]fakeRun{green, {number: 2, results: []string{"cancelled", ""}, jobs: []string{"gate=failure", ""}}}, ""},
 		"passed, then a repeat stopped":         {[]fakeRun{green, {number: 2, results: []string{"failure", "success", "cancelled"}, jobs: []string{fail, pass, ""}}}, ""},
 		"a daily run passed since":              {[]fakeRun{green, red, once(3, "success", "renamed=success").on("schedule"), once(4, "success", docs)}, ""},

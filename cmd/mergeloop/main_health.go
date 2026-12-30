@@ -161,9 +161,11 @@ func (p *brokenMainPause) suspects(ctx context.Context, branch string) ([]mainRu
 }
 
 // results says how each job of r last passed or failed. It looks at every
-// attempt, since a repeat can leave out jobs, be cancelled or still run.
+// attempt, since a repeat can be cancelled or still run. GitHub lists the jobs
+// that a repeat left alone with their earlier result, so once an attempt passed
+// as a whole, no failure before it counts.
 func (p *brokenMainPause) results(ctx context.Context, r mainRun) (map[string]string, error) {
-	last := map[string]string{}
+	last, passed := map[string]string{}, false
 	for n := r.Attempt; n > 0; n-- {
 		attempt := r
 		path := fmt.Sprintf("actions/runs/%d/attempts/%d", r.ID, n)
@@ -186,11 +188,12 @@ func (p *brokenMainPause) results(ctx context.Context, r mainRun) (map[string]st
 		for name, conclusion := range jobs {
 			// In a cancelled run a job can fail just because the ones that it
 			// waits for were cancelled.
-			counts := conclusion == cihealth.ConclusionSuccess || (checkFailed(conclusion) && checkFailed(attempt.Conclusion))
+			counts := conclusion == cihealth.ConclusionSuccess || (!passed && checkFailed(conclusion) && checkFailed(attempt.Conclusion))
 			if last[name] == "" && counts {
 				last[name] = conclusion
 			}
 		}
+		passed = passed || attempt.Conclusion == cihealth.ConclusionSuccess
 	}
 	return last, nil
 }
