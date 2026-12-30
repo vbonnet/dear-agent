@@ -41,4 +41,5 @@ handling stay centralized.
 ## Test Traceability
 
 - Unit package: `cmd/safe-rebase`
-- PR mode policy: `internal/safegit/pr_rebase_test.go` (SAFE-REBASE-06, SAFE-REBASE-07, SAFE-REBASE-09)
+- PR mode policy: `internal/safegit/pr_rebase_test.go` (SAFE-REBASE-06, SAFE-REBASE-07)
+- PR mode without GraphQL: `internal/safegit/pr_rebase_rest_test.go` (SAFE-REBASE-09)
