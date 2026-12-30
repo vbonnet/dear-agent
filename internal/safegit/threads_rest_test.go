@@ -28,7 +28,7 @@ func TestCloudThreadRef(t *testing.T) {
 
 func TestCloudReviewThreads(t *testing.T) {
 	const opening = `{"id":1,"node_id":"C1","body":"fix","updated_at":"2026-01-01T00:00:00Z","user":{"login":"bot[bot]","type":"Bot"}}`
-	const reply = `{"id":2,"node_id":"C2","body":"done","updated_at":"2026-01-01T01:00:00Z","in_reply_to_id":1,"user":{"login":"me","type":"User"}}`
+	const reply = `{"id":2,"node_id":"C2","body":"done","created_at":"2026-01-01T00:59:00Z","updated_at":"2026-01-01T01:00:00Z","in_reply_to_id":1,"user":{"login":"me","type":"User"}}`
 	const later = `{"id":3,"node_id":"C3","body":"no","updated_at":"2026-01-01T02:00:00Z","in_reply_to_id":1,"user":{"login":"ghost","type":"User"}}`
 	thread := func(ids string) string {
 		return `{"resolved":false,"outdated":true,"path":"a.go","comment_ids":[` + ids + `]}`
@@ -84,7 +84,10 @@ func TestCloudReviewThreads(t *testing.T) {
 	if c := got.Comments; c[0].Author != "bot" || c[1].Author != "me" || c[2].Author != "" || c[3].Author != "" {
 		t.Errorf("authors = %q, %q, %q, %q, want a name only for the first two", c[0].Author, c[1].Author, c[2].Author, c[3].Author)
 	}
-	if c := got.Comments[1]; c.NodeID != "C2" || c.Body == nil || *c.Body != "done" || c.UpdatedAt != "2026-01-01T01:00:00Z" {
+	if c := got.Comments; c[0].AuthorType != "Bot" || c[1].AuthorType != "User" || c[2].AuthorType != "" || c[3].AuthorType != "" {
+		t.Errorf("author types = %q, %q, %q, %q, want one only where there is a name", c[0].AuthorType, c[1].AuthorType, c[2].AuthorType, c[3].AuthorType)
+	}
+	if c := got.Comments[1]; c.CreatedAt != "2026-01-01T00:59:00Z" || c.NodeID != "C2" || c.Body == nil || *c.Body != "done" || c.UpdatedAt != "2026-01-01T01:00:00Z" {
 		t.Errorf("comment = %+v, want the reply as GitHub has it", c)
 	}
 }

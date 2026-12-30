@@ -51,6 +51,12 @@ func ParseCloudThreadRef(id string) (CloudThreadRef, error) {
 		id, CloudThreadRef{Repo: "owner/name", PR: 1, CommentID: 2})
 }
 
+// ChangeArgs returns the `gh` arguments that resolve or unresolve the thread.
+// The route checks nothing about the thread, so the caller has to.
+func (r CloudThreadRef) ChangeArgs(action string) []string {
+	return []string{"api", "-X", "POST", fmt.Sprintf("repos/%s/pulls/%d/ccr/comments/%d/%s", r.Repo, r.PR, r.CommentID, action)}
+}
+
 func (r CloudThreadRef) validate() error {
 	owner, name, _ := strings.Cut(r.Repo, "/")
 	for _, part := range []string{owner, name} {
@@ -83,10 +89,14 @@ type CloudThread struct {
 // its stand-in for a deleted account, since two of those need not be the same
 // person. A bot's login loses REST's "[bot]" ending, which GraphQL leaves off.
 type CloudComment struct {
-	NodeID    string
-	Author    string
-	Body      *string
-	UpdatedAt string
+	NodeID string
+	Author string
+	// AuthorType is what GitHub calls the author's kind of account, such as
+	// "User" or "Bot", and is empty when Author is.
+	AuthorType string
+	Body       *string
+	CreatedAt  string
+	UpdatedAt  string
 }
 
 // CloudRead runs `gh` with args and returns what it prints. The caller supplies
@@ -94,15 +104,13 @@ type CloudComment struct {
 type CloudRead func(ctx context.Context, args ...string) ([]byte, error)
 
 type restComment struct {
-	ID        int64   `json:"id"`
-	NodeID    string  `json:"node_id"`
-	Body      *string `json:"body"`
-	UpdatedAt string  `json:"updated_at"`
-	InReplyTo *int64  `json:"in_reply_to_id"`
-	User      *struct {
-		Login string `json:"login"`
-		Type  string `json:"type"`
-	} `json:"user"`
+	ID        int64     `json:"id"`
+	NodeID    string    `json:"node_id"`
+	Body      *string   `json:"body"`
+	CreatedAt string    `json:"created_at"`
+	UpdatedAt string    `json:"updated_at"`
+	InReplyTo *int64    `json:"in_reply_to_id"`
+	User      *restUser `json:"user"`
 }
 
 // root is the comment number that every comment of one thread shares.
@@ -114,9 +122,9 @@ func (c restComment) root() int64 {
 }
 
 func (c restComment) cloudComment() CloudComment {
-	out := CloudComment{NodeID: c.NodeID, Body: c.Body, UpdatedAt: c.UpdatedAt}
-	if c.User != nil && c.User.Login != "ghost" {
-		out.Author = c.User.Login
+	out := CloudComment{NodeID: c.NodeID, Body: c.Body, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
+	if c.User != nil && c.User.Login != "" && c.User.Login != "ghost" {
+		out.Author, out.AuthorType = c.User.Login, c.User.Type
 		if c.User.Type == "Bot" {
 			out.Author = strings.TrimSuffix(out.Author, "[bot]")
 		}
