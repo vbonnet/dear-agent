@@ -62,7 +62,7 @@ func TestCloudRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			update, merge := strings.Index(log, "/update-branch"), strings.Index(log, tc.wantMerge)
-			if (update >= 0) != tc.wantUpdate || merge < update || strings.Count(log, "safe-merge") != 1 {
+			if (update >= 0) != tc.wantUpdate || merge < 0 || merge < update || strings.Count(log, "safe-merge") != 1 {
 				t.Errorf("made these calls:\n%s", log)
 			}
 			if strings.Contains(log, "gh pr ") || strings.Contains(log, "graphql") || strings.Contains(log, "pulls/8") {
