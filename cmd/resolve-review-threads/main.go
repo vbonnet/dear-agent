@@ -10,7 +10,8 @@
 //
 // # Key facts (verified against the live GitHub GraphQL schema, 2026-06-09)
 //
-//   - Thread resolution lives ONLY in GraphQL. There is NO REST endpoint.
+//   - Thread resolution lives ONLY in GraphQL. GitHub has NO REST endpoint; a
+//     Claude Code cloud session adds one of its own (see provider_rest.go).
 //   - The mutation is resolveReviewThread(input:{threadId: ID!}). The input
 //     field is threadId (NOT pullRequestReviewThreadId).
 //   - Thread IDs come from repository.pullRequest.reviewThreads[].id and look
@@ -48,7 +49,7 @@
 // outdated threads were unaddressed P1 findings. It is reported, never acted
 // on.
 //
-// All GitHub calls go through `gh api graphql`, so authentication uses the gh
+// All GitHub calls go through `gh api`, so authentication uses the gh
 // CLI's token (no git push, no keychain prompt). Requires gh (authenticated).
 // Continuation receipts currently require Unix: non-Unix platforms fail before
 // reply mutation or receipt loading because POSIX modes and cross-compilation
@@ -248,10 +249,12 @@ func loadReplyBody(path string, stdin io.Reader) (string, error) {
 		return "", replyBodyTooLargeError(path)
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
-		return "", errors.New("reply body must not be empty: resolution needs a stated reason")
+		return "", errReplyBodyEmpty
 	}
 	return string(body), nil
 }
+
+var errReplyBodyEmpty = errors.New("reply body must not be empty: resolution needs a stated reason")
 
 func replyBodyTooLargeError(path string) error {
 	return fmt.Errorf(
@@ -271,7 +274,7 @@ func cmdReplyResolve(ctx context.Context, rest []string) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	body, err := loadReplyBody(bodyFile, os.Stdin)
+	body, err := loadSessionReplyBody(bodyFile, os.Stdin)
 	if err != nil {
 		return fail("%v", err)
 	}
