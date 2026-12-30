@@ -140,6 +140,10 @@ func (a *Adapter) Add(ctx context.Context, s source.Source) (source.Ref, error) 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	isNew, err := claimURI(ctx, tx, s.URI, indexed)
+	if err != nil {
+		return source.Ref{}, fmt.Errorf("source/sqlite: Add: claim uri: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sources (uri, title, snippet, content, cues, work_item, role, confidence, src_origin, custom_json, indexed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -164,9 +168,12 @@ func (a *Adapter) Add(ctx context.Context, s source.Source) (source.Ref, error) 
 
 	// FTS5 mirror — DELETE + INSERT keeps the index in sync on update
 	// without depending on FTS5-specific UPSERT semantics, which differ
-	// across builds.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sources_fts WHERE uri = ?`, s.URI); err != nil {
-		return source.Ref{}, fmt.Errorf("source/sqlite: Add: fts delete: %w", err)
+	// across builds. FTS5 has no index on uri, so the DELETE reads the whole
+	// table; a new URI has nothing there to delete.
+	if !isNew {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sources_fts WHERE uri = ?`, s.URI); err != nil {
+			return source.Ref{}, fmt.Errorf("source/sqlite: Add: fts delete: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sources_fts (uri, title, snippet, content) VALUES (?, ?, ?, ?)
@@ -178,6 +185,19 @@ func (a *Adapter) Add(ctx context.Context, s source.Source) (source.Ref, error) 
 		return source.Ref{}, fmt.Errorf("source/sqlite: Add: commit: %w", err)
 	}
 	return source.Ref{URI: s.URI, Backend: Name, IndexedAt: indexed}, nil
+}
+
+// claimURI makes sure uri has a row and reports whether it is a new one. It
+// writes first instead of looking first, so that the transaction takes the
+// write lock while busy_timeout can still wait for it.
+func claimURI(ctx context.Context, tx *sql.Tx, uri string, indexed time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO sources (uri, indexed_at) VALUES (?, ?) ON CONFLICT (uri) DO NOTHING`, uri, indexed)
+	if err != nil {
+		return false, err
+	}
+	added, err := res.RowsAffected()
+	return added == 1, err
 }
 
 // Fetch returns up to q.K Sources matching q. Ordering is descending
