@@ -20,7 +20,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-02** When building push arguments, the system shall clear inherited credential helpers and install the GitHub CLI helper as the only helper.
 
-**SAFEGIT-03** When a push exceeds its timeout, the system shall return an error that states the push did not complete.
+**SAFEGIT-03** When a push, or the fetch of a rebase, exceeds its timeout, the system shall stop Git and return an error that states it did not complete, without needing a timeout command on the machine.
 
 **SAFEGIT-04** When a rebase targets a protected branch, the system shall reject the rebase before invoking git.
 
@@ -105,6 +105,18 @@ used by agents instead of raw git or raw GitHub merge commands.
 **SAFEGIT-44** When the provider's reply is a pull request object for the requested pull request and its stack field is absent or null, the system shall treat the pull request as not part of a stack and use the ordinary merge interface; when the reply is not such an object, names another pull request, or carries a stack value that is neither an object nor null, the system shall block the merge as undetermined, since the provider sends the stack object only for pull requests in a stack.
 
 **SAFEGIT-45** When watch mode encounters a failed gate before issuing a merge request, the system shall retry eligible gates until cancelled or timed out. Once the provider merge command runs, the system shall return the transaction's confirmation result without issuing another merge request.
+
+**SAFEGIT-46** While the session cannot use the provider's GraphQL interface, the system shall answer every merge gate from the provider's REST interface, and shall block the merge when an answer is refused, incomplete, or about another pull request, since an omission would read as a passing gate.
+
+**SAFEGIT-47** While required checks are worked out over REST, the system shall count only the newest run of a check per app, workflow, and event, shall count an unfinished run as pending, shall ignore a workflow run that a newer run has replaced or that an event GitHub does not evaluate started, and shall accept a context scoped to an integration only from that integration's own check run.
+
+**SAFEGIT-48** While required checks are worked out over REST, when every other gate before base freshness has passed, the system shall block the merge unless the provider itself reports the pull request as mergeable or only behind its base, since REST carries no provider verdict on which checks are required.
+
+**SAFEGIT-49** While the session cannot use the provider's GraphQL interface, when an unstacked pull request is merged, the system shall request one squash merge over REST pinned to the exact gated head.
+
+**SAFEGIT-50** While the session cannot use the provider's GraphQL interface, when open review threads block a merge, the system shall name `resolve-review-threads` as the way to resolve them, as it does elsewhere, and shall not name the provider route that resolves a thread without checking its answer.
+
+**SAFEGIT-51** While the session cannot use the provider's GraphQL interface, when review threads are listed, the system shall join the session's thread list with the pull request's review comments, shall fail when a thread or an opening comment is in only one of them, and shall mark a thread whose replies differ between them, since a decision on its last comment could miss one.
 
 ## BDD Traceability
 

@@ -69,7 +69,8 @@ last word. Resolving asserts the point was handled, so it needs that evidence;
 --force overrides it for threads you are deliberately dismissing. Outdated is
 reported but never sufficient: the hunk moving is not the point being fixed.
 
-Resolution is GraphQL-only; all calls go through an authenticated gh CLI.
+Resolution is GraphQL-only, or goes through the REST routes of a Claude Code
+cloud session; all calls go through an authenticated gh CLI.
 Use a named body file when durable retry may matter; standard input cannot be
 replayed unless the caller retains the same bytes. Reply bodies are limited to
 65,536 Unicode characters and 262,144 UTF-8 bytes.
