@@ -16,11 +16,9 @@ func TestCloudTick(t *testing.T) {
 	head := "repos/owner/repo/commits/" + cloudHead
 	behind := strings.Replace(cloudPullJSON(41, "dependabot[bot]", "Bot"), `"clean"`, `"behind"`, 1)
 	replies := cloudListReplies(map[int]string{42: cloudPullJSON(42, "owner", "User"), 41: behind})
+	maps.Copy(replies, healthyMainReplies("owner/repo"))
 	maps.Copy(replies, map[string]string{
 		"api repos/owner/repo/issues?state=open&per_page=1&labels=mergeloop-paused": `[]`,
-		"api repos/owner/repo": `{"default_branch":"main"}`,
-		"api -X GET repos/owner/repo/actions/runs -f branch=main -f event=push -f per_page=100": `{"workflow_runs":[
-			{"id":1,"name":"CI","event":"push","workflow_id":9,"run_number":1,"run_attempt":1,"head_sha":"` + base + `","status":"completed","conclusion":"success"}]}`,
 		"api --paginate --slurp " + head + "/check-runs?filter=latest&per_page=100": `[{"total_count":1,"check_runs":[
 			{"name":"Build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":1}}]}]`,
 		"api --paginate --slurp " + head + "/status?per_page=100": `[{"total_count":0,"statuses":[]}]`,

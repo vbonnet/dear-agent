@@ -6,97 +6,161 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-// fakeRun is one run on main. jobs is "name=conclusion" pairs.
+// fakeRun is one run on the branch trunk. Its result is the last of results,
+// one for each attempt, and jobs has the jobs of each attempt as
+// "name=conclusion" pairs. An empty result means that it hasn't finished.
 type fakeRun struct {
-	workflow   int64
-	number     int64
-	attempt    int
-	conclusion string // empty while the run is unfinished
-	jobs       string
-	event      string // "push" when empty
+	number   int64
+	event    string // "push" when empty
+	results  []string
+	jobs     []string
+	workflow int64 // 1 when 0
 }
 
-// fakeMain answers as GitHub would for these runs.
-func fakeMain(runs ...fakeRun) func(context.Context, []string) ([]byte, error) {
+func once(number int64, result, jobs string) fakeRun {
+	return fakeRun{number: number, results: []string{result}, jobs: []string{jobs}}
+}
+
+func (r fakeRun) on(event string) fakeRun { r.event = event; return r }
+
+func (r fakeRun) json(id, attempt int) map[string]any {
+	status, conclusion := "completed", r.results[attempt-1]
+	if conclusion == "" {
+		status = "in_progress"
+	}
+	return map[string]any{"id": id, "name": "CI", "event": cmp.Or(r.event, "push"), "workflow_id": cmp.Or(r.workflow, 1),
+		"run_number": r.number, "run_attempt": attempt, "head_sha": fmt.Sprintf("c%d-0000000000", r.number),
+		"status": status, "conclusion": conclusion}
+}
+
+// fakeMain answers as GitHub would for these runs, with IDs that start at 1.
+// The workflows in off are turned off.
+func fakeMain(runs []fakeRun, off ...int64) func(context.Context, []string) ([]byte, error) {
 	return func(_ context.Context, args []string) ([]byte, error) {
 		call := strings.Join(args, " ")
 		if call == "api repos/o/r" {
 			return []byte(`{"default_branch":"trunk"}`), nil
 		}
-		wanted, workflow := "push", int64(0)
-		if call != "api -X GET repos/o/r/actions/runs -f branch=trunk -f event=push -f per_page=100" {
-			_, _ = fmt.Sscanf(call, "api -X GET repos/o/r/actions/workflows/%d/runs -f branch=trunk -f event=%s -f per_page=20", &workflow, &wanted)
-		}
-		if workflow != 0 || strings.Contains(call, "/actions/runs -f") {
-			list := []map[string]any{}
-			for i, r := range runs {
-				event := cmp.Or(r.event, "push")
-				if event != wanted || (workflow != 0 && r.workflow != workflow) {
-					continue
-				}
-				status := "completed"
-				if r.conclusion == "" {
-					status = "in_progress"
-				}
-				list = append(list, map[string]any{"id": i + 1, "name": fmt.Sprintf("W%d", r.workflow), "workflow_id": r.workflow, "event": event,
-					"run_number": r.number, "run_attempt": max(r.attempt, 1), "head_sha": fmt.Sprintf("c%d-0000000000", r.number),
-					"status": status, "conclusion": r.conclusion})
-			}
-			return json.Marshal(map[string]any{"workflow_runs": list})
+		if len(args) > 2 && args[1] == "-X" {
+			return fakeRunList(runs, args)
 		}
 		for i, r := range runs {
-			if call != fmt.Sprintf("api --paginate --slurp repos/o/r/actions/runs/%d/jobs?filter=latest&per_page=100", i+1) {
-				continue
+			if w := cmp.Or(r.workflow, 1); call == fmt.Sprintf("api repos/o/r/actions/workflows/%d", w) {
+				if slices.Contains(off, w) {
+					return []byte(`{"state":"disabled_manually"}`), nil
+				}
+				return []byte(`{"state":"active"}`), nil
 			}
-			jobs := []map[string]string{}
-			for pair := range strings.FieldsSeq(r.jobs) {
-				name, conclusion, _ := strings.Cut(pair, "=")
-				jobs = append(jobs, map[string]string{"name": name, "conclusion": conclusion})
+			run := fmt.Sprintf("repos/o/r/actions/runs/%d", i+1)
+			for n := range r.results {
+				attempt := fmt.Sprintf("%s/attempts/%d", run, n+1)
+				if call == "api "+attempt {
+					return json.Marshal(r.json(i+1, n+1))
+				}
+				if call == "api --paginate --slurp "+attempt+"/jobs?per_page=100" {
+					return fakeJobs(r.jobs[n])
+				}
 			}
-			return json.Marshal([]map[string]any{{"jobs": jobs}})
+			if call == "api --paginate --slurp "+run+"/jobs?filter=latest&per_page=100" {
+				return fakeJobs(r.jobs[len(r.jobs)-1])
+			}
 		}
 		return nil, errors.New("HTTP 404: " + call)
 	}
 }
 
+func fakeRunList(runs []fakeRun, args []string) ([]byte, error) {
+	field := map[string]string{}
+	for i := 5; i < len(args); i += 2 {
+		name, value, _ := strings.Cut(args[i], "=")
+		field[name] = value
+	}
+	if args[2] != "GET" || field["branch"] != "trunk" || field["created"] != ">=2026-12-16" {
+		return nil, fmt.Errorf("HTTP 422: %q", args)
+	}
+	list := []map[string]any{}
+	for i, r := range runs {
+		run := r.json(i+1, len(r.results))
+		if field["event"] != run["event"] ||
+			(field["status"] != "" && field["status"] != run["status"] && field["status"] != run["conclusion"]) ||
+			(args[3] != "repos/o/r/actions/runs" && args[3] != fmt.Sprintf("repos/o/r/actions/workflows/%d/runs", run["workflow_id"])) {
+			continue
+		}
+		list = append(list, run)
+	}
+	return json.Marshal(map[string]any{"workflow_runs": list})
+}
+
+func fakeJobs(pairs string) ([]byte, error) {
+	jobs := []map[string]string{}
+	for pair := range strings.FieldsSeq(pairs) {
+		name, conclusion, _ := strings.Cut(pair, "=")
+		jobs = append(jobs, map[string]string{"name": name, "conclusion": conclusion})
+	}
+	return json.Marshal([]map[string]any{{"jobs": jobs}})
+}
+
+func pauseOn(fetch func(context.Context, []string) ([]byte, error)) *brokenMainPause {
+	return &brokenMainPause{repo: "o/r", fetch: fetch, now: func() time.Time {
+		return time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	}}
+}
+
 // MLC-28: a job that failed on main stops the loop until the same job passes.
 func TestBrokenMainPause(t *testing.T) {
-	const green = "test=success gate=success"
-	broken := fakeRun{workflow: 1, number: 1, conclusion: "failure", jobs: "test=failure gate=failure"}
+	const pass, docs = "test=success gate=success", "test=skipped gate=success"
+	const fail = "test=failure gate=failure"
+	green, red := once(1, "success", pass), once(2, "failure", fail)
+	quiet := []fakeRun{green, red}
+	for n := range int64(150) {
+		quiet = append(quiet, once(3+n, "success", docs))
+	}
 	for name, tc := range map[string]struct {
 		runs []fakeRun
 		want string // in the reason, or empty when the loop may go on
 	}{
-		"all pass":                         {[]fakeRun{{1, 2, 0, "success", green, ""}, {1, 1, 0, "success", green, ""}}, ""},
-		"the newest failed":                {[]fakeRun{{1, 2, 0, "failure", "test=failure gate=failure", ""}, {1, 1, 0, "success", green, ""}}, "trunk is broken: W1 failed on c2-0000 (gate, test)"},
-		"another workflow failed":          {[]fakeRun{{1, 1, 0, "success", green, ""}, {2, 1, 0, "timed_out", "scan=timed_out", ""}}, "W2 failed on c1-0000 (scan)"},
-		"fixed since":                      {[]fakeRun{{1, 2, 0, "success", green, ""}, broken}, ""},
-		"fixed, listed out of order":       {[]fakeRun{broken, {1, 2, 0, "success", green, ""}}, ""},
-		"next one unfinished":              {[]fakeRun{{1, 2, 0, "", "", ""}, broken}, "W1 failed on c1-0000"},
-		"next one cancelled":               {[]fakeRun{{1, 2, 0, "cancelled", "test=cancelled gate=failure", ""}, broken}, "W1 failed on c1-0000"},
-		"next one skipped the tests":       {[]fakeRun{{1, 2, 0, "success", "test=skipped gate=success", ""}, broken}, "W1 failed on c1-0000 (test)"},
-		"fixed before one that skips":      {[]fakeRun{{1, 3, 0, "success", "test=skipped gate=success", ""}, {1, 2, 0, "success", green, ""}, broken}, ""},
-		"passed in a cancelled run":        {[]fakeRun{{1, 3, 0, "success", "test=skipped gate=success", ""}, {1, 2, 0, "cancelled", "test=success", ""}, broken}, ""},
-		"other job failed later":           {[]fakeRun{{1, 2, 0, "failure", "lint=failure test=success gate=success", ""}, broken}, "W1 failed on c2-0000 (lint)"},
-		"cancelled, so its gate failed":    {[]fakeRun{{1, 2, 0, "cancelled", "test=cancelled gate=failure", ""}, {1, 1, 0, "success", green, ""}}, ""},
-		"only the newest unfinished":       {[]fakeRun{{1, 2, 0, "", "", ""}, {1, 1, 0, "success", green, ""}}, ""},
-		"running again":                    {[]fakeRun{{1, 2, 2, "", "", ""}, {1, 1, 0, "success", green, ""}}, "W1 is running again on c2-0000"},
-		"never got to a job":               {[]fakeRun{{1, 2, 0, "startup_failure", "", ""}, {1, 1, 0, "success", green, ""}}, "W1 failed on c2-0000 (before any job)"},
-		"workflow file repaired":           {[]fakeRun{{1, 3, 0, "success", green, ""}, {1, 2, 0, "startup_failure", "", ""}}, ""},
-		"a daily run passed since":         {[]fakeRun{{1, 3, 0, "success", "gate=success", ""}, {1, 2, 0, "success", green, "schedule"}, broken}, ""},
-		"a person's run passed since":      {[]fakeRun{{1, 2, 0, "success", green, "workflow_dispatch"}, broken}, ""},
-		"a daily run passed before":        {[]fakeRun{{1, 3, 0, "failure", "test=failure", ""}, {1, 2, 0, "success", green, "schedule"}}, "W1 failed on c3-0000"},
-		"broken again after a daily run":   {[]fakeRun{{1, 3, 0, "failure", "test=failure", ""}, {1, 2, 0, "success", green, "schedule"}, broken}, "W1 failed on c3-0000"},
-		"a daily run failed since the fix": {[]fakeRun{{1, 3, 0, "failure", "test=failure", "schedule"}, {1, 2, 0, "success", green, ""}, broken}, ""},
-		"only a daily run failed":          {[]fakeRun{{1, 2, 0, "failure", "test=failure", "schedule"}, {1, 1, 0, "success", green, ""}}, ""},
-		"two jobs share a name":            {[]fakeRun{{1, 1, 0, "failure", "test=failure test=success", ""}}, "(test)"},
+		"all pass":                       {[]fakeRun{green, once(2, "success", pass)}, ""},
+		"the newest failed":              {[]fakeRun{green, red}, "trunk is broken: CI failed on c2-0000 (gate, test)"},
+		"a scan ran out of time":         {[]fakeRun{green, once(2, "timed_out", "scan=timed_out")}, "CI failed on c2-0000 (scan)"},
+		"fixed since":                    {[]fakeRun{green, red, once(3, "success", pass)}, ""},
+		"fixed, listed out of order":     {[]fakeRun{once(3, "success", pass), red, green}, ""},
+		"another workflow passed since":  {[]fakeRun{green, red, {number: 3, results: []string{"success"}, jobs: []string{pass}, workflow: 2}}, "CI failed on c2-0000"},
+		"next one unfinished":            {[]fakeRun{green, red, once(3, "", "")}, "CI failed on c2-0000"},
+		"next one cancelled":             {[]fakeRun{green, red, once(3, "cancelled", "test=cancelled gate=failure")}, "CI failed on c2-0000"},
+		"next one skipped the tests":     {[]fakeRun{green, red, once(3, "success", docs)}, "CI failed on c2-0000 (test)"},
+		"150 merges skipped the tests":   {quiet, "CI failed on c2-0000 (test)"},
+		"fixed before one that skips":    {[]fakeRun{green, red, once(3, "success", pass), once(4, "success", docs)}, ""},
+		"jobs passed one after another":  {[]fakeRun{green, red, once(3, "failure", "lint=failure test=success"), once(4, "success", "lint=success gate=success")}, ""},
+		"passed in a cancelled run":      {[]fakeRun{green, red, once(3, "cancelled", "test=success"), once(4, "success", docs)}, ""},
+		"other job failed later":         {[]fakeRun{green, red, once(3, "failure", "lint=failure "+pass)}, "CI failed on c3-0000 (lint)"},
+		"cancelled, so its gate failed":  {[]fakeRun{green, once(2, "cancelled", "test=cancelled gate=failure")}, ""},
+		"only the newest unfinished":     {[]fakeRun{green, once(2, "", "")}, ""},
+		"never got to a job":             {[]fakeRun{green, once(2, "startup_failure", "")}, "CI failed on c2-0000 (before any job)"},
+		"workflow file repaired":         {[]fakeRun{green, once(2, "startup_failure", ""), once(3, "success", docs)}, ""},
+		"workflow file still broken":     {[]fakeRun{green, once(2, "startup_failure", ""), once(3, "cancelled", "")}, "CI failed on c2-0000 (before any job)"},
+		"two jobs share a name":          {[]fakeRun{green, once(2, "failure", "test=failure test=success")}, "(test)"},
+		"running again":                  {[]fakeRun{green, {number: 2, results: []string{"failure", ""}, jobs: []string{fail, ""}}}, "CI failed on c2-0000 (gate, test)"},
+		"passed when it ran again":       {[]fakeRun{green, {number: 2, results: []string{"failure", "success"}, jobs: []string{fail, pass}}}, ""},
+		"repeat cancelled":               {[]fakeRun{green, {number: 2, results: []string{"failure", "cancelled"}, jobs: []string{fail, "test=cancelled"}}}, "CI failed on c2-0000 (gate, test)"},
+		"two repeats cancelled":          {[]fakeRun{green, {number: 2, results: []string{"failure", "cancelled", "cancelled"}, jobs: []string{fail, "", ""}}}, "CI failed on c2-0000 (gate, test)"},
+		"repeat of a cancelled run":      {[]fakeRun{green, {number: 2, results: []string{"cancelled", ""}, jobs: []string{"gate=failure", ""}}}, ""},
+		"passed, then a repeat stopped":  {[]fakeRun{green, {number: 2, results: []string{"failure", "success", "cancelled"}, jobs: []string{fail, pass, ""}}}, ""},
+		"a daily run passed since":       {[]fakeRun{green, red, once(3, "success", "renamed=success").on("schedule"), once(4, "success", docs)}, ""},
+		"a person's run passed since":    {[]fakeRun{green, red, once(3, "success", pass).on("workflow_dispatch")}, ""},
+		"a daily run failed too":         {[]fakeRun{green, red, once(3, "failure", fail).on("schedule")}, "CI failed on c2-0000 (gate, test)"},
+		"a daily run passed before":      {[]fakeRun{green, once(2, "success", pass).on("schedule"), once(3, "failure", fail)}, "CI failed on c3-0000"},
+		"broken again after a daily run": {[]fakeRun{green, red, once(3, "success", pass).on("schedule"), once(4, "failure", fail)}, "CI failed on c4-0000"},
+		"only a daily run failed":        {[]fakeRun{green, once(2, "failure", fail).on("schedule")}, ""},
+		"a fork's branch has the name":   {[]fakeRun{green, red, once(3, "success", pass).on("pull_request")}, "CI failed on c2-0000"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			paused, reason, err := (&brokenMainPause{repo: "o/r", fetch: fakeMain(tc.runs...)}).Paused(context.Background())
+			paused, reason, err := pauseOn(fakeMain(tc.runs)).Paused(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,11 +169,23 @@ func TestBrokenMainPause(t *testing.T) {
 			}
 		})
 	}
+	t.Run("workflow turned off since", func(t *testing.T) {
+		other := once(1, "success", pass)
+		other.workflow = 2
+		if paused, reason, err := pauseOn(fakeMain([]fakeRun{other, red}, 1)).Paused(context.Background()); paused || err != nil {
+			t.Errorf("paused=%v reason=%q err=%v", paused, reason, err)
+		}
+	})
 }
 
 // An answer that is missing or incomplete is an error, which stops the loop too.
 func TestBrokenMainPauseNeedsAWholeAnswer(t *testing.T) {
-	good := fakeMain(fakeRun{1, 1, 0, "failure", "test=failure", ""})
+	runs := []fakeRun{
+		once(1, "success", "test=success"),
+		{number: 2, results: []string{"failure", "cancelled"}, jobs: []string{"test=failure", ""}},
+		once(3, "success", "test=skipped"),
+	}
+	good := fakeMain(runs)
 	replace := func(part, reply string) func(context.Context, []string) ([]byte, error) {
 		return func(ctx context.Context, args []string) ([]byte, error) {
 			if strings.Contains(strings.Join(args, " ")+"$", part) {
@@ -121,26 +197,57 @@ func TestBrokenMainPauseNeedsAWholeAnswer(t *testing.T) {
 			return good(ctx, args)
 		}
 	}
+	if paused, _, err := pauseOn(good).Paused(context.Background()); !paused || err != nil {
+		t.Fatalf("the whole answer: paused=%v err=%v", paused, err)
+	}
+	const oneRun = `{"workflow_runs":[{"id":3,"event":"%s","workflow_id":%d,"run_number":3,"run_attempt":%d,"status":"completed","conclusion":"%s"}]}`
 	for name, fetch := range map[string]func(context.Context, []string) ([]byte, error){
-		"repository unreadable":  replace("repos/o/r$", ""),
-		"no default branch":      replace("repos/o/r$", `{}`),
-		"runs unreadable":        replace("/actions/runs -f", ""),
-		"no runs":                replace("/actions/runs -f", `{"workflow_runs":[]}`),
-		"nothing has finished":   fakeMain(fakeRun{1, 2, 0, "", "", ""}, fakeRun{1, 1, 0, "cancelled", "test=cancelled", ""}),
-		"run without its result": replace("/actions/runs -f", `{"workflow_runs":[{"id":1,"event":"push","workflow_id":1,"run_number":1,"status":"completed"}]}`),
-		"run without a workflow": replace("/actions/runs -f", `{"workflow_runs":[{"id":1,"event":"push","run_number":1,"status":"completed","conclusion":"success"}]}`),
-		"no list of runs":        replace("/actions/runs -f", `{}`),
-		"daily runs unreadable":  replace("event=schedule", ""),
-		"run of another event":   replace("event=schedule", `{"workflow_runs":[{"id":1,"event":"pull_request","workflow_id":1,"run_number":2,"status":"completed","conclusion":"success"}]}`),
-		"jobs unreadable":        replace("/jobs?", ""),
-		"no jobs list":           replace("/jobs?", `[{}]`),
-		"no pages of jobs":       replace("/jobs?", `[]`),
-		"job without its result": replace("/jobs?", `[{"jobs":[{"name":"test"}]}]`),
+		"repository unreadable":     replace("repos/o/r$", ""),
+		"no default branch":         replace("repos/o/r$", `{}`),
+		"nothing has passed":        fakeMain(runs[1:2]),
+		"passed runs unreadable":    replace("status=success", ""),
+		"failed runs unreadable":    replace("status=failure", ""),
+		"cancelled runs unreadable": replace("status=cancelled", ""),
+		"no list of runs":           replace("status=failure", `{}`),
+		"run without its result":    replace("status=failure", fmt.Sprintf(oneRun, "push", 1, 1, "")),
+		"run without a workflow":    replace("status=failure", fmt.Sprintf(oneRun, "push", 0, 1, "failure")),
+		"run without its attempt":   replace("status=failure", fmt.Sprintf(oneRun, "push", 1, 0, "failure")),
+		"run of another event":      replace("event=schedule", fmt.Sprintf(oneRun, "pull_request", 1, 1, "success")),
+		"daily runs unreadable":     replace("event=schedule", ""),
+		"attempt unreadable":        replace("/attempts/1$", ""),
+		"attempt without a result":  replace("/attempts/1$", `{"id":2,"conclusion":null}`),
+		"reply for another run":     replace("/attempts/1$", `{"id":9,"conclusion":"success"}`),
+		"failed jobs unreadable":    replace("/attempts/1/jobs?", ""),
+		"later jobs unreadable":     replace("/runs/3/jobs?", ""),
+		"no jobs list":              replace("/jobs?", `[{}]`),
+		"no pages of jobs":          replace("/jobs?", `[]`),
+		"job without its result":    replace("/jobs?", `[{"jobs":[{"name":"test"}]}]`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if paused, reason, err := (&brokenMainPause{repo: "o/r", fetch: fetch}).Paused(context.Background()); err == nil {
+			if paused, reason, err := pauseOn(fetch).Paused(context.Background()); err == nil {
 				t.Errorf("paused=%v reason=%q and no error", paused, reason)
 			}
 		})
 	}
+	t.Run("workflow state unreadable", func(t *testing.T) {
+		if paused, _, _ := pauseOn(replace("/workflows/1$", "")).Paused(context.Background()); !paused {
+			t.Error("an unreadable state cleared the failure")
+		}
+	})
+}
+
+// healthyMainReplies has what a loop asks about the checks of main when all of
+// them pass.
+func healthyMainReplies(repo string) map[string]string {
+	replies := map[string]string{"api repos/" + repo: `{"default_branch":"main"}`}
+	for _, today := range []time.Time{time.Now(), time.Now().Add(time.Hour)} {
+		list := fmt.Sprintf("api -X GET repos/%s/actions/runs -f branch=main -f event=push -f created=>=%s -f status=",
+			repo, today.Add(-lookBack).UTC().Format(time.DateOnly))
+		replies[list+"success -f per_page=1"] = `{"workflow_runs":[{"id":1,"name":"CI","event":"push","workflow_id":9,
+			"run_number":1,"run_attempt":1,"head_sha":"abc","status":"completed","conclusion":"success"}]}`
+		for _, status := range slices.Concat(failedStatuses, unsettledStatuses) {
+			replies[list+status+" -f per_page=100"] = `{"workflow_runs":[]}`
+		}
+	}
+	return replies
 }

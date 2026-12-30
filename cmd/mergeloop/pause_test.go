@@ -81,24 +81,18 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	if err := fs.Parse([]string{"--max-merges-per-tick", "4", "--pause-variable", "", "--pause-label", ""}); err != nil {
 		t.Fatal(err)
 	}
-	installMergeLoopFakeGH(t, `case "$*" in
-  "api repos/o/r") echo '{"default_branch":"main"}' ;;
-  *actions/runs*) echo '{"workflow_runs":[{"id":1,"name":"CI","event":"push","workflow_id":1,"run_number":1,"run_attempt":1,"head_sha":"abc","status":"completed","conclusion":"'"$CONCLUSION"'"}]}' ;;
-  *) exit 1 ;;
-esac
-`)
+	installCloudGH(t, healthyMainReplies("o/r"))
 	d, err := newDriver("o/r", opts)
 	if err != nil {
 		t.Fatalf("newDriver: %v", err)
 	}
-	t.Setenv("CONCLUSION", "success")
 	if d.MaxMergesPerTick != 4 || d.Pause == nil {
 		t.Errorf("driver cap=%d pause=%v", d.MaxMergesPerTick, d.Pause)
 	}
 	if paused, _, err := d.Pause.Paused(context.Background()); paused || err != nil {
 		t.Errorf("fresh state dir: paused=%v err=%v, want running", paused, err)
 	}
-	t.Setenv("CONCLUSION", "failure") // Its jobs can't be read, so this is an error.
+	installCloudGH(t, nil)
 	if _, _, err := d.Pause.Paused(context.Background()); err == nil {
 		t.Error("the loop does not look at main's checks")
 	}
@@ -182,10 +176,9 @@ func TestRepoLabelPause(t *testing.T) {
 func TestCloudSessionCannotReadThePauseVariable(t *testing.T) {
 	const label = "api repos/o/r/issues?state=open&per_page=1&labels=mergeloop-paused"
 	t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
-	calls := installCloudGH(t, map[string]string{label: `[]`,
-		"api repos/o/r": `{"default_branch":"main"}`,
-		"api -X GET repos/o/r/actions/runs -f branch=main -f event=push -f per_page=100": `{"workflow_runs":[
-			{"id":1,"name":"CI","event":"push","workflow_id":1,"run_number":1,"run_attempt":1,"head_sha":"abc","status":"completed","conclusion":"success"}]}`})
+	replies := healthyMainReplies("o/r")
+	replies[label] = `[]`
+	calls := installCloudGH(t, replies)
 	paused := func(args ...string) (bool, error) {
 		t.Helper()
 		var opts options
