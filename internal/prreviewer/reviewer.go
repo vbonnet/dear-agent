@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 // ReviewEvent is the GitHub pull request review action to submit.
@@ -62,6 +64,14 @@ type PR struct {
 	BaseRefOID string    `json:"baseRefOid"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 	IsDraft    bool      `json:"isDraft"`
+	Author     Author    `json:"author"`
+	// IsCrossRepository is true when the head branch is in a fork.
+	IsCrossRepository bool `json:"isCrossRepository"`
+}
+
+// Author is the account that opened a pull request, as gh writes it.
+type Author struct {
+	Login string `json:"login"`
 }
 
 // Runner executes external commands behind a testable boundary.
@@ -81,9 +91,10 @@ func (ExecRunner) Run(ctx context.Context, name string, args []string, stdin str
 
 // IsolatedRunner executes review providers with the GitHub credentials removed
 // from their environment and outside the operator's checkout. Pull request
-// titles and diffs are attacker-controlled text that reaches an agentic
-// provider, so the provider must not hold the poller's write credentials and
-// must not be able to reach the working tree through a relative path.
+// titles and diffs can carry words that an attacker wrote, and they reach an
+// agentic provider, so the provider is not handed the poller's credentials and
+// cannot reach the working tree through a relative path. It is not a sandbox: a
+// login that gh or Git keeps on disk stays readable (SPEC, Residual Risk).
 type IsolatedRunner struct {
 	// Dir is the provider working directory; the OS temp dir is used when empty.
 	Dir string
@@ -266,6 +277,11 @@ func reviewRepo(ctx context.Context, cfg Config, runner Runner, st state, repo s
 	if err != nil {
 		return nil, []error{fmt.Errorf("list PRs for %s: %w", repo, err)}
 	}
+	if len(prs) >= cfg.Limit {
+		// Anyone can open pull requests, so enough new ones push the owner's off
+		// this page. The pass must not look complete then.
+		fmt.Fprintf(stdout, "external-pr-reviewer: %s: inspected only the %d most recently updated pull requests; raise the limit to reach older ones\n", repo, cfg.Limit)
+	}
 	var (
 		results  []Result
 		failures []error
@@ -286,6 +302,14 @@ func reviewRepo(ctx context.Context, cfg Config, runner Runner, st state, repo s
 func (cfg *Config) setDefaults() error {
 	if len(cfg.Repos) == 0 {
 		return errors.New("at least one --repo is required")
+	}
+	for _, repo := range cfg.Repos {
+		// The owner decides whose pull requests are reviewed, so a host or URL in
+		// front of it must not be read as one.
+		owner, name, ok := strings.Cut(repo, "/")
+		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("repository %q is not in owner/name form", repo)
+		}
 	}
 	if cfg.Limit <= 0 {
 		cfg.Limit = 50
@@ -318,8 +342,9 @@ func (cfg *Config) applyProviderDefaults() {
 	if len(cfg.CodexCmd) == 0 {
 		// The provider runs in a scratch directory, which Codex does not treat
 		// as trusted; codex exec hard-exits there without this flag
-		// (agm/internal/agent/codex_trust.go).
-		cfg.CodexCmd = []string{"codex", "exec", "--skip-git-repo-check", "-"}
+		// (agm/internal/agent/codex_trust.go). The sandbox is named because the
+		// operator's own Codex configuration may set a wider one.
+		cfg.CodexCmd = []string{"codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "-"}
 	}
 	if cfg.ProviderTimeout <= 0 {
 		cfg.ProviderTimeout = 10 * time.Minute
@@ -363,7 +388,7 @@ func listPRs(ctx context.Context, cfg Config, runner Runner, repo string, limit 
 	// a page full of drafts would otherwise hide every reviewable pull request.
 	// The bounded page is ordered by most recent update so an older pull request
 	// that just moved is inspected instead of being pinned outside the page.
-	args := []string{"pr", "list", "--repo", repo, "--state", "open", "--draft=false", "--search", "sort:updated-desc", "--limit", strconv.Itoa(limit), "--json", "number,title,headRefOid,baseRefOid,updatedAt,isDraft"}
+	args := []string{"pr", "list", "--repo", repo, "--state", "open", "--draft=false", "--search", "sort:updated-desc", "--limit", strconv.Itoa(limit), "--json", "number,title,headRefOid,baseRefOid,updatedAt,isDraft,author,isCrossRepository"}
 	out, err := runGH(ctx, cfg, runner, args, "")
 	if err != nil {
 		return nil, err
@@ -396,6 +421,14 @@ func handlePR(ctx context.Context, cfg Config, runner Runner, st state, repo str
 	res := Result{Repo: repo, PRNumber: pr.Number, HeadSHA: pr.HeadRefOID}
 	if pr.IsDraft {
 		res.Skipped, res.Reason = true, "draft"
+		return res, nil
+	}
+	// The providers are agents that run as the operator, and what they answer is
+	// posted in public. A stranger's title or diff could tell one to read a local
+	// file and put it in the review, so it must not reach a provider at all.
+	if !safegit.TrustedPRAuthor(repo, pr.Author.Login, pr.IsCrossRepository) {
+		res.Skipped, res.Reason = true, "untrusted-author"
+		fmt.Fprintf(stdout, "external-pr-reviewer: skipping %s: not opened by the repository owner or Dependabot from a branch in the repository\n", key)
 		return res, nil
 	}
 	if st[key] == reviewedIdentity(pr) {

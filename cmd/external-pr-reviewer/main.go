@@ -47,6 +47,10 @@ the primary review and Gemini/AGY for a best-effort secondary review, then posts
 through the GitHub reviews API (gh api) bound to the inspected commit, as the
 current operator. Default event is COMMENT.
 
+Reviews only pull requests that the repository owner or Dependabot opened from a
+branch in that repository, and names the others it skips. The providers run as
+you, so pull requests that anyone else opened are kept from them.
+
 flags:
 `)
 		fs.PrintDefaults()
