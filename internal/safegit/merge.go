@@ -77,11 +77,24 @@ type MergeConfig struct {
 	ConfigPath string
 
 	// config is the loaded P4 config (nil/empty → P4 gates skipped). flakeState
-	// tracks per-check reruns across watch attempts so max_retries is honoured.
+	// tracks per-check reruns across watch attempts so max_retries is honoured,
+	// and does so for each PR, since a stack merge judges more than one.
 	// Both are populated by SafeMergeContext; flakeState is a reference type so
 	// it survives the by-value copy into watchMerge/attemptMerge.
 	config     *Config
-	flakeState map[string]int
+	flakeState map[int]map[string]int
+}
+
+// flakeRetries returns the rerun counts of cfg.PRNumber, which stay the same map
+// for the whole run.
+func (cfg MergeConfig) flakeRetries() map[string]int {
+	if cfg.flakeState == nil {
+		return map[string]int{} // Only without SafeMergeContext, in tests.
+	}
+	if cfg.flakeState[cfg.PRNumber] == nil {
+		cfg.flakeState[cfg.PRNumber] = map[string]int{}
+	}
+	return cfg.flakeState[cfg.PRNumber]
 }
 
 // AuditEntry is written to the JSONL audit log on each merge attempt.
@@ -161,7 +174,7 @@ func SafeMergeContext(ctx context.Context, cfg MergeConfig) error {
 		return stoppedBeforeRequest(cfg.PRNumber, fmt.Errorf("loading %s: %w", ConfigFileName, err))
 	}
 	cfg.config = loaded
-	cfg.flakeState = map[string]int{}
+	cfg.flakeState = map[int]map[string]int{}
 
 	if cfg.Watch {
 		return watchMerge(ctx, cfg)
@@ -340,7 +353,7 @@ func checkCIGate(ctx context.Context, cfg MergeConfig, baseRef string) error {
 		// the valve returns nil and we surface the original CI error.
 		if cfg.config != nil && len(cfg.config.FlakyChecks) > 0 {
 			if fvErr := runGate(ctx, "flake", func() error {
-				return checkFlakeValve(cfg.PRNumber, cfg.Repo, cfg.config, cfg.flakeState)
+				return checkFlakeValve(cfg.PRNumber, cfg.Repo, cfg.config, cfg.flakeRetries())
 			}); fvErr != nil {
 				appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "flake-valve: "+fvErr.Error())
 				fmt.Fprintln(os.Stderr, "safe-merge: flake valve: "+fvErr.Error())
@@ -356,18 +369,21 @@ func checkCIGate(ctx context.Context, cfg MergeConfig, baseRef string) error {
 }
 
 // checkFreshnessGate is gate 5, the last provider read before the merge.
-func checkFreshnessGate(ctx context.Context, cfg MergeConfig, baseRef, headSHA string, lower []stackedPR) error {
+func checkFreshnessGate(ctx context.Context, cfg MergeConfig, baseRef, headSHA string, stacked bool, lower []stackedPR) error {
 	// Gate 5: independently resolve the live base and prove it is an ancestor of
 	// the exact gated head. Running this last means a branch update and subsequent
 	// CI cycle are only ever requested for a PR that cleared every other gate.
-	// A PR with open ones below it is never updated: that adds a merge commit,
-	// and a stack has to be linear to merge.
+	// A PR in a stack is never updated, the lowest one included: that adds a
+	// merge commit, and a stack has to be linear to merge.
 	var liveBase liveBaseSnapshot
 	if err := runGate(ctx, "freshness", func() error {
 		var err error
 		liveBase, err = checkBranchFreshness(ctx, cfg.PRNumber, cfg.Repo,
-			baseRef, headSHA, cfg.DryRun || len(lower) > 0)
-		return err
+			baseRef, headSHA, cfg.DryRun || stacked)
+		if err != nil {
+			return err
+		}
+		return checkLowerFreshness(ctx, cfg.Repo, lower)
 	}); err != nil {
 		if errors.Is(err, ErrBranchUpdateRequested) {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "branch_update_requested",
@@ -379,7 +395,7 @@ func checkFreshnessGate(ctx context.Context, cfg MergeConfig, baseRef, headSHA s
 			return err
 		}
 		appendAuditEntry(cfg.Repo, cfg.PRNumber, "gate_check", "freshness: "+err.Error())
-		if len(lower) > 0 {
+		if stacked {
 			err = errors.Join(err, errRebaseStack)
 		}
 		return fmt.Errorf("base-freshness gate: %w", err)
@@ -512,7 +528,7 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 	if err != nil {
 		return err
 	}
-	if err := checkFreshnessGate(ctx, cfg, attemptState.BaseRefName, headInfo.SHA, lower); err != nil {
+	if err := checkFreshnessGate(ctx, cfg, attemptState.BaseRefName, headInfo.SHA, stacked, lower); err != nil {
 		return err
 	}
 

@@ -2,9 +2,12 @@ package safegit
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,16 +138,101 @@ func TestStackMergeSendsOneRequest(t *testing.T) {
 	}
 }
 
-// SAFEGIT-55: the audit log names every pull request that a merge landed.
+// SAFEGIT-55: a completed stack merge leaves an audit entry for each pull
+// request that it landed, and its last read compares the stack with main.
 func TestStackMergeAuditsEachPullRequest(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", dir)
-	reportLowerMerged(MergeConfig{PRNumber: 7, Repo: "o/r"}, []stackedPR{{Number: 5}, {Number: 6}})
-	log, err := os.ReadFile(filepath.Join(dir, "safe-merge-audit.jsonl"))
+	replies := stackReplies()
+	const callAsync = "api -X PUT repos/o/r/pulls/7/merge-async -f merge_method=squash -f sha=" + cloudHead
+	replies[callAsync] = `{}`
+	log := cloudGH(t, replies)
+
+	// Once the merge was asked for, the pull request reads as merged.
+	gh := filepath.Join(filepath.Dir(log), "gh")
+	script, err := os.ReadFile(gh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(log), "merged with its stack through PR #7"); got != 2 {
-		t.Errorf("%d audit entries, want 2:\n%s", got, log)
+	merged := fmt.Sprintf("#!/bin/sh\nif [ \"$*\" = %q ] && grep -q merge-async '%s'; then echo '%s'; exit; fi\n",
+		callPull, log, cloudPull("closed", "unknown", true))
+	if err := os.WriteFile(gh, []byte(merged+string(script)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SafeMergeContext(context.Background(), MergeConfig{PRNumber: 7, Repo: "o/r", Stack: true}); err != nil {
+		t.Fatal(err)
+	}
+	audit, err := os.ReadFile(filepath.Join(dir, "safe-merge-audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var landed []int
+	for line := range strings.Lines(string(audit)) {
+		var entry AuditEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Event == "merged" {
+			landed = append(landed, entry.PR)
+		}
+	}
+	if !slices.Equal(landed, []int{7, 6}) {
+		t.Errorf("the audit log says that %v merged, want 7 and 6:\n%s", landed, audit)
+	}
+
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _, _ := strings.Cut(string(calls), callAsync)
+	reads := strings.Split(strings.TrimSpace(before), "\n")
+	last := slices.Index(reads, callLowerCmp)
+	if last < 0 || last < slices.Index(reads, "api repos/o/r/compare/"+lowerHead+"..."+cloudHead) {
+		t.Errorf("PR 6 must be compared with main after PR 7 with its branch:\n%s", before)
+	}
+	for _, read := range reads[max(last, 0)+1:] {
+		if read != callLowerPull && read != callBaseRef {
+			t.Errorf("%q comes between the comparison with main and the merge", read)
+		}
+	}
+}
+
+// SAFEGIT-55: one pull request must not use up another's flaky-check retries.
+func TestStackMergeCountsFlakyRetriesPerPullRequest(t *testing.T) {
+	top := MergeConfig{PRNumber: 7, flakeState: map[int]map[string]int{}}
+	lower := top
+	lower.PRNumber = 6
+	top.flakeRetries()["Build"]++
+	if got := lower.flakeRetries()["Build"]; got != 0 {
+		t.Errorf("PR 6 starts with %d retries spent, want 0", got)
+	}
+	again := top // Each watch attempt gets a copy.
+	if got := again.flakeRetries()["Build"]; got != 1 {
+		t.Errorf("PR 7 has %d retries spent on its next attempt, want 1", got)
+	}
+}
+
+// SAFEGIT-56: a branch update adds a merge commit, and a stack has to stay linear. That
+// holds for the lowest pull request too, which has nothing below it.
+func TestStackMergeNeverUpdatesABranch(t *testing.T) {
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	replies := cloudReplies()
+	replies[callPull] = strings.Replace(cloudPull("open", "behind", false), `"number":7,`, `"number":7,`+stackField, 1)
+	replies[callStack] = `{"number":43,"pull_requests":[
+		{"number":7,"state":"open","head":{"sha":"` + cloudHead + `"}},
+		{"number":8,"state":"open","head":{"sha":"5"}}]}`
+	replies[callCompare] = `{"status":"diverged","base_commit":{"sha":"` + cloudBase + `"},"merge_base_commit":{"sha":"` + lowerHead + `"}}`
+	log := cloudGH(t, replies)
+	err := SafeMergeContext(context.Background(), MergeConfig{PRNumber: 7, Repo: "o/r"})
+	if err == nil || !strings.Contains(err.Error(), "rebase the stack") {
+		t.Errorf("got %v, want the way to rebase a stack", err)
+	}
+	calls, readErr := os.ReadFile(log)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if strings.Contains(string(calls), "-X PUT") {
+		t.Errorf("a stacked branch was updated:\n%s", calls)
 	}
 }

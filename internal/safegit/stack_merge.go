@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -24,6 +25,9 @@ type stackedPR struct {
 	Head     struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
+
+	// baseRef is the branch that the gates saw the pull request aimed at.
+	baseRef string
 }
 
 // lowerUnmerged returns the open pull requests below prNum in its stack, from
@@ -106,7 +110,7 @@ func checkLowerStack(ctx context.Context, cfg MergeConfig, now time.Time, stackN
 	}
 	fmt.Fprintf(os.Stderr, "safe-merge: PR #%d merges together with %s\n", cfg.PRNumber, list)
 
-	for _, pr := range lower {
+	for i, pr := range lower {
 		part := cfg
 		part.PRNumber = pr.Number
 		state, err := checkPullRequestGates(ctx, part, now)
@@ -116,14 +120,22 @@ func checkLowerStack(ctx context.Context, cfg MergeConfig, now time.Time, stackN
 		if state.HeadRefOid != pr.Head.SHA {
 			return nil, fmt.Errorf("PR #%d moved from head %s to %s while it was checked; retry", pr.Number, pr.Head.SHA, state.HeadRefOid)
 		}
-		// Never ask GitHub to update a lower branch: that adds a merge commit
-		// below the others, and a stack has to be linear to merge.
-		if _, err := checkBranchFreshness(ctx, pr.Number, cfg.Repo, state.BaseRefName, pr.Head.SHA, true); err != nil {
-			return nil, errors.Join(fmt.Errorf("PR #%d below it doesn't contain its base: %w", pr.Number, err), errRebaseStack)
-		}
+		lower[i].baseRef = state.BaseRefName
 	}
 	fmt.Fprintf(os.Stderr, "safe-merge: ✓ every gate passes on %s too\n", list)
 	return lower, nil
+}
+
+// checkLowerFreshness proves that every lower pull request contains its base. It
+// goes from the top down, so that the lowest one, the only one on the target
+// branch, is compared with it by the last provider read before the merge.
+func checkLowerFreshness(ctx context.Context, repo string, lower []stackedPR) error {
+	for _, pr := range slices.Backward(lower) {
+		if _, err := checkBranchFreshness(ctx, pr.Number, repo, pr.baseRef, pr.Head.SHA, true); err != nil {
+			return fmt.Errorf("PR #%d below it doesn't contain its base: %w", pr.Number, err)
+		}
+	}
+	return nil
 }
 
 // checkStackGate runs checkLowerStack as a gate. A pull request outside a stack
