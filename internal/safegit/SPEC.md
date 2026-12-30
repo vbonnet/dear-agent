@@ -122,6 +122,12 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-53** While the session cannot use the provider's GraphQL interface, when a consumer asks for one pull request's author, labels, or origin, the system shall answer from the provider's REST interface in the form its GraphQL client prints, and shall fail when the reply has no list of labels, since a label can hold a merge.
 
+**SAFEGIT-54** When a pull request to merge has open pull requests below it in its stack, the system shall name them and refuse the merge unless the operator asked for the stack, since the provider merges them along with it.
+
+**SAFEGIT-55** When the operator asks for the stack, the system shall check every open pull request below the requested one against the same gates and base freshness before it asks for the merge, shall refuse the merge when one fails, was closed without merging or moved meanwhile, shall end those checks with the comparison of the lowest one with the target branch, and shall write an audit entry for each one merged.
+
+**SAFEGIT-56** When a pull request in a stack does not contain its live base, the system shall report how to rebase the stack and shall not request a branch update, since the merge commit of an update leaves a stack that the provider does not merge.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
