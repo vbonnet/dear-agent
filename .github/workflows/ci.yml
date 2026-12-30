@@ -111,10 +111,16 @@ jobs:
 
       - name: Name this shard's Go cache
         id: go-cache-name
-        run: echo "prefix=go-tests-${{ matrix.os }}-${{ matrix.shard }}-" >> "$GITHUB_OUTPUT"
+        env:
+          PREFIX: go-tests-${{ matrix.os }}-${{ matrix.shard }}-
+          SUMS: ${{ hashFiles('go.mod', 'go.sum') }}
+        run: printf 'prefix=%s\nsums=%s\nkey=%s\n' "$PREFIX" "$SUMS" "$PREFIX$SUMS-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Restore this shard's Go cache
         id: go-cache
+        # The daily run compiles everything, so that the cache it saves holds
+        # only what today's code needs and doesn't grow from day to day.
+        if: github.event_name != 'schedule'
         uses: actions/cache/restore@v6
         with:
           path: &go-cache-paths |
@@ -123,9 +129,9 @@ jobs:
             ~/Library/Caches/go-build
           # The run ID never matches, so this restores the newest cache: one for
           # the same go.sum if there is one, or else the one before it.
-          key: ${{ steps.go-cache-name.outputs.prefix }}${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
+          key: ${{ steps.go-cache-name.outputs.key }}
           restore-keys: |
-            ${{ steps.go-cache-name.outputs.prefix }}${{ hashFiles('go.mod', 'go.sum') }}-
+            ${{ steps.go-cache-name.outputs.prefix }}${{ steps.go-cache-name.outputs.sums }}-
             ${{ steps.go-cache-name.outputs.prefix }}
 
       - name: Install tmux (macOS)
@@ -211,11 +217,11 @@ jobs:
         if: >-
           ${{ github.event_name != 'pull_request'
           && (github.event_name != 'push'
-          || !contains(steps.go-cache.outputs.cache-matched-key, hashFiles('go.mod', 'go.sum'))) }}
+          || !contains(steps.go-cache.outputs.cache-matched-key, steps.go-cache-name.outputs.sums)) }}
         uses: actions/cache/save@v6
         with:
           path: *go-cache-paths
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+          key: ${{ steps.go-cache-name.outputs.key }}
 
   # Reports the required "Build & Test (<os>)" contexts for the shards above.
   # It always runs, on Linux for both names, and passes only when every shard

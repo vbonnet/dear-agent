@@ -45,8 +45,8 @@ Required-status workflow. Core test jobs:
   [`cmd/test-shard`](../../cmd/test-shard) decides the split, and each package
   is in exactly one shard. The second shard also builds, vets and lints. Each
   shard restores a Go cache of its own, which only runs outside pull requests
-  save: daily, and when `go.sum` changes. A pure documentation PR skips these
-  jobs, because it cannot change what they produce.
+  save: daily, from scratch, and when `go.sum` changes. A pure documentation PR
+  skips these jobs, because it cannot change what they produce.
 - **Build & Test** — the two required contexts. It always runs and passes only
   when every shard passed or nothing that builds had changed.
 - **CI Gateway** — aggregate summary of the path-scoped jobs, and a **required
