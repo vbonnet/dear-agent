@@ -16,6 +16,11 @@
 // With --dry-run, no pull request is changed: step 3a only says what it would
 // do, and safe-merge checks its gates without merging.
 //
+// A Claude Code cloud session has no GraphQL, and so no `gh pr`. There the
+// list and the branch update go through internal/safegit's REST route, which
+// merges the base into the branch because REST offers no rebase. The squash
+// merge leaves the same single commit on the base either way.
+//
 // Usage:
 //
 //	babysit-prs [--repo owner/name] [--limit N] [--cap N] [--timeout dur] [--dry-run]
@@ -31,6 +36,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 const usage = `babysit-prs — serial PR updater + merger
@@ -49,7 +56,9 @@ Flags:
 
 babysit-prs lists every open non-draft PR, rebases any that are BEHIND, then
 delegates each merge to the safe-merge binary (which enforces all guards and
-performs a TOCTOU-safe squash merge).
+performs a TOCTOU-safe squash merge). In a Claude Code cloud session, a PR
+that is BEHIND gets its base merged in instead, because GitHub offers no
+rebase there.
 
 See docs/design-safe-merge.md for the merge predicate details.
 `
@@ -187,7 +196,7 @@ func parseFlags(argv []string) (config, error) {
 	return cfg, nil
 }
 
-// openPR is the minimal PR record we need from gh pr list.
+// openPR is the minimal PR record we need from the list of open PRs.
 type openPR struct {
 	Number      int    `json:"number"`
 	Title       string `json:"title"`
@@ -283,6 +292,9 @@ func callSafeMerge(cfg config, prNum int) error {
 // A dry run only says so, since the update rewrites the PR's branch and starts
 // its checks again.
 func updateBranch(repo string, prNum int, dryRun bool) error {
+	if safegit.RESTOnlySession() {
+		return cloudUpdateBranch(repo, prNum, dryRun)
+	}
 	if dryRun {
 		fmt.Printf("  [dry-run] would rebase PR #%d if it is behind its base\n", prNum)
 		return nil
@@ -313,6 +325,9 @@ func updateBranch(repo string, prNum int, dryRun bool) error {
 // listOpenPRs returns open, non-draft PRs up to limit. Pass cap+1 to ensure
 // the backpressure check is accurate when open-PR count equals cap exactly.
 func listOpenPRs(repo string, limit int) ([]openPR, error) {
+	if safegit.RESTOnlySession() {
+		return cloudListOpenPRs(repo)
+	}
 	args := []string{
 		"pr", "list",
 		"--state", "open",

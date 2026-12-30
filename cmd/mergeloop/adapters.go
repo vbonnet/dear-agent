@@ -49,6 +49,10 @@ type ghPR struct {
 		Login string `json:"login"`
 	} `json:"author"`
 	IsCrossRepository bool `json:"isCrossRepository"`
+
+	// unread says why only the list's own fields are known. Labels, merge state
+	// and reviews are then missing, so the pull request has to wait.
+	unread string
 }
 
 // trustedPRAuthor reports whether mergeloop may act on a PR. The repo is
@@ -69,7 +73,11 @@ func trustedPRAuthor(r ghPR, repo string) bool {
 // incomplete.
 const restChangedFileCap = 3000
 
-func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
+// listOpenPRs returns every open PR up to maxOpen+1.
+func listOpenPRs(ctx context.Context, repo string, maxOpen int) ([]ghPR, error) {
+	if safegit.RESTOnlySession() {
+		return cloudOpenPRs(ctx, repo, maxOpen)
+	}
 	args := []string{
 		"pr", "list", "--state", "open",
 		"--json", "number,title,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
@@ -85,6 +93,14 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	var listed []ghPR
 	if err := json.Unmarshal(out, &listed); err != nil {
 		return nil, fmt.Errorf("parsing gh pr list: %w", err)
+	}
+	return listed, nil
+}
+
+func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
+	listed, err := listOpenPRs(ctx, repo, maxOpen)
+	if err != nil {
+		return nil, err
 	}
 	// Backpressure counts every open PR, so decide overflow before filtering
 	// by author: dropping strangers' PRs first could bring the count under the
@@ -114,6 +130,11 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	}
 	for _, r := range raw {
 		pr := toPR(r, nil)
+		if r.unread != "" {
+			pr.ChangedFilesError, pr.CheckProjectionError = r.unread, r.unread
+			prs = append(prs, pr)
+			continue
+		}
 		files, truncated, err := fetchFiles(ctx, r.Number, repo)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -197,9 +218,15 @@ func ghChangedFiles(ctx context.Context, pr int, repo string) ([]string, bool, e
 // flattenChangedFiles returns every path on either side of each change and
 // whether the list reached the provider's cap.
 func flattenChangedFiles(pages [][]restChangedFile) ([]string, bool, error) {
+	if len(pages) == 0 {
+		return nil, false, errors.New("changed-file reply has no pages")
+	}
 	var paths []string
 	count := 0
-	for _, page := range pages {
+	for i, page := range pages {
+		if page == nil {
+			return nil, false, fmt.Errorf("changed-file page %d has no list", i+1)
+		}
 		for _, f := range page {
 			count++
 			if f.Filename == "" {

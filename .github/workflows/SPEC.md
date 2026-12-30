@@ -26,6 +26,8 @@
 
 **DECL-WORKFLOW-17** When a cross-platform clean install starts, the system shall supersede an older run only for the same pull request and keep unrelated pull requests, scheduled runs and manual dispatches independent.
 
+**DECL-WORKFLOW-18** When CI tests a change to a build input, the system shall run every Go package of the module in exactly one test shard per operating system, and shall report the required "Build & Test" contexts as passed only when every shard passed.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/declarative_runtime_guardrails.feature`
@@ -41,4 +43,5 @@
   observable result protocol.
 - Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.
 - Gemini fallback (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` exercises the review step with paginated GitHub responses.
+- Test shards (DECL-WORKFLOW-18): `cmd/test-shard/split_test.go` compares the workflow's matrix with the split and runs the reporting step on each outcome.
 - Clean-install scheduling (DECL-WORKFLOW-17) is exercised by `tests/workflows/cross_platform_test.go` with the workflow's actual event filters and group expression.
