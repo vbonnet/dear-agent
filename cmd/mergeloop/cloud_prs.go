@@ -33,7 +33,7 @@ func cloudOpenPRs(ctx context.Context, repo string, maxOpen int) ([]ghPR, error)
 		}
 		listed.Author.Login = p.Author
 		// The caller only counts the rest, so they need no read of their own.
-		if overCap || !trustedPRAuthor(listed, repo) {
+		if overCap || !safegit.TrustedPRAuthor(repo, p.Author, p.IsCrossRepository) {
 			prs = append(prs, listed)
 			continue
 		}
