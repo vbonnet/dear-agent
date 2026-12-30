@@ -1,9 +1,69 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// fakeCommands puts a gh and a safe-merge on PATH that log their calls. gh
+// runs ghCases, the branches of a shell case on its arguments, and refuses
+// every other call. The returned function reads the log, one call per line.
+func fakeCommands(t *testing.T, ghCases string) func() string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	scripts := map[string]string{
+		"gh": "case \"$*\" in\n" + ghCases + "\n*) echo \"HTTP 403: refused: $*\" >&2; exit 1 ;;\nesac\n",
+		// Without this, a test could reach the real safe-merge.
+		"safe-merge": "exit 0\n",
+	}
+	for name, body := range scripts {
+		script := "#!/bin/sh\nprintf '%s\\n' \"" + name + " $*\" >> '" + log + "'\n" + body
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() string {
+		calls, err := os.ReadFile(log)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(calls)
+	}
+}
+
+const laptopList = `"pr list "*) echo '[{"number":7,"title":"T","headRefName":"b","isDraft":false},{"number":8,"title":"D","headRefName":"d","isDraft":true}]' ;;`
+
+// BPR-08: a dry run changes no pull request, its branch included.
+func TestRun_DryRunChangesNothing(t *testing.T) {
+	calls := fakeCommands(t, laptopList+`
+"pr update-branch "*) ;;`)
+	if err := run([]string{"--repo", "o/r", "--dry-run"}); err != nil {
+		t.Fatal(err)
+	}
+	if log := calls(); strings.Contains(log, "update-branch") || !strings.Contains(log, "safe-merge --pr 7 --repo o/r --dry-run\n") {
+		t.Errorf("dry run made these calls:\n%s", log)
+	}
+}
+
+// BPR-01, BPR-03 and BPR-04: a ready pull request is rebased, then handed to
+// safe-merge; a draft is left alone.
+func TestRun_UpdatesThenMerges(t *testing.T) {
+	calls := fakeCommands(t, laptopList+`
+"pr update-branch "*) ;;`)
+	if err := run([]string{"--repo", "o/r"}); err != nil {
+		t.Fatal(err)
+	}
+	log := calls()
+	update := strings.Index(log, "gh pr update-branch --rebase 7 --repo o/r\n")
+	merge := strings.Index(log, "safe-merge --pr 7 --repo o/r\n")
+	if update < 0 || merge < update || strings.Contains(log, "8") {
+		t.Errorf("run made these calls:\n%s", log)
+	}
+}
 
 // --- parseRepoFromURL ---
 
