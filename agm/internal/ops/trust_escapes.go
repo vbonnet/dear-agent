@@ -189,9 +189,12 @@ func indexEscapeOwners(repo string) (*escapeIndex, error) {
 		// pull request, or an escape already recorded for it. Attributing
 		// without it could blame the wrong session or record a duplicate, so
 		// fail rather than proceed on partial evidence.
-		events, err := readTrustEvents(sessionName)
+		events, skipped, err := readTrustEventsCounted(sessionName)
 		if err != nil {
 			return nil, fmt.Errorf("read trust log for %s: %w", sessionName, err)
+		}
+		if skipped > 0 {
+			return nil, fmt.Errorf("read trust log for %s: skipped %d malformed line(s)", sessionName, skipped)
 		}
 		for _, e := range events {
 			idx.add(repo, sessionName, e)

@@ -143,6 +143,33 @@ func TestTrustRecordEscapes_FailsOnUnreadableLog(t *testing.T) {
 	}
 }
 
+func TestTrustRecordEscapes_RejectsDamagedEvidence(t *testing.T) {
+	setupTrustDir(t)
+	if err := os.MkdirAll(trustDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The owner is readable, but the damaged line may already record this escape.
+	const log = `{"event_type":"success","session_name":"author","repo":"owner/project","pr_number":42}
+{"event_type":"escaped_failure","session_name":"author","repo":"owner/project","pr_number":42,"detail":"main red at sha=abc, class=gating-gap, source=private-marker"
+`
+	path := trustFilePath("author")
+	if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		_, err := TrustRecordEscapes(nil, &TrustRecordEscapesRequest{
+			Repo: "owner/project", DryRun: dryRun,
+			Escapes: []EscapeRef{{PRNumber: 42, MainSHA: "abc", Class: "gating-gap"}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "author") || strings.Contains(err.Error(), "private-marker") {
+			t.Errorf("dry run %v: want an error identifying the log without its contents, got %v", dryRun, err)
+		}
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != log {
+		t.Fatalf("damaged log must remain unchanged, read error = %v", err)
+	}
+}
+
 // TestTrustRecordEscapes_EarliestSessionWinsWhateverItsName names the author
 // so its log is read after the fixer's (directory order is by name): the
 // attribution must still go by when each session recorded the PR.
