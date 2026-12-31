@@ -185,6 +185,23 @@ func TestCloudListKeepsToTrustedPRs(t *testing.T) {
 	}
 }
 
+// MLC-15: a pull request stacked on another one waits here too, by the target
+// it has when it is read and not when it was listed.
+func TestCloudListLeavesStackedPRs(t *testing.T) {
+	const onMain, stacked = `"base":{"ref":"main"`, `"base":{"ref":"parent"`
+	replies := cloudListReplies(map[int]string{
+		43: strings.Replace(cloudPullJSON(43, "owner", "User"), onMain, stacked, 1),
+		42: cloudPullJSON(42, "owner", "User"),
+		41: cloudPullJSON(41, "owner", "User"),
+	})
+	replies[callCloudPull(41)] = strings.Replace(replies[callCloudPull(41)], onMain, stacked, 1)
+	installCloudGH(t, replies)
+	prs, err := passingLister().ListOpen(context.Background(), "owner/repo", 50)
+	if err != nil || len(prs) != 1 || prs[0].Number != 42 || prs[0].BaseRefName != "main" {
+		t.Errorf("ListOpen() = %+v, %v, want only #42, on main", prs, err)
+	}
+}
+
 // Most open pull requests can be drafts, so each read saved shortens a pass.
 func TestCloudListDoesNotReadDrafts(t *testing.T) {
 	draft := strings.Replace(cloudPullJSON(42, "owner", "User"), `"draft":false`, `"draft":true`, 1)

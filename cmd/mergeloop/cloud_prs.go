@@ -14,7 +14,7 @@ import (
 // REST's list leaves out whether a pull request can be merged, so each one the
 // loop may act on is read by itself too.
 
-const cloudPRFields = "number,title,state,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,labels,author,isCrossRepository,reviews"
+const cloudPRFields = "number,title,state,baseRefName,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,labels,author,isCrossRepository,reviews"
 
 func cloudOpenPRs(ctx context.Context, repo string, maxOpen int) ([]ghPR, error) {
 	listCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -28,7 +28,7 @@ func cloudOpenPRs(ctx context.Context, repo string, maxOpen int) ([]ghPR, error)
 	for _, p := range open {
 		listed := ghPR{
 			Number: p.Number, Title: p.Title, IsDraft: p.IsDraft,
-			HeadRefName: p.HeadRefName, HeadRefOid: p.HeadRefOid,
+			BaseRefName: p.BaseRefName, HeadRefName: p.HeadRefName, HeadRefOid: p.HeadRefOid,
 			IsCrossRepository: p.IsCrossRepository,
 		}
 		listed.Author.Login = p.Author

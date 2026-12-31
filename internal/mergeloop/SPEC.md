@@ -57,6 +57,10 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-24** When a pass has already handed the configured maximum number of merges to the merger, confirmed or not, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
 
+**MLP-29** When a review gate is configured, the driver shall hold a green pull request whose current code a required review does not cover, or whose reviews cannot be read, before it resolves a thread, spends merge allowance or merges; it shall audit the hold and shall leave the stall clock running, so a ready pull request that nobody reviews is reported.
+
+**MLP-30** When the driver hands a pull request to the merger, it shall supply the head commit and target branch it classified so the merger can refuse any observed mismatch before requesting the merge.
+
 ## Verification
 
 MLP-20 is proved for a Lean model of the classifier in

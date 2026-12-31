@@ -78,6 +78,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-31** When a pull request belongs to a stack and clears every merge gate, the system shall complete the merge at the exact gated head, since a pull request that satisfies every gate shall not be left unmergeable by the provider interface the system chose.
 
+**SAFEGIT-57** When the caller supplies an expected head commit or target branch, the system shall refuse before the provider merge command if the observed head or target differs from the corresponding expectation.
+
 **SAFEGIT-32** When the system cannot determine which merge interface a pull request requires, the system shall block the merge rather than assume one, since either assumption can merge through a path the provider refuses.
 
 **SAFEGIT-33** When the system merges a pull request, the base-freshness proof shall be the last provider observation the system makes before the merge, since any intervening round trip lets the target branch advance unobserved for that call's duration and voids the proof.

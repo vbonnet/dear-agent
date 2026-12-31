@@ -183,7 +183,9 @@ func TestStackMergeAuditsEachPullRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := SafeMergeContext(context.Background(), MergeConfig{PRNumber: 7, Repo: "o/r", Stack: true}); err != nil {
+	// The expected head and target are those of PR 7, not of the ones below it.
+	cfg := MergeConfig{PRNumber: 7, Repo: "o/r", Stack: true, ExpectedHead: cloudHead, ExpectedBase: "lower"}
+	if err := SafeMergeContext(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	audit, err := os.ReadFile(filepath.Join(dir, "safe-merge-audit.jsonl"))

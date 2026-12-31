@@ -35,6 +35,8 @@ type reviewStatus struct {
 	Commit string
 	// Completed reports whether that review finished.
 	Completed bool
+	clean     bool
+	ready     bool
 }
 
 // covers reports whether the status shows a finished review that satisfies want
@@ -82,10 +84,8 @@ func fetchIssueComments(prNum int, repo string) ([]issueComment, error) {
 // second one: a reviewer keeps a single one up to date, so anything else means
 // that something else wrote it or that its format changed.
 //
-// The status also carries a has_unresolved_findings flag, which is deliberately
-// not read. It is a snapshot from the end of the review and does not change when
-// the threads are resolved, so gating on it would strand a pull request whose
-// findings were all dealt with. The review-thread gate reads the threads.
+// The expected-reviewer gate checks completion only. Findings are a snapshot
+// from the end of the review. The review-thread gate reads the live threads.
 func findReviewStatus(comments []issueComment, login string) (*reviewStatus, error) {
 	var found *reviewStatus
 	for _, c := range comments {
@@ -115,15 +115,74 @@ func parseReviewStatus(body string) (*reviewStatus, error) {
 	}
 	var state struct {
 		CodeReview struct {
-			CommitSHA string `json:"commit_sha"`
-			Status    string `json:"status"`
+			CommitSHA             string          `json:"commit_sha"`
+			Status                string          `json:"status"`
+			HasAnyFindings        json.RawMessage `json:"has_any_findings"`
+			HasUnresolvedFindings json.RawMessage `json:"has_unresolved_findings"`
 		} `json:"code_review"`
+		SecurityReview json.RawMessage `json:"security_review"`
 	}
 	if err := json.Unmarshal([]byte(m[1]), &state); err != nil {
 		return nil, fmt.Errorf("parsing the state marker: %w", err)
 	}
+	code := state.CodeReview
+	clean := string(code.HasAnyFindings) == "false" && string(code.HasUnresolvedFindings) == "false"
+	// Legacy completed summaries can report both flags as null. A separate clean
+	// receipt is still required when the summary cannot attest to findings.
+	unknown := string(code.HasAnyFindings) == "null" && string(code.HasUnresolvedFindings) == "null"
 	return &reviewStatus{
-		Commit:    state.CodeReview.CommitSHA,
-		Completed: state.CodeReview.Status == "completed",
+		Commit:    code.CommitSHA,
+		Completed: code.Status == "completed",
+		clean:     clean,
+		ready:     (clean || unknown) && securityReviewClean(state.SecurityReview, code.CommitSHA),
 	}, nil
+}
+
+// Codex includes an all-null placeholder when no security review was run.
+// Once started, it must finish on the same commit and report both flags.
+// This affects clean evidence only, not the expected-reviewer participation gate.
+func securityReviewClean(raw json.RawMessage, commit string) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return true
+	}
+	var review struct {
+		CommitSHA             *string         `json:"commit_sha"`
+		Status                *string         `json:"status"`
+		HasAnyFindings        json.RawMessage `json:"has_any_findings"`
+		HasUnresolvedFindings json.RawMessage `json:"has_unresolved_findings"`
+	}
+	if err := json.Unmarshal(raw, &review); err != nil {
+		return false
+	}
+	if review.CommitSHA == nil && review.Status == nil &&
+		string(review.HasAnyFindings) == "null" && string(review.HasUnresolvedFindings) == "null" {
+		return true
+	}
+	return review.CommitSHA != nil && *review.CommitSHA == commit &&
+		review.Status != nil && *review.Status == "completed" &&
+		string(review.HasAnyFindings) == "false" && string(review.HasUnresolvedFindings) == "false"
+}
+
+// CodexSummary distinguishes a finished run from an explicit clean result.
+// Ready permits considering a separate receipt even on older status formats.
+type CodexSummary struct {
+	Ready       bool
+	CleanCommit string
+}
+
+// ReadCodexSummary returns nil for an unrelated comment. An unreadable or
+// incomplete summary blocks merging. The caller verifies the bot's identity.
+func ReadCodexSummary(body string) *CodexSummary {
+	if !strings.HasPrefix(body, codexSummaryHeader) {
+		return nil
+	}
+	status, err := parseReviewStatus(body)
+	if err != nil || !status.Completed || !validGitOID(status.Commit) || !status.ready {
+		return &CodexSummary{}
+	}
+	result := &CodexSummary{Ready: true}
+	if status.clean {
+		result.CleanCommit = status.Commit
+	}
+	return result
 }

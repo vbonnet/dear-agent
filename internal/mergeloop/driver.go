@@ -28,7 +28,9 @@ type Rebaser interface {
 // A non-nil error that is "not ready yet" (soak/bot/threads) is reported via
 // ErrNotReady so the loop treats it as wait-and-retry, not a hard failure.
 type Merger interface {
-	Merge(ctx context.Context, repo string, pr int) error
+	// It merges only pr.HeadSHA, the commit this pass classified and whose
+	// reviews it checked: a push in between has passed none of that.
+	Merge(ctx context.Context, repo string, pr PR) error
 }
 
 // AgentSpawner launches and tracks scoped agent sessions that edit code.
@@ -131,6 +133,7 @@ type Deps struct {
 	Merger  Merger
 	Spawner AgentSpawner
 	Threads ThreadResolver // nil = no thread resolution before merge
+	Reviews ReviewGate     // nil = the merge does not wait for reviews
 	Clock   func() time.Time
 	Audit   func(AuditEvent)
 	Metrics *Metrics
@@ -464,6 +467,10 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 				Detail: fmt.Sprintf("per-tick merge cap %d reached", d.MaxMergesPerTick)})
 			return cls.State, true
 		}
+		if d.reviewsHeld(ctx, pr) {
+			res.Skipped++
+			return cls.State, false
+		}
 		d.resolveBotThreads(ctx, pr)
 		return cls.State, d.doMerge(ctx, pr, now, res)
 	}
@@ -703,7 +710,7 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 		return true
 	}
 	res.MergeAttempts++
-	err := d.Deps.Merger.Merge(ctx, d.Repo, pr.Number)
+	err := d.Deps.Merger.Merge(ctx, d.Repo, pr)
 	if err != nil {
 		// "Not ready" (soak/bot/threads) is a wait, not a failure.
 		if isNotReady(err) {

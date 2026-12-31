@@ -397,3 +397,56 @@ func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *t
 		})
 	}
 }
+
+// SAFEGIT-57: a push between the caller's checks and the merge brings in code
+// the caller never saw. The head it did check still reaches the merge command.
+func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
+	const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	moved := strings.Repeat("e", 40)
+	merge := func(t *testing.T, expected, target string) (string, error) {
+		callLog := installMergeProvider(t, mergeProviderScenario{stack: "null"})
+		var err error
+		_ = captureStderr(t, func() {
+			err = SafeMerge(MergeConfig{
+				PRNumber:        7,
+				Repo:            "owner/repo",
+				SkipReviewCheck: true,
+				ExpectedHead:    expected,
+				ExpectedBase:    target,
+				WatchTimeout:    50 * time.Millisecond,
+				WatchInterval:   5 * time.Millisecond,
+				Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+			})
+		})
+		calls, readErr := os.ReadFile(callLog)
+		if readErr != nil {
+			t.Fatalf("read provider call log: %v", readErr)
+		}
+		return string(calls), err
+	}
+
+	t.Run("the head moved", func(t *testing.T) {
+		calls, err := merge(t, moved, "main")
+		if !errors.Is(err, ErrMergeNotRequested) || !strings.Contains(err.Error(), "head moved from "+moved) {
+			t.Errorf("SafeMerge error = %v, want a refusal that names the moved head", err)
+		}
+		if strings.Contains(calls, "pr merge ") {
+			t.Errorf("a moved head still reached the merge command:\n%s", calls)
+		}
+	})
+	t.Run("the target changed without a push", func(t *testing.T) {
+		calls, err := merge(t, currentHead, "release")
+		if !errors.Is(err, ErrMergeNotRequested) || strings.Contains(calls, "pr merge ") {
+			t.Fatalf("retargeted request should stop before merge: %v, calls %s", err, calls)
+		}
+	})
+	t.Run("the head is the one checked", func(t *testing.T) {
+		calls, err := merge(t, currentHead, "main")
+		if errors.Is(err, ErrMergeNotRequested) {
+			t.Errorf("SafeMerge refused the head the caller checked: %v", err)
+		}
+		if n := strings.Count(calls, "pr merge "); n != 1 {
+			t.Errorf("merge requests = %d, want 1:\n%s", n, calls)
+		}
+	})
+}
