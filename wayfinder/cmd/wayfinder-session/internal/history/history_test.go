@@ -257,7 +257,7 @@ func TestAppendEventMigratesLegacyHistoryBeforeWriting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal() error: %v", err)
 	}
-	if err := os.WriteFile(legacyPath, append(legacyData, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(legacyPath, legacyData, 0o600); err != nil {
 		t.Fatalf("write legacy history: %v", err)
 	}
 
@@ -379,8 +379,12 @@ func TestRead_CorruptedLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenFile() error = %v", err)
 	}
-	file.WriteString("{ corrupted json\n")
+	file.WriteString("{ corrupted json\n" + `{"type":"session.started"}`)
 	file.Close()
+
+	if got, err := h.Read(); err != nil || len(got) != 2 || got[1].Type != EventTypeSessionStarted {
+		t.Fatalf("missing final event before append: %v, %v", got, err)
+	}
 
 	// Write another valid event
 	if err := h.AppendEvent(EventTypePhaseCompleted, "PROBLEM", nil); err != nil {
@@ -393,9 +397,8 @@ func TestRead_CorruptedLine(t *testing.T) {
 		t.Fatalf("Read() error = %v", err)
 	}
 
-	// Should have 2 valid events (corrupted line skipped)
-	if len(events) != 2 {
-		t.Errorf("Read() returned %d events, want 2 (corrupted line should be skipped)", len(events))
+	if len(events) != 3 {
+		t.Errorf("Read() returned %d events, want 3 (corrupted line should be skipped)", len(events))
 	}
 }
 
