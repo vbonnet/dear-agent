@@ -416,6 +416,11 @@ func (f fetcher) jobs(ctx context.Context, repo string, id int64) ([]citrend.Job
 		}
 		if !f.past && j.CompletedAt.IsZero() { // live usage accrues until now
 			j.CompletedAt = f.now
+			// A job can start while we are still collecting pages. It had
+			// accrued no time at the instant we began the report.
+			if j.StartedAt.After(f.now) {
+				j.CompletedAt = j.StartedAt
+			}
 		}
 		jobs = append(jobs, citrend.Job{
 			Name: j.Name, OS: system(j.Labels), Conclusion: j.Conclusion,
