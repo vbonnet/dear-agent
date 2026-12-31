@@ -167,9 +167,9 @@ Exit codes:
   2  query/usage error
 
 Blockers detected, with their fixes:
-  DRAFT                   gh pr ready <n>   (once both reviews and the checks are clean
-                          and threads are resolved;
-                          human flips security/money/agent-governance PRs)
+  DRAFT                   ` + safegit.DraftApprovalPolicy + `
+                          For eligible PRs, run gh pr ready <n> once both
+                          reviews and checks are clean and threads are resolved.
   CONFLICTS               safe-rebase onto base, resolve, safe-push
   FAILING_REQUIRED_CHECK  fix the named check (gh pr checks <n>)
   PENDING_REQUIRED_CHECK  gh pr checks <n> --watch

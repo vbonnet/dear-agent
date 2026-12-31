@@ -178,3 +178,21 @@ rm -f -- \"$reply_file\"
 		t.Fatal("the complete normalized lifecycle must be detected")
 	}
 }
+
+func TestDraftAdviceRespectsHumanHolds(t *testing.T) {
+	pr := safegit.PRState{Number: 7, State: "OPEN", IsDraft: true, MergeStateStatus: "BEHIND"}
+	out := captureHuman(t, safegit.Diagnosis{
+		Repo: "owner/repo", PR: pr, Verdict: safegit.VerdictBlocked,
+		Blockers: safegit.ClassifyBlockers(pr, "owner/repo", nil, nil),
+	})
+	for source, advice := range map[string]string{"help": usage, "diagnosis": out} {
+		for _, want := range []string{"needs-human", "control surface", "docs/policies/autonomous-merge.ai.md"} {
+			if !strings.Contains(advice, want) {
+				t.Errorf("%s draft advice omits %q", source, want)
+			}
+		}
+	}
+	if strings.Contains(out, "gh pr update-branch") {
+		t.Errorf("unchanged draft recommends updating: %s", out)
+	}
+}

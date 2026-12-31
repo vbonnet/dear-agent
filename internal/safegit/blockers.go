@@ -106,6 +106,9 @@ func FetchPRState(ctx context.Context, prNum int, repo string) (PRState, error) 
 	return st, nil
 }
 
+// DraftApprovalPolicy keeps the CLI help and each draft diagnosis aligned.
+const DraftApprovalPolicy = "Respect needs-human and owner holds. Only a human may mark ready and merge security, money or billing, agent governance or agent control surface changes. See docs/policies/autonomous-merge.ai.md."
+
 // StateBlockers classifies only the blockers visible from PRState alone (no
 // thread or check queries). safe-merge runs this as its fast fail gate; the
 // full classifier layers threads and checks on top.
@@ -115,8 +118,8 @@ func StateBlockers(st PRState, repo string) []Blocker {
 		out = append(out, Blocker{
 			Code:   BlockDraft,
 			Detail: "the PR is a draft; GitHub will not merge drafts",
-			Fix: fmt.Sprintf("once both reviews and the checks are clean and threads are resolved: gh pr ready %d --repo %s  (security/money/agent-governance changes: a human flips and merges per the autonomous-merge policy)",
-				st.Number, repo),
+			Fix: fmt.Sprintf("%s For eligible PRs, once both reviews and checks are clean and threads are resolved, run gh pr ready %d --repo %s",
+				DraftApprovalPolicy, st.Number, repo),
 		})
 	}
 	if strings.EqualFold(st.Mergeable, "CONFLICTING") || strings.EqualFold(st.MergeStateStatus, "DIRTY") {
