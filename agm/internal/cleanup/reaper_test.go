@@ -484,9 +484,13 @@ func TestReap_Integration_RealGit(t *testing.T) {
 	// A PR was merged before the local "work" commit.
 	installReaperPRView(t)
 	setPR := func(state, branch, head, commit string) {
+		commits := "[]"
+		if commit != "" {
+			commits = fmt.Sprintf(`[{"oid":%q}]`, commit)
+		}
 		t.Setenv("PR_RESPONSE", fmt.Sprintf(
-			`{"state":%q,"headRefName":%q,"headRefOid":%q,"commits":[{"oid":%q}]}`,
-			state, branch, head, commit))
+			`{"state":%q,"headRefName":%q,"headRefOid":%q,"commits":%s}`,
+			state, branch, head, commits))
 	}
 	base := strings.TrimSpace(gittest.Run(t, repo, "rev-parse", "main"))
 	setPR("MERGED", "claude/ahead", base, base)
@@ -517,6 +521,7 @@ func TestReap_Integration_RealGit(t *testing.T) {
 	}
 	updated := strings.Repeat("d", 40)
 	for _, pr := range []struct{ head, commit string }{
+		{tip, ""},      // The head alone proves coverage with an empty list.
 		{tip, base},    // The returned commit list omits the head.
 		{updated, tip}, // GitHub merged main into the PR.
 	} {
