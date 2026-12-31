@@ -138,6 +138,17 @@ func TestStop(t *testing.T) {
 			last: "**Retro:** 2 of 8 steps failed.- **What broke:** a flaky test.",
 		},
 		{
+			name:   "a wrong count, when the record holds only the first part so far",
+			record: append(steps("a", 8, 2), saysIn("m1", "**Retro:** 0 of 8 steps failed.")),
+			last:   "**Retro:** 0 of 8 steps failed.\nNothing to change.",
+			want:   "2 of 8 steps failed",
+		},
+		{
+			name:   "the right count, when the record holds only the first part so far",
+			record: append(steps("a", 8, 2), saysIn("m1", "**Retro:** 2 of 8 steps failed.")),
+			last:   "**Retro:** 2 of 8 steps failed.\n- **What broke:** a flaky test.",
+		},
+		{
 			name:   "work after a retro, with no message in the record",
 			record: join(steps("a", 8, 2), []string{says(retro)}, steps("b", 6, 0)),
 			want:   "0 of 6 steps failed",

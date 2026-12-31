@@ -111,7 +111,9 @@ func readWork(path, lastMessage string) (work, error) {
 	if err != nil {
 		return work{}, err
 	}
-	inRecord := strings.HasSuffix(withoutSpace(last), withoutSpace(lastMessage))
+	// The record can hold the last message whole, or only its first parts so far.
+	recorded, final := withoutSpace(last), withoutSpace(lastMessage)
+	inRecord := strings.HasSuffix(recorded, final) || (hasRetro(last) && strings.HasPrefix(final, recorded))
 	if lastMessage != "" {
 		last = lastMessage
 	}
