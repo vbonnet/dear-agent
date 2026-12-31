@@ -74,6 +74,38 @@ func TestAppendAuditDurableRollsBackPartialAppend(t *testing.T) {
 	}
 }
 
+func TestAppendAuditDurableStartsAfterIncompleteTail(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "audit")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "override-audit.jsonl")
+	const fragment = `{"tool":"agm send-compact","allowed":tr`
+	if err := os.WriteFile(path, []byte(fragment), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OVERRIDE_AUDIT_DIR", dir)
+
+	if err := appendAuditDurable(context.Background(), durableTestEntry()); err != nil {
+		t.Fatalf("appendAuditDurable() error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != fragment {
+		t.Fatalf("audit lines = %q, want the fragment kept on its own line before the record", lines)
+	}
+	var entry auditEntry
+	if err := json.Unmarshal([]byte(lines[1]), &entry); err != nil {
+		t.Fatalf("durable record is not a complete JSON line after an incomplete tail: %v", err)
+	}
+	if !entry.Allowed || entry.Reason != durableTestEntry().Reason {
+		t.Fatalf("durable record = %+v", entry)
+	}
+}
+
 func TestAppendAuditDurableLockWaitHonorsContext(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "audit")
 	t.Setenv("OVERRIDE_AUDIT_DIR", dir)

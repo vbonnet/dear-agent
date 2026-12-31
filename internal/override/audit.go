@@ -126,8 +126,13 @@ func persistAuditEntry(ctx context.Context, f *os.File, b []byte) (os.FileInfo, 
 	if err != nil {
 		return nil, fmt.Errorf("inspect opened override audit file: %w", err)
 	}
-	written, err := auditWrite(f, b)
-	if err == nil && written != len(b) {
+	separator, err := auditTailSeparator(f, openedInfo)
+	if err != nil {
+		return nil, err
+	}
+	record := append(separator, b...)
+	written, err := auditWrite(f, record)
+	if err == nil && written != len(record) {
 		err = io.ErrShortWrite
 	}
 	if err != nil {
@@ -146,6 +151,38 @@ func persistAuditEntry(ctx context.Context, f *os.File, b []byte) (os.FileInfo, 
 		return nil, fmt.Errorf("close override audit file: %w", err)
 	}
 	return openedInfo, nil
+}
+
+// auditTailSeparator returns a newline when the file does not already end
+// with one. An earlier best-effort append can leave unterminated JSON, for
+// example when the disk filled; readers split on newlines and skip lines that
+// do not parse, so starting the durable record on a fresh line keeps it
+// readable instead of gluing it to that fragment. The fragment itself is kept
+// as evidence. The caller holds the audit lock.
+func auditTailSeparator(f *os.File, openedInfo os.FileInfo) ([]byte, error) {
+	if openedInfo.Size() == 0 {
+		return nil, nil
+	}
+	r, err := os.Open(f.Name())
+	if err != nil {
+		return nil, fmt.Errorf("read override audit tail: %w", err)
+	}
+	defer func() { _ = r.Close() }()
+	readInfo, err := r.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read override audit tail: %w", err)
+	}
+	if !os.SameFile(openedInfo, readInfo) {
+		return nil, errors.New("override audit path changed while its tail was read")
+	}
+	last := make([]byte, 1)
+	if _, err := r.ReadAt(last, openedInfo.Size()-1); err != nil {
+		return nil, fmt.Errorf("read override audit tail: %w", err)
+	}
+	if last[0] == '\n' {
+		return nil, nil
+	}
+	return []byte("\n"), nil
 }
 
 func verifyPersistedAudit(path, dir string, created bool, openedInfo os.FileInfo) error {
