@@ -100,9 +100,13 @@ func RotateBackups(sourcePath string, maxBackups int) error {
 func RestoreBackup(sourcePath string, backupNum int) error {
 	backupPath := fmt.Sprintf("%s.%d", sourcePath, backupNum)
 
-	// Verify backup exists
-	if _, err := os.Stat(backupPath); err != nil {
+	// Saving the live file can rotate out the requested backup.
+	data, err := os.ReadFile(backupPath)
+	if os.IsNotExist(err) {
 		return fmt.Errorf("backup not found: %s", backupPath)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read backup: %w", err)
 	}
 
 	// Backup current state first
@@ -110,12 +114,6 @@ func RestoreBackup(sourcePath string, backupNum int) error {
 		if _, err := CreateBackup(sourcePath); err != nil {
 			return fmt.Errorf("failed to backup current state: %w", err)
 		}
-	}
-
-	// Restore backup
-	data, err := os.ReadFile(backupPath)
-	if err != nil {
-		return fmt.Errorf("failed to read backup: %w", err)
 	}
 
 	if err := fileutil.AtomicWrite(sourcePath, data, 0600); err != nil {
