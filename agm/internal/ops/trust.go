@@ -73,7 +73,7 @@ func RecordTrustEventForSession(sessionName string, eventType TrustEventType, de
 
 // RecordTrustEventForManifest is RecordTrustEventForSession for callers that
 // hold the session manifest: the event also records the session's harness and
-// model, so evidence can be read per configuration.
+// model, so evidence can be read per configuration (see TrustBySubject).
 func RecordTrustEventForManifest(m *manifest.Manifest, eventType TrustEventType, detail string) error {
 	if m == nil || m.Name == "" {
 		return ErrInvalidInput("manifest", "a manifest with a session name is required")

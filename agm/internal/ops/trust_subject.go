@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
 
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
@@ -135,4 +138,146 @@ func lookupTrustSubject(ctx *OpContext, sessionName, sessionID string) trustLook
 		return trustLookup{Subject: subject, SessionID: m.SessionID, Attribution: TrustAttributionModelUnverified, Err: err}
 	}
 	return trustLookup{Subject: subject, SessionID: m.SessionID, Attribution: TrustAttributionResolved}
+}
+
+// TrustSubjectGroup selects how TrustBySubject groups events.
+type TrustSubjectGroup string
+
+// Recognized TrustSubjectGroup values.
+const (
+	TrustGroupHarness      TrustSubjectGroup = "harness"
+	TrustGroupModel        TrustSubjectGroup = "model"
+	TrustGroupHarnessModel TrustSubjectGroup = "harness-model"
+)
+
+// UnknownTrustSubject labels events recorded without a harness or model.
+const UnknownTrustSubject = "unknown"
+
+// TrustBySubjectRequest is the input for TrustBySubject.
+type TrustBySubjectRequest struct {
+	By TrustSubjectGroup `json:"by"`
+}
+
+// TrustSubjectEntry is the evidence recorded for one subject. It reports
+// counts, not a score: the reader judges what the counts mean.
+type TrustSubjectEntry struct {
+	Subject     string                 `json:"subject"`
+	Sessions    int                    `json:"sessions"`
+	TotalEvents int                    `json:"total_events"`
+	Counts      map[TrustEventType]int `json:"counts"`
+}
+
+// TrustBySubjectResult is the output of TrustBySubject.
+type TrustBySubjectResult struct {
+	By      TrustSubjectGroup   `json:"by"`
+	Entries []TrustSubjectEntry `json:"entries"`
+	// Incomplete names the sessions whose trust log could not be read to the
+	// end. Their events up to the failure are counted; the rest are missing,
+	// so the counts are a lower bound whenever this is non-empty.
+	Incomplete []TrustReadFailure `json:"incomplete,omitempty"`
+}
+
+// TrustReadFailure is one trust log that could not be read in full.
+type TrustReadFailure struct {
+	SessionName string `json:"session_name"`
+	Error       string `json:"error"`
+}
+
+// TrustBySubject pools every session's trust events by harness, model, or
+// both, so evidence about a configuration builds up across sessions.
+func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectResult, error) {
+	by := TrustGroupHarnessModel
+	if req != nil && req.By != "" {
+		by = req.By
+	}
+	switch by {
+	case TrustGroupHarness, TrustGroupModel, TrustGroupHarnessModel:
+	default:
+		return nil, ErrInvalidInput("by", "must be one of: harness, model, harness-model")
+	}
+
+	files, err := os.ReadDir(trustDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			// An empty list, not null: JSON readers should not have to
+			// tell "no subjects" from a missing field.
+			return &TrustBySubjectResult{By: by, Entries: []TrustSubjectEntry{}}, nil
+		}
+		return nil, ErrStorageError("trust-by-subject", err)
+	}
+
+	type acc struct {
+		sessions map[string]bool
+		entry    TrustSubjectEntry
+	}
+	groups := map[string]*acc{}
+	var incomplete []TrustReadFailure
+	for _, f := range files {
+		if f.IsDir() || filepath.Ext(f.Name()) != ".jsonl" {
+			continue
+		}
+		sessionName := f.Name()[:len(f.Name())-len(".jsonl")]
+		events, err := readTrustEvents(sessionName)
+		if err != nil {
+			incomplete = append(incomplete, TrustReadFailure{SessionName: sessionName, Error: err.Error()})
+		}
+		for _, e := range events {
+			key := trustSubjectKey(by, e)
+			g, ok := groups[key]
+			if !ok {
+				g = &acc{
+					sessions: map[string]bool{},
+					entry:    TrustSubjectEntry{Subject: key, Counts: map[TrustEventType]int{}},
+				}
+				groups[key] = g
+			}
+			g.sessions[trustSessionKey(sessionName, e)] = true
+			g.entry.TotalEvents++
+			g.entry.Counts[e.EventType]++
+		}
+	}
+
+	result := &TrustBySubjectResult{By: by, Entries: []TrustSubjectEntry{}, Incomplete: incomplete}
+	for _, g := range groups {
+		g.entry.Sessions = len(g.sessions)
+		result.Entries = append(result.Entries, g.entry)
+	}
+	sort.Slice(result.Entries, func(i, j int) bool {
+		a, b := result.Entries[i], result.Entries[j]
+		if a.TotalEvents != b.TotalEvents {
+			return a.TotalEvents > b.TotalEvents
+		}
+		return a.Subject < b.Subject
+	})
+	return result, nil
+}
+
+// trustSessionKey identifies the session an event belongs to. Logs are keyed
+// by session name and archived names can be reused, so one log can hold
+// several sessions; the session ID stamped on newer events tells them apart.
+// Events from before IDs were stamped count as one session per log.
+func trustSessionKey(logName string, e TrustEvent) string {
+	if e.SessionID != "" {
+		return "id:" + e.SessionID
+	}
+	return "log:" + logName
+}
+
+func trustSubjectKey(by TrustSubjectGroup, e TrustEvent) string {
+	orUnknown := func(s string) string {
+		if s == "" {
+			return UnknownTrustSubject
+		}
+		return s
+	}
+	switch by {
+	case TrustGroupHarness:
+		return orUnknown(e.Harness)
+	case TrustGroupModel:
+		return orUnknown(e.Model)
+	case TrustGroupHarnessModel:
+		return orUnknown(e.Harness) + "/" + orUnknown(e.Model)
+	default:
+		return UnknownTrustSubject
+	}
 }
