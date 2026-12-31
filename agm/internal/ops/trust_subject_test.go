@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
@@ -156,6 +158,112 @@ func TestRecordTrustEventForManifest_StampsSubject(t *testing.T) {
 	}
 }
 
+func TestTrustBySubject_PoolsAcrossSessions(t *testing.T) {
+	setupTrustDir(t)
+
+	record := func(m *manifest.Manifest, et TrustEventType) {
+		t.Helper()
+		if err := RecordTrustEventForManifest(m, et, ""); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+	a1 := &manifest.Manifest{Name: "a1", Harness: "claude-code", Model: "model-a"}
+	a2 := &manifest.Manifest{Name: "a2", Harness: "claude-code", Model: "model-a"}
+	b1 := &manifest.Manifest{Name: "b1", Harness: "codex-cli", Model: "model-b"}
+	record(a1, TrustEventSuccess)
+	record(a2, TrustEventSuccess)
+	record(a2, TrustEventQualityGateFailure)
+	record(b1, TrustEventFalseCompletion)
+	// An event from before subjects were recorded.
+	if err := RecordTrustEventForSession("legacy", TrustEventSuccess, ""); err != nil {
+		t.Fatalf("record legacy: %v", err)
+	}
+
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel})
+	if err != nil {
+		t.Fatalf("TrustBySubject: %v", err)
+	}
+	got := map[string]TrustSubjectEntry{}
+	for _, e := range res.Entries {
+		got[e.Subject] = e
+	}
+
+	a := got["claude-code/model-a"]
+	if a.Sessions != 2 || a.TotalEvents != 3 || a.Counts[TrustEventSuccess] != 2 || a.Counts[TrustEventQualityGateFailure] != 1 {
+		t.Errorf("claude-code/model-a = %+v", a)
+	}
+	if b := got["codex-cli/model-b"]; b.Sessions != 1 || b.Counts[TrustEventFalseCompletion] != 1 {
+		t.Errorf("codex-cli/model-b = %+v", b)
+	}
+	if u := got["unknown/unknown"]; u.Sessions != 1 || u.TotalEvents != 1 {
+		t.Errorf("unknown/unknown = %+v", u)
+	}
+	if res.Entries[0].Subject != "claude-code/model-a" {
+		t.Errorf("first entry = %q, want the subject with most events", res.Entries[0].Subject)
+	}
+
+	byHarness, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarness})
+	if err != nil {
+		t.Fatalf("TrustBySubject(harness): %v", err)
+	}
+	if len(byHarness.Entries) != 3 {
+		t.Errorf("harness groups = %d, want 3 (claude-code, codex-cli, unknown)", len(byHarness.Entries))
+	}
+}
+
+func TestTrustBySubject_InvalidGroup(t *testing.T) {
+	setupTrustDir(t)
+	if _, err := TrustBySubject(nil, &TrustBySubjectRequest{By: "role"}); err == nil {
+		t.Fatal("expected an invalid input error for an unknown grouping")
+	}
+}
+
+func TestTrustBySubject_NoData(t *testing.T) {
+	setupTrustDir(t)
+	res, err := TrustBySubject(nil, nil)
+	if err != nil {
+		t.Fatalf("TrustBySubject: %v", err)
+	}
+	if res.By != TrustGroupHarnessModel || res.Entries == nil || len(res.Entries) != 0 {
+		t.Errorf("empty store = %+v, want harness-model with an empty, non-nil entries list", res)
+	}
+	if b, err := json.Marshal(res); err != nil || !strings.Contains(string(b), `"entries":[]`) {
+		t.Errorf("empty store JSON = %s (%v), want \"entries\":[]", b, err)
+	}
+}
+
+// TestTrustBySubject_ReportsMalformedLines: a log with lines that are not
+// events still counts the good ones but is listed as incomplete, so a
+// damaged log doesn't read as complete evidence.
+func TestTrustBySubject_ReportsMalformedLines(t *testing.T) {
+	setupTrustDir(t)
+	if err := RecordTrustEventForManifest(&manifest.Manifest{Name: "damaged", Harness: "claude-code", Model: "m"}, TrustEventSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trustFilePath("broken"), []byte("null\n{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(trustFilePath("damaged"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{oops\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel})
+	if err != nil {
+		t.Fatalf("TrustBySubject: %v", err)
+	}
+	if len(res.Incomplete) != 2 || res.Incomplete[0].SessionName != "broken" || res.Incomplete[1].SessionName != "damaged" {
+		t.Fatalf("incomplete = %+v, want broken and damaged", res.Incomplete)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].Counts[TrustEventSuccess] != 1 {
+		t.Errorf("entries = %+v, want the one good event counted", res.Entries)
+	}
+}
+
 func TestLookupTrustSubject_ResolvesByName(t *testing.T) {
 	m := newManifest("sess-id-1", "worker-by-name", "/tmp/project")
 	m.Model = "model-a"
@@ -262,6 +370,30 @@ func TestRunQualityGates_ReportsTrustAttribution(t *testing.T) {
 	}
 }
 
+// TestTrustBySubject_CountsReusedNamesAsSeparateSessions: an archived
+// session's name can be reused, so one log may hold two sessions. The
+// stamped session ID keeps them apart; legacy events count once per log.
+func TestTrustBySubject_CountsReusedNamesAsSeparateSessions(t *testing.T) {
+	setupTrustDir(t)
+	for _, id := range []string{"first-id", "second-id"} {
+		m := &manifest.Manifest{Name: "reused", SessionID: id, Harness: "claude-code", Model: "m"}
+		if err := RecordTrustEventForManifest(m, TrustEventSuccess, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := TrustEvent{Timestamp: time.Now(), EventType: TrustEventSuccess, SessionName: "reused", Harness: "claude-code", Model: "m"}
+	if err := appendTrustEvent("reused", legacy); err != nil {
+		t.Fatal(err)
+	}
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].Sessions != 3 || res.Entries[0].TotalEvents != 3 {
+		t.Fatalf("entries = %+v, want 3 sessions (two IDs and the legacy log) and 3 events", res.Entries)
+	}
+}
+
 func TestTrustRecord_StampsSubjectFromSessionName(t *testing.T) {
 	setupTrustDir(t)
 	m := newManifest("sess-id-2", "gate-runner", "/tmp/project")
@@ -277,6 +409,33 @@ func TestTrustRecord_StampsSubjectFromSessionName(t *testing.T) {
 	}
 }
 
+func TestTrustBySubject_ReportsUnreadableLogs(t *testing.T) {
+	setupTrustDir(t)
+	if err := RecordTrustEventForManifest(&manifest.Manifest{Name: "partial", Harness: "claude-code", Model: "m"}, TrustEventSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A line longer than the scanner's buffer stops the read part-way.
+	f, err := os.OpenFile(trustFilePath("partial"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Repeat("x", 128*1024) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel})
+	if err != nil {
+		t.Fatalf("TrustBySubject: %v", err)
+	}
+	if len(res.Incomplete) != 1 || res.Incomplete[0].SessionName != "partial" || res.Incomplete[0].Error == "" {
+		t.Fatalf("incomplete = %+v, want the partial session with its error", res.Incomplete)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].Counts[TrustEventSuccess] != 1 {
+		t.Errorf("entries = %+v, want the event read before the failure still counted", res.Entries)
+	}
+}
+
 func TestRecordTrustEventForManifest_RejectsMissingManifest(t *testing.T) {
 	setupTrustDir(t)
 	if err := RecordTrustEventForManifest(nil, TrustEventSuccess, ""); err == nil {
@@ -284,6 +443,55 @@ func TestRecordTrustEventForManifest_RejectsMissingManifest(t *testing.T) {
 	}
 	if err := RecordTrustEventForManifest(&manifest.Manifest{Harness: "claude-code"}, TrustEventSuccess, ""); err == nil {
 		t.Error("manifest without a name: want an invalid-input error, got nil")
+	}
+}
+
+// TestTrustBySubject_ModelGroupingAndPartialSubjects pools by model alone,
+// keeps a half-known subject's known half, and breaks ties by name so the
+// order is the same on every run.
+func TestTrustBySubject_ModelGroupingAndPartialSubjects(t *testing.T) {
+	setupTrustDir(t)
+	for _, e := range []TrustEvent{
+		{EventType: TrustEventSuccess, Harness: "claude-code", Model: "m-b"},
+		{EventType: TrustEventSuccess, Harness: "codex-cli", Model: "m-b"},
+		{EventType: TrustEventSuccess, Harness: "claude-code", Model: "m-a"},
+		{EventType: TrustEventFalseCompletion, Harness: "", Model: "m-a"},
+		{EventType: TrustEventSuccess, Harness: "codex-cli", Model: ""},
+	} {
+		e.Timestamp, e.SessionName = time.Now(), "s-"+e.Harness+"-"+e.Model
+		if err := appendTrustEvent(e.SessionName, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	byModel, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, e := range byModel.Entries {
+		order = append(order, e.Subject)
+	}
+	// m-a and m-b tie at two events each, so they sort by name.
+	if strings.Join(order, ",") != "m-a,m-b,unknown" {
+		t.Errorf("model order = %v, want m-a,m-b,unknown", order)
+	}
+	if byModel.Entries[0].Sessions != 2 || byModel.Entries[0].Counts[TrustEventFalseCompletion] != 1 {
+		t.Errorf("m-a = %+v, want 2 sessions with one false_completion", byModel.Entries[0])
+	}
+
+	pairs, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, e := range pairs.Entries {
+		got[e.Subject] = e.TotalEvents
+	}
+	for _, want := range []string{"unknown/m-a", "codex-cli/unknown"} {
+		if got[want] != 1 {
+			t.Errorf("subject %s = %d events, want 1 (have %v)", want, got[want], got)
+		}
 	}
 }
 

@@ -73,7 +73,7 @@ func RecordTrustEventForSession(sessionName string, eventType TrustEventType, de
 
 // RecordTrustEventForManifest is RecordTrustEventForSession for callers that
 // hold the session manifest: the event also records the session's harness and
-// model, so evidence can be read per configuration.
+// model, so evidence can be read per configuration (see TrustBySubject).
 func RecordTrustEventForManifest(m *manifest.Manifest, eventType TrustEventType, detail string) error {
 	if m == nil || m.Name == "" {
 		return ErrInvalidInput("manifest", "a manifest with a session name is required")
@@ -418,19 +418,29 @@ func appendTrustEvent(sessionName string, event TrustEvent) error {
 	return nil
 }
 
-// readTrustEvents reads all trust events for a session from its JSONL file.
+// readTrustEvents reads all trust events for a session from its JSONL file,
+// skipping lines that are not valid events.
 func readTrustEvents(sessionName string) ([]TrustEvent, error) {
+	events, _, err := readTrustEventsCounted(sessionName)
+	return events, err
+}
+
+// readTrustEventsCounted is readTrustEvents that also says how many
+// non-empty lines it skipped because they were not valid events, so a
+// caller that reports completeness can tell a clean log from a damaged one.
+func readTrustEventsCounted(sessionName string) ([]TrustEvent, int, error) {
 	path := trustFilePath(sessionName)
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, 0, nil
 		}
-		return nil, fmt.Errorf("open trust log: %w", err)
+		return nil, 0, fmt.Errorf("open trust log: %w", err)
 	}
 	defer f.Close()
 
 	var events []TrustEvent
+	skipped := 0
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -438,15 +448,16 @@ func readTrustEvents(sessionName string) ([]TrustEvent, error) {
 			continue
 		}
 		var event TrustEvent
-		if err := json.Unmarshal(line, &event); err != nil {
-			continue // skip malformed lines
+		if err := json.Unmarshal(line, &event); err != nil || event.EventType == "" {
+			skipped++
+			continue
 		}
 		events = append(events, event)
 	}
 
 	if err := scanner.Err(); err != nil {
-		return events, fmt.Errorf("read trust log: %w", err)
+		return events, skipped, fmt.Errorf("read trust log: %w", err)
 	}
 
-	return events, nil
+	return events, skipped, nil
 }
