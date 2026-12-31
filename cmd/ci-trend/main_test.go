@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/citrend"
@@ -333,23 +334,29 @@ func TestLastDayFindsBilledWorkMissedByTheMonthlySample(t *testing.T) {
 func TestWaitingRunsAreNotBilled(t *testing.T) {
 	g := newGitHub(t, 100, "", "pull_request")
 	g.private = true
-	g.job.RunnerName, g.job.CompletedAt = "", time.Time{}
-	_, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--json")
-	var got report
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Usage) != 1 || got.Usage[0].Minutes != 0 {
-		t.Errorf("usage = %+v", got.Usage)
-	}
-	g.job.RunnerName = "r1" // now they work, for ten minutes so far
-	_, out, _ = call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--json")
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatal(err)
-	}
-	if int(got.Usage[0].Minutes) != 2*100*103 {
-		t.Errorf("usage = %+v", got.Usage)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// Exercise the live clock. A historical report cannot infer when
+		// an unfinished job ended.
+		time.Sleep(time.Until(g.job.CompletedAt))
+		g.job.CompletedAt = time.Time{}
+		for _, tt := range []struct {
+			runner string
+			want   int
+		}{
+			{"", 0},
+			{"r1", 2 * 100 * 103}, // ten Mac minutes per run so far
+		} {
+			g.job.RunnerName = tt.runner
+			_, out, _ := call(t, g.get, "--repo", "o/r", "--json")
+			var got report
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Usage) != 1 || int(got.Usage[0].Minutes) != tt.want {
+				t.Errorf("runner %q: usage %+v, want %d minutes", tt.runner, got.Usage, tt.want)
+			}
+		}
+	})
 }
 
 func TestUnreadableBillingIsNotFree(t *testing.T) {
