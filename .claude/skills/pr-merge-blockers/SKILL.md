@@ -30,7 +30,7 @@ threads or an out-of-date branch. See the DEAR retro
 
    | Blocker | Exact fix |
    |---|---|
-   | `DRAFT` | `gh pr ready <n>` once both reviews and the checks are clean and threads are resolved (humans flip security/money/agent-governance PRs) |
+   | `DRAFT` | Respect any `needs-human` label or owner hold. Under the [merge policy](../../../docs/policies/autonomous-merge.ai.md), only a human marks security, money, agent governance or agent control surface changes (including notifications) ready. For routine PRs without holds, run `gh pr ready <n>` once Codex (including any security review), Gemini and checks are clean and all threads are resolved. |
    | `CONFLICTS` | `safe-rebase` onto base, resolve, `safe-push` |
    | `FAILING_REQUIRED_CHECK` | fix the named check; known flakes get one rerun |
    | `PENDING_REQUIRED_CHECK` | `gh pr checks <n> --watch` |
