@@ -126,9 +126,19 @@ func TestTick_KillSwitchEngagedDuringAPassStopsTheNextMerge(t *testing.T) {
 			if len(reb.calls) != 0 {
 				t.Errorf("rebased %v after the kill switch engaged", reb.calls)
 			}
-			if !res.Paused || !strings.Contains(res.PauseReason, tc.wantInCause) || !hasAction(audits, "paused") {
-				t.Errorf("paused=%v reason=%q audits=%v, want an audited pause for %q",
-					res.Paused, res.PauseReason, auditActions(audits), tc.wantInCause)
+			if !res.Paused || !strings.Contains(res.PauseReason, tc.wantInCause) {
+				t.Errorf("paused=%v reason=%q, want a pause for %q", res.Paused, res.PauseReason, tc.wantInCause)
+			}
+			// The audit names the pull request the switch held: the next one in line.
+			held := tc.wantMerges + 1
+			var pauses []AuditEvent
+			for _, ev := range audits {
+				if ev.Action == "paused" {
+					pauses = append(pauses, ev)
+				}
+			}
+			if len(pauses) != 1 || pauses[0].PR != held || !strings.Contains(pauses[0].Detail, tc.wantInCause) {
+				t.Errorf("paused events = %+v, want one that holds #%d for %q", pauses, held, tc.wantInCause)
 			}
 			if res.Escalated != 0 || res.Stalled != 0 {
 				t.Errorf("escalated=%d stalled=%d, want neither for a paused PR", res.Escalated, res.Stalled)
