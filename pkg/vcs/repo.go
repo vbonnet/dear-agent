@@ -1,11 +1,13 @@
 package vcs
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -117,17 +119,46 @@ func (r *Repo) Commit(message string) (string, error) {
 	return r.commit(message)
 }
 
+// commitFiles mirrors commit --only: compare the named worktree files to
+// HEAD, not to the index. A staged edit can still exist after a local revert.
+func (r *Repo) commitFiles(message string, paths []string, deleting bool) (string, error) {
+	if len(paths) == 0 {
+		return "", nil
+	}
+	if !deleting {
+		// Let Git see new files without overwriting already staged content.
+		if err := r.run(append([]string{"add", "--intent-to-add", "--"}, paths...)...); err != nil {
+			return "", fmt.Errorf("stage: %w", err)
+		}
+	}
+	if err := r.command("rev-parse", "--verify", "--quiet", "HEAD").Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return "", fmt.Errorf("check HEAD: %w", err)
+		}
+		if deleting {
+			return "", nil // No committed files on an unborn branch.
+		}
+		return r.commit(message, paths...)
+	}
+	args := []string{"diff", "--relative", "--name-only", "--no-renames", "-z", "HEAD", "--"}
+	output, err := r.command(append(args, paths...)...).Output()
+	if err != nil {
+		return "", fmt.Errorf("check changes: %w", err)
+	}
+	changed := strings.Split(string(output), "\x00")
+	paths = slices.DeleteFunc(paths, func(path string) bool {
+		return !slices.Contains(changed, filepath.ToSlash(path))
+	})
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return r.commit(message, paths...)
+}
+
 func (r *Repo) commit(message string, paths ...string) (string, error) {
 	args := []string{"commit", "-m", message}
 	if len(paths) != 0 {
-		// Git words "nothing to commit" differently when other files changed.
-		changed, err := r.command(append([]string{"status", "--porcelain", "--"}, paths...)...).Output()
-		if err != nil {
-			return "", fmt.Errorf("git status: %w", err)
-		}
-		if len(changed) == 0 {
-			return "", nil
-		}
 		args = append(append(args, "--only", "--"), paths...)
 	}
 	cmd := r.command(args...)

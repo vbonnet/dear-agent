@@ -58,18 +58,12 @@ func (r *Repo) TrackChange(path, message string) (string, error) {
 		}
 	}
 
-	// Stage files
-	if err := r.StageFiles(filesToStage...); err != nil {
-		return "", fmt.Errorf("stage: %w", err)
-	}
-
 	// Format message if not provided
 	if message == "" {
 		message = fmt.Sprintf("memory: update %s", filepath.Base(relPath))
 	}
 
-	// Commit
-	return r.commit(message, filesToStage...)
+	return r.commitFiles(message, filesToStage, false)
 }
 
 // TrackDelete stages and commits a file deletion.
@@ -85,16 +79,15 @@ func (r *Repo) TrackDelete(path, message string) (string, error) {
 	}
 
 	// Commit only tracked deletions. A companion can still be in use.
-	paths := []string{relPath}
-	if comp := companionPath(relPath); comp != "" {
-		if _, err := os.Lstat(filepath.Join(r.dir, comp)); os.IsNotExist(err) {
-			tracked, err := r.command("ls-tree", "-z", "HEAD", "--", comp).Output()
-			if err != nil {
-				return "", fmt.Errorf("check deleted companion: %w", err)
-			}
-			if len(tracked) != 0 {
-				paths = append(paths, comp)
-			}
+	var paths []string
+	for _, candidate := range []string{relPath, companionPath(relPath)} {
+		if candidate == "" {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(r.dir, candidate)); os.IsNotExist(err) {
+			paths = append(paths, filepath.Clean(candidate))
+		} else if err != nil {
+			return "", fmt.Errorf("check deletion: %w", err)
 		}
 	}
 
@@ -102,5 +95,5 @@ func (r *Repo) TrackDelete(path, message string) (string, error) {
 		message = fmt.Sprintf("memory: delete %s", filepath.Base(relPath))
 	}
 
-	return r.commit(message, paths...)
+	return r.commitFiles(message, paths, true)
 }
