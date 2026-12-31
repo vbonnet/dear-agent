@@ -45,6 +45,16 @@ disambiguation in the ADRs.)
   Turn into a check / Probation / Retire) IN the retro — see
   [harness-hygiene](harness-hygiene.ai.md). Prefer "Turn into a check" so the
   prevention is deterministic, not prose.
+- When writing a full DEAR report on an agent-authored defect, run
+  `agm trust subjects --since 720h --markdown` if you have access. Keep this
+  evidence out of short retros and answers a program reads or posts.
+  Include the table and its UTC cutoff only if safe for the report's readers.
+  Omit private identifiers and raw diagnostics. Preserve the warning for
+  unreadable logs and describe partial counts as lower bounds. If there is
+  no table to share, say whether the command reported no events, the data
+  was unavailable, or the evidence was withheld. Use these 30 days of harness
+  and model data to choose a prevention. Counts alone cannot establish who
+  caused a defect.
 - Keep it short and specific — the prevention is the point, not the narrative.
 
 ## REMINDER
