@@ -192,6 +192,11 @@ func EnsureSymlinkBootstrap(cfg *Config) error {
 		return createSymlink(centralizedPath, dotfilePath)
 	}
 
+	// Moving the folder into itself would recreate it before its history is back
+	if centralizedPath == dotfilePath || requireContainedPath(dotfilePath, centralizedPath) == nil {
+		return fmt.Errorf("centralized storage %s is inside %s: choose a folder outside it", centralizedPath, dotfilePath)
+	}
+
 	// Step 3: Handle existing directory - migrate data
 	return migrateToSymlink(dotfilePath, centralizedPath)
 }

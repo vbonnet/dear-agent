@@ -222,6 +222,30 @@ func TestEnsureSymlinkBootstrap(t *testing.T) {
 		assertFileContents(t, filepath.Join(backups[0], "older"), "old")
 	})
 
+	t.Run("migration into the old folder leaves it alone", func(t *testing.T) {
+		root := t.TempDir()
+		home := makeAuthorityDir(t, filepath.Join(root, "home"))
+		local := makeAuthorityDir(t, filepath.Join(home, ".agm"))
+		ws := makeAuthorityDir(t, filepath.Join(local, "workspace"))
+		t.Setenv("HOME", home)
+		clearWorkspaceDiscoveryEnv(t)
+		history := filepath.Join(local, "history")
+		if err := os.WriteFile(history, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(writeRuntimeAuthorityConfig(t, root, ws, ".central"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureSymlinkBootstrap(cfg); err == nil {
+			t.Fatal("moved a folder into itself")
+		}
+		assertFileContents(t, history, "old")
+		if backups, err := filepath.Glob(local + ".backup.*"); err != nil || len(backups) != 0 {
+			t.Fatalf("backup left behind: %v, %v", backups, err)
+		}
+	})
+
 	t.Run("loaded dotfile mode does nothing", func(t *testing.T) {
 		home := physicalPath(t, t.TempDir())
 		t.Setenv("HOME", home)
