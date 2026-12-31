@@ -2,7 +2,6 @@ package hippocampus
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -22,7 +21,7 @@ func (h *Hippocampus) generateConsolidationArtifact(c *Consolidation) error {
 	)
 
 	// Write artifact
-	if err := os.WriteFile(artifactPath, []byte(content), 0o600); err != nil {
+	if _, err := writeNew(artifactPath, content); err != nil {
 		return fmt.Errorf("failed to write artifact: %w", err)
 	}
 

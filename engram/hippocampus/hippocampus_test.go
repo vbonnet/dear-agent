@@ -173,3 +173,32 @@ Also referenced ask-user-question-usage.ai.md.
 		seen[e] = true
 	}
 }
+
+func TestConsolidationCollisions(t *testing.T) {
+	d := filepath.Join(t.TempDir(), "summaries")
+	h, err := New(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Consolidation{SessionID: "blue"}
+	for _, id := range []string{"blue", "red"} {
+		c.SessionID = id
+		if err := h.generateConsolidationArtifact(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := os.ReadDir(d)
+	if err != nil || len(files) != 2 {
+		t.Errorf("summaries: %v, %v", files, err)
+	}
+	first, err := h.archiveSession("blue", "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.archiveSession("blue", "later"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(first); err != nil || string(b) != "original" {
+		t.Fatalf("first archive: %q, %v", b, err)
+	}
+}
