@@ -348,6 +348,9 @@ func TestParseConfigRequiredPersonas(t *testing.T) {
 		"gemini":                   "not in the registry",
 		"product-manager":          "cannot block",
 		"qa-engineer, qa-engineer": "listed twice",
+		"null":                     "no persona ID",
+		"qa-engineer, null":        "no persona ID",
+		"~, qa-engineer":           "no persona ID",
 	} {
 		if _, err := ParseConfig([]byte("required_personas: [" + ids + "]\n")); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", ids, err, want)

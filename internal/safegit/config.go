@@ -49,7 +49,7 @@ const DefaultReviewerTimeoutMinutes = 30
 type Config struct {
 	ExpectedReviewers []ExpectedReviewer `yaml:"expected_reviewers"`
 	// RequiredPersonas lists review persona IDs from the shared registry.
-	RequiredPersonas []string     `yaml:"required_personas"`
+	RequiredPersonas personaIDs   `yaml:"required_personas"`
 	FlakyChecks      []FlakyCheck `yaml:"flaky_checks"`
 	// ApprovalPolicy is the auto-approve decision taxonomy (DEAR retro
 	// 2026-06-12): AUTO-APPROVE by default, HUMAN only for the named high-stakes
@@ -171,6 +171,23 @@ func repoRoot() string {
 		return "."
 	}
 	return root
+}
+
+// personaIDs is a list of review persona IDs in which every entry must name one.
+type personaIDs []string
+
+// UnmarshalYAML refuses an empty entry. yaml.v3 leaves a null out of a list of
+// strings, so "[null]" would read as no required personas and turn the gate off.
+func (ids *personaIDs) UnmarshalYAML(node *yaml.Node) error {
+	var names []string
+	if err := node.Decode(&names); err != nil {
+		return err
+	}
+	if len(names) != len(node.Content) {
+		return fmt.Errorf("required_personas (line %d): an entry holds no persona ID", node.Line)
+	}
+	*ids = names
+	return nil
 }
 
 // ParseConfig decodes a .safe-merge.yml document. It is strict about unknown
