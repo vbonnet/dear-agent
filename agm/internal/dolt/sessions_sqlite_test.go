@@ -1,6 +1,7 @@
 package dolt
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,6 +61,43 @@ func TestSQLiteGetSessionByUUID_ClaudeUUID(t *testing.T) {
 	}
 	if found == nil || found.SessionID != codex.SessionID {
 		t.Fatalf("GetSessionByUUID(codex) = %#v, want session %q", found, codex.SessionID)
+	}
+}
+
+func TestSQLiteSessionLookup_DecodingFailureIsNotAMiss(t *testing.T) {
+	store := newLifecycleBoundaryAdapter(t)
+	m := NewTestManifest("worker-id", "worker")
+	m.Claude.UUID = "worker-uuid"
+	if got, err := store.GetSession(m.SessionID); got != nil || !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("absent ID = %+v, %v, want ErrSessionNotFound", got, err)
+	}
+	if got, err := store.ResolveIdentifier(m.SessionID); got != nil || !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("absent identifier = %+v, %v, want ErrSessionNotFound", got, err)
+	}
+	if got, err := store.GetSessionByName(m.Name); got != nil || err != nil {
+		t.Fatalf("absent name = %+v, %v, want a clean miss", got, err)
+	}
+	if got, err := store.GetSessionByUUID(m.Claude.UUID); got != nil || err != nil {
+		t.Fatalf("absent UUID = %+v, %v, want a clean miss", got, err)
+	}
+	if err := store.CreateSession(m); err != nil {
+		t.Fatal(err)
+	}
+	// A corrupt stored value can contain the same text as a missing-session error.
+	if _, err := store.Conn().ExecContext(t.Context(), `UPDATE agm_sessions SET status = 'session not found'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.GetSession(m.SessionID); got != nil || err == nil || errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("ID lookup = %+v, %v, want a decoding error", got, err)
+	}
+	if got, err := store.ResolveIdentifier(m.SessionID); got != nil || err == nil || errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("identifier lookup = %+v, %v, want a decoding error", got, err)
+	}
+	if got, err := store.GetSessionByName(m.Name); got != nil || err == nil {
+		t.Errorf("name lookup = %+v, %v, want a decoding error", got, err)
+	}
+	if got, err := store.GetSessionByUUID(m.Claude.UUID); got != nil || err == nil {
+		t.Errorf("UUID lookup = %+v, %v, want a decoding error", got, err)
 	}
 }
 

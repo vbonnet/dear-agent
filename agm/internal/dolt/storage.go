@@ -1,12 +1,16 @@
 package dolt
 
 import (
+	"errors"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/artifacts"
 	"github.com/vbonnet/dear-agent/agm/internal/logs"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 )
+
+// ErrSessionNotFound identifies a confirmed missing session, distinct from a failed read.
+var ErrSessionNotFound = errors.New("session not found")
 
 // Storage is the interface for session storage backends.
 // It embeds manifest.Store and retains legacy session methods.
@@ -17,7 +21,8 @@ type Storage interface {
 	// CreateSession inserts a new session (legacy — delegates to Create).
 	CreateSession(session *manifest.Manifest) error
 
-	// GetSession retrieves a session by ID (legacy — delegates to Get).
+	// GetSession retrieves a session by ID. A missing ID returns ErrSessionNotFound,
+	// possibly wrapped.
 	GetSession(sessionID string) (*manifest.Manifest, error)
 
 	// UpdateSession updates an existing session (legacy — delegates to Update).
