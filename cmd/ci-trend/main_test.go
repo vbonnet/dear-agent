@@ -261,6 +261,41 @@ func TestSkipsDoNotHideABrokenWorkflow(t *testing.T) {
 }
 
 // off.yml runs too, because it may have been on at that moment.
+func TestAsOfChecksTheCurrentAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		retry bool
+	}{
+		{"old runs being retried", true},
+		{"recent runs without start times", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGitHub(t, 4, "failure", "push")
+			cutoff := g.job.CompletedAt
+			for i := range g.runs {
+				r := &g.runs[i]
+				r.HeadBranch = "main"
+				r.StartedAt = time.Time{}
+				if tc.retry {
+					r.CreatedAt = r.CreatedAt.Add(-24 * time.Hour)
+					r.Attempt = 2
+					r.StartedAt = g.job.StartedAt
+				}
+				r.UpdatedAt = cutoff.Add(time.Minute)
+			}
+			g.job.CompletedAt = cutoff.Add(time.Minute)
+			if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {
+				t.Errorf("attempts still running at cutoff: exit %d\n%s", code, out)
+			}
+			g.job.CompletedAt = cutoff
+			code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+			if code != exitDegraded || !strings.Contains(out, "[broken] ci.yml") {
+				t.Errorf("attempts finished at cutoff: exit %d\n%s", code, out)
+			}
+		})
+	}
+}
+
 func TestAPastMomentKnowsOnlyWhatWasKnownThen(t *testing.T) {
 	g := newGitHub(t, 5, "failure", "schedule")
 	if _, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); !strings.Contains(out, "[broken] off.yml") {

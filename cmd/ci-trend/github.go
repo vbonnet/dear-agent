@@ -227,7 +227,12 @@ func (f fetcher) measure(ctx context.Context, repo, path string, runs map[int64]
 		ids = append(ids, id)
 		// GitHub only tells how a run ended, not that it was still going at that
 		// moment. Its jobs tell, and none of them may take longer than this.
-		if f.past && r.Conclusion != "skipped" && f.now.Sub(r.CreatedAt) < longestJob {
+		// A retry keeps the original creation time, even days later.
+		start := r.StartedAt
+		if start.IsZero() {
+			start = r.CreatedAt
+		}
+		if f.past && r.Conclusion != "skipped" && f.now.Sub(start) < longestJob {
 			wanted[id] = true
 		}
 	}
