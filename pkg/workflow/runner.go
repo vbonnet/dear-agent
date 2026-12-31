@@ -81,9 +81,7 @@ type Runner struct {
 	RoleResolver *roles.Resolver
 
 	// Budget is the run-level budget meter. Wraps every AI call via
-	// MeteredAIExecutor. Nil disables run-level budget enforcement;
-	// per-node Budget caps still apply if a node declares them and a
-	// MeteredAIExecutor is wired manually.
+	// MeteredAIExecutor. A node can also declare its own per-call budget.
 	Budget *Meter
 
 	// Permissions is the bounded-permissions enforcer. Nil falls back
@@ -816,22 +814,24 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 		if rendered.Effort == "" {
 			rendered.Effort = resolved.Effort
 		}
-		// Hand the budget meter the per-node context so it can
-		// attribute spend to the right row when the executor returns.
-		if mx, ok := r.AI.(*MeteredAIExecutor); ok {
-			mx.CurrentNode = node
-			mx.CurrentNodeStarted = time.Now()
-			defer func() { mx.CurrentNode = nil; mx.CurrentNodeStarted = time.Time{} }()
-		}
-	} else if mx, ok := r.AI.(*MeteredAIExecutor); ok {
-		// Even when no role is set, a node with a Budget block needs
-		// the meter to know which node it's charging.
-		mx.CurrentNode = node
-		mx.CurrentNodeStarted = time.Now()
-		defer func() { mx.CurrentNode = nil; mx.CurrentNodeStarted = time.Time{} }()
 	}
-
-	return r.AI.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
+	// Keep per-call metadata local, including for parallel loop iterations.
+	mx := MeteredAIExecutor{Inner: r.AI}
+	if configured, ok := r.AI.(*MeteredAIExecutor); ok {
+		mx = *configured
+	}
+	if mx.Meter == nil {
+		mx.Meter = r.Budget
+	}
+	if mx.Meter == nil && node.Budget != nil {
+		mx.Meter = NewMeter(0, 0, 0)
+	}
+	if mx.Meter == nil && mx.Logger == nil {
+		return mx.Inner.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
+	}
+	mx.CurrentNode = node
+	mx.CurrentNodeStarted = time.Now()
+	return mx.generate(nc.ctx, &rendered, nc.inputs, nc.outputs, r.Budget)
 }
 
 // executeBash runs the rendered command under /bin/sh -c and returns its

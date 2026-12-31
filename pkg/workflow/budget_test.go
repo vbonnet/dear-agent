@@ -10,10 +10,10 @@ import (
 // budgetFakeAI is a minimal AIExecutor used by budget tests. It records the
 // last cost it was configured to report and exposes it via CostReporter.
 type budgetFakeAI struct {
-	out     string
-	err     error
-	cost    CostEstimate
-	calls   int
+	out   string
+	err   error
+	cost  CostEstimate
+	calls int
 }
 
 func (f *budgetFakeAI) Generate(ctx context.Context, n *AINode, _ map[string]string, _ map[string]string) (string, error) {
@@ -159,5 +159,32 @@ func TestSlogChargeLoggerWritesLine(t *testing.T) {
 	}
 	if got := c.lines[0]; got == "" {
 		t.Errorf("empty line")
+	}
+}
+
+func TestRunnerChargesReportedCostOnce(t *testing.T) {
+	for _, mode := range []string{"plain", "shared", "separate", "node"} {
+		inner := &budgetFakeAI{cost: CostEstimate{Dollars: 2}}
+		r := NewRunner(inner)
+		r.Budget = NewMeter(0, 1, 0)
+		switch mode {
+		case "shared":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: r.Budget}
+		case "separate":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: NewMeter(0, 1, 0)}
+			r.Budget = NewMeter(0, 9, 0)
+		case "node":
+			r.Budget = nil
+		}
+		wf := &Workflow{Name: "cost", Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "cost"}}}}
+		want := 2.0
+		if mode == "node" {
+			wf.Nodes[0].Budget = &Budget{MaxDollars: 1}
+			want = 0 // no run meter
+		}
+		rep, err := r.Run(t.Context(), wf, nil)
+		if !errors.Is(err, ErrBudgetExceeded) || inner.calls != 1 || rep.TotalDollars != want {
+			t.Errorf("%s: calls=%d dollars=%g err=%v", mode, inner.calls, rep.TotalDollars, err)
+		}
 	}
 }

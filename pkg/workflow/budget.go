@@ -166,14 +166,8 @@ type MeteredAIExecutor struct {
 	// per node. Optional; nil means no per-call logging.
 	Logger ChargeLogger
 
-	// CurrentNode is set by the runner immediately before Generate so
-	// the wrapper can read the per-node Budget. The runner sets it
-	// back to nil afterward; concurrent callers must wrap their own
-	// Meter, not share one.
-	CurrentNode *Node
-	// CurrentNodeStarted is set by the runner alongside CurrentNode
-	// so the wrapper can compute per-node elapsed wallclock for the
-	// budget check. Reset to zero between nodes.
+	// The runner sets these on a per-call copy of the wrapper.
+	CurrentNode        *Node
 	CurrentNodeStarted time.Time
 }
 
@@ -188,6 +182,10 @@ type ChargeLogger interface {
 // return ErrBudgetExceeded; the runner translates that into the right
 // node-state transition.
 func (m *MeteredAIExecutor) Generate(ctx context.Context, node *AINode, inputs, outputs map[string]string) (string, error) {
+	return m.generate(ctx, node, inputs, outputs, nil)
+}
+
+func (m *MeteredAIExecutor) generate(ctx context.Context, node *AINode, inputs, outputs map[string]string, run *Meter) (string, error) {
 	out, err := m.Inner.Generate(ctx, node, inputs, outputs)
 
 	// Even on error the inner executor may have spent tokens (LLM
@@ -202,6 +200,12 @@ func (m *MeteredAIExecutor) Generate(ctx context.Context, node *AINode, inputs, 
 	outcome := budgetOutcome{Action: "ok"}
 	if m.CurrentNode != nil && m.Meter != nil {
 		outcome = m.Meter.Charge(m.CurrentNode, cost, elapsed)
+		// A separately configured executor meter still owns its limits.
+		if run != nil && run != m.Meter {
+			if total := run.Charge(&Node{}, cost, 0); total.Action != "ok" {
+				outcome = total
+			}
+		}
 	}
 	if m.Logger != nil && m.CurrentNode != nil {
 		m.Logger.Charge(m.CurrentNode.ID, node.Model, cost)
