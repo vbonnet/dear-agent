@@ -395,6 +395,17 @@ func TestAsOfBillsWorkWithoutFinishingTheRun(t *testing.T) {
 	}
 }
 
+func TestUnreadableBillingReportsOneRun(t *testing.T) {
+	g := newGitHub(t, 1, "success", "pull_request")
+	g.private = true
+	g.fail = "/jobs?"
+	g.runs[0].UpdatedAt = g.runs[0].StartedAt
+	code, out, diagnostic := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if code != exitDown || !strings.Contains(out+diagnostic, "jobs of 1 run") || strings.Contains(out+diagnostic, "1 runs") {
+		t.Errorf("exit %d, output %q, diagnostic %q", code, out, diagnostic)
+	}
+}
+
 func TestUnreadableBillingIsNotFree(t *testing.T) {
 	g := newGitHub(t, 48, "success", "pull_request")
 	g.private = true

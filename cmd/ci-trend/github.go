@@ -493,7 +493,7 @@ func (f fetcher) sample(ctx context.Context, repo string, runs []apiRun, total i
 		sum += citrend.Run{Jobs: between(jobs, from, f.now)}.Billed()
 	}
 	if missed > read {
-		return 0, fmt.Errorf("%s: could not read the jobs of %d runs", repo, missed)
+		return 0, fmt.Errorf("%s: could not read the jobs of %s", repo, runCount(missed))
 	}
 	return sum / float64(max(read, 1)) * float64(total), nil
 }
