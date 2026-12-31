@@ -68,6 +68,11 @@ Use the label to stop every loop: a cloud session cannot read the variable.
   review that starts `Reviewed head: <sha>` and has the line
   `Gemini verdict: clean` or `Gemini verdict: findings`. `gemini-review.yml`
   and `external-pr-reviewer` skip drafts, so don't wait for them.
+- Leave an unchanged draft alone while either review is outstanding. Update
+  early only for a real conflict or if the author needs a specific base
+  change, such as a fix for a failing check. Otherwise wait until the PR
+  can proceed to merge. Being behind alone never warrants toggling draft
+  status or requesting fresh reviews. Respect human holds throughout.
 - Before you push new code to a ready PR, turn it back into a draft
   (`gh pr ready <n> --undo`), then get both reviews again. A ready PR can
   otherwise merge before anyone reviews the new code.
@@ -81,5 +86,5 @@ Use the label to stop every loop: a cloud session cannot read the variable.
 The carve-out exists because the changes that most need eyes — a guard, an auth
 path, a price, a policy — are exactly the ones an over-eager agent will wave
 through. When in doubt about one of those, open a draft PR and stop. For the
-rest, a reviewed PR that nobody merges is a defect too: it goes stale and has to
-be updated, tested and reviewed again.
+rest, merge promptly once the gates pass. A base update reruns checks.
+Apply the review rules above if the diff or target changes.
