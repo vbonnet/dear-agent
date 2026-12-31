@@ -307,6 +307,28 @@ func TestTheLastDayHasItsOwnSample(t *testing.T) {
 	}
 }
 
+func TestLastDayFindsBilledWorkMissedByTheMonthlySample(t *testing.T) {
+	g := newGitHub(t, 300, "skipped", "pull_request")
+	g.private = true
+	// Only the second newest run used a machine. The monthly sample
+	// misses it, but the rolling day has few enough runs to read them all.
+	g.runs[1].Conclusion = "success"
+	get := g.withJobs(func(i int) time.Duration {
+		if i == 1 {
+			return 15 * time.Minute
+		}
+		return 0
+	})
+	code, out, _ := call(t, get, "--repo", "o/r", "--as-of", asOf, "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitHealthy || len(got.Usage) != 1 || got.Usage[0].LastDay != 2*15 {
+		t.Errorf("exit %d, usage %+v, want fifteen minutes in each of two workflows today", code, got.Usage)
+	}
+}
+
 // Runs that still wait for a machine are many and have used nothing.
 func TestWaitingRunsAreNotBilled(t *testing.T) {
 	g := newGitHub(t, 100, "", "pull_request")

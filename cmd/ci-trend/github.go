@@ -424,12 +424,13 @@ func (f fetcher) billed(ctx context.Context, res *fetched, workflows []apiWorkfl
 func (f fetcher) usage(ctx context.Context, repo string, workflow int64) (citrend.Usage, error) {
 	monthStart := time.Date(f.now.Year(), f.now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	dayStart := f.now.Add(-24 * time.Hour)
-	month, err := f.spent(ctx, repo, workflow, monthStart)
-	// On the first UTC day, yesterday's work can be the entire daily total.
-	if err != nil || (month == 0 && !dayStart.Before(monthStart)) {
+	month, hasRuns, err := f.spent(ctx, repo, workflow, monthStart)
+	// A zero estimate can miss billed runs. Only an empty search covering
+	// the entire rolling day makes the second search unnecessary.
+	if err != nil || (!hasRuns && !dayStart.Before(monthStart)) {
 		return citrend.Usage{}, err
 	}
-	day, err := f.spent(ctx, repo, workflow, dayStart)
+	day, _, err := f.spent(ctx, repo, workflow, dayStart)
 	return citrend.Usage{Minutes: month, LastDay: day}, err
 }
 
@@ -437,8 +438,9 @@ func (f fetcher) usage(ctx context.Context, repo string, workflow int64) (citren
 // sample, times the number of runs. Runs that skipped, still wait or never got
 // a machine are in the sample too, at zero. The sample comes from the newest,
 // the middle and the oldest runs, because what a run costs changes. It misses a
-// run of an earlier month that somebody starts again.
-func (f fetcher) spent(ctx context.Context, repo string, workflow int64, from time.Time) (float64, error) {
+// run of an earlier month that somebody starts again. The boolean reports
+// whether the search found any runs, regardless of their estimated cost.
+func (f fetcher) spent(ctx context.Context, repo string, workflow int64, from time.Time) (float64, bool, error) {
 	var page runPage
 	var runs []apiRun
 	created := from.Add(-longestJob) // such a run may still have worked after from
@@ -450,18 +452,20 @@ func (f fetcher) spent(ctx context.Context, repo string, workflow int64, from ti
 		return err
 	}
 	if err := read(1); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	last := (min(page.Total, reachable) + pageSize - 1) / pageSize
+	total := page.Total
+	last := (min(total, reachable) + pageSize - 1) / pageSize
 	for _, n := range slices.Compact([]int{(last + 1) / 2, last}) {
 		if n <= 1 {
 			continue
 		}
 		if err := read(n); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
-	return f.sample(ctx, repo, runs, page.Total, from)
+	minutes, err := f.sample(ctx, repo, runs, total, from)
+	return minutes, total > 0, err
 }
 
 // sample reads the jobs of some of the runs, and returns their mean billed time
