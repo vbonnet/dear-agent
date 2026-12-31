@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
 
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
@@ -365,21 +371,45 @@ func TestRenderTrustSubjectsMarkdown_EmptyButIncomplete(t *testing.T) {
 }
 
 func TestRenderTrustSubjectsMarkdown_EscapesSubjects(t *testing.T) {
-	got := renderTrustSubjectsMarkdown(&ops.TrustBySubjectResult{
-		By:      ops.TrustGroupModel,
-		Entries: []ops.TrustSubjectEntry{{Subject: "a|b\nc\r\nd", Sessions: 1, TotalEvents: 1, Counts: map[ops.TrustEventType]int{ops.TrustEventSuccess: 1}}},
-	})
-	if !strings.Contains(got, "| a\\|b c d | 1 | 1 |") {
-		t.Errorf("subject not kept in one cell:\n%s", got)
+	cases := []struct{ subject, want string }{
+		{"a|b\nc\r\nd\re\tf", "a|b c d e\tf"},
+		{`a\|b`, `a\|b`},
+		{`a\\|b`, `a\\|b`},
+		{`tail\`, `tail\`},
+		{`tail\\`, `tail\\`},
 	}
-	rows := 0
-	for l := range strings.SplitSeq(got, "\n") {
-		if strings.HasPrefix(l, "| a") {
-			rows++
+	report := &ops.TrustBySubjectResult{By: ops.TrustGroupModel}
+	for _, tc := range cases {
+		report.Entries = append(report.Entries, ops.TrustSubjectEntry{
+			Subject: tc.subject, Sessions: 2, TotalEvents: 3,
+			Counts: map[ops.TrustEventType]int{ops.TrustEventSuccess: 1, ops.TrustEventStall: 2},
+		})
+	}
+
+	// Check the cells a GFM reader sees, including the counts after the subject.
+	md := goldmark.New(goldmark.WithExtensions(extension.GFM))
+	var rendered bytes.Buffer
+	rendered.WriteString("<report>")
+	if err := md.Convert([]byte(renderTrustSubjectsMarkdown(report)), &rendered); err != nil {
+		t.Fatal(err)
+	}
+	rendered.WriteString("</report>")
+	var table struct {
+		Rows []struct {
+			Cells []string `xml:"td"`
+		} `xml:"table>tbody>tr"`
+	}
+	if err := xml.Unmarshal(rendered.Bytes(), &table); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Rows) != len(cases) {
+		t.Fatalf("got %d rows, want %d:\n%s", len(table.Rows), len(cases), rendered.String())
+	}
+	for i, tc := range cases {
+		want := []string{tc.want, "2", "1", "0", "0", "0", "2"}
+		if got := table.Rows[i].Cells; !slices.Equal(got, want) {
+			t.Errorf("subject %q produced cells %q, want %q", tc.subject, got, want)
 		}
-	}
-	if rows != 1 {
-		t.Errorf("subject spans %d lines, want 1:\n%s", rows, got)
 	}
 }
 

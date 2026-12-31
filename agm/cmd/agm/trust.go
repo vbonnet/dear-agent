@@ -309,10 +309,9 @@ func renderTrustSubjectsMarkdown(r *ops.TrustBySubjectResult) string {
 	return b.String()
 }
 
-// markdownCellEscaper keeps a value inside one table cell: a pipe would end
-// the cell and a line break the row. Harness and model names come from
-// session manifests, so they are not guaranteed to be tame.
-var markdownCellEscaper = strings.NewReplacer("|", "\\|", "\r\n", " ", "\n", " ", "\r", " ")
+// Escape literal backslashes as well as pipes so the Markdown reader
+// preserves the subject and every pipe in it has its own escape.
+var markdownCellEscaper = strings.NewReplacer(`\`, `\\`, "|", `\|`, "\r\n", " ", "\n", " ", "\r", " ")
 
 func markdownCell(s string) string { return markdownCellEscaper.Replace(s) }
 
