@@ -152,6 +152,9 @@ func EnsureSymlinkBootstrap(cfg *Config) error {
 		return fmt.Errorf("failed to resolve retained storage path: %w", err)
 	}
 	dotfilePath := filepath.Join(homeDir, ".agm")
+	if err := checkStorageSeparation(dotfilePath, centralizedPath); err != nil {
+		return err
+	}
 
 	// Step 1: Check if dotfile path exists
 	info, err := os.Lstat(dotfilePath)
@@ -190,11 +193,6 @@ func EnsureSymlinkBootstrap(cfg *Config) error {
 			return fmt.Errorf("failed to remove old symlink: %w", err)
 		}
 		return createSymlink(centralizedPath, dotfilePath)
-	}
-
-	// Moving the folder into itself would recreate it before its history is back
-	if centralizedPath == dotfilePath || requireContainedPath(dotfilePath, centralizedPath) == nil {
-		return fmt.Errorf("centralized storage %s is inside %s: choose a folder outside it", centralizedPath, dotfilePath)
 	}
 
 	// Step 3: Handle existing directory - migrate data
