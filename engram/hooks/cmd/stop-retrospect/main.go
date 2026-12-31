@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,7 +28,7 @@ func run() int {
 
 	jsonlPath := input.TranscriptPath
 	if jsonlPath == "" {
-		jsonlPath = findConversationFile(input.Cwd, input.SessionID)
+		jsonlPath = findConversationFile(input.SessionID)
 	}
 
 	if jsonlPath == "" {
@@ -39,7 +37,13 @@ func run() int {
 		return 0
 	}
 
-	findings := analyzeConversation(jsonlPath)
+	findings, err := analyzeConversation(jsonlPath)
+	if err != nil {
+		// What was read before the error would look like the whole session.
+		result.Warn("conversation", "could not read the whole conversation, so nothing was checked", err.Error())
+		result.Report()
+		return 0
+	}
 
 	if findings.undoneCount > 0 {
 		result.Warn("undone-tasks",
@@ -57,12 +61,11 @@ func run() int {
 		result.Pass("broken-promises", "no broken promises detected")
 	}
 
-	if findings.failedTools > 0 {
-		result.Warn("failed-tools",
-			fmt.Sprintf("%d tool error(s) not retried", findings.failedTools),
-			"review failed tool calls")
+	steps := fmt.Sprintf("%d of %d steps failed", findings.failedSteps, findings.steps)
+	if findings.failedSteps > 0 {
+		result.Warn("failed-steps", steps, "say in the retro what each one was and what was done about it")
 	} else {
-		result.Pass("failed-tools", "no unretried tool errors")
+		result.Pass("failed-steps", steps)
 	}
 
 	result.Report()
@@ -74,7 +77,8 @@ type conversationFindings struct {
 	undoneExamples  []string
 	brokenPromises  int
 	promiseExamples []string
-	failedTools     int
+	steps           int
+	failedSteps     int
 }
 
 // Promise patterns: "I'll", "I will", "Let me", "I'm going to"
@@ -85,66 +89,30 @@ var promisePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bI'm going to\s+(\w+(?:\s+\w+){0,5})`),
 }
 
-// jsonlEntry is a minimal parse of conversation JSONL lines.
-type jsonlEntry struct {
-	Type    string          `json:"type"`
-	Message json.RawMessage `json:"message"`
-}
-
-type messageContent struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
-}
-
-func analyzeConversation(path string) conversationFindings {
+func analyzeConversation(path string) (conversationFindings, error) {
 	var findings conversationFindings
-
-	f, err := os.Open(path)
-	if err != nil {
-		return findings
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 256*1024), 2*1024*1024)
-
 	var promises []string
-	lineCount := 0
-	maxLines := 500 // limit for performance
+	failed := map[string]bool{} // by tool call, because a record can name one twice
 
-	for scanner.Scan() && lineCount < maxLines {
-		lineCount++
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+	err := stophook.ReadTranscript(path, func(event stophook.Event) {
+		if event.ToolCall != "" {
+			failed[event.ToolCall] = failed[event.ToolCall] || event.Failed
+			return
 		}
-
-		var entry jsonlEntry
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
+		for _, pat := range promisePatterns {
+			promises = append(promises, pat.FindAllString(event.Text, -1)...)
 		}
+	})
 
-		switch entry.Type {
-		case "assistant":
-			text := extractText(entry.Message)
-			for _, pat := range promisePatterns {
-				matches := pat.FindAllStringSubmatch(text, -1)
-				for _, m := range matches {
-					if len(m) > 1 {
-						promises = append(promises, m[0])
-					}
-				}
-			}
-		case "tool_error":
-			findings.failedTools++
+	findings.steps = len(failed)
+	for _, f := range failed {
+		if f {
+			findings.failedSteps++
 		}
 	}
 
 	// Simple heuristic: promises in last 30% of conversation are more likely undone
 	threshold := len(promises) * 7 / 10
-	if threshold < 0 {
-		threshold = 0
-	}
 	latePromises := promises[threshold:]
 
 	findings.brokenPromises = len(latePromises)
@@ -155,40 +123,12 @@ func analyzeConversation(path string) conversationFindings {
 		findings.promiseExamples = append(findings.promiseExamples, p)
 	}
 
-	return findings
+	return findings, err
 }
 
-func extractText(raw json.RawMessage) string {
-	var msg messageContent
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return ""
-	}
-
-	// Try as plain string
-	var text string
-	if err := json.Unmarshal(msg.Content, &text); err == nil {
-		return text
-	}
-
-	// Try as array of content blocks
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(msg.Content, &blocks); err == nil {
-		var parts []string
-		for _, b := range blocks {
-			if b.Type == "text" {
-				parts = append(parts, b.Text)
-			}
-		}
-		return strings.Join(parts, " ")
-	}
-
-	return ""
-}
-
-func findConversationFile(_, sessionID string) string {
+// findConversationFile finds a Claude Code session by its ID. Without an ID it
+// finds nothing: any other session's record would give a wrong count.
+func findConversationFile(sessionID string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -213,20 +153,5 @@ func findConversationFile(_, sessionID string) string {
 		}
 	}
 
-	// Fallback: find most recent JSONL in projects dir
-	var newest string
-	var newestTime time.Time
-
-	_ = filepath.Walk(projectsDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil //nolint:nilerr // intentional: caller signals via separate bool/optional
-		}
-		if !info.IsDir() && strings.HasSuffix(path, ".jsonl") && info.ModTime().After(newestTime) {
-			newest = path
-			newestTime = info.ModTime()
-		}
-		return nil
-	})
-
-	return newest
+	return ""
 }
