@@ -352,6 +352,44 @@ func TestSave_FilenameFormat(t *testing.T) {
 	}
 }
 
+func TestSaveSameSecond(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	for _, id := range []string{"session-1", "session-2"} {
+		if err := s.Save(&Reflection{SessionID: id, Learning: "lesson " + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("saved files = %v, err = %v", files, err)
+	}
+	var text strings.Builder
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.Write(data)
+	}
+	lessons := text.String()
+	for _, id := range []string{"session-1", "session-2"} {
+		if !strings.Contains(lessons, "session_id: "+id) || !strings.Contains(lessons, "lesson "+id) {
+			t.Errorf("lost reflection for %s", id)
+		}
+	}
+}
+
+func TestListReadError(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(file).List(); err == nil {
+		t.Fatal("listing a regular file succeeded")
+	}
+}
+
 // TestList_EmptyDirectory verifies List returns empty when no reflections
 func TestList_EmptyDirectory(t *testing.T) {
 	tmpDir := t.TempDir()

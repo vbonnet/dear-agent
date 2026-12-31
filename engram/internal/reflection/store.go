@@ -37,10 +37,10 @@ func (s *Store) Save(r *Reflection) error {
 	}
 
 	// Generate filename from timestamp and session ID
-	filename := fmt.Sprintf("%s-%s.ai.md",
+	stem := fmt.Sprintf("%s-%s",
 		r.Timestamp.Format("2006-01-02-15-04-05"),
 		r.SessionID[:8])
-	path := filepath.Join(s.reflectionPath, filename)
+	path := filepath.Join(s.reflectionPath, stem+".ai.md")
 
 	// Build frontmatter
 	frontmatter := map[string]interface{}{
@@ -92,14 +92,20 @@ func (s *Store) Save(r *Reflection) error {
 		r.Metrics.CommandsExecuted,
 		r.Metrics.ErrorsEncountered)
 
-	content := contentBuilder
-
-	// Write file
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return fmt.Errorf("failed to write reflection: %w", err)
+	// Multiple lessons can share a timestamp and session prefix.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if os.IsExist(err) {
+		f, err = os.CreateTemp(s.reflectionPath, stem+"-*.ai.md")
 	}
-
-	return nil
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(contentBuilder)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
 func safeReflectionSessionID(sessionID string) bool {
