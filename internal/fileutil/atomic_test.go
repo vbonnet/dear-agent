@@ -313,6 +313,46 @@ func TestMkdirAllDurable_SyncsDirectoriesHoldingIntermediateLinks(t *testing.T) 
 	assertWholeAncestrySynced(t, synced, filepath.Join(realBase, "c", "new", "sub"))
 }
 
+// With /base/a/mid -> /base/b/deep and /base/a/link -> mid/../leaf, the
+// kernel reaches /base/b/leaf: ".." applies after mid is followed. A lexical
+// clean would wrongly look for /base/a/leaf.
+func TestMkdirAllDurable_FollowsLinkBeforeDotDotInTarget(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(base, "b", "deep")
+	leaf := filepath.Join(base, "b", "leaf")
+	for _, dir := range []string{deep, leaf, filepath.Join(base, "a")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(deep, filepath.Join(base, "a", "mid")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	link := filepath.Join(base, "a", "link")
+	if err := os.Symlink("mid/../leaf", link); err != nil {
+		t.Fatal(err)
+	}
+	var synced []string
+
+	if err := mkdirAllDurable(link+string(filepath.Separator)+"sub", 0o700, recordSyncs(&synced)); err != nil {
+		t.Fatalf("mkdirAllDurable through mid/../leaf: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(leaf, "sub")); err != nil {
+		t.Fatalf("directory was not created under %s: %v", leaf, err)
+	}
+	for _, want := range []string{filepath.Join(base, "a"), filepath.Join(base, "b"), leaf} {
+		if !slices.Contains(synced, want) {
+			t.Fatalf("synced = %v, want %s", synced, want)
+		}
+	}
+	if slices.Contains(synced, filepath.Join(base, "a", "leaf")) {
+		t.Fatalf("synced the lexically cleaned %s, which the kernel never reaches", filepath.Join(base, "a", "leaf"))
+	}
+}
+
 func TestMkdirAllDurable_FailsOnSymlinkCycle(t *testing.T) {
 	base := t.TempDir()
 	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")

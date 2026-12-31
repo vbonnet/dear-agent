@@ -129,14 +129,14 @@ func MkdirAllDurable(path string, perm os.FileMode) error {
 }
 
 func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) error {
-	clean, err := filepath.Abs(path)
+	if err := os.MkdirAll(path, perm); err != nil {
+		return err
+	}
+	abs, err := rawAbs(path)
 	if err != nil {
 		return fmt.Errorf("resolve directory %s: %w", path, err)
 	}
-	if err := os.MkdirAll(clean, perm); err != nil {
-		return err
-	}
-	holders, err := entryHolders(clean)
+	holders, err := entryHolders(abs)
 	if err != nil {
 		return err
 	}
@@ -154,6 +154,19 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 		return fmt.Errorf("persist directory entry in %s: %w", dir, err)
 	}
 	return nil
+}
+
+// rawAbs makes path absolute without cleaning it, so ".." keeps its meaning
+// relative to whatever the preceding components resolve to.
+func rawAbs(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return wd + string(filepath.Separator) + path, nil
 }
 
 // maxSymlinkHops bounds symlink resolution, as the kernel's own ELOOP limit
@@ -197,6 +210,8 @@ func (w *holderWalk) resolve(abs string) (string, error) {
 			continue
 		}
 		if name == ".." {
+			// cur is already a real directory, so its parent is the
+			// one the kernel would reach.
 			cur = filepath.Dir(cur)
 			continue
 		}
@@ -218,10 +233,13 @@ func (w *holderWalk) resolve(abs string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read symlink %s: %w", next, err)
 		}
+		// Keep the target's components as written: cleaning it would apply
+		// ".." lexically, before a link earlier in the target is followed,
+		// and so name a different directory than the kernel reaches.
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(cur, target)
+			target = cur + string(filepath.Separator) + target
 		}
-		if cur, err = w.resolve(filepath.Clean(target)); err != nil {
+		if cur, err = w.resolve(target); err != nil {
 			return "", err
 		}
 	}
