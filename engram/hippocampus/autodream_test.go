@@ -433,3 +433,37 @@ func TestPrune_EnforcesMaxTopicFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestConsolidateBindsBothSides(t *testing.T) {
+	signal := Signal{Type: SignalFact, Content: "blue sky"}
+	entry := formatSignalEntry(signal)
+	for _, tc := range []struct {
+		existing, incoming, winner string
+		keepOld, keepNew           bool
+	}{
+		{"- red", entry, "new", false, true},
+		{"- red", entry, "existing", true, false},
+		{"", entry, "new", true, true},
+		{"- red", "missing", "new", true, true},
+		{"missing", entry, "existing", true, true},
+	} {
+		doc, err := ParseMemoryMD("# Other\n- redwood\n# Color\n- red")
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+			return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, tc.existing, tc.incoming, tc.winner), nil
+		})
+		NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, []Signal{signal})
+		got := doc.Render()
+		if !strings.Contains(got, "- redwood") || strings.Contains(got, "# Color\n- red") != tc.keepOld || strings.Contains(got, entry) != tc.keepNew {
+			t.Errorf("%+v: %q", tc, got)
+		}
+	}
+}
+
+func TestSimilarityRequiresMajority(t *testing.T) {
+	if got := findSimilarEntry([]string{"- shared first", "- shared second"}, "- shared second"); got != 1 {
+		t.Fatalf("replacement index = %d, want 1", got)
+	}
+}

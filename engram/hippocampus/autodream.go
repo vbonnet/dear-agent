@@ -260,10 +260,15 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 	if len(existingEntries) > 0 && len(incomingEntries) > 0 {
 		contradictions, err := a.llm.DetectContradictions(ctx, existingEntries, incomingEntries)
 		if err == nil && len(contradictions) > 0 {
-			result.contradictions = contradictions
 
 			// Apply contradiction resolutions: remove losers from existing entries
 			for _, c := range contradictions {
+				c.Existing = resolveEntry(existingEntries, c.Existing)
+				c.New = resolveEntry(incomingEntries, c.New)
+				if c.Existing == "" || c.New == "" || (c.Winner != "new" && c.Winner != "existing") {
+					continue
+				}
+				result.contradictions = append(result.contradictions, c)
 				if c.Winner == "new" {
 					// Remove the contradicted existing entry
 					for i := range state.MemoryDoc.Sections {
@@ -307,10 +312,28 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 	return result
 }
 
-// removeEntry removes the first entry containing the target text.
+// Accept a missing bullet marker, but never remove a partial or ambiguous match.
+func resolveEntry(entries []string, target string) string {
+	text := strings.TrimPrefix(strings.TrimSpace(target), "- ")
+	if text == "" {
+		return ""
+	}
+	var match string
+	for _, entry := range entries {
+		if strings.TrimPrefix(strings.TrimSpace(entry), "- ") == text {
+			if match != "" {
+				return ""
+			}
+			match = entry
+		}
+	}
+	return match
+}
+
+// removeEntry removes the resolved entry.
 func removeEntry(entries []string, target string) []string {
 	for i, e := range entries {
-		if strings.Contains(e, target) {
+		if e == target {
 			return append(entries[:i], entries[i+1:]...)
 		}
 	}
@@ -320,7 +343,7 @@ func removeEntry(entries []string, target string) []string {
 // isContradictionLoser returns true if entry was the losing side of a contradiction.
 func isContradictionLoser(contradictions []Contradiction, entry string) bool {
 	for _, c := range contradictions {
-		if c.Winner == "existing" && strings.Contains(entry, c.New) {
+		if c.Winner == "existing" && entry == c.New {
 			return true
 		}
 	}
