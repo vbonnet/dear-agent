@@ -185,6 +185,12 @@ type Driver struct {
 	// deterministic failure cannot be retried every tick. Zero disables it.
 	RebaseFailureBackoff time.Duration
 
+	// MaxUpdatesInFlight caps how many behind PRs are brought up to date at a
+	// time: ones updated within RebaseCooldown count, since their CI is still
+	// running. Zero turns the limit off, and with it the hold on updates after
+	// a merge in the same pass.
+	MaxUpdatesInFlight int
+
 	// CIPendingThreshold bounds how long a PR may wait in CI_PENDING before a
 	// human is told. Pending is deliberately not a stall (the loop has nothing
 	// to do), but a required check that never starts, or never finishes, keeps
@@ -226,6 +232,9 @@ type TickResult struct {
 	// Paused is set when a kill switch stopped the tick before any action.
 	Paused      bool
 	PauseReason string
+
+	// updatesInFlight counts the update slots taken so far this pass.
+	updatesInFlight int
 }
 
 func (d *Driver) now() time.Time {
@@ -247,8 +256,8 @@ func (d *Driver) audit(ev AuditEvent) {
 
 // Tick performs one idempotent pass over all open PRs. It never returns an
 // error for an individual PR's failure — those are audited and the loop
-// continues (anti-stall: keep going). It returns an error only when the world
-// is unworkable (cannot even list PRs).
+// continues. Caller cancellation stops the pass and returns the context
+// error after saving completed actions. Listing failures also end the pass.
 func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	ctx, endSpan := d.Deps.Metrics.StartTickSpan(ctx, d.Repo)
 	defer endSpan()
@@ -287,11 +296,11 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 		return res, nil
 	}
 
-	for _, pr := range prs {
-		select {
-		case <-ctx.Done():
-			return res, ctx.Err()
-		default:
+	now := d.now()
+	res.updatesInFlight = d.updatesInFlight(prs, now)
+	for _, pr := range d.orderForUpdates(prs) {
+		if ctx.Err() != nil {
+			break // Persist completed updates before returning the cancellation.
 		}
 		st := d.drivePR(ctx, pr, &res)
 		res.Actions[st]++
@@ -309,12 +318,12 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	// doMerge then calls RecordAction, recordMerge and Forget. Enumerating
 	// call sites kept missing one; withholding the save cannot.
 	if d.DryRun {
-		return res, nil
+		return res, ctx.Err()
 	}
 	if err := d.Tracker.Save(); err != nil {
 		d.audit(AuditEvent{Action: "state_save_error", Detail: err.Error()})
 	}
-	return res, nil
+	return res, ctx.Err()
 }
 
 // drivePR classifies one PR and performs at most one action. It returns the
@@ -387,6 +396,9 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	escalatedBefore := res.Escalated
 
 	state, refusalActive := d.act(ctx, pr, cls, now, res, inventoryErr)
+	if ctx.Err() != nil {
+		return state
+	}
 	d.checkPendingAge(ctx, pr, cls, pendingSince, now, res)
 
 	progressed := res.Merged+res.Rebased+res.AgentsSpawn != progressBefore
@@ -446,8 +458,7 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 		return cls.State, false
 
 	case StateBehind:
-		d.doRebase(ctx, pr, now, res)
-		return cls.State, false
+		return cls.State, d.doRebase(ctx, pr, now, res)
 
 	case StateConflicted:
 		d.doSpawn(ctx, pr, AgentResolveConflict, "conflict", now, res, inventoryErr)
@@ -570,34 +581,47 @@ func (d *Driver) rebaseFailureWait(rec *PRRecord) time.Duration {
 	return min(wait, limit)
 }
 
-func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickResult) {
+// doRebase brings a behind PR up to date. It returns true when the PR waits for
+// an update slot, a deliberate hold the stall detector must not report.
+func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickResult) bool {
 	if d.Deps.Rebaser == nil {
-		return
+		return false
 	}
 	rec := d.Tracker.Get(pr.Number, now)
 	if d.rebaseCoolingDown(rec, now) {
 		res.Skipped++
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_cooldown",
 			Detail: fmt.Sprintf("rebased less than %s ago; letting CI settle", d.RebaseCooldown)})
-		return
+		return false
 	}
 	if wait := d.rebaseFailureWait(rec); wait > 0 && now.Sub(rec.LastRebaseFailAt) < wait {
 		res.Skipped++
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_backoff",
 			Detail: fmt.Sprintf("%d consecutive rebase failure(s); retrying %s after the last", rec.RebaseFailures, wait)})
-		return
+		return false
+	}
+	if held, why := d.updateSlotHeld(res); held {
+		res.Skipped++
+		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "update_slot_held", Detail: why})
+		return true
 	}
 	err := d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
 	if err != nil {
+		if ctx.Err() != nil {
+			d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_interrupted", Detail: ctx.Err().Error()})
+			return false
+		}
 		// A failed rebase is not progress: it starts no CI run, so it neither
 		// starts the CI cooldown nor resets the stall clock.
 		d.Tracker.RecordRebaseFailure(pr.Number, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_error", Detail: err.Error()})
-		return
+		return false
 	}
 	d.Tracker.RecordAction(pr.Number, StateBehind, now)
 	res.Rebased++
+	res.updatesInFlight++
 	d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebased"})
+	return false
 }
 
 func (d *Driver) resolveBotThreads(ctx context.Context, pr PR) {

@@ -69,6 +69,9 @@ func TestMergeLoopFlagDefaults(t *testing.T) {
 	if opts.maxMergesPerTick != 1 {
 		t.Errorf("cap = %d merges per tick, want 1", opts.maxMergesPerTick)
 	}
+	if opts.maxUpdates != 2 {
+		t.Errorf("max updates in flight = %d, want 2", opts.maxUpdates)
+	}
 	if opts.pauseLabel != DefaultPauseLabel || opts.pauseVariable != DefaultPauseVariable || !strings.HasSuffix(opts.pauseFile, "mergeloop.paused") {
 		t.Errorf("pause defaults = %q, %q, %q", opts.pauseLabel, opts.pauseVariable, opts.pauseFile)
 	}
@@ -86,6 +89,9 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newDriver: %v", err)
 	}
+	if d.MaxUpdatesInFlight != 2 {
+		t.Errorf("driver max updates in flight = %d, want 2", d.MaxUpdatesInFlight)
+	}
 	if d.MaxMergesPerTick != 4 || d.Pause == nil {
 		t.Errorf("driver cap=%d pause=%v", d.MaxMergesPerTick, d.Pause)
 	}
@@ -95,6 +101,17 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	installCloudGH(t, nil)
 	if _, _, err := d.Pause.Paused(context.Background()); err == nil {
 		t.Error("the loop does not look at main's checks")
+	}
+
+	// Zero turns the update limit off, so it must reach the driver as zero.
+	if err := fs.Parse([]string{"--max-updates-in-flight", "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = newDriver("o/r", opts); err != nil {
+		t.Fatalf("newDriver: %v", err)
+	}
+	if d.MaxUpdatesInFlight != 0 {
+		t.Errorf("driver max updates in flight = %d, want 0", d.MaxUpdatesInFlight)
 	}
 }
 
