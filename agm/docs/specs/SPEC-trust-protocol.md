@@ -119,7 +119,7 @@ A configuration or Git error can stop verification before it records an event. D
 - Session GC (`ops.GC`) — records `gc_archived` on collection
 - Ordinary `agm verify` records `success` or `false_completion`
 - Quality gates (`ops.RunQualityGates`, including `agm verify --quality-gate`) report `success` or `quality_gate_failure`
-- `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard)
+- `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard, subjects)
 - `agm session list --trust`, session summaries and session health — read the score for display and warnings
 
 ## Failure Modes
@@ -128,7 +128,7 @@ A configuration or Git error can stop verification before it records an event. D
 |----------|-------------------|
 | Trust directory doesn't exist | Auto-created on first write (`os.MkdirAll`) |
 | Session has no trust file | `TrustScore` returns base score (50), `TrustHistory` returns empty list |
-| Malformed JSONL line | Skipped during read (no error propagated) |
+| Malformed JSONL line or missing event type | Score, history and leaderboard skip the row silently. The subjects report counts valid events on both sides of a bad row, lists the log in `incomplete` in JSON and warns in text output that the counts are lower bounds. |
 | Concurrent writes to same file | Safe: append-only with per-write file open/close (no shared file handle) |
 | Trust recording fails during archive | Warning logged, archive continues (best-effort) |
 | Trust recording fails during a quality-gate run | Run result unchanged; `trust_error` says why and `agm verify --quality-gate` warns |
