@@ -71,6 +71,45 @@ func TestAtomicWrite_CreatesMissingParentDir(t *testing.T) {
 	}
 }
 
+// The kernel follows link before applying "..". A lexical parent would
+// create a sibling of real and sync that directory instead.
+func TestAtomicWrite_FollowsLinkBeforeDotDotInPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("this case exercises Unix path resolution")
+	}
+	base := t.TempDir()
+	deep := filepath.Join(base, "real", "existing")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(deep, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, name := range []string{"new", "existing"} {
+		t.Run(name, func(t *testing.T) {
+			parent := filepath.Join(base, "real", name)
+			var lastSync string
+			err := atomicWrite(link+"/../"+name+"/state", []byte("saved"), 0o600, func(dir string) error {
+				lastSync = dir
+				return SyncDir(dir)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(filepath.Join(parent, "state")); err != nil || string(data) != "saved" {
+				t.Fatalf("read published state = %q, %v", data, err)
+			}
+			if got, want := resolvedDir(t, lastSync), resolvedDir(t, parent); got != want {
+				t.Errorf("synced %s after rename, want %s", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(base, name)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("unexpected lexical parent for %s: %v", name, err)
+			}
+		})
+	}
+}
+
 // TestAtomicWrite_NoTempLeftBehind verifies the temp file is renamed away (not
 // left as clutter) on the success path.
 func TestAtomicWrite_NoTempLeftBehind(t *testing.T) {

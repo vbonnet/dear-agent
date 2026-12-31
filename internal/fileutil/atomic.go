@@ -36,8 +36,18 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 	return atomicWrite(path, data, perm, SyncDir)
 }
 
+// writeDir keeps Unix directory components intact so the kernel follows
+// symlinks before applying "..". Split includes the final separator. Let
+// Dir handle bare names, the root and Windows volume semantics.
+func writeDir(path string) string {
+	if dir, _ := filepath.Split(path); runtime.GOOS != "windows" && len(dir) > 1 {
+		return dir[:len(dir)-1]
+	}
+	return filepath.Dir(path)
+}
+
 func atomicWrite(path string, data []byte, perm os.FileMode, syncDir func(string) error) error {
-	dir := filepath.Dir(path)
+	dir := writeDir(path)
 
 	// Ensure the parent directory exists, durably; CreateTemp below needs it,
 	// and the rename target must share a filesystem with the temp file.
