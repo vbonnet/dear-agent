@@ -195,6 +195,17 @@ func TestFailingChoosesTheSameCauseInEitherJobOrder(t *testing.T) {
 	}
 }
 
+func TestFailingShareIncludesFifteenPercent(t *testing.T) {
+	runs := history(60, steady(1))
+	for i := 1; i <= 8; i++ {
+		runs[i].Conclusion, runs[i].Jobs[0].Conclusion = "failure", "failure"
+	}
+	wantKinds(t, evaluate(runs...), "") // 8/60, already on eight branches
+	runs[9].Branch = runs[1].Branch
+	runs[9].Conclusion, runs[9].Jobs[0].Conclusion = "failure", "failure"
+	wantKinds(t, evaluate(runs...), "failing") // 9/60, same eight branches
+}
+
 func TestFailingNeedsEightNamedBranches(t *testing.T) {
 	runs := history(40, steady(1))
 	for i := 1; i <= 8; i++ {
@@ -315,6 +326,15 @@ func TestNeverRuns(t *testing.T) {
 	wantKinds(t, evaluate(append(skips, ran)...), "")
 }
 
+func TestNeverRunsNeedsFiftySkipsWithinBaseAge(t *testing.T) {
+	skips := outcome(50, "skipped", "issue_comment", many)
+	wantKinds(t, evaluate(skips[:49]...), "")
+	skips[49].Created = now.Add(-DefaultConfig().BaseAge)
+	wantKinds(t, evaluate(skips...), "never-runs")
+	skips[49].Created = skips[49].Created.Add(-time.Nanosecond)
+	wantKinds(t, evaluate(skips...), "")
+}
+
 func TestDisabled(t *testing.T) {
 	rep := Evaluate(Input{Now: now, Disabled: []string{"nightly.yml"}}, DefaultConfig())
 	wantKinds(t, rep, "off")
@@ -363,6 +383,15 @@ func TestAllowance(t *testing.T) {
 	}
 	if _, ok := Allowance([]Usage{{Minutes: 9000}}, at(9), 0); ok {
 		t.Error("no allowance given, want no finding")
+	}
+}
+
+func TestAllowanceProjectsTheMonthlyPaceAfterAQuietDay(t *testing.T) {
+	// Ten days into a thirty-day month, 120 minutes a day outpaces the last 24 hours.
+	at := time.Date(2026, time.June, 11, 0, 0, 0, 0, time.UTC)
+	f, ok := Allowance([]Usage{{Repo: "a", Minutes: 1200, LastDay: 24}}, at, 3000)
+	if !ok || f.Kind != KindAllowance || f.Now != 3600 || f.Before != 3000 {
+		t.Errorf("Allowance() = %+v, %t, want a 3600-minute forecast against 3000 included", f, ok)
 	}
 }
 
