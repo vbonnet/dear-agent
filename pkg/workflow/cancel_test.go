@@ -25,21 +25,20 @@ func TestCancellationWins(t *testing.T) {
 	r.Hooks = &Hooks{OnEnforce: func(ctx context.Context, p EnforcePayload) error {
 		return Cancel(ctx, s.DB(), p.RunID, "stop", "operator")
 	}}
-	w := &Workflow{Name: "late", Nodes: []Node{{ID: "a", Kind: KindBash, Bash: &BashNode{Cmd: "true"}}}}
-	if _, err := r.Run(ctx, w, nil); !errors.Is(err, context.Canceled) {
+	w := &Workflow{Name: "late", Nodes: []Node{{ID: "a", Kind: KindBash, Bash: &BashNode{Cmd: "printf done"}}}}
+	report, err := r.Run(ctx, w, nil)
+	if !errors.Is(err, context.Canceled) {
 		t.Error("late completion", err)
 	}
 	st, err := Status(ctx, s.DB(), s.RunID())
 	if err != nil || st.State != RunStateCancelled || st.Error != "stop" {
-		t.Error(st, err)
+		t.Fatal(st, err)
 	}
-	events, err = Logs(ctx, s.DB(), s.RunID(), LogsOptions{})
-	if err != nil {
-		t.Fatal(err)
+	if report == nil || len(report.Results) != 1 || report.Results[0].Output != "done" {
+		t.Fatalf("expected a completed node despite cancellation, got %#v", report)
 	}
-	for _, ev := range events {
-		if ev.NodeID == "" && ev.ToState == "succeeded" {
-			t.Error(ev)
-		}
+	if node := requireNodeStatus(t, st, "a"); node.State != NodeStateSucceeded || node.Output != "done" {
+		t.Fatalf("lost completed node after cancellation: %#v", node)
 	}
+	requireRunTerminalAudit(t, s, RunStateCancelled)
 }

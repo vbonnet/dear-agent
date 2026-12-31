@@ -255,8 +255,10 @@ func (s *SQLiteState) Save(ctx context.Context, snap Snapshot) error {
 	}
 
 	now := s.now()
+	// A node can finish after Cancel. Keep its output below without moving
+	// the run's finish time past the cancellation audit event.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE runs SET inputs_json = ?, finished_at = ? WHERE run_id = ?`,
+		`UPDATE runs SET inputs_json = ?, finished_at = ? WHERE run_id = ? AND state <> 'cancelled'`,
 		mustMarshalJSON(snap.Inputs), nullTime(snap.UpdatedAt, now), s.runID,
 	); err != nil {
 		return fmt.Errorf("workflow: SQLiteState.Save: update runs: %w", err)
