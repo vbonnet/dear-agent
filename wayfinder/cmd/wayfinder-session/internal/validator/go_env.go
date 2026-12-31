@@ -70,17 +70,15 @@ func goGateEnv(dir, lang string) []string {
 	return []string{"GOFLAGS=" + flags}
 }
 
-// gateBuildEnv names the part of the environment that goGateEnv passes on and
-// that changes what a BUILD gate's go command builds and tests in dir: for Go,
+// gateCacheKey names env, a goGateEnv result, for Gate 9's cache: for Go,
 // "GOFLAGS=" and the kept entries, so -tags=integration or -race tell two runs
-// apart. It is "" for other languages, whose commands keep Wayfinder's own
+// apart, and "" for other languages, whose commands keep Wayfinder's own
 // environment. Gate 9 stores it with a cached pass and reuses the pass only for
-// the same value.
-func gateBuildEnv(dir, lang string) string {
-	if lang != "go" {
-		return ""
-	}
-	return "GOFLAGS=" + keptGoFlags(effectiveGoFlags(dir))
+// the same value. It takes the settings rather than reading GOFLAGS again, so
+// the key names exactly what the build and test commands got. The blank that
+// stands in for no kept entries is trimmed, so that run's key is "GOFLAGS=".
+func gateCacheKey(env []string) string {
+	return strings.TrimSpace(strings.Join(env, "\n"))
 }
 
 // effectiveGoFlags returns the GOFLAGS the go command would use in dir.

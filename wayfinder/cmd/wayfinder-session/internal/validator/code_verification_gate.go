@@ -31,8 +31,9 @@ type CodeVerificationCache struct {
 	TestPassed      bool      `json:"test_passed"`
 	ArtifactsPassed bool      `json:"artifacts_passed"`
 	LastVerified    time.Time `json:"last_verified"`
-	// BuildEnv is gateBuildEnv for the run that passed; a run with another
-	// value, such as different build tags, does not reuse the pass.
+	// BuildEnv is gateCacheKey of the environment the passing run's build and
+	// test commands got; a run with another value, such as different build
+	// tags, does not reuse the pass.
 	BuildEnv string `json:"build_env"`
 }
 
@@ -77,8 +78,14 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 		return nil
 	}
 
+	// Read the gate environment once, for the cache key and both commands.
+	// Another probe could see other flags, because the go env file can change
+	// while the gate runs, and the pass would then be stored under flags that
+	// neither command used.
+	env := goGateEnv(projectDir, language)
+	buildEnv := gateCacheKey(env)
+
 	// Check cache (skip validation if files and build environment unchanged)
-	buildEnv := gateBuildEnv(projectDir, language)
 	cache, inputHash, cacheHit := checkCodeVerificationCache(projectDir, projectDir, codeFiles)
 	if cacheHit && cache.BuildEnv == buildEnv && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
@@ -87,12 +94,12 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 	}
 
 	// Run build command
-	if err := runBuildCommand(projectDir, language); err != nil {
+	if err := runBuildCommand(projectDir, language, env); err != nil {
 		return err
 	}
 
 	// Run test command (test hygiene gate)
-	if err := runTestCommand(projectDir, language); err != nil {
+	if err := runTestCommand(projectDir, language, env); err != nil {
 		return err
 	}
 
@@ -338,9 +345,10 @@ func testCommandFor(language string) (gateCommand, bool) {
 	}
 }
 
-// runBuildCommand executes the build command under a real wall-clock bound.
+// runBuildCommand executes the build command under a real wall-clock bound,
+// with env, the goGateEnv settings, on top of the inherited environment.
 // Returns ValidationError if the build fails or times out.
-func runBuildCommand(projectDir, language string) error {
+func runBuildCommand(projectDir, language string, env []string) error {
 	spec, supported := buildCommandFor(language)
 	if !supported {
 		fmt.Fprintf(os.Stderr, "⚠️  Unsupported language: %s - skipping build verification\n", language)
@@ -356,7 +364,7 @@ func runBuildCommand(projectDir, language string) error {
 		Name:    spec.name,
 		Args:    spec.args,
 		Timeout: buildTimeoutMinutes * time.Minute,
-		Env:     goGateEnv(projectDir, language),
+		Env:     env,
 	}.Run()
 
 	if res.TimedOut {
@@ -379,9 +387,10 @@ func runBuildCommand(projectDir, language string) error {
 }
 
 // runTestCommand executes the test command under a real wall-clock bound, with
-// test hygiene enforcement.
+// test hygiene enforcement and env, the goGateEnv settings, on top of the
+// inherited environment.
 // Returns ValidationError if tests fail, skip, or time out.
-func runTestCommand(projectDir, language string) error {
+func runTestCommand(projectDir, language string, env []string) error {
 	spec, supported := testCommandFor(language)
 	if !supported {
 		fmt.Fprintf(os.Stderr, "⚠️  Unsupported language: %s - skipping test verification\n", language)
@@ -394,7 +403,7 @@ func runTestCommand(projectDir, language string) error {
 		Name:    spec.name,
 		Args:    spec.args,
 		Timeout: testTimeoutMinutes * time.Minute,
-		Env:     goGateEnv(projectDir, language),
+		Env:     env,
 	}.Run()
 
 	if res.TimedOut {
@@ -538,7 +547,7 @@ func checkCodeVerificationCache(projectDir, codeRoot string, codeFiles []string)
 // anyone else changed them meanwhile, no single state of the tree was built and
 // tested, so nothing is stored and the next run verifies again. The same holds
 // for an empty inputHash, which means the inputs could not be hashed. buildEnv
-// is stored with the pass, so only a run with the same gateBuildEnv reuses it.
+// is stored with the pass, so only a run with the same gateCacheKey reuses it.
 func cacheVerifiedPass(projectDir, codeRoot, inputHash, buildEnv string) error {
 	if inputHash == "" {
 		return nil
