@@ -47,9 +47,11 @@ func validatePriorLessons(projectDir, op string) error {
 			if m == nil {
 				continue
 			}
-			if lessonFieldAnswered(m[2], lines[i+1:]) {
-				answered[strings.ToLower(m[1])] = true
-			}
+			// A field can appear more than once. One left unfilled is not
+			// made up for by another that is answered.
+			field := strings.ToLower(m[1])
+			earlier, repeated := answered[field]
+			answered[field] = lessonFieldAnswered(m[2], lines[i+1:]) && (earlier || !repeated)
 		}
 	}
 	for _, field := range []string{"Searched", "Found"} {

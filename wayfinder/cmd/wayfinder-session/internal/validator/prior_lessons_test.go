@@ -88,6 +88,9 @@ func TestPriorLessonsAtEndOfDocument(t *testing.T) {
 func TestResearchCompletion_RejectsMissingPriorLessons(t *testing.T) {
 	const noSection, noSearch, noFinding = "no Prior lessons section", "after 'Searched:'", "after 'Found:'"
 	cases := map[string]struct{ section, want string }{
+		"template after an answer":      {"## Prior lessons\nSearched: archive\nFound: none\nFound: <lesson>", noFinding},
+		"answer after a template":       {"## Prior lessons\nSearched: <where>\nSearched: archive\nFound: none", noSearch},
+		"template in a later part":      {"## Prior lessons\nSearched: archive\nFound: none\n\n### More\nFound: <lesson>", noFinding},
 		"placeholder with words":        {"## Prior lessons\nSearched: <where> for <terms>\nFound: none", noSearch},
 		"placeholder with punctuation":  {"## Prior lessons\nSearched: archive for locks\nFound: <lesson> - <change>", noFinding},
 		"placeholder before prose":      {"## Prior lessons\nSearched: archive for locks\nFound: <lessons or none>\n\nThis is a separate note.", noFinding},
