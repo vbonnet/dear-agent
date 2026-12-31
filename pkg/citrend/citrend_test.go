@@ -267,6 +267,29 @@ func TestMissingJobsDoNotChangeTheUsualTrigger(t *testing.T) {
 	wantKinds(t, evaluate(runs...), "")
 }
 
+func TestQueueRequiresObservedWait(t *testing.T) {
+	runs := history(20, steady(10))
+	for i := range runs {
+		r := &runs[i]
+		partial := job("no creation time", Linux, r.Created, 15, 1)
+		partial.Created = time.Time{}
+		r.Jobs = append(r.Jobs, partial)
+	}
+	wantKinds(t, evaluate(runs...), "")
+	for i := range runs {
+		r := &runs[i]
+		r.Jobs = append(r.Jobs, job("measured", Mac, r.Created, 10, 1))
+		if got := r.Queue(); got != 10 {
+			t.Fatalf("longest measured wait = %v, want 10", got)
+		}
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "queue")
+	if len(rep.Findings) == 1 && !strings.Contains(rep.Findings[0].Summary, "for measured") {
+		t.Errorf("wrong job in queue finding: %v", rep.Findings[0])
+	}
+}
+
 func TestQueue(t *testing.T) {
 	runs := history(20, steady(10))
 	for i := range runs {

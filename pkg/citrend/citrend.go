@@ -50,7 +50,13 @@ func (j Job) minutes() float64 {
 	}
 	return max(0, j.Ended.Sub(j.Started).Minutes())
 }
-func (j Job) queued() float64 { return max(0, j.Started.Sub(j.Created).Minutes()) }
+
+func (j Job) queued() float64 {
+	if j.Created.IsZero() || j.Started.IsZero() {
+		return 0
+	}
+	return max(0, j.Started.Sub(j.Created).Minutes())
+}
 
 // Run is one workflow run. Jobs is nil when they were not fetched, which is
 // different from a run that started no job.
