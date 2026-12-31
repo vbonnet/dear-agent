@@ -57,7 +57,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
     return 0
   }
   function runner_boolean(r, t) {
-    if (r=="env") return t=="-" || t ~ /^-[0iv]+$/ || t ~ /^(--ignore-environment|--null|--debug)$/
+    if (r=="env") return t=="-" || t ~ /^-[0iv]+$/ || t ~ /^--(ignore-environment|null|debug|list-signal-handling)$/ || t ~ /^--(block|default|ignore)-signal(=.*)?$/
     if (r=="exec") return t ~ /^(-c|-l)$/
     if (r=="sudo") return t ~ /^(-A|-b|-E|-e|-H|-K|-k|-n|-P|-S|-V|-v|--askpass|--background|--preserve-env|--preserve-env=.+|--edit|--set-home|--remove-timestamp|--reset-timestamp|--non-interactive|--stdin|--validate)$/
     if (r ~ /^(gtimeout|timeout)$/) return t ~ /^(-f|-p|-v|--foreground|--preserve-status|--verbose)$/
@@ -345,8 +345,9 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
   # Tokenize shell words, redirections, and simple-command separators without
   # evaluating the command. Quotes and escapes define word boundaries, so
   # assignment/option values cannot manufacture or hide standalone syntax.
-  function lex_and_classify(s, depth, words, hdelim, htab, pieces, n, word, active, protected, discard, heredoc_capture, heredoc_tabs, hcount, quote, sq, parse_error, heredoc_missing, matched, i, ch, next_ch, h1, h2, code, close_at, name, value, trimmed, part_count, p, found, j, k, line_start, line_size, line, compared, digits, limit, ansi_truncated, control) {
+  function lex_and_classify(s, depth, words, hdelim, htab, pieces, n, word, active, protected, discard, heredoc_capture, heredoc_tabs, hcount, quote, sq, parse_error, heredoc_missing, matched, i, ch, next_ch, h1, h2, code, close_at, name, value, part_count, p, found, j, k, line_start, line_size, line, compared, digits, limit, ansi_truncated, control, leading, literal, array_name, array_verbs) {
     n=0; word=""; active=0; protected=0; discard=0; heredoc_capture=0; heredoc_tabs=0; hcount=0; quote=""; sq=sprintf("%c",39); parse_error=0; heredoc_missing=0; ansi_truncated=0
+    leading=1
     for (i=1; i<=length(s); i++) {
       ch=substr(s,i,1)
       if (quote=="A") {
@@ -419,6 +420,13 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
         else { word=word ch; active=1 }
         continue
       }
+      # A stored mutation remains guarded if the array is later used as a
+      # program or passed to a launcher. Direct print operands are data.
+      if (ch=="$" && !discard && !(n && words[1] ~ /^(echo|printf)$/ && word !~ /(\$\(|\140)/) &&
+          match(substr(s,i+1),/^[{]?[A-Za-z_][A-Za-z0-9_]*/)) {
+        name=substr(s,i+1,RLENGTH); sub(/^[{]/,"",name)
+        if (name in array_verbs) return array_verbs[name]
+      }
       if (quote=="\"") {
         if (ch=="\"") { quote=""; continue }
         if (ch=="\\") {
@@ -442,6 +450,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
             word=word "${" name "}"; active=1; i+=close_at+1; continue
           }
           if (discard && heredoc_capture) word=word "${" name "}"
+          else if (name in literal) word=word literal[name]
           else { value=(name in ENVIRON) ? ENVIRON[name] : ""; word=word value }
           active=1; i+=close_at+1; continue
         }
@@ -472,22 +481,18 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
         protected=1
         if (discard && heredoc_capture) { word=word "${" name "}"; active=1 }
         else {
-          value=(name in ENVIRON) ? ENVIRON[name] : ""
+          value=(name in literal) ? literal[name] : ((name in ENVIRON) ? ENVIRON[name] : "")
           if (discard || is_assignment(word)) { word=word value; active=1 }
-          else { trimmed=value; sub(/^[ \t\r\n]+/,"",trimmed); sub(/[ \t\r\n]+$/,"",trimmed) }
-          if (!discard && !is_assignment(word) && trimmed!="") {
-            part_count=split(trimmed,pieces,/[ \t\r\n]+/)
+          else {
+            # Empty edge fields still separate adjacent source text. Only
+            # nonempty fields introduce a new word under default shell IFS.
+            part_count=split(value,pieces,/[ \t\n]+/)
             for (p=1; p<=part_count; p++) {
               if (p>1 && active) {
-                if (!discard) words[++n]=word
-                else {
-                  if (heredoc_capture && safe_heredoc_delimiter(word)) { hdelim[++hcount]=word; htab[hcount]=heredoc_tabs }
-                  heredoc_capture=0
-                  discard=0
-                }
+                words[++n]=word
                 word=""; active=0; protected=0
               }
-              word=word pieces[p]; active=1; protected=1; delete pieces[p]
+              if (pieces[p]!="") { word=word pieces[p]; active=1; protected=1 }
             }
           }
         }
@@ -532,6 +537,13 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
         continue
       }
       if (ch==";" || ch=="|" || ch=="&" || ch=="\n" || ch=="(" || ch==")") {
+        # Only literal array elements are data. Preserve normal scanning of
+        # subshells, command substitutions and other executable syntax.
+        if (ch=="(" && !n && active && !protected && !discard &&
+            word ~ /^[A-Za-z_][A-Za-z0-9_]*=$/ && substr(s,i) ~ /^[(]["\047A-Za-z0-9_.\/:=+@% \t-]*[)]/) {
+          array_name=substr(word,1,length(word)-1)
+          word=""; active=0; continue
+        }
         if (active) {
           if (!discard) words[++n]=word
           else if (heredoc_capture) {
@@ -540,12 +552,27 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
           }
           word=""; active=0; protected=0; discard=0
         } else if (discard) discard=0
+        # Only unconditional, standalone literal assignments can supply the
+        # next command. Inline assignments happen after argument expansion.
+        if (leading && n==1 && (ch==";" || ch=="\n") &&
+            substr(s,leading,i-leading) ~ /^[ \t]*[A-Za-z_][A-Za-z0-9_]*=["\047A-Za-z0-9_.\/+ \t-]*$/) {
+          j=index(words[1],"=")
+          literal[substr(words[1],1,j-1)]=substr(words[1],j+1)
+          leading=i+1
+        } else {
+          leading=0
+          for (name in literal) delete literal[name]
+        }
         if (n>0) {
           found=classify_tokens(words,1,n,depth)
-          if (found!="") return found
+          if (found!="") {
+            if (array_name=="" || ch!=")") return found
+            array_verbs[array_name]=found
+          }
           for (j=1; j<=n; j++) delete words[j]
           n=0
         }
+        array_name=""
         if (ch=="\n" && hcount>0) {
           for (k=1; k<=hcount; k++) {
             matched=0

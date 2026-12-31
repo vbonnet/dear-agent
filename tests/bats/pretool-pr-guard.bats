@@ -307,6 +307,76 @@ assert_allowed() {
     done
 }
 
+assert_preview() {
+    local payload hook_path
+    payload="$(jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}')"
+    for hook_path in "${HOOK_PATHS[@]}"; do
+        hook_at "$hook_path" "$payload"
+        assert_allowed
+    done
+}
+
+@test "GNU env signal options leave print operands inert across adapters" {
+    assert_preview "env --ignore-signal=PIPE printf '%s\n' gh pr merge"
+    assert_preview 'env --default-signal --block-signal=INT,PIPE --list-signal-handling echo gh pr close'
+}
+
+@test "a preceding shell assignment can select a printer across adapters" {
+    unset PR_GUARD_DRY_RUN
+    assert_preview 'PR_GUARD_DRY_RUN=echo; ${PR_GUARD_DRY_RUN} gh pr merge 42'
+    assert_preview 'PR_GUARD_DRY_RUN="echo"; ${PR_GUARD_DRY_RUN} gh pr merge 42'
+    assert_preview 'PR_GUARD_DRY_RUN=printf; ${PR_GUARD_DRY_RUN} "%s\n" gh pr merge 42'
+}
+
+@test "constructing and printing an argument array is inert across adapters" {
+    assert_preview 'args=(gh pr merge 42); printf "%s\n" "${args[@]}"'
+    assert_preview 'args=("gh" "pr" "merge" 42); echo "preview ${args[@]}"'
+    assert_preview 'args=(gh pr merge 42)'
+}
+
+@test "distinguishes executed commands from previews across adapters" {
+    unset PR_GUARD_DRY_RUN
+    export PR_GUARD_REST=' pr merge 42'
+    export PR_GUARD_TOOL=$'gh\t'
+    export PR_GUARD_SEP=$' \t\n'
+    for command_line in \
+        'gh${PR_GUARD_REST}' \
+        '${PR_GUARD_TOOL}pr merge 42' \
+        'gh${PR_GUARD_SEP}pr merge 42' \
+        'env --ignore-signal=PIPE gh pr merge 42' \
+        'env --block-signal gh pr merge 42' \
+        'PR_GUARD_DRY_RUN=gh; ${PR_GUARD_DRY_RUN} pr merge 42' \
+        'PR_GUARD_DRY_RUN="gh"; ${PR_GUARD_DRY_RUN} pr merge 42' \
+        'PR_GUARD_DRY_RUN=; ${PR_GUARD_DRY_RUN} gh pr merge 42' \
+        'PR_GUARD_DRY_RUN=echo ${PR_GUARD_DRY_RUN} gh pr merge 42' \
+        'false && PR_GUARD_DRY_RUN=echo; ${PR_GUARD_DRY_RUN} gh pr merge 42' \
+        'PR_GUARD_DRY_RUN=echo; unset PR_GUARD_DRY_RUN; ${PR_GUARD_DRY_RUN} gh pr merge 42' \
+        '(gh pr merge 42)' \
+        'args=(gh pr merge 42); "${args[@]}"' \
+        'args=(gh pr merge 42); echo "$("${args[@]}")"' \
+        'args=("gh" "pr" "merge" 42); "${args[@]}"' \
+        'args=(gh pr merge 42); printf "%s\n" "${args[@]}"; env "${args[@]}"' \
+        'args=($(gh pr merge 42))'
+    do
+        payload="$(jq -cn --arg c "$command_line" '{tool_name:"Bash",tool_input:{command:$c}}')"
+        for hook_path in "${HOOK_PATHS[@]}"; do
+            hook_at "$hook_path" "$payload"
+            [ "$status" -eq 2 ] && [[ "$output" == *safe-merge* ]] || {
+                printf 'Expected merge denial for %s via %s\n' "$command_line" "$hook_path" >&2
+                return 1
+            }
+        done
+    done
+}
+
+@test "quoted expansions and print arguments preserve word boundaries across adapters" {
+    export PR_GUARD_REST=' pr merge 42'
+    export PR_GUARD_SEP=' '
+    assert_preview 'echo gh${PR_GUARD_REST}'
+    assert_preview '"gh${PR_GUARD_SEP}pr" merge 42'
+    assert_preview 'printf "%s\n" gh${PR_GUARD_SEP}pr merge 42'
+}
+
 @test "allows inert quoted separators and split-string utilities across adapters" {
     for command_line in \
         'echo "foo; gh pr merge 42"' \
