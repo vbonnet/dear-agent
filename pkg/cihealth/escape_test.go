@@ -793,3 +793,52 @@ func TestFindCheckPrefersThePinnedProducer(t *testing.T) {
 		t.Errorf("classification depends on slice order: %q vs %q", got.Class, other.Class)
 	}
 }
+
+func TestEscapeMarker(t *testing.T) {
+	base := Retro{FailingCheck: "Build & Test (ubuntu-latest)", MainSHA: "abc1234def", RunURL: "https://example.invalid/run"}
+
+	tests := []struct {
+		name  string
+		pr    int
+		class Class
+		want  string
+	}{
+		{"no pull request", 0, ClassBypassed, ""},
+		{"post-merge-only says nothing about the change", 12, ClassPostMergeOnly, ""},
+		{"known pull request", 1234, ClassGatingGap, "<!-- ci-escape: pr=1234 sha=abc1234def class=gating-gap -->"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := base
+			r.PRNumber = tt.pr
+			r.Finding = Finding{Class: tt.class}
+			if got := r.EscapeMarker(); got != tt.want {
+				t.Fatalf("EscapeMarker() = %q, want %q", got, tt.want)
+			}
+			body := r.Body()
+			if tt.want == "" {
+				if strings.Contains(body, escapeMarkerPrefix) {
+					t.Fatalf("body carries a marker it should not:\n%s", body)
+				}
+				return
+			}
+			if !strings.Contains(body, tt.want) || !strings.Contains(body, "Introduced by #1234.") {
+				t.Fatalf("body is missing the marker or the PR line:\n%s", body)
+			}
+		})
+	}
+}
+
+func TestEscapeMarker_OnsetUnknown(t *testing.T) {
+	r := Retro{FailingCheck: "Build", MainSHA: "abc1234def", PRNumber: 1234, OnsetUnknown: true, Finding: Finding{Class: ClassGatingGap}}
+	if got := r.EscapeMarker(); got != "" {
+		t.Fatalf("EscapeMarker() = %q, want none when the onset is not established", got)
+	}
+	body := r.Body()
+	if strings.Contains(body, escapeMarkerPrefix) || strings.Contains(body, "Introduced by") {
+		t.Errorf("body attributes the failure without an established onset:\n%s", body)
+	}
+	if !strings.Contains(body, "Head of `main` was #1234") {
+		t.Errorf("body does not name the head PR:\n%s", body)
+	}
+}

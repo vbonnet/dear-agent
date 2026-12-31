@@ -16,6 +16,7 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/delegation"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/gclog"
+	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/mcp"
 	"github.com/vbonnet/dear-agent/agm/internal/sandboxgc"
@@ -201,7 +202,7 @@ func archiveResolvedSession(ctx *OpContext, m *manifest.Manifest, req *ArchiveSe
 		return nil, ErrStorageError("archive_session", err)
 	}
 
-	mcpKilled, postCleanup, sessionCleanup, legacyArchivePath := runArchiveCleanup(ctx, m, req, verification.HasOpenPR)
+	mcpKilled, postCleanup, sessionCleanup, legacyArchivePath := runArchiveCleanup(ctx, m, req, verification.HasOpenPR, verification.OpenPRNumber)
 	externalArchives := archiveExternalForContext(ctx, m)
 	for _, outcome := range externalArchives {
 		if outcome.Status == ExternalArchiveFailed {
@@ -244,7 +245,7 @@ func normalizeArchiveOutcome(outcome manifest.SessionOutcome) (manifest.SessionO
 // ce-93lw.27 gap #4): it gates whether the local session branch is
 // force-deleted, so a branch with a confirmed open PR survives cleanup
 // instead of being stripped out from under in-flight work.
-func runArchiveCleanup(ctx *OpContext, m *manifest.Manifest, req *ArchiveSessionRequest, hasOpenPR bool) (int, *CleanupResult, *cleanup.Result, string) {
+func runArchiveCleanup(ctx *OpContext, m *manifest.Manifest, req *ArchiveSessionRequest, hasOpenPR bool, openPRNumber int) (int, *CleanupResult, *cleanup.Result, string) {
 	legacyManifestPath := ""
 	if req.LegacySessionsDir != "" {
 		legacyManifestPath = filepath.Join(req.LegacySessionsDir, m.SessionID, "manifest.yaml")
@@ -254,7 +255,7 @@ func runArchiveCleanup(ctx *OpContext, m *manifest.Manifest, req *ArchiveSession
 		return 0, &CleanupResult{}, nil, archiveLegacySessionDir(req.LegacySessionsDir, legacyManifestPath)
 	}
 
-	recordArchiveTrust(m)
+	recordArchiveTrust(m, openPRNumber)
 	deregisterMonitor(ctx, m.Name)
 
 	sandboxPath := ownedSandboxPathForArchive(m)
@@ -858,9 +859,11 @@ func logGCEntry(entry gclog.Entry) {
 }
 
 // recordArchiveTrust counts branch commits and records a success or
-// false_completion trust event. All errors are logged and swallowed — trust
-// recording must never block the archive operation.
-func recordArchiveTrust(m *manifest.Manifest) {
+// false_completion trust event. When the session has an open pull request the
+// event also names it, so a later escape on main can be attributed back to
+// this session (TrustRecordEscapes). All errors are logged and swallowed —
+// trust recording must never block the archive operation.
+func recordArchiveTrust(m *manifest.Manifest, openPRNumber int) {
 	sessionName, sessionID, createdAt := m.Name, m.SessionID, m.CreatedAt
 	dir := m.WorkingDirectory
 	if dir == "" {
@@ -897,10 +900,21 @@ func recordArchiveTrust(m *manifest.Manifest) {
 		)
 	}
 
-	if err := RecordTrustEventForManifest(m, eventType, detail); err != nil {
+	// The repository comes from the same gh resolution that found the PR
+	// number (GH_REPO included), not from origin: in a fork checkout that
+	// targets upstream the two differ, and pairing upstream's number with the
+	// fork's name would attribute escapes to the wrong pull request.
+	pr := TrustPullRequest{}
+	if repo, ok := archivePRRepository(dir, openPRNumber); ok {
+		pr = TrustPullRequest{Repo: repo, Number: openPRNumber}
+	}
+	if err := recordTrustEventWithPR(m, pr, eventType, detail); err != nil {
 		slog.Warn("Failed to record archive trust event", "session", sessionName, "error", err)
 	}
 }
+
+// archivePRRepository is a package var so tests can stand in for gh.
+var archivePRRepository = gitpkg.PRRepository
 
 // deregisterMonitor removes the given session name from all other sessions' monitor lists.
 func deregisterMonitor(ctx *OpContext, sessionName string) {

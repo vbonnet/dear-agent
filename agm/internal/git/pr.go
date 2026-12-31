@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,4 +160,78 @@ func OpenPRForBranch(repoPath, branch string) (number int, known bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// PRRepository returns the owner/name of the repository that holds pull
+// request number, as gh resolves it from repoPath. It runs `gh pr view` the
+// same way OpenPRForBranch does, so GH_REPO and gh's default-repository
+// setting apply to both and the pair names one pull request. In a fork
+// checkout that targets upstream, this is upstream, not origin.
+//
+// `known` is false when the answer cannot be established (no gh, not a git
+// repository, a timeout, a parse error); callers must then record no
+// repository rather than guess one.
+func PRRepository(repoPath string, number int) (repo string, known bool) {
+	if number <= 0 {
+		return "", false
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return "", false
+	}
+	gitRoot, err := findGitRoot(repoPath)
+	if err != nil {
+		return "", false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), prCheckTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "gh", "pr", "view",
+		"--json", "url", "--jq", ".url",
+		"--", strconv.Itoa(number))
+	cmd.Dir = gitRoot
+	cmd.Env = append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GH_PROMPT_DISABLED=1",
+		"GH_NO_UPDATE_NOTIFIER=1",
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	return repoFromPRURL(strings.TrimSpace(string(out)), number)
+}
+
+// repoFromPRURL reads owner/name from a github.com pull request URL such as
+// https://github.com/owner/name/pull/42, and only when it names that number
+// and the pair is a valid GitHub repository name.
+func repoFromPRURL(url string, number int) (string, bool) {
+	rest, ok := strings.CutPrefix(url, "https://github.com/")
+	if !ok {
+		return "", false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 4 || parts[2] != "pull" || parts[3] != strconv.Itoa(number) {
+		return "", false
+	}
+	slug := parts[0] + "/" + parts[1]
+	if !ValidRepoSlug(slug) {
+		return "", false
+	}
+	return slug, true
+}
+
+var repoSlugPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$`)
+
+// ValidRepoSlug reports whether s is a canonical GitHub owner/name: an owner
+// of letters, digits and inner hyphens, and a repository of letters, digits,
+// '.', '_' and '-', other than "." or "..". Anything else, such as a host, a
+// query, a fragment or a path, is rejected, so a slug that passes names one
+// repository and nothing more.
+func ValidRepoSlug(s string) bool {
+	if !repoSlugPattern.MatchString(s) {
+		return false
+	}
+	name := s[strings.IndexByte(s, '/')+1:]
+	return name != "." && name != ".."
 }

@@ -184,6 +184,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Required:      escape.RequiredContexts,
 		RequiredKnown: escape.RequiredKnown,
 		WindowDays:    *windowDays,
+		PRNumber:      escape.PRNumber,
+		// A pull request given with -pr is the operator's statement that it
+		// introduced the SHA. One looked up is only the pull request that
+		// merged it, which may have inherited a failure already on main, and
+		// standalone mode reads no run history to tell the two apart.
+		OnsetUnknown: *prNumberFlag < 0,
 	}
 
 	fmt.Fprint(stdout, retro.Body())

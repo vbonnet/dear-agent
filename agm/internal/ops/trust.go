@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,6 +28,11 @@ const (
 	// pass rather than archived manually. Score impact is zero — it is an
 	// informational audit marker, not a quality judgement.
 	TrustEventGCArchived TrustEventType = "gc_archived"
+	// TrustEventEscapedFailure is recorded when a pull request the session
+	// opened is named by CI as having turned main red (see TrustRecordEscapes).
+	// Score impact is zero: it is evidence for review, counted per subject,
+	// not an automatic penalty.
+	TrustEventEscapedFailure TrustEventType = "escaped_failure"
 )
 
 // ValidTrustEventTypes returns all recognized trust event types.
@@ -41,6 +45,7 @@ func ValidTrustEventTypes() []TrustEventType {
 		TrustEventPermissionChurn,
 		TrustEventQualityGateFailure,
 		TrustEventGCArchived,
+		TrustEventEscapedFailure,
 	}
 }
 
@@ -75,17 +80,7 @@ func RecordTrustEventForSession(sessionName string, eventType TrustEventType, de
 // hold the session manifest: the event also records the session's harness and
 // model, so evidence can be read per configuration (see TrustBySubject).
 func RecordTrustEventForManifest(m *manifest.Manifest, eventType TrustEventType, detail string) error {
-	if m == nil || m.Name == "" {
-		return ErrInvalidInput("manifest", "a manifest with a session name is required")
-	}
-	subject, err := trustSubjectFromManifest(m)
-	if err != nil {
-		// Recording is best-effort, so the event still goes in, with the
-		// harness and no model. The warning says only why the model is
-		// missing: the append below may still fail and reports its own error.
-		slog.Warn("Trust model unavailable: statusline unreadable", "session", m.Name, "error", err)
-	}
-	return recordTrustEventWithSubject(m.Name, m.SessionID, subject, eventType, detail)
+	return recordTrustEventWithPR(m, TrustPullRequest{}, eventType, detail)
 }
 
 func recordTrustEventWithSubject(sessionName, sessionID string, subject TrustSubject, eventType TrustEventType, detail string) error {
@@ -121,6 +116,11 @@ type TrustEvent struct {
 	// manifest was not available.
 	Harness string `json:"harness,omitempty"`
 	Model   string `json:"model,omitempty"`
+	// Repo ("owner/name") and PRNumber name the pull request the event is
+	// about, when known: the session's open pull request at archive, or the
+	// pull request CI named for an escaped failure.
+	Repo     string `json:"repo,omitempty"`
+	PRNumber int    `json:"pr_number,omitempty"`
 }
 
 // TrustRecordRequest is the input for recording a trust event.
@@ -400,7 +400,7 @@ func appendTrustEvent(sessionName string, event TrustEvent) error {
 		return fmt.Errorf("create trust directory: %w", err)
 	}
 
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open trust log: %w", err)
 	}
@@ -409,6 +409,20 @@ func appendTrustEvent(sessionName string, event TrustEvent) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("marshal trust event: %w", err)
+	}
+
+	// Start a new line after a last record that was cut off or saved without its
+	// newline. Joined to it, neither could be read again.
+	last := make([]byte, 1)
+	info, err := f.Stat()
+	if err == nil && info.Size() > 0 {
+		_, err = f.ReadAt(last, info.Size()-1)
+	}
+	if err != nil {
+		return fmt.Errorf("read end of trust log: %w", err)
+	}
+	if info.Size() > 0 && last[0] != '\n' {
+		data = append([]byte{'\n'}, data...)
 	}
 
 	if _, err := f.Write(append(data, '\n')); err != nil {

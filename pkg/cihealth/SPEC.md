@@ -72,6 +72,8 @@ unresolved fact can never be dressed up as a finding about selection.
 
 **CIHEALTH-18** When the class's remedy is not to move or widen the check pre-merge, the system shall omit the prevention-versus-cure verdict and shall state in that class's own terms why placement is not the decision, because a placement verdict would contradict the finding it accompanies.
 
+**CIHEALTH-19** When a brief is rendered and the introducing pull request is known, the system shall name it and shall emit one `<!-- ci-escape: pr=N sha=S class=C -->` marker, so AGM can attribute the escape to the session that opened the pull request; it shall emit no marker when no pull request is known or the class is `post-merge-only`, because those say nothing about the change at the head of `main`. The onset is established only when the run of the workflow on `main` just before the failing one, with no superseded or inconclusive push stepped over, succeeded on the failing commit's first parent and passed the failing check itself rather than skipping it; when any of that is not shown, or cannot be looked up, the onset is not established: the brief shall name the pull request only as the head of `main` and shall carry no marker. In standalone mode, which reads no run history, only a pull request given with `-pr` is taken as the one that introduced the SHA; one the tool looks up is named as the head of `main` without a marker. A "Still red" update on an open incident shall carry no marker: the brief that opened or reopened the incident attributed it, and later merges only inherited the failure.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/ci_health_escape_analysis.feature`
