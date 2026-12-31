@@ -1,9 +1,44 @@
 package main
 
 import (
+	"context"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestWorkflowJobReadsShareOneRequestLimit(t *testing.T) {
+	// Both ci.yml and off.yml have eight runs at this historical cutoff.
+	// Hold the job responses until every caller is waiting.
+	g := newGitHub(t, 8, "success", "push")
+	synctest.Test(t, func(t *testing.T) {
+		var started atomic.Int32
+		release := make(chan struct{})
+		get := func(ctx context.Context, path string, out any) error {
+			if strings.Contains(path, "/jobs?") {
+				started.Add(1)
+				<-release
+			}
+			return g.get(ctx, path, out)
+		}
+		done := make(chan int, 1)
+		go func() {
+			code, _, _ := call(t, get, "--repo", "o/r", "--as-of", asOf)
+			done <- code
+		}()
+		synctest.Wait()
+		active := started.Load()
+		close(release)
+		if code := <-done; code != exitHealthy || started.Load() <= active {
+			t.Errorf("exit %d, read %d jobs before release and %d total, want queued reads to finish", code, active, started.Load())
+		}
+		if active == 0 || active > 8 {
+			t.Errorf("%d simultaneous job requests across workflows, want 1 to 8", active)
+		}
+	})
+}
 
 func TestOpenJobIntervalsAtCollectionTime(t *testing.T) {
 	g := newGitHub(t, 1, "", "push")

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/vbonnet/dear-agent/pkg/citrend"
 )
 
@@ -29,6 +31,19 @@ const (
 
 // getFunc reads one GitHub API path into out. Tests replace it.
 type getFunc func(ctx context.Context, path string, out any) error
+
+// Workflows and their job lists fan out independently. Limit the requests
+// themselves so a workflow never holds a slot while waiting for its jobs.
+func limitRequests(get getFunc) getFunc {
+	slots := semaphore.NewWeighted(parallel)
+	return func(ctx context.Context, path string, out any) error {
+		if err := slots.Acquire(ctx, 1); err != nil {
+			return err
+		}
+		defer slots.Release(1)
+		return get(ctx, path, out)
+	}
+}
 
 // ghGet reads through the gh command, which holds the session's credentials.
 func ghGet(ctx context.Context, path string, out any) error {
@@ -115,6 +130,7 @@ type fetcher struct {
 var errPrivate = errors.New("not reporting on a private repository in a GitHub Actions log; run it somewhere only the owner can read")
 
 func (f fetcher) repo(ctx context.Context, repo string) (fetched, error) {
+	f.get = limitRequests(f.get)
 	var meta struct {
 		DefaultBranch string `json:"default_branch"`
 		Private       bool   `json:"private"`
