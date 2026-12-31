@@ -3,6 +3,7 @@ package simple
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,24 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/vbonnet/dear-agent/engram/internal/consolidation"
 )
-
-// Lock a stable directory across processes, since atomic writes replace the file.
-func lockNamespace(path string) (func(), error) {
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-	closeDir := func() { _ = d.Close() }
-	if err = unix.Flock(int(d.Fd()), unix.LOCK_EX); err != nil {
-		closeDir()
-		return nil, err
-	}
-	return closeDir, nil
-}
 
 // StoreMemory stores a memory entry as a JSON file.
 //
@@ -81,11 +66,9 @@ func (p *SimpleFileProvider) StoreMemory(ctx context.Context, namespace []string
 	}
 
 	unlock, err := lockNamespace(filePath)
-	if os.IsNotExist(err) {
-		return consolidation.ErrNotFound
-	}
 	if err != nil {
-		return fmt.Errorf("lock namespace: %w", err)
+		err = fmt.Errorf("store memory: lock namespace: %w", err)
+		return err
 	}
 	defer unlock()
 
@@ -232,11 +215,12 @@ func (p *SimpleFileProvider) UpdateMemory(ctx context.Context, namespace []strin
 	}
 
 	unlock, err := lockNamespace(filePath)
-	if os.IsNotExist(err) {
-		return consolidation.ErrNotFound
+	if errors.Is(err, os.ErrNotExist) {
+		err = consolidation.ErrNotFound
+		return err
 	}
 	if err != nil {
-		return fmt.Errorf("lock namespace: %w", err)
+		return fmt.Errorf("update memory: lock namespace: %w", err)
 	}
 	defer unlock()
 
@@ -324,11 +308,12 @@ func (p *SimpleFileProvider) DeleteMemory(ctx context.Context, namespace []strin
 	}
 
 	unlock, err := lockNamespace(filePath)
-	if os.IsNotExist(err) {
-		return consolidation.ErrNotFound
+	if errors.Is(err, os.ErrNotExist) {
+		err = consolidation.ErrNotFound
+		return err
 	}
 	if err != nil {
-		return fmt.Errorf("lock namespace: %w", err)
+		return fmt.Errorf("delete memory: lock namespace: %w", err)
 	}
 	defer unlock()
 
