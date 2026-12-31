@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/contracts"
+	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 )
 
 // TrustEventType classifies the type of trust event recorded.
@@ -66,11 +68,35 @@ func trustEventDeltas() map[TrustEventType]int {
 // requiring an OpContext. It is the low-level helper used by archive and GC
 // to record events automatically.
 func RecordTrustEventForSession(sessionName string, eventType TrustEventType, detail string) error {
+	return recordTrustEventWithSubject(sessionName, "", TrustSubject{}, eventType, detail)
+}
+
+// RecordTrustEventForManifest is RecordTrustEventForSession for callers that
+// hold the session manifest: the event also records the session's harness and
+// model, so evidence can be read per configuration.
+func RecordTrustEventForManifest(m *manifest.Manifest, eventType TrustEventType, detail string) error {
+	if m == nil || m.Name == "" {
+		return ErrInvalidInput("manifest", "a manifest with a session name is required")
+	}
+	subject, err := trustSubjectFromManifest(m)
+	if err != nil {
+		// Recording is best-effort, so the event still goes in, with the
+		// harness and no model. The warning says only why the model is
+		// missing: the append below may still fail and reports its own error.
+		slog.Warn("Trust model unavailable: statusline unreadable", "session", m.Name, "error", err)
+	}
+	return recordTrustEventWithSubject(m.Name, m.SessionID, subject, eventType, detail)
+}
+
+func recordTrustEventWithSubject(sessionName, sessionID string, subject TrustSubject, eventType TrustEventType, detail string) error {
 	event := TrustEvent{
 		Timestamp:   time.Now(),
 		EventType:   eventType,
 		Detail:      detail,
 		SessionName: sessionName,
+		SessionID:   sessionID,
+		Harness:     subject.Harness,
+		Model:       subject.Model,
 	}
 	return appendTrustEvent(sessionName, event)
 }
@@ -85,18 +111,37 @@ type TrustEvent struct {
 	EventType   TrustEventType `json:"event_type"`
 	Detail      string         `json:"detail,omitempty"`
 	SessionName string         `json:"session_name"`
+	// SessionID is the stable ID of the session that recorded the event.
+	// Logs are keyed by name, which an archived session's successor can
+	// reuse, so the ID is what tells two sessions in one log apart. Empty on
+	// older events and when the session could not be resolved.
+	SessionID string `json:"session_id,omitempty"`
+	// Harness and Model identify the configuration that did the work. They
+	// are empty on events recorded before they existed, or when the session
+	// manifest was not available.
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
 }
 
 // TrustRecordRequest is the input for recording a trust event.
 type TrustRecordRequest struct {
 	SessionName string `json:"session_name"`
-	EventType   string `json:"event_type"`
-	Detail      string `json:"detail,omitempty"`
+	// SessionID, when the caller already holds the session, names it by its
+	// stable ID for attribution. Names can be reused after archive, so
+	// resolving the name again could pick up a namesake's harness and model.
+	SessionID string `json:"session_id,omitempty"`
+	EventType string `json:"event_type"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 // TrustRecordResult is the output after recording a trust event.
 type TrustRecordResult struct {
 	Event TrustEvent `json:"event"`
+	// Attribution says how the event's harness and model were determined.
+	Attribution TrustAttribution `json:"attribution"`
+	// AttributionError is set when the session lookup failed, as opposed to
+	// finding no such session; the event was still recorded, unattributed.
+	AttributionError string `json:"attribution_error,omitempty"`
 }
 
 // TrustScoreRequest is the input for computing a trust score.
@@ -155,7 +200,7 @@ func trustFilePath(sessionName string) string {
 }
 
 // TrustRecord records a trust event for a session.
-func TrustRecord(_ *OpContext, req *TrustRecordRequest) (*TrustRecordResult, error) {
+func TrustRecord(ctx *OpContext, req *TrustRecordRequest) (*TrustRecordResult, error) {
 	if req.SessionName == "" {
 		return nil, ErrInvalidInput("session_name", "session name is required")
 	}
@@ -168,11 +213,22 @@ func TrustRecord(_ *OpContext, req *TrustRecordRequest) (*TrustRecordResult, err
 			fmt.Sprintf("invalid event type %q; valid types: %v", req.EventType, valid))
 	}
 
+	lookup := lookupTrustSubject(ctx, req.SessionName, req.SessionID)
 	event := TrustEvent{
 		Timestamp:   time.Now(),
 		EventType:   TrustEventType(req.EventType),
 		Detail:      req.Detail,
 		SessionName: req.SessionName,
+		SessionID:   lookup.SessionID,
+		Harness:     lookup.Subject.Harness,
+		Model:       lookup.Subject.Model,
+	}
+
+	if event.SessionID == "" {
+		// The lookup could not confirm the session, but a caller that holds
+		// its manifest knows the ID; dropping it would merge this session
+		// with any other of the same name.
+		event.SessionID = req.SessionID
 	}
 
 	if err := appendTrustEvent(req.SessionName, event); err != nil {
@@ -220,7 +276,11 @@ func TrustRecord(_ *OpContext, req *TrustRecordRequest) (*TrustRecordResult, err
 		)
 	}
 
-	return &TrustRecordResult{Event: event}, nil
+	result := &TrustRecordResult{Event: event, Attribution: lookup.Attribution}
+	if lookup.Err != nil {
+		result.AttributionError = lookup.Err.Error()
+	}
+	return result, nil
 }
 
 // TrustScore computes the trust score for a session.

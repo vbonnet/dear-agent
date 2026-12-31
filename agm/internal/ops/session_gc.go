@@ -211,7 +211,7 @@ func processGCSession(ctx *OpContext, m *manifest.Manifest, req *GCRequest, prot
 	})
 	age := now.Sub(m.CreatedAt).Round(time.Second)
 	detail := fmt.Sprintf("gc collected, age: %s", age)
-	if err := RecordTrustEventForSession(m.Name, TrustEventGCArchived, detail); err != nil {
+	if err := RecordTrustEventForManifest(m, TrustEventGCArchived, detail); err != nil {
 		slog.Warn("Failed to record gc_archived trust event", "session", m.Name, "error", err)
 	}
 }

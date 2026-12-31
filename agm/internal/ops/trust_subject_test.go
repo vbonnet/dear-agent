@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
@@ -91,12 +92,68 @@ func TestTrustSubjectFromManifest(t *testing.T) {
 	})
 }
 
+// TestRecordTrustEventForManifest_MalformedStatusline: the manifest writer
+// archive and GC use keeps the session ID and harness on an unreadable
+// statusline and leaves the model blank, as TrustRecord does.
+func TestRecordTrustEventForManifest_MalformedStatusline(t *testing.T) {
+	setupTrustDir(t)
+	uuid := writeStatusLine(t, `{not json`)
+	m := newManifest("archive-id", "archived-worker", "/tmp/project")
+	m.Model = "requested"
+	m.Claude.UUID = uuid
+	if err := RecordTrustEventForManifest(m, TrustEventSuccess, "archived"); err != nil {
+		t.Fatalf("RecordTrustEventForManifest: %v (recording stays best-effort)", err)
+	}
+	events, err := readTrustEvents("archived-worker")
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events = %+v, %v; want one", events, err)
+	}
+	if ev := events[0]; ev.SessionID != "archive-id" || ev.Harness != "claude-code" || ev.Model != "" {
+		t.Errorf("event = %+v, want session ID and harness kept and no model", ev)
+	}
+}
+
+func TestTrustRecord_ReportsUnverifiedModel(t *testing.T) {
+	setupTrustDir(t)
+	uuid := writeStatusLine(t, `{not json`)
+	m := newManifest("sid-unverified", "unverified-worker", "/tmp/project")
+	m.Model = "requested"
+	m.Claude.UUID = uuid
+	res, err := TrustRecord(testCtx([]*manifest.Manifest{m}), &TrustRecordRequest{SessionName: "unverified-worker", EventType: string(TrustEventSuccess)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Attribution != TrustAttributionModelUnverified || res.AttributionError == "" || res.Event.Model != "" {
+		t.Errorf("result = %+v, want model_unverified with no model and the read error", res)
+	}
+}
+
 func TestLookupTrustSubject_NoStorage(t *testing.T) {
 	if got := lookupTrustSubject(nil, "s", ""); got.Subject != (TrustSubject{}) || got.Attribution != TrustAttributionNoStorage {
 		t.Errorf("lookupTrustSubject(nil) = %+v, want empty", got)
 	}
 	if got := lookupTrustSubject(&OpContext{}, "s", ""); got.Subject != (TrustSubject{}) || got.Attribution != TrustAttributionNoStorage {
 		t.Errorf("lookupTrustSubject(no storage) = %+v, want empty", got)
+	}
+}
+
+func TestRecordTrustEventForManifest_StampsSubject(t *testing.T) {
+	setupTrustDir(t)
+
+	m := &manifest.Manifest{Name: "worker-1", Harness: "claude-code", Model: "model-a"}
+	if err := RecordTrustEventForManifest(m, TrustEventSuccess, "commits: 2"); err != nil {
+		t.Fatalf("RecordTrustEventForManifest: %v", err)
+	}
+
+	events, err := readTrustEvents("worker-1")
+	if err != nil {
+		t.Fatalf("readTrustEvents: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want 1", len(events))
+	}
+	if events[0].Harness != "claude-code" || events[0].Model != "model-a" {
+		t.Errorf("subject = %q/%q, want claude-code/model-a", events[0].Harness, events[0].Model)
 	}
 }
 
@@ -111,6 +168,122 @@ func TestLookupTrustSubject_ResolvesByName(t *testing.T) {
 	}
 	if got := lookupTrustSubject(ctx, "no-such-session", ""); got.Subject != (TrustSubject{}) || got.Attribution != TrustAttributionNotFound || got.Err != nil {
 		t.Errorf("unknown session = %+v, want empty and not_found", got)
+	}
+}
+
+// uuidErrStorage is a store that cannot answer: every lookup the canonical
+// resolver makes fails with an operational error.
+type uuidErrStorage struct{ *mockStorage }
+
+func (uuidErrStorage) GetSessionByUUID(string) (*manifest.Manifest, error) {
+	return nil, errors.New("dolt: connection reset")
+}
+
+func TestTrustRecord_ReportsFailedSubjectLookup(t *testing.T) {
+	setupTrustDir(t)
+	broken := uuidErrStorage{&mockStorage{listErr: errors.New("dolt: connection reset")}}
+	res, err := TrustRecord(&OpContext{Storage: broken}, &TrustRecordRequest{SessionName: "w", EventType: string(TrustEventSuccess)})
+	if err != nil {
+		t.Fatalf("TrustRecord: %v (recording must stay best-effort)", err)
+	}
+	if res.Attribution != TrustAttributionLookupFailed || !strings.Contains(res.AttributionError, "connection reset") {
+		t.Errorf("attribution = %q (%q), want lookup_failed with the storage error", res.Attribution, res.AttributionError)
+	}
+	if res.Event.Harness != "" || res.Event.SessionID != "" {
+		t.Errorf("event = %+v, want it recorded without a subject", res.Event)
+	}
+}
+
+// TestTrustRecord_KeepsTheSuppliedSessionID: when the lookup cannot confirm
+// the session, an ID the caller supplied still goes on the event, so the
+// session is not merged with others of the same name.
+func TestTrustRecord_KeepsTheSuppliedSessionID(t *testing.T) {
+	setupTrustDir(t)
+	broken := uuidErrStorage{&mockStorage{listErr: errors.New("dolt: connection reset")}}
+	// A missing ID can still be another session's name.
+	store := dolt.NewMockAdapter()
+	if err := store.CreateSession(newManifest("different-id", "known-id", t.TempDir())); err != nil {
+		t.Fatal(err)
+	}
+	for name, ctx := range map[string]*OpContext{
+		"lookup fails":            {Storage: broken},
+		"no storage":              {},
+		"id matches another name": {Storage: store},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := TrustRecord(ctx, &TrustRecordRequest{SessionName: "w", SessionID: "known-id", EventType: string(TrustEventSuccess)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Event.SessionID != "known-id" || res.Event.Harness != "" {
+				t.Errorf("event = %+v, want session_id known-id and no subject", res.Event)
+			}
+			events, err := readTrustEvents("w")
+			if err != nil || len(events) == 0 || events[len(events)-1].SessionID != "known-id" {
+				t.Errorf("persisted = %+v, %v; want the last event to keep known-id", events, err)
+			}
+		})
+	}
+}
+
+// TestRunQualityGates_ReportsTrustAttribution: the trust event a run records
+// comes back on the result, partial attribution included, and a failure to
+// record is reported rather than dropped.
+func TestRunQualityGates_ReportsTrustAttribution(t *testing.T) {
+	setupTrustDir(t)
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "gates.yaml")
+	if err := os.WriteFile(cfg, []byte("gates:\n  - name: ok\n    check: \"true\"\n    expect_exit: 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken := uuidErrStorage{&mockStorage{listErr: errors.New("dolt: connection reset")}}
+	req := &RunQualityGatesRequest{SessionName: "gate-w", SessionID: "gate-id", ConfigPath: cfg, RepoDir: dir, RecordTrust: true}
+	res, err := RunQualityGates(&OpContext{Storage: broken}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Trust == nil || res.Trust.Attribution != TrustAttributionLookupFailed || res.Trust.Event.SessionID != "gate-id" || res.TrustError != "" {
+		t.Errorf("trust = %+v (error %q), want lookup_failed with gate-id", res.Trust, res.TrustError)
+	}
+
+	// A file where the trust directory should be: the event cannot be written.
+	if err := os.RemoveAll(trustDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trustDir(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = RunQualityGates(&OpContext{}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Trust != nil || res.TrustError == "" {
+		t.Errorf("trust = %+v (error %q), want the recording failure reported", res.Trust, res.TrustError)
+	}
+}
+
+func TestTrustRecord_StampsSubjectFromSessionName(t *testing.T) {
+	setupTrustDir(t)
+	m := newManifest("sess-id-2", "gate-runner", "/tmp/project")
+	m.Model = "model-b"
+	ctx := testCtx([]*manifest.Manifest{m})
+
+	res, err := TrustRecord(ctx, &TrustRecordRequest{SessionName: "gate-runner", EventType: string(TrustEventQualityGateFailure)})
+	if err != nil {
+		t.Fatalf("TrustRecord: %v", err)
+	}
+	if res.Event.Harness != "claude-code" || res.Event.Model != "model-b" {
+		t.Errorf("recorded subject = %q/%q, want claude-code/model-b", res.Event.Harness, res.Event.Model)
+	}
+}
+
+func TestRecordTrustEventForManifest_RejectsMissingManifest(t *testing.T) {
+	setupTrustDir(t)
+	if err := RecordTrustEventForManifest(nil, TrustEventSuccess, ""); err == nil {
+		t.Error("nil manifest: want an invalid-input error, got nil")
+	}
+	if err := RecordTrustEventForManifest(&manifest.Manifest{Harness: "claude-code"}, TrustEventSuccess, ""); err == nil {
+		t.Error("manifest without a name: want an invalid-input error, got nil")
 	}
 }
 
