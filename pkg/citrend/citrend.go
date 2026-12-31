@@ -154,12 +154,12 @@ type Finding struct {
 
 // Metric is one workflow's current numbers. Saved reports form the history.
 type Metric struct {
-	Workflow       string  `json:"workflow"`
-	Runs           int     `json:"runs"`
-	LongestJob     float64 `json:"longest_job_minutes"`
-	Work           float64 `json:"linux_minutes_per_run"`
-	Queue          float64 `json:"queue_minutes"`
-	CancelledShare float64 `json:"cancelled_share"`
+	Workflow       string   `json:"workflow"`
+	Runs           int      `json:"runs"`
+	LongestJob     float64  `json:"longest_job_minutes"`
+	Work           float64  `json:"linux_minutes_per_run"`
+	Queue          float64  `json:"queue_minutes"`
+	CancelledShare *float64 `json:"cancelled_share"` // nil when the share cannot be estimated
 }
 
 // Report is the result of one evaluation.

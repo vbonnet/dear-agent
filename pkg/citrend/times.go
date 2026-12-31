@@ -5,10 +5,16 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 )
 
 // times compares speed, machine time, waiting, and thrown-away work.
 func (w workflow) times() ([]Finding, Metric, bool) {
+	// A caller may configure only outcome rules. No timing comparison
+	// can be made without positive sample sizes and minimum counts.
+	if min(w.cfg.Recent, w.cfg.Baseline, w.cfg.MinRecent, w.cfg.MinBase) <= 0 {
+		return nil, Metric{}, false
+	}
 	var out []Finding
 	add := func(f Finding, ok bool) {
 		if ok {
@@ -19,15 +25,17 @@ func (w workflow) times() ([]Finding, Metric, bool) {
 	// This comes first: a workflow whose runs are nearly all cancelled has too
 	// few successful ones for the other rules.
 	share, enough := w.cancelledShare()
-	add(Finding{
-		Kind: KindCancelled, Now: share,
-		Summary: fmt.Sprintf("%.0f%% of its recent machine time went to runs that were cancelled", share*100),
-		Next:    "See what cancels them. Batching pushes or starting slow jobs later is a choice for the owner.",
-	}, enough && share >= w.cfg.CancelledShare)
+	if share != nil {
+		add(Finding{
+			Kind: KindCancelled, Now: *share,
+			Summary: fmt.Sprintf("%.0f%% of its recent machine time went to runs that were cancelled", *share*100),
+			Next:    "See what cancels them. Batching pushes or starting slow jobs later is a choice for the owner.",
+		}, enough && *share >= w.cfg.CancelledShare)
+	}
 
-	var ok []Run // successful first attempts whose jobs are known, newest first
+	var ok []Run // successful first attempts, newest first
 	for _, r := range w.runs {
-		if r.Conclusion == conclusionSuccess && r.Attempt == 1 && len(r.Jobs) > 0 {
+		if r.Conclusion == conclusionSuccess && r.Attempt == 1 {
 			ok = append(ok, r)
 		}
 	}
@@ -36,13 +44,17 @@ func (w workflow) times() ([]Finding, Metric, bool) {
 	for _, f := range w.branches(ok[:w.within(ok, w.cfg.BaseAge)]) {
 		add(f, true)
 	}
+	// Missing timings must not change the usual trigger or which two
+	// successful runs are newest on a branch.
+	ok = slices.DeleteFunc(ok, func(r Run) bool { return len(r.Jobs) == 0 })
 	recent := ok[:min(w.cfg.Recent, w.within(ok, w.cfg.RecentAge))]
 	if len(recent) < w.cfg.MinRecent {
 		return out, Metric{}, false
 	}
 	older := ok[len(recent):]
 	base := older[:min(w.cfg.Baseline, w.within(older, w.cfg.BaseAge))]
-	old := older[w.within(older, w.cfg.LongAgo):]
+	start := sort.Search(len(older), func(i int) bool { return w.age(older[i]) >= w.cfg.LongAgo })
+	old := older[start:]
 	old = old[:min(w.cfg.Baseline, len(old))]
 
 	m := Metric{
@@ -156,7 +168,7 @@ func (w workflow) branches(runs []Run) []Finding {
 	byBranch := map[string][]Run{}
 	var order []string
 	for _, r := range runs {
-		if w.onDefault(r) {
+		if r.Branch == "" || w.onDefault(r) {
 			continue
 		}
 		if byBranch[r.Branch] == nil {
@@ -168,15 +180,10 @@ func (w workflow) branches(runs []Run) []Finding {
 	for _, name := range order {
 		mine := byBranch[name]
 		// One slow run can be a slow machine. Two in a row on one branch is not.
-		if len(mine) < 2 || w.age(mine[0]) > w.cfg.RecentAge {
+		if len(mine) < 2 || w.age(mine[0]) > w.cfg.RecentAge || len(mine[0].Jobs) == 0 || len(mine[1].Jobs) == 0 {
 			continue
 		}
-		var others []Run
-		for _, r := range runs {
-			if w.onDefault(r) || r.Branch != name {
-				others = append(others, r)
-			}
-		}
+		others := w.branchBaseline(runs, name)
 		if len(others) < w.cfg.MinBase {
 			continue
 		}
@@ -187,6 +194,16 @@ func (w workflow) branches(runs []Run) []Finding {
 		}
 	}
 	return out
+}
+
+func (w workflow) branchBaseline(runs []Run, name string) []Run {
+	var others []Run
+	for _, r := range runs {
+		if len(r.Jobs) > 0 && r.Branch != "" && (w.onDefault(r) || r.Branch != name) {
+			others = append(others, r)
+		}
+	}
+	return others
 }
 
 func (w workflow) slowBranch(mine, others []Run) (Finding, bool) {
@@ -212,7 +229,7 @@ func (w workflow) slowBranch(mine, others []Run) (Finding, bool) {
 // and whether enough runs are known. The caller may know the jobs of every
 // failure and of few other runs, so each outcome counts with its number of runs
 // times its own mean.
-func (w workflow) cancelledShare() (float64, bool) {
+func (w workflow) cancelledShare() (*float64, bool) {
 	type group struct {
 		runs, known int
 		work        float64
@@ -252,11 +269,12 @@ func (w workflow) cancelledShare() (float64, bool) {
 			total += time(g, g)
 		}
 	}
-	if total == 0 {
-		return 0, false
-	}
 	unknown := (cancelled.runs > 0 && cancelled.known == 0) || (others.runs > 0 && others.known == 0)
-	return lost / total, !unknown && cancelled.known+others.known >= w.cfg.Recent
+	if total == 0 || unknown {
+		return nil, false
+	}
+	share := lost / total
+	return &share, cancelled.known+others.known >= w.cfg.Recent
 }
 
 // slowestJob names the job that is most often the slowest one.

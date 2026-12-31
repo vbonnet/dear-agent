@@ -40,5 +40,7 @@ func RegisterObservabilityPackageGuardrailSteps(ctx *godog.ScenarioContext) {
 	}
 	ctx.Step(`^missing branch names should count toward neither branch threshold$`, check("pkg/citrend", "TestBrokenRequiresKnownBranches"))
 	ctx.Step(`^scheduled failures should still count$`, check("pkg/citrend", "TestBroken"))
+	ctx.Step(`^a slowdown should require enough recent and baseline timings$`, check("pkg/citrend", "TestTooFewRunsAreNotEvidence"))
+	ctx.Step(`^a cancellation share with missing outcome timings should be unavailable$`, check("pkg/citrend", "TestCancelledTimeNeedsBothSides"))
 	ctx.Step(`^the report should be healthy before the third failure and degraded at that instant$`, check("cmd/ci-trend", "TestAsOfReadsNoLaterRun"))
 }

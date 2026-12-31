@@ -1,6 +1,7 @@
 package citrend
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -64,6 +65,8 @@ func TestSteadyRunsAreHealthy(t *testing.T) {
 	wantKinds(t, rep, "")
 	if len(rep.Metrics) != 1 || rep.Metrics[0].LongestJob != 22 {
 		t.Errorf("metrics = %+v", rep.Metrics)
+	} else if share := rep.Metrics[0].CancelledShare; share == nil || *share != 0 {
+		t.Error("a workflow without cancellations should report a known zero share")
 	}
 }
 
@@ -92,7 +95,33 @@ func TestSmallJumpsAreIgnored(t *testing.T) {
 }
 
 func TestTooFewRunsAreNotEvidence(t *testing.T) {
-	wantKinds(t, evaluate(history(7, steady(90))...), "")
+	runs := history(8, steady(18))
+	for i := range 15 {
+		runs = append(runs, build(int64(i), 8*24*time.Hour+time.Duration(i)*time.Hour, 12))
+	}
+	wantKinds(t, evaluate(runs[1:]...), "")           // seven recent runs
+	wantKinds(t, evaluate(runs[:len(runs)-1]...), "") // fourteen baseline runs
+	wantKinds(t, evaluate(runs...), "slower")
+}
+
+func TestTimesNeedSampleLimits(t *testing.T) {
+	cfg := Config{BaseAge: 24 * time.Hour, FailingBranches: 8, ScheduledFailStreak: 3}
+	rep := Evaluate(Input{Now: now, Runs: history(3, steady(10))}, cfg)
+	wantKinds(t, rep, "")
+	if len(rep.Metrics) != 0 {
+		t.Errorf("unexpected metrics without timing samples: %+v", rep.Metrics)
+	}
+}
+
+func TestCreepIncludesTheNinetiethDay(t *testing.T) {
+	runs := history(20, steady(18))
+	const day90 = 90 * 24 * time.Hour
+	for i := range 15 {
+		runs = append(runs, build(int64(i), day90+time.Duration(i)*time.Hour, 12))
+	}
+	wantKinds(t, evaluate(runs...), "creep")
+	runs[20] = build(0, day90-time.Second, 12)
+	wantKinds(t, evaluate(runs...), "")
 }
 
 func TestCreep(t *testing.T) {
@@ -154,6 +183,53 @@ func TestBranchIsSeenOnABusyWorkflow(t *testing.T) {
 	wantKinds(t, evaluate(runs...), "branch")
 }
 
+func TestBranchNamesTheJobThatAddedMachineTime(t *testing.T) {
+	runs := history(40, steady(12))
+	for i := range 2 {
+		// The longest job stays at 12 minutes. Together the jobs take 33.
+		r := build(int64(2000+i), time.Duration(35+10*i)*time.Minute, 12, 11, 10)
+		r.Branch, r.Jobs[1].Name = "feat/x", "integration"
+		runs = append(runs, r)
+	}
+	rep := evaluate(runs...)
+	if kinds(rep) != "branch" {
+		t.Fatalf("expected one branch finding, got %+v", rep.Findings)
+	}
+	if f := rep.Findings[0]; f.Branch != "feat/x" || f.Now != 33 || f.Before != 12 || !strings.Contains(f.Summary, "integration") {
+		t.Errorf("branch should attribute the extra work to integration, got %+v", f)
+	}
+}
+
+func TestBranchNeedsItsTwoNewestSuccesses(t *testing.T) {
+	runs := history(40, steady(10))
+	for i := range 3 {
+		runs[i] = build(int64(1000-i), time.Duration(i+1)*time.Hour, 20)
+		runs[i].Branch = "feat/x"
+	}
+	wantKinds(t, evaluate(runs...), "branch")
+	for _, i := range []int{0, 1} {
+		jobs := runs[i].Jobs
+		runs[i].Jobs = nil
+		wantKinds(t, evaluate(runs...), "")
+		runs[i].Jobs = jobs
+	}
+	for i := range 3 {
+		runs[i].Branch = ""
+	}
+	wantKinds(t, evaluate(runs...), "") // no evidence they share one branch
+}
+
+func TestBranchNeedsMeasuredRunsOnOtherBranches(t *testing.T) {
+	runs := history(17, steady(10))
+	for i := range 2 {
+		runs[i].Branch = "feat/x"
+		runs[i].Jobs[0].Ended = runs[i].Jobs[0].Started.Add(20 * time.Minute)
+	}
+	wantKinds(t, evaluate(runs...), "branch")
+	runs[2].Jobs = nil
+	wantKinds(t, evaluate(runs...), "")
+}
+
 func TestBranchIsSeenInAQuietWeek(t *testing.T) {
 	runs := []Run{build(5002, time.Hour, 25), build(5001, 2*time.Hour, 25)}
 	runs[0].Branch, runs[1].Branch = "feat/x", "feat/x"
@@ -174,6 +250,20 @@ func TestTriggersAreNotCompared(t *testing.T) {
 	for i := range 20 {
 		runs[i].Event = "schedule"
 	}
+	wantKinds(t, evaluate(runs...), "")
+}
+
+func TestMissingJobsDoNotChangeTheUsualTrigger(t *testing.T) {
+	runs := history(100, steady(10))
+	for i := range runs {
+		switch {
+		case i < 20:
+			runs[i].Jobs[0].Ended = runs[i].Jobs[0].Started.Add(20 * time.Minute)
+		case i >= 40:
+			runs[i].Event, runs[i].Jobs = "push", nil
+		}
+	}
+	wantKinds(t, evaluate(runs[:40]...), "slower")
 	wantKinds(t, evaluate(runs...), "")
 }
 
@@ -230,13 +320,29 @@ func TestCancelledTimeCountsEachOutcomeByItself(t *testing.T) {
 }
 
 func TestCancelledTimeNeedsBothSides(t *testing.T) {
-	runs := history(100, steady(10))
-	for i := range runs {
-		if runs[i].Conclusion = "cancelled"; i >= 20 {
-			runs[i].Conclusion, runs[i].Jobs = "success", nil
+	// Older successes keep the workflow's other metrics available even
+	// when every success among the newest hundred lacks job data.
+	for _, tt := range []struct{ missing, want string }{
+		{"success", "null"}, {"cancelled", "null"}, {"neither", "0.2"},
+	} {
+		runs := history(120, steady(10))
+		for i := range 100 {
+			if i < 20 {
+				runs[i].Conclusion = "cancelled"
+			}
+			if runs[i].Conclusion == tt.missing {
+				runs[i].Jobs = nil
+			}
+		}
+		rep := evaluate(runs...)
+		wantKinds(t, rep, "")
+		if len(rep.Metrics) != 1 {
+			t.Fatalf("missing %s timings, expected one workflow metric, got %+v", tt.missing, rep.Metrics)
+		}
+		if got, err := json.Marshal(rep.Metrics[0].CancelledShare); err != nil || string(got) != tt.want {
+			t.Errorf("missing %s timings, cancellation share = %s, want %s (error %v)", tt.missing, got, tt.want, err)
 		}
 	}
-	wantKinds(t, evaluate(runs...), "")
 }
 
 func TestCancelledTime(t *testing.T) {

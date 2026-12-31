@@ -57,9 +57,9 @@ evaluation a day, for June 20 to September 20 and December 8 to 29, 2026.
 
 ### Speed and machine time
 
-**CITREND-08** When comparing speed, the package shall use only successful first attempts, and only those of the trigger that most runs came from, and shall measure jobs from their own start and end rather than from the run's update time, which GitHub changes on old runs.
+**CITREND-08** When comparing speed, the package shall select the most frequent trigger among successful first attempts before filtering out missing timings. It shall measure that trigger's jobs from their own start and end times.
 
-**CITREND-09** When either group has too few runs, the package shall draw no conclusion from the comparison.
+**CITREND-09** When either group has too few runs or its sample limits are unset, the package shall draw no conclusion from the comparison.
 
 **CITREND-10** When the median slowest job grew by a quarter and by three minutes against the runs before, the package shall report `slower` and name the first slow run.
 
@@ -67,11 +67,11 @@ evaluation a day, for June 20 to September 20 and December 8 to 29, 2026.
 
 **CITREND-12** When there was no jump and a run's machine time grew by half, the package shall report `dearer` and name the job that added the most.
 
-**CITREND-13** When a branch's two newest successful runs are both far slower than the other branches' runs, the package shall report `branch`. A caller names a fork's branch `owner:branch`, because many forks share a name such as `main`.
+**CITREND-13** When a named branch's two newest successful runs both take at least 1.5 times as long or use at least twice as much machine time as other branches, with an increase of at least three minutes, the package shall report `branch` and name the job responsible. Missing timings on either run prevent this comparison. A caller names a fork's branch `owner:branch`, because many forks share a name such as `main`.
 
 **CITREND-14** When runs usually wait ten minutes for a machine, the package shall report `queue`, and shall keep that wait out of every speed comparison.
 
-**CITREND-15** When cancelled runs used at least 40% of the recent machine time, the package shall report `cancelled`.
+**CITREND-15** When cancelled runs used at least 40% of the recent machine time, the package shall report `cancelled`. If either cancelled or other runs are present but none in that group has known timings, the report shall leave the cancellation share unavailable (`null` in JSON).
 
 ### Allowance
 
