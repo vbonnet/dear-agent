@@ -156,7 +156,8 @@ func (r *Request) Validate() error {
 		return fmt.Errorf("no wayfinder session resolved; this is a wrapper " +
 			"bug — Validate must run after session resolution")
 	}
-	for _, a := range r.GhArgs {
+	for i := 0; i < len(r.GhArgs); i++ {
+		a := r.GhArgs[i]
 		flag := a
 		if i := strings.IndexByte(a, '='); i > 0 {
 			flag = a[:i]
@@ -166,6 +167,15 @@ func (r *Request) Validate() error {
 		case "create":
 			denied = deniedCreateFlags
 		case "close":
+			switch a {
+			case "-c", "--comment", "-R", "--repo":
+				i++ // The next argument is a value, even if it starts with -d.
+				continue
+			}
+			// gh accepts -d alone and in clusters such as -dR owner/repo.
+			if strings.HasPrefix(flag, "-d") {
+				flag = "--delete-branch"
+			}
 			denied = deniedCloseFlags
 		}
 		if why, bad := denied[flag]; bad {
