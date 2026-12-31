@@ -25,7 +25,7 @@ type Contradiction struct {
 	Existing   string // the existing memory entry
 	New        string // the incoming entry that conflicts
 	Resolution string // explanation of how to resolve
-	Winner     string // "existing" or "new"
+	Winner     string // Only "existing" or "new" resolves the conflict.
 }
 
 // NoopLLM is a no-op LLM provider for V1 pattern-only mode.
@@ -176,15 +176,11 @@ func (s *SideQueryLLM) DetectContradictions(ctx context.Context, existing []stri
 
 	var contradictions []Contradiction
 	for _, c := range parsed.Contradictions {
-		winner := c.Winner
-		if winner != "existing" && winner != "new" {
-			winner = "new" // default to newer wins
-		}
 		contradictions = append(contradictions, Contradiction{
 			Existing:   c.Existing,
 			New:        c.New,
 			Resolution: c.Resolution,
-			Winner:     winner,
+			Winner:     c.Winner,
 		})
 	}
 

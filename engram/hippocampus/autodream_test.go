@@ -465,16 +465,6 @@ func TestConsolidateBindsBothSides(t *testing.T) {
 	}
 }
 
-// fixedContradictions reports the same contradictions for any input.
-type fixedContradictions struct {
-	NoopLLM
-	found []Contradiction
-}
-
-func (f *fixedContradictions) DetectContradictions(context.Context, []string, []string) ([]Contradiction, error) {
-	return f.found, nil
-}
-
 func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
 	const old = "- Always use spaces for indentation"
 	signal := Signal{Type: SignalPreference, Content: "Always use tabs for indentation"}
@@ -490,7 +480,9 @@ func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		llm := &fixedContradictions{found: []Contradiction{{Existing: tc.existing, New: tc.incoming, Winner: tc.winner}}}
+		llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+			return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, tc.existing, tc.incoming, tc.winner), nil
+		})
 		NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, []Signal{signal})
 		if got := doc.FindSection("Preferences").Content; !slices.Contains(got, old) || !slices.Contains(got, entry) {
 			t.Errorf("%s: %q", tc.name, got)

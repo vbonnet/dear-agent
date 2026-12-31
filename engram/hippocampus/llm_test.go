@@ -222,28 +222,6 @@ func TestSonnetLLM_DetectContradictions_EmptyInputs(t *testing.T) {
 	}
 }
 
-func TestSonnetLLM_DetectContradictions_InvalidWinner(t *testing.T) {
-	mockQuery := func(_ context.Context, _, _ string, _ int) (string, error) {
-		return `{"contradictions": [
-			{"existing": "a", "new": "b", "resolution": "conflict", "winner": "invalid_value"}
-		]}`, nil
-	}
-
-	llm := NewSonnetLLM(mockQuery)
-	contradictions, err := llm.DetectContradictions(context.Background(), []string{"a"}, []string{"b"})
-	if err != nil {
-		t.Fatalf("DetectContradictions: %v", err)
-	}
-
-	if len(contradictions) != 1 {
-		t.Fatalf("expected 1 contradiction, got %d", len(contradictions))
-	}
-	// Invalid winner should default to "new"
-	if contradictions[0].Winner != "new" {
-		t.Errorf("winner = %q, want 'new' (default)", contradictions[0].Winner)
-	}
-}
-
 func TestParseSignalType(t *testing.T) {
 	tests := []struct {
 		input string
