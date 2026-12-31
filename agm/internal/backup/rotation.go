@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
+	"github.com/vbonnet/dear-agent/internal/fileutil"
 )
 
 // MaxBackups is the maximum number of numbered backup files retained per source.
