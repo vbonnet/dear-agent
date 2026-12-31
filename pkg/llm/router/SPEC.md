@@ -12,9 +12,9 @@ attempt history.
 
 ## EARS Requirements
 
-**LLM-ROUTER-01** When role config is parsed without a version, the system shall treat it as version 1.
+**LLM-ROUTER-01** When role config has a missing, empty or null version, the system shall treat it as version 1.
 
-**LLM-ROUTER-02** When role config declares any version other than 1, the system shall reject it.
+**LLM-ROUTER-02** When role config declares a non-null version, the system shall accept only the YAML integer 1 and reject zero, floats and strings.
 
 **LLM-ROUTER-03** When a default role is configured, the system shall require that role to exist in the roles map.
 
@@ -43,6 +43,8 @@ attempt history.
 **LLM-ROUTER-15** When CodexBar is used as the quota source, the system shall invoke `codexbar dashboard --identity redacted` and shall not read provider credentials or browser cookies directly.
 
 **LLM-ROUTER-16** When quota policy evaluates a provider, the system shall use the most constrained active quota window and shall distinguish avoid, deprioritize, stale, and unavailable quota states.
+
+**LLM-ROUTER-17** When a roles file is parsed, the system shall accept every tier form that `pkg/workflow/roles` accepts, shall leave a null tier unset, and shall reject any other tier that names no model.
 
 ## BDD Traceability
 
