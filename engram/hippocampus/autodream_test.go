@@ -444,6 +444,8 @@ func TestConsolidateBindsBothSides(t *testing.T) {
 	}{
 		{"- red", entry, "new", false, true},
 		{"- red", entry, "existing", true, false},
+		{"  red ", " " + strings.TrimPrefix(entry, "- ") + "\t", "new", false, true},
+		{"  red ", " " + strings.TrimPrefix(entry, "- ") + "\t", "existing", true, false},
 		{"", entry, "new", true, true},
 		{"- red", "missing", "new", true, true},
 		{"missing", entry, "existing", true, true},
@@ -463,6 +465,16 @@ func TestConsolidateBindsBothSides(t *testing.T) {
 	}
 }
 
+// fixedContradictions reports the same contradictions for any input.
+type fixedContradictions struct {
+	NoopLLM
+	found []Contradiction
+}
+
+func (f *fixedContradictions) DetectContradictions(context.Context, []string, []string) ([]Contradiction, error) {
+	return f.found, nil
+}
+
 func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
 	const old = "- Always use spaces for indentation"
 	signal := Signal{Type: SignalPreference, Content: "Always use tabs for indentation"}
@@ -471,14 +483,14 @@ func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
 		{"unknown existing", old, "- Use spaces", entry, "existing"},
 		{"unknown incoming", old, old, "- Use tabs", "new"},
 		{"existing twice", old + "\n# Notes\n" + old, old, entry, "new"},
+		{"no winner", old, old, entry, ""},
+		{"unknown winner", old, old, entry, "both"},
 	} {
 		doc, err := ParseMemoryMD("# Preferences\n" + tc.memory)
 		if err != nil {
 			t.Fatal(err)
 		}
-		llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
-			return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, tc.existing, tc.incoming, tc.winner), nil
-		})
+		llm := &fixedContradictions{found: []Contradiction{{Existing: tc.existing, New: tc.incoming, Winner: tc.winner}}}
 		NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, []Signal{signal})
 		if got := doc.FindSection("Preferences").Content; !slices.Contains(got, old) || !slices.Contains(got, entry) {
 			t.Errorf("%s: %q", tc.name, got)
