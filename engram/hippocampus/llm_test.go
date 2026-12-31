@@ -222,6 +222,31 @@ func TestSonnetLLM_DetectContradictions_EmptyInputs(t *testing.T) {
 	}
 }
 
+func TestSideQueryLLM_DetectContradictions_MixedWinners(t *testing.T) {
+	llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+		return `{"contradictions": [
+			{"existing":"tabs", "new":"spaces", "winner":"both"},
+			{"existing":"light", "new":"dark", "winner":""},
+			{"existing":"small", "new":"large", "winner":"existing"}
+		]}`, nil
+	})
+	got, err := llm.DetectContradictions(t.Context(),
+		[]string{"tabs", "light", "small"}, []string{"spaces", "dark", "large"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"tabs": "both", "light": "", "small": "existing"}
+	for _, c := range got {
+		if winner, ok := want[c.Existing]; !ok || c.Winner != winner {
+			t.Errorf("unexpected decision for %q: %q", c.Existing, c.Winner)
+		}
+		delete(want, c.Existing)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing contradictions: %v", want)
+	}
+}
+
 func TestParseSignalType(t *testing.T) {
 	tests := []struct {
 		input string
