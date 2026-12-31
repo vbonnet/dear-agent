@@ -134,6 +134,16 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+func TestNonpositiveTimeoutIsUsageBeforeReadingGitHub(t *testing.T) {
+	for _, timeout := range []string{"0s", "-1s"} {
+		g := newGitHub(t, 0, "", "")
+		code, out, stderr := call(t, g.get, "--repo", "o/r", "--timeout", timeout)
+		if code != exitUsage || out != "" || !strings.Contains(stderr, "--timeout") || len(g.asked) != 0 {
+			t.Errorf("--timeout %s: exit %d, output %q, error %q, requests %v", timeout, code, out, stderr, g.asked)
+		}
+	}
+}
+
 func TestReportsDisabledSchedule(t *testing.T) {
 	g := newGitHub(t, 60, "success", "pull_request")
 	if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {

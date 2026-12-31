@@ -81,6 +81,10 @@ func run(args []string, stdout, stderr io.Writer, get getFunc) int {
 		return exitUsage
 	}
 
+	if *timeout <= 0 {
+		fmt.Fprintln(stderr, "ci-trend: --timeout must be positive")
+		return exitUsage
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	inputs, err := load(ctx, names, *data, fetcher{
