@@ -194,7 +194,9 @@ func antigravityEvents(entry transcriptLine) []Event {
 			return nil
 		}
 		return []Event{{Text: entry.Content}}
-	case entry.Source != "MODEL":
+	case entry.Source != "MODEL" || entry.Type == "":
+		return nil
+	case entry.Status != "DONE" && entry.Status != "ERROR":
 		return nil
 	default:
 		failed := entry.Status == "ERROR" ||

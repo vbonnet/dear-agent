@@ -59,6 +59,18 @@ func TestAnalyzeConversation_CountsTheWholeSession(t *testing.T) {
 	}
 }
 
+func TestAnalyzeConversation_OnlyCountsFinishedSteps(t *testing.T) {
+	findings := analyze(t,
+		`{"step_index":1,"source":"MODEL","type":"RUN_COMMAND","status":"DONE"}`,
+		`{"step_index":2,"source":"MODEL","type":"CODE_ACTION","status":"ERROR"}`,
+		`{"step_index":3,"source":"MODEL","type":"RUN_COMMAND","status":"RUNNING"}`,
+		`{"step_index":4,"source":"MODEL","type":"VIEW_FILE","status":"PENDING"}`,
+	)
+	if findings.steps != 2 || findings.failedSteps != 1 {
+		t.Errorf("got %d of %d steps failed, want 1 of 2", findings.failedSteps, findings.steps)
+	}
+}
+
 func TestFindConversationFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
