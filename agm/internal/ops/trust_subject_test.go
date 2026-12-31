@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
@@ -171,22 +170,23 @@ func TestLookupTrustSubject_ResolvesByName(t *testing.T) {
 	}
 }
 
-// uuidErrStorage is a store that cannot answer: every lookup the canonical
-// resolver makes fails with an operational error.
-type uuidErrStorage struct{ *mockStorage }
-
-func (uuidErrStorage) GetSessionByUUID(string) (*manifest.Manifest, error) {
-	return nil, errors.New("dolt: connection reset")
+func closedTrustStore(t *testing.T) *dolt.Adapter {
+	t.Helper()
+	store := resultStore(t)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 func TestTrustRecord_ReportsFailedSubjectLookup(t *testing.T) {
 	setupTrustDir(t)
-	broken := uuidErrStorage{&mockStorage{listErr: errors.New("dolt: connection reset")}}
+	broken := closedTrustStore(t)
 	res, err := TrustRecord(&OpContext{Storage: broken}, &TrustRecordRequest{SessionName: "w", EventType: string(TrustEventSuccess)})
 	if err != nil {
 		t.Fatalf("TrustRecord: %v (recording must stay best-effort)", err)
 	}
-	if res.Attribution != TrustAttributionLookupFailed || !strings.Contains(res.AttributionError, "connection reset") {
+	if res.Attribution != TrustAttributionLookupFailed || res.AttributionError == "" {
 		t.Errorf("attribution = %q (%q), want lookup_failed with the storage error", res.Attribution, res.AttributionError)
 	}
 	if res.Event.Harness != "" || res.Event.SessionID != "" {
@@ -199,9 +199,9 @@ func TestTrustRecord_ReportsFailedSubjectLookup(t *testing.T) {
 // session is not merged with others of the same name.
 func TestTrustRecord_KeepsTheSuppliedSessionID(t *testing.T) {
 	setupTrustDir(t)
-	broken := uuidErrStorage{&mockStorage{listErr: errors.New("dolt: connection reset")}}
+	broken := closedTrustStore(t)
 	// A missing ID can still be another session's name.
-	store := dolt.NewMockAdapter()
+	store := resultStore(t)
 	if err := store.CreateSession(newManifest("different-id", "known-id", t.TempDir())); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestRunQualityGates_ReportsTrustAttribution(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("gates:\n  - name: ok\n    check: \"true\"\n    expect_exit: 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	broken := uuidErrStorage{&mockStorage{listErr: errors.New("dolt: connection reset")}}
+	broken := closedTrustStore(t)
 	req := &RunQualityGatesRequest{SessionName: "gate-w", SessionID: "gate-id", ConfigPath: cfg, RepoDir: dir, RecordTrust: true}
 	res, err := RunQualityGates(&OpContext{Storage: broken}, req)
 	if err != nil {
