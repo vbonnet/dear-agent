@@ -1206,7 +1206,7 @@ drifting into backend-specific assumptions.
 **File:** [`quality_command_guardrails.feature`](../test/bdd/features/quality_command_guardrails.feature)
 
 **Drives:** `cmd/ears-lint`, `cmd/ears-to-bdd`, `cmd/test-affected`,
-`cmd/repo-health`, `cmd/structural-health`, and `cmd/src-health` SPEC coverage.
+`cmd/test-shard`, `cmd/repo-health`, `cmd/structural-health`, and `cmd/src-health` SPEC coverage.
 
 **Key scenarios:**
 - Repo quality command packages keep co-located SPEC coverage.
@@ -1785,10 +1785,9 @@ make test-bdd          # godog feature tests (TestFeatures)
 go test ./test/bdd/... # features + SPEC invariants + contract drift
 ```
 
-CI runs this package via the root `ci.yml` "Build & Test" job
-(`go test -race ./...`), on every PR that touches a build input — Go source,
-build metadata, or an embedded/hash-verified asset. A pure documentation PR
-skips the job's steps (ADR-039); it also cannot change this package.
+CI runs this package in one of the root `ci.yml` "Tests" shards, on every PR
+that touches a build input — Go source, build metadata, or an
+embedded/hash-verified asset. A pure documentation PR skips the shards (ADR-039); it also cannot change this package.
 
 ---
 

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/pkg/retrolint"
 )
 
 // AnalyzeRetroRequest defines the input for multi-lens retrospective analysis.
@@ -12,7 +14,9 @@ import (
 // The analysis is pure static analysis of a retrospective markdown FILE: it
 // parses the existing retro content and extracts structured insights per lens.
 // It does NOT re-run the session or call out to an LLM — the DEAR retro format
-// (Define / Enforce / Audit / Refine) is structured enough to mine directly.
+// (Definitions / Enforcement / Audit / Retro) is structured enough to mine
+// directly. Older retros use Define, Enforce or Execute, and Refine; those
+// headings are still read.
 type AnalyzeRetroRequest struct {
 	// InputPath is the path to the retrospective markdown file to analyze.
 	InputPath string `json:"input_path"`
@@ -98,7 +102,6 @@ type AnalyzeRetroResult struct {
 
 var (
 	beadRe    = regexp.MustCompile(`\bce-[a-z0-9]{3,}\b`)
-	prRe      = regexp.MustCompile(`(?i)\bPR[ -]?#?(\d{2,})\b|#(\d{2,})\b`)
 	headingRe = regexp.MustCompile(`^#{1,4}\s+(.*\S)\s*$`)
 	// numbered or bulleted list item: "1. foo", "- foo", "* foo"
 	listItemRe = regexp.MustCompile(`^\s*(?:\d+\.|[-*])\s+(.*\S)\s*$`)
@@ -187,6 +190,7 @@ type retroSection struct {
 
 // retroDoc is the parsed structure of a retrospective markdown file.
 type retroDoc struct {
+	current  *retrolint.Document // set for a retro in the current format
 	title    string
 	meta     map[string]string // **Key:** value lines near the top
 	sections []retroSection
@@ -195,6 +199,9 @@ type retroDoc struct {
 // parseRetro splits a retro markdown file into title, metadata, and sections.
 func parseRetro(content string) retroDoc {
 	doc := retroDoc{meta: map[string]string{}}
+	if retrolint.UsesCurrentFormat(content) {
+		doc.current = retrolint.ReadDocument(content)
+	}
 	var cur *retroSection
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := headingRe.FindStringSubmatch(line); m != nil {
@@ -265,13 +272,23 @@ func firstParagraph(body []string) string {
 func analyzeRootCause(doc retroDoc) *RootCauseLens {
 	lens := &RootCauseLens{Chain: []string{}}
 
-	// Summary: prefer the Define section's invariant/prose; fall back to a
+	// Summary: prefer the Definitions section's invariant/prose; fall back to a
 	// Summary section or the document title.
-	if s := doc.findSection("define", "summary", "what happened", "central finding"); s != nil {
+	if s := doc.findSection("definitions", "define", "summary", "what happened", "central finding"); s != nil {
 		lens.Summary = firstParagraph(s.body)
 	}
 	if lens.Summary == "" {
 		lens.Summary = doc.title
+	}
+
+	// A current retro states its root cause, or else lists what broke. Enforcement
+	// there names the check that now holds the rule, so it is never the cause.
+	if doc.current != nil {
+		lens.Chain = append(lens.Chain, doc.current.Causes...)
+		if len(lens.Chain) == 0 {
+			lens.Chain = append(lens.Chain, doc.current.Defects...)
+		}
+		return lens
 	}
 
 	// Chain: prefer the Enforce / root-cause section. Collect its sub-headings
@@ -473,149 +490,6 @@ func recurrenceLabel(score int) string {
 	}
 }
 
-// remediationHeadings mark sections that hold follow-up actions.
-var remediationHeadings = []string{
-	"refine", "action item", "follow-up", "follow up", "followup", "next step",
-	"remediation", "recommended", "prevention", "resolve", "open follow",
-	"todo", "fixes", "execute",
-}
-
-// analyzeRemediation extracts concrete follow-up actions from the retro.
-func analyzeRemediation(doc retroDoc) *RemediationLens {
-	lens := &RemediationLens{Actions: []RemediationAction{}}
-	seen := map[string]bool{}
-
-	add := func(desc string) {
-		desc = strings.TrimSpace(stripMarkdownEmphasis(desc))
-		if desc == "" {
-			return
-		}
-		key := strings.ToLower(desc)
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		lens.Actions = append(lens.Actions, RemediationAction{
-			Bead:        firstMatch(beadRe, desc),
-			PR:          firstPR(desc),
-			Description: desc,
-		})
-	}
-
-	for i := range doc.sections {
-		s := &doc.sections[i]
-		// Whole-section scan when the heading itself is remediation-flavored
-		// (e.g. "## Refine", "## Follow-ups").
-		if headingMatchesAny(s.heading, remediationHeadings) {
-			for _, item := range listItems(s.body) {
-				add(item)
-			}
-			for _, row := range tableActionRows(s.body) {
-				add(row)
-			}
-		} else {
-			// Otherwise look for a remediation-flavored bold lead-in inside the
-			// body (e.g. "**Proposed fixes (prioritized):**" under "## Retro")
-			// and collect the list that follows it.
-			for _, item := range leadInActionItems(s.body) {
-				add(item)
-			}
-		}
-		// Checklist items ("- [ ] ...") are actionable regardless of section.
-		for _, item := range checklistItems(s.body) {
-			add(item)
-		}
-	}
-	return lens
-}
-
-// tableActionRows extracts a meaningful cell from markdown table rows. It skips
-// header/separator rows and returns the longest descriptive cell per row.
-func tableActionRows(body []string) []string {
-	var out []string
-	for _, line := range body {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "|") {
-			continue
-		}
-		if strings.Contains(t, "---") {
-			continue
-		}
-		cells := strings.Split(strings.Trim(t, "|"), "|")
-		var best string
-		headerish := false
-		for _, c := range cells {
-			c = strings.TrimSpace(c)
-			lc := strings.ToLower(c)
-			if lc == "action" || lc == "owner" || lc == "status" || lc == "#" {
-				headerish = true
-			}
-			if len(c) > len(best) {
-				best = c
-			}
-		}
-		if headerish {
-			continue
-		}
-		if best != "" {
-			out = append(out, best)
-		}
-	}
-	return out
-}
-
-// remediationLeadIns are bold lead-in phrases that introduce an action list
-// inside an otherwise non-remediation section.
-var remediationLeadIns = []string{
-	"proposed fix", "proposed change", "fix", "action item", "follow-up",
-	"follow up", "next step", "remediation", "recommended", "prevention",
-	"todo", "to do", "what to do", "mitigation",
-}
-
-// leadInActionItems collects list items that immediately follow a bold
-// remediation lead-in line within a section body. Collection stays active
-// across blank lines (numbered lists are often spaced out) and stops at the
-// next bold lead-in that is not remediation-flavored.
-func leadInActionItems(body []string) []string {
-	var out []string
-	active := false
-	inFence := false
-	for _, line := range body {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") {
-			inFence = !inFence
-			continue
-		}
-		if inFence {
-			continue
-		}
-		if boldKVRe.MatchString(t) {
-			active = headingMatchesAny(t, remediationLeadIns)
-			continue
-		}
-		if active {
-			if m := listItemRe.FindStringSubmatch(line); m != nil {
-				if item := strings.TrimSpace(stripMarkdownEmphasis(m[1])); item != "" {
-					out = append(out, item)
-				}
-			}
-		}
-	}
-	return out
-}
-
-// checklistItems returns the text of GitHub-style task list items.
-func checklistItems(body []string) []string {
-	var out []string
-	re := regexp.MustCompile(`^\s*[-*]\s+\[[ xX]\]\s+(.*\S)\s*$`)
-	for _, line := range body {
-		if m := re.FindStringSubmatch(line); m != nil {
-			out = append(out, strings.TrimSpace(m[1]))
-		}
-	}
-	return out
-}
-
 // systemicKeywords / oneOffKeywords drive the systemic-vs-one-off classifier.
 var systemicKeywords = []string{
 	"systemic", "structural", "will recur", "policy", "process gap", "process change",
@@ -629,10 +503,15 @@ var oneOffKeywords = []string{
 	"typo", "manual error", "fat-finger", "fat finger", "transient", "fluke",
 }
 
+// enforcementLabelRe matches the word Enforcement where it names the DEAR part:
+// opening a heading, as a bold label, or quoted as code.
+var enforcementLabelRe = regexp.MustCompile("(?im)^(#{1,6}\\s+(?:(?:\\d+[.)]|[a-z]\\s*[.):—–-])\\s*)?)enforcement\\b|\\*\\*enforcement:?\\*\\*|`enforcement`")
+
 // analyzeSystemic classifies the retro as systemic or one-off via weighted
-// keyword signals.
+// keyword signals. The Enforcement label is part of the format, so it is dropped
+// first: every current retro has it, and it would otherwise count as evidence.
 func analyzeSystemic(content string) *SystemicLens {
-	lower := strings.ToLower(content)
+	lower := strings.ToLower(enforcementLabelRe.ReplaceAllString(content, "$1"))
 	lens := &SystemicLens{}
 
 	var sysHits, oneHits []string
@@ -677,20 +556,6 @@ func headingMatchesAny(heading string, keywords []string) bool {
 
 func firstMatch(re *regexp.Regexp, s string) string {
 	return re.FindString(s)
-}
-
-// firstPR returns a normalized "PR #N" string for the first PR reference, or "".
-func firstPR(s string) string {
-	m := prRe.FindStringSubmatch(s)
-	if m == nil {
-		return ""
-	}
-	for _, g := range m[1:] {
-		if g != "" {
-			return "#" + g
-		}
-	}
-	return ""
 }
 
 func uniqueSorted(in []string) []string {

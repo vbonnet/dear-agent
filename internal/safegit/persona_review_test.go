@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,8 @@ func (f *fakeReviews) setDiff(t *testing.T, diff string) {
 var reviewedRevision = liveBaseSnapshot{Branch: "main", OID: freshnessBaseOID, HeadOID: freshnessHeadOID}
 
 func (f *fakeReviews) check(ids ...string) error {
-	return checkRequiredPersonas(context.Background(), 7, "owner/repo", ids, reviewedRevision, time.Now())
+	_, err := checkRequiredPersonas(context.Background(), 7, "owner/repo", ids, reviewedRevision, time.Now())
+	return err
 }
 
 func finding(severity, message string) []reviewpersona.Finding {
@@ -244,7 +246,7 @@ func TestRecordedReviewDoesNotHideABrokenSetup(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	personas := []string{"qa-engineer"}
-	if err := checkRequiredPersonas(canceled, 7, "owner/repo", personas, reviewedRevision, time.Now()); err == nil {
+	if _, err := checkRequiredPersonas(canceled, 7, "owner/repo", personas, reviewedRevision, time.Now()); err == nil {
 		t.Error("a canceled caller got a pass from the record")
 	}
 	newMergeReviewer = func() (personaReviewer, error) { return nil, errors.New("unknown backend") }
@@ -278,30 +280,40 @@ func TestUnrecordedReviewStopsTheMerge(t *testing.T) {
 	}
 }
 
+// gatedAt is pull request 7 as the gates before the personas saw it.
+func gatedAt(head string) *gatedMerge {
+	return &gatedMerge{state: PRState{BaseRefName: "main", HeadRefOid: head}}
+}
+
 func TestPersonaReviewIsPinnedToTheGatedRevision(t *testing.T) {
 	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
 	useFakeReviews(t, f)
 	cfg := MergeConfig{PRNumber: 7, Repo: "owner/repo", config: &Config{RequiredPersonas: []string{"qa-engineer"}}}
-	reviewed, err := requirePersonaReviews(t.Context(), cfg, "main", freshnessHeadOID, time.Now())
-	if err != nil || reviewed == nil || *reviewed != reviewedRevision {
-		t.Fatalf("reviewed = %+v, err = %v, want %+v", reviewed, err, reviewedRevision)
+	gated := gatedAt(freshnessHeadOID)
+	for _, want := range []bool{true, false} { // the second time it is on record
+		if asked, err := checkPersonaGate(t.Context(), cfg, time.Now(), gated); err != nil || asked != want || gated.reviewed[7] != reviewedRevision {
+			t.Fatalf("asked = %t, reviewed = %+v, err = %v, want %t and %+v", asked, gated.reviewed, err, want, reviewedRevision)
+		}
 	}
-	if err := confirmPersonaRevision(cfg, reviewed, reviewedRevision); err != nil {
+	if err := gated.confirmReviewed(7, reviewedRevision); err != nil {
 		t.Errorf("an unchanged pull request was refused: %v", err)
+	}
+	if err := gated.confirmReviewed(6, reviewedRevision); !errors.Is(err, ErrPersonaGate) {
+		t.Errorf("err = %v, want a refusal of a pull request that nobody reviewed", err)
 	}
 	for name, final := range map[string]liveBaseSnapshot{
 		"head moved": {Branch: "main", OID: freshnessBaseOID, HeadOID: freshnessOldBaseOID},
 		"base moved": {Branch: "main", OID: freshnessOldBaseOID, HeadOID: freshnessHeadOID},
 		"retargeted": {Branch: "release", OID: freshnessBaseOID, HeadOID: freshnessHeadOID},
 	} {
-		if err := confirmPersonaRevision(cfg, reviewed, final); !errors.Is(err, ErrPersonaGate) {
+		if err := gated.confirmReviewed(7, final); !errors.Is(err, ErrPersonaGate) {
 			t.Errorf("%s: err = %v, want a refusal", name, err)
 		}
 	}
 
 	f.asked = nil
 	t.Setenv("PERSONA_HEAD", freshnessOldBaseOID)
-	if _, err := requirePersonaReviews(t.Context(), cfg, "main", freshnessHeadOID, time.Now()); err == nil || len(f.asked) != 0 {
+	if _, err := checkPersonaGate(t.Context(), cfg, time.Now(), gatedAt(freshnessHeadOID)); err == nil || len(f.asked) != 0 {
 		t.Errorf("err = %v after %d reviews, want a refusal before any review of a head no gate checked", err, len(f.asked))
 	}
 }
@@ -343,15 +355,16 @@ func TestParseConfigRequiredPersonas(t *testing.T) {
 	}
 }
 
-// TestRequirePersonaReviewsIsOffByDefault pins that a repository which lists no
+// TestPersonaGateIsOffByDefault pins that a repository which lists no
 // personas never reads a diff or reaches a model.
-func TestRequirePersonaReviewsIsOffByDefault(t *testing.T) {
+func TestPersonaGateIsOffByDefault(t *testing.T) {
 	f := &fakeReviews{diff: "diff --git a/x b/x\n"}
 	useFakeReviews(t, f)
 	for _, cfg := range []*Config{nil, {}} {
-		reviewed, err := requirePersonaReviews(t.Context(), MergeConfig{PRNumber: 7, Repo: "owner/repo", config: cfg}, "main", freshnessHeadOID, time.Now())
-		if err != nil || reviewed != nil {
-			t.Fatalf("reviewed = %+v, err = %v, want nothing to happen", reviewed, err)
+		gated := gatedAt(freshnessHeadOID)
+		asked, err := checkPersonaGate(t.Context(), MergeConfig{PRNumber: 7, Repo: "owner/repo", config: cfg}, time.Now(), gated)
+		if err != nil || asked || gated.confirmReviewed(7, liveBaseSnapshot{}) != nil {
+			t.Fatalf("asked = %t, reviewed = %+v, err = %v, want nothing to happen", asked, gated.reviewed, err)
 		}
 	}
 	if len(f.asked) != 0 {
@@ -359,21 +372,27 @@ func TestRequirePersonaReviewsIsOffByDefault(t *testing.T) {
 	}
 }
 
-// TestDryRunRefusesAPullRequestThatChangedDuringTheReview runs every gate
-// against a fake GitHub that changes while the persona is reading.
-func TestDryRunRefusesAPullRequestThatChangedDuringTheReview(t *testing.T) {
+// TestDryRunChecksEverythingAgainAfterAReview runs every gate against a fake
+// GitHub that changes while the persona is reading.
+func TestDryRunChecksEverythingAgainAfterAReview(t *testing.T) {
 	const openThread = `{"id":"T1","isResolved":false,"path":"x"}`
+	pushes := []string{strings.Repeat("4", 40), strings.Repeat("5", 40), strings.Repeat("6", 40)}
 	cases := map[string]struct {
 		changes     string // what changes, empty for nothing
-		to          string
+		to          []string
 		skipThreads bool
+		reviews     int
 		want        string // empty means every gate passes
 	}{
-		"nothing changes":              {},
-		"base moves":                   {changes: "BASE", to: freshnessOldBaseOID, want: "changed during the review"},
-		"head moves":                   {changes: "HEAD", to: freshnessOldBaseOID, want: "head changed"},
-		"a thread opens":               {changes: "THREADS", to: openThread, want: "review-thread gate"},
-		"a thread opens, gate skipped": {changes: "THREADS", to: openThread, skipThreads: true},
+		"nothing changes":              {reviews: 1},
+		"a thread opens":               {changes: "THREADS", to: []string{openThread}, reviews: 1, want: "review-thread gate"},
+		"a thread opens, gate skipped": {changes: "THREADS", to: []string{openThread}, skipThreads: true, reviews: 1},
+		// The diff that was read is still the diff that would merge.
+		"base moves":            {changes: "BASE", to: []string{freshnessOldBaseOID}, reviews: 1},
+		"a push during review":  {changes: "HEAD", to: pushes[:1], reviews: 2},
+		"a push at each review": {changes: "HEAD", to: pushes, reviews: 3, want: "kept changing"},
+		// After the last persona gate, so only the freshness proof can see it.
+		"base moves at the end": {changes: "LATE_BASE", to: []string{freshnessOldBaseOID}, reviews: 1, want: "changed after the review"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -388,6 +407,7 @@ func TestDryRunRefusesAPullRequestThatChangedDuringTheReview(t *testing.T) {
 			set("BASE", freshnessBaseOID)
 			set("HEAD", freshnessHeadOID)
 			set("THREADS", "")
+			set("READS", "")
 			installRequiredCheckFakeGH(t, `
 base=$(cat "$LIVE/BASE"); head=$(cat "$LIVE/HEAD")
 case "$*" in
@@ -399,10 +419,16 @@ case "$*" in
   "pr checks 7 "*) printf '[]' ;;
   *"--json headRefOid,commits") printf '{"headRefOid":"%s","commits":[{"committedDate":"2000-01-01T00:00:00Z"}]}' "$head" ;;
   *"--json baseRefName,headRefOid") printf '{"baseRefName":"main","headRefOid":"%s"}' "$head" ;;
-  *git/ref/heads*) printf '{"ref":"refs/heads/main","object":{"sha":"%s","type":"commit"}}' "$base" ;;
-  *vnd.github.diff*) printf 'diff --git a/x b/x\n' ;;
+  *git/ref/heads*)
+    # Both persona gates have read the base twice by now.
+    printf x >> "$LIVE/READS"
+    if [ -f "$LIVE/LATE_BASE" ] && [ "$(wc -c < "$LIVE/READS")" -gt 2 ]; then base=$(cat "$LIVE/LATE_BASE"); fi
+    printf '{"ref":"refs/heads/main","object":{"sha":"%s","type":"commit"}}' "$base" ;;
+  *vnd.github.diff*) printf 'diff --git a/x b/x\n+%s\n' "$head" ;;
   "api graphql "*reviewThreads*) printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[%s]}}}}}' "$(cat "$LIVE/THREADS")" ;;
-  *compare/*) printf '{"status":"ahead","base_commit":{"sha":"%s"},"merge_base_commit":{"sha":"%s"}}' "$base" "$base" ;;
+  *compare/*)
+    base=${*##*compare/}; base=${base%%...*}
+    printf '{"status":"ahead","base_commit":{"sha":"%s"},"merge_base_commit":{"sha":"%s"}}' "$base" "$base" ;;
   "api repos/owner/repo/pulls/7") printf '{"number":7,"stack":null}' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
 esac
@@ -412,10 +438,10 @@ esac
 			reviews := 0
 			newMergeReviewer = func() (personaReviewer, error) {
 				return func(_ context.Context, p reviewpersona.Persona, _, _ string) (reviewpersona.Review, error) {
-					reviews++
-					if tc.changes != "" {
-						set(tc.changes, tc.to)
+					if reviews < len(tc.to) {
+						set(tc.changes, tc.to[reviews])
 					}
+					reviews++
 					return reviewpersona.Review{Persona: p.ID, Summary: "fine"}, nil
 				}, nil
 			}
@@ -424,14 +450,87 @@ esac
 				config: &Config{RequiredPersonas: []string{"qa-engineer"}},
 				Now:    time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
 			})
-			if reviews != 1 {
-				t.Fatalf("%d reviews, want 1 (err = %v)", reviews, err)
+			if reviews != tc.reviews {
+				t.Fatalf("%d reviews, want %d (err = %v)", reviews, tc.reviews, err)
 			}
 			if tc.want == "" {
 				if err != nil {
 					t.Errorf("a stable pull request was refused: %v", err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// SAFEGIT-58: a stack merge lands every open pull request below the requested
+// one, so the personas have to read each of them, and what changes in the stack
+// meanwhile has to pass the gates too.
+func TestStackMergeReviewsEveryPullRequestItLands(t *testing.T) {
+	const diffCall = "api -H Accept: application/vnd.github.diff repos/o/r/compare/"
+	withDiffs := func() map[string]string {
+		replies := stackReplies()
+		replies[diffCall+cloudBase+"..."+lowerHead] = "diff of 6\n"
+		replies[diffCall+lowerHead+"..."+cloudHead] = "diff of 7\n"
+		return replies
+	}
+	edited := func(call, from, to string) map[string]string {
+		replies := withDiffs()
+		if !strings.Contains(replies[call], from) {
+			t.Fatalf("no %s in the reply to %s", from, call)
+		}
+		replies[call] = strings.Replace(replies[call], from, to, 1)
+		return replies
+	}
+	const newBase = "4444444444444444444444444444444444444444"
+	mainMoved := edited(callBaseRef, cloudBase, newBase)
+	mainMoved["api repos/o/r/compare/"+newBase+"..."+lowerHead] = strings.ReplaceAll(mainMoved[callLowerCmp], cloudBase, newBase)
+	for _, tc := range []struct {
+		name   string
+		bad    string            // the diff with a finding that must be fixed
+		during map[string]string // what GitHub answers from the first review on
+		late   map[string]string // what it answers after the last persona gate
+		want   string            // empty when the stack may merge
+	}{
+		{name: "both are fine"},
+		{name: "a finding on top", bad: "diff of 7\n", want: "required-persona gate: PR #7"},
+		{name: "a finding below", bad: "diff of 6\n", want: "required-persona gate: PR #6"},
+		{name: "one below becomes a draft", during: edited(callLowerPull, `"draft":false`, `"draft":true`), want: "PR #6 below it: state gate"},
+		{name: "another one joins below", during: edited(callStack, `"state":"closed","merged_at":"2026-01-01T00:00:00Z"`, `"state":"open","merged_at":null`), want: "PR #5 below it: state gate"},
+		{name: "main moves at the end", late: mainMoved, want: "PR #6 below it: required-persona gate: PR #6 changed after the review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+			cloudGH(t, withDiffs())
+			var read []string
+			original := newMergeReviewer
+			t.Cleanup(func() { newMergeReviewer = original })
+			gates := 0
+			newMergeReviewer = func() (personaReviewer, error) {
+				if gates++; gates == 4 && tc.late != nil { // both diffs, twice
+					cloudGH(t, tc.late)
+				}
+				return func(_ context.Context, p reviewpersona.Persona, _, content string) (reviewpersona.Review, error) {
+					if tc.during != nil && len(read) == 0 {
+						cloudGH(t, tc.during)
+					}
+					read = append(read, content)
+					review := reviewpersona.Review{Persona: p.ID, Summary: "read it"}
+					if content == tc.bad {
+						review.Findings = finding("HIGH", "drops data")
+					}
+					return review, nil
+				}, nil
+			}
+			err := attemptMerge(t.Context(), MergeConfig{
+				PRNumber: 7, Repo: "o/r", DryRun: true, Stack: true,
+				config: &Config{RequiredPersonas: []string{"qa-engineer"}},
+			})
+			if tc.want == "" && (err != nil || !slices.Equal(read, []string{"diff of 6\n", "diff of 7\n"})) {
+				t.Errorf("read %q, err = %v, want both diffs and no refusal", read, err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("err = %v, want it to contain %q", err, tc.want)
 			}
 		})

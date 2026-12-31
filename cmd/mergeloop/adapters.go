@@ -38,6 +38,7 @@ type ghPR struct {
 	Title            string `json:"title"`
 	HeadRefName      string `json:"headRefName"`
 	HeadRefOid       string `json:"headRefOid"`
+	BaseRefName      string `json:"baseRefName"`
 	IsDraft          bool   `json:"isDraft"`
 	Mergeable        string `json:"mergeable"`
 	MergeStateStatus string `json:"mergeStateStatus"`
@@ -49,30 +50,28 @@ type ghPR struct {
 		Login string `json:"login"`
 	} `json:"author"`
 	IsCrossRepository bool `json:"isCrossRepository"`
+
+	// unread says why only the list's own fields are known. Labels, merge state
+	// and reviews are then missing, so the pull request has to wait.
+	unread string
 }
 
-// trustedPRAuthor reports whether mergeloop may act on a PR. The repo is
-// public, so a PR from anyone else could carry text that steers a fix agent or
-// code that merges once CI is green. Only the repo owner's own branches and
-// Dependabot qualify; a missing author fails closed.
-func trustedPRAuthor(r ghPR, repo string) bool {
-	if r.IsCrossRepository {
-		return false
-	}
-	owner, _, _ := strings.Cut(repo, "/")
-	login := r.Author.Login
-	return login != "" && (strings.EqualFold(login, owner) || login == "app/dependabot")
-}
+// dependabotLogin is how `gh pr list` names Dependabot.
+const dependabotLogin = "app/dependabot"
 
 // restChangedFileCap is the most files GitHub's REST pull-request files
 // endpoint returns, however it is paginated. A list of this size may be
 // incomplete.
 const restChangedFileCap = 3000
 
-func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
+// listOpenPRs returns every open PR up to maxOpen+1.
+func listOpenPRs(ctx context.Context, repo string, maxOpen int) ([]ghPR, error) {
+	if safegit.RESTOnlySession() {
+		return cloudOpenPRs(ctx, repo, maxOpen)
+	}
 	args := []string{
 		"pr", "list", "--state", "open",
-		"--json", "number,title,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
+		"--json", "number,title,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,reviewDecision,labels,author,isCrossRepository",
 		"--limit", strconv.Itoa(maxOpen + 1),
 	}
 	if repo != "" {
@@ -86,6 +85,14 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	if err := json.Unmarshal(out, &listed); err != nil {
 		return nil, fmt.Errorf("parsing gh pr list: %w", err)
 	}
+	return listed, nil
+}
+
+func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]mergeloop.PR, error) {
+	listed, err := listOpenPRs(ctx, repo, maxOpen)
+	if err != nil {
+		return nil, err
+	}
 	// Backpressure counts every open PR, so decide overflow before filtering
 	// by author: dropping strangers' PRs first could bring the count under the
 	// cap and let the tick act. Above the cap the driver acts on nothing, so
@@ -97,11 +104,9 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 		}
 		return prs, nil
 	}
-	raw := make([]ghPR, 0, len(listed))
-	for _, r := range listed {
-		if trustedPRAuthor(r, repo) {
-			raw = append(raw, r)
-		}
+	raw, err := mergeCandidates(ctx, repo, listed)
+	if err != nil {
+		return nil, err
 	}
 	prs := make([]mergeloop.PR, 0, len(raw))
 	project := g.project
@@ -114,6 +119,11 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	}
 	for _, r := range raw {
 		pr := toPR(r, nil)
+		if r.unread != "" {
+			pr.ChangedFilesError, pr.CheckProjectionError = r.unread, r.unread
+			prs = append(prs, pr)
+			continue
+		}
 		files, truncated, err := fetchFiles(ctx, r.Number, repo)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -146,13 +156,51 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	return prs, nil
 }
 
+// mergeCandidates keeps the PRs by trusted authors that target the default
+// branch. A PR stacked on another one waits until it does: the other PR's
+// branch has no required checks, can be force-pushed at any moment, and would
+// absorb the change.
+func mergeCandidates(ctx context.Context, repo string, listed []ghPR) ([]ghPR, error) {
+	if len(listed) == 0 {
+		return nil, nil
+	}
+	target, err := defaultBranch(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]ghPR, 0, len(listed))
+	for _, r := range listed {
+		if r.BaseRefName == target && safegit.TrustedPRAuthor(repo, r.Author.Login, r.IsCrossRepository) {
+			kept = append(kept, r)
+		}
+	}
+	return kept, nil
+}
+
+func defaultBranch(ctx context.Context, repo string) (string, error) {
+	if repo == "" {
+		repo = "{owner}/{repo}" // gh fills in the current directory's repository
+	}
+	out, err := ghJSON(ctx, 60*time.Second, []string{"api", "repos/" + repo, "--jq", ".default_branch"})
+	if err != nil {
+		return "", fmt.Errorf("reading the default branch: %w", err)
+	}
+	branch := strings.TrimSpace(string(out))
+	if branch == "" {
+		return "", errors.New("reading the default branch: GitHub returned none")
+	}
+	return branch, nil
+}
+
 func toPR(r ghPR, required []mergeloop.Check) mergeloop.PR {
 	pr := mergeloop.PR{
 		Number:           r.Number,
 		Title:            r.Title,
 		HeadRefName:      r.HeadRefName,
 		HeadSHA:          r.HeadRefOid,
+		BaseRefName:      r.BaseRefName,
 		IsDraft:          r.IsDraft,
+		FromDependabot:   r.Author.Login == dependabotLogin,
 		Mergeable:        r.Mergeable,
 		MergeStateStatus: r.MergeStateStatus,
 		ReviewDecision:   r.ReviewDecision,
@@ -197,9 +245,15 @@ func ghChangedFiles(ctx context.Context, pr int, repo string) ([]string, bool, e
 // flattenChangedFiles returns every path on either side of each change and
 // whether the list reached the provider's cap.
 func flattenChangedFiles(pages [][]restChangedFile) ([]string, bool, error) {
+	if len(pages) == 0 {
+		return nil, false, errors.New("changed-file reply has no pages")
+	}
 	var paths []string
 	count := 0
-	for _, page := range pages {
+	for i, page := range pages {
+		if page == nil {
+			return nil, false, fmt.Errorf("changed-file page %d has no list", i+1)
+		}
 		for _, f := range page {
 			count++
 			if f.Filename == "" {
@@ -286,11 +340,19 @@ func safeRebaseArgs(repo string, pr int) []string {
 
 type safeMerger struct{ dryRun bool }
 
-func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
+func (s *safeMerger) Merge(_ context.Context, repo string, pr mergeloop.PR) error {
+	if pr.HeadSHA == "" {
+		return fmt.Errorf("%w: PR #%d was listed without its head commit", mergeloop.ErrMergeNotStarted, pr.Number)
+	}
+	if pr.BaseRefName == "" {
+		return fmt.Errorf("%w: PR #%d was listed without its target branch", mergeloop.ErrMergeNotStarted, pr.Number)
+	}
 	err := safegit.SafeMerge(safegit.MergeConfig{
-		PRNumber: pr,
-		Repo:     repo,
-		DryRun:   s.dryRun,
+		PRNumber:     pr.Number,
+		Repo:         repo,
+		DryRun:       s.dryRun,
+		ExpectedHead: pr.HeadSHA,
+		ExpectedBase: pr.BaseRefName,
 	})
 	return classifyMergeError(err)
 }
@@ -299,7 +361,7 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
 // ErrMergeNotRequested and ErrBranchUpdateRequested both establish that
 // no merge command ran. A soft gate or a persona's block among those becomes
 // ErrNotReady. Other failures carrying either marker become ErrMergeNotStarted.
-// An unmarked failure keeps the allowance spent whatever its wording, since a
+// An unmarked failure uses up the tick's merge whatever its wording, since a
 // confirmation that times out with "merge is pending" follows a request
 // GitHub may still carry out (MLC-23).
 func classifyMergeError(err error) error {

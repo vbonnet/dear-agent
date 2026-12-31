@@ -54,7 +54,7 @@ different jobs. The one-sentence relationship:
                                      │ every finished unit of work runs
                                      ▼
             ┌─────────────────────────────────────────────────────┐
-            │  DEAR  — Define → Execute → Audit → Retro             │
+            │  DEAR  — Definitions → Enforcement → Audit → Retro    │
             │  retrospective loop; findings flow back to Wayfinder/ │
             │  the roadmap (via the Meta-Orchestrator)              │
             └─────────────────────────────────────────────────────┘
@@ -65,7 +65,7 @@ different jobs. The one-sentence relationship:
 | **Wayfinder** | Planning | The research / planning / prep phase that precedes execution. |
 | **VROOM** | Execution | The supervisory framework that governs how agents do work. **Higher level than AGM.** |
 | **AGM** | Tooling | Agent Gateway Manager — the CLI/runtime that actually spawns and drives agent sessions. A *tool VROOM uses*, not the framework itself. |
-| **DEAR** | Process | Define → Execute → Audit → Retro — the per-task retrospective loop. |
+| **DEAR** | Process | Definitions → Enforcement → Audit → Retro — the per-task retrospective loop. |
 
 ---
 
@@ -137,7 +137,7 @@ A **Worker** does one assigned task, then hands it back for verification.
 
 ### Auditors
 
-**Auditors** examine logs, [DEAR](#dear--define--execute--audit--retro) retros,
+**Auditors** examine logs, [DEAR](#dear--definitions--enforcement--audit--retro) retros,
 and other records to find patterns that need addressing. Findings loop back to
 the roadmap (through the Meta-Orchestrator) and are prioritized by severity.
 Auditors trigger periodically.
@@ -168,7 +168,7 @@ AGM workspaces**. Start with a single set; expand only if necessary.
 
 | Kind | Rule |
 |------|------|
-| **Process — missing tools** | If an agent was not given a tool it needs, that is a **bug**: run a [DEAR](#dear--define--execute--audit--retro) retro and grant the right permissions to that worker role. Track these; if enough get approved, grant by default (don't burn tokens re-approving). |
+| **Process — missing tools** | If an agent was not given a tool it needs, that is a **bug**: run a [DEAR](#dear--definitions--enforcement--audit--retro) retro and grant the right permissions to that worker role. Track these; if enough get approved, grant by default (don't burn tokens re-approving). |
 | **Process — needs access it lacks** | The agent asks its **manager** (whoever spawned it), who approves or denies. Track the pattern via DEAR retros and periodic audits. |
 | **AskUserQuestion** | Worker unsure → asks its **manager** (the Requester that spawned it) → if the manager is confident it answers directly, else it escalates up the management chain → terminating at the **Meta-Orchestrator**, which asks the human if still unsure. (Note: "manager" is the spawn/Requester relationship, distinct from the three named *supervisor roles* — the chain follows who-spawned-whom and ends at the Meta-Orchestrator, so it cannot loop on the supervisors' cyclic Secondary mesh.) **Blocking for the Worker** (it needs the answer); **non-blocking for the manager/supervisor roles** (they supervise many sessions and must not stall the whole pipeline on one question). |
 | **Proposing work** | Anyone may propose work via a formal [Work Order](#work-order). It goes to the Meta-Orchestrator. |
@@ -218,18 +218,19 @@ VROOM) belongs in the top-level [`docs/adr/`](docs/adr/), not under `agm/`.**
 
 ---
 
-## DEAR — Define → Execute → Audit → Retro
+## DEAR — Definitions → Enforcement → Audit → Retro
 
 **DEAR is the per-task retrospective loop.** Canonical expansion in this repo's
 **process/governance** vocabulary:
 
 | Letter | Phase | Meaning |
 |--------|-------|---------|
-| **D** | **Define** | State the task and its exit conditions (acceptance criteria). |
-| **E** | **Execute** | Do the work. |
-| **A** | **Audit** | Verify the runnable exit conditions actually hold. |
+| **D** | **Definitions** | State what should be true: the task and its exit conditions (acceptance criteria), or for a defect, what broke. |
+| **E** | **Enforcement** | Name the check that holds it: CI, linters, guardrails, permissions, etc. Say "none yet" when nothing does. |
+| **A** | **Audit** | Verify the runnable exit conditions actually hold. For a defect, record what was fixed and whether it held. |
 | **R** | **Retro** | Retrospective: capture what was learned; findings flow to the backlog/roadmap via the Meta-Orchestrator. |
 
+There is no Execute step; retros written before 2026-12-27 may still have one.
 This is the expansion used by `AGENTS.md` and by the VROOM lifecycle above.
 The canonical disambiguation is
 [ADR-035](docs/adr/ADR-035-dear-terminology-disambiguation.md): bare "DEAR"
@@ -264,7 +265,7 @@ of Wayfinder feeds the roadmap that the Meta-Orchestrator owns.
 | **Work Order** | <a id="work-order"></a>The formal artifact for proposing work. Required fields include **the reason the work should be added**. Routed to the Meta-Orchestrator, who alone may add it to the roadmap. _Avoid: Task, Ticket, Issue (these lack the mandatory reason field and the formal routing; Work Order is a specific artifact, not a generic tracker item)._ |
 | **AGM** | Agent Gateway Manager — the session-driving tool VROOM uses. _Avoid: VROOM (AGM is a tool VROOM drives; conflating the two erases the framework/tool distinction — a known collision in pre-2026-05-17 docs)._ |
 | **VROOM** | The supervisory execution framework (proper name; old V/R/O/O/M backronym retired). _Avoid: AGM (VROOM is the framework above AGM, not the runtime); Orchestration layer (too vague, erases the three-supervisor structure)._ |
-| **DEAR** | Define → Execute → Audit → Retro retrospective loop (process sense). _Avoid: Post-mortem, Sprint retro (DEAR covers all four phases; "retro" alone names only the R step); use "workflow lifecycle hooks" for the workflow-engine Define/Enforce/Audit/Resolve API._ |
+| **DEAR** | Definitions → Enforcement → Audit → Retro retrospective loop (process sense). _Avoid: Post-mortem, Sprint retro (DEAR covers all four phases; "retro" alone names only the R step); use "workflow lifecycle hooks" for the workflow-engine Define/Enforce/Audit/Resolve API._ |
 | **Wayfinder** | The research/planning/prep phase preceding execution. _Avoid: "Planning" alone (too generic); Pre-work (undersells the structured research/SDLC scope)._ |
 
 ---
@@ -286,13 +287,14 @@ listed so older docs and identifiers can be interpreted correctly.
    AGM ADRs 020–025 were removed; ADR-002 is the retained decision.
 
 2. **"DEAR" — resolved two-level model plus historical identifiers.**
-   - **(a) Process / retrospective loop:** Define → **Execute** → Audit →
-     **Retro**. *Bare "DEAR" means this process loop.*
+   - **(a) Process / retrospective loop:** Definitions → Enforcement → Audit →
+     Retro. *Bare "DEAR" means this process loop.*
    - **(b) Workflow lifecycle hooks:** `pkg/workflow.Hooks` and ADR-010/ADR-011
      use **Define → Enforce → Audit → Resolve & Refine** for the workflow-engine's
      `OnDefine/OnEnforce/OnAudit/OnResolve` callbacks. This is a *code concept*
-     with a different "E" and "R"; docs call it "workflow lifecycle hooks", not
-     "DEAR hooks". Exported Go names stay unchanged.
+     with a different scope, owner, and "R"; its "E" is a callback that can refuse
+     a node, not the standing checks (a) names. Docs call it "workflow lifecycle
+     hooks", not "DEAR hooks". Exported Go names stay unchanged.
    - **(c) Archived backlog prefix:** legacy `DEAR-X.*` identifiers were a
      numbering convention for framework-improvement items, unrelated to either
      loop. Current work uses Beads IDs.

@@ -13,6 +13,7 @@ func TestGatewayFailsOnUpstreamFailure(t *testing.T) {
 	rep := Audit(AuditInput{EventName: "pull_request", Needs: map[string]NeedResult{
 		"changes":                  ok(map[string]string{"go": "true", "agm": "false", "engram": "false"}),
 		"ci":                       {Result: "failure"},
+		"build-and-test":           {Result: "success"},
 		"integration-tests":        {Result: "success"},
 		"agm-codex-contracts":      {Result: "skipped"},
 		"engram-storage-hardening": {Result: "skipped"},
@@ -29,6 +30,7 @@ func TestGatewayFailsWhenARelevantJobWasSkipped(t *testing.T) {
 	rep := Audit(AuditInput{EventName: "pull_request", Needs: map[string]NeedResult{
 		"changes":                  ok(map[string]string{"go": "true", "agm": "true", "engram": "false"}),
 		"ci":                       {Result: "success"},
+		"build-and-test":           {Result: "success"},
 		"integration-tests":        {Result: "success"},
 		"agm-codex-contracts":      {Result: "skipped"},
 		"engram-storage-hardening": {Result: "skipped"},
@@ -44,7 +46,8 @@ func TestGatewayFailsWhenARelevantJobWasSkipped(t *testing.T) {
 func TestGatewayPassesOnLegitimateSkips(t *testing.T) {
 	rep := Audit(AuditInput{EventName: "pull_request", Needs: map[string]NeedResult{
 		"changes":                  ok(map[string]string{"go": "false", "agm": "false", "engram": "false"}),
-		"ci":                       {Result: "success"},
+		"ci":                       {Result: "skipped"},
+		"build-and-test":           {Result: "success"},
 		"integration-tests":        {Result: "skipped"},
 		"agm-codex-contracts":      {Result: "skipped"},
 		"engram-storage-hardening": {Result: "skipped"},
@@ -62,6 +65,7 @@ func TestFailedDetectorMeansEverythingWasRelevant(t *testing.T) {
 	rep := Audit(AuditInput{EventName: "pull_request", Needs: map[string]NeedResult{
 		"changes":                  {Result: "failure"},
 		"ci":                       {Result: "success"},
+		"build-and-test":           {Result: "success"},
 		"integration-tests":        {Result: "skipped"},
 		"agm-codex-contracts":      {Result: "skipped"},
 		"engram-storage-hardening": {Result: "skipped"},
@@ -77,12 +81,13 @@ func TestFailedDetectorMeansEverythingWasRelevant(t *testing.T) {
 	}
 }
 
-// `ci` is never allowed to be skipped: it produces the required matrix
-// contexts, so a skip makes them unreportable rather than green.
+// `build-and-test` is never allowed to be skipped: it produces the required
+// matrix contexts, so a skip makes them unreportable rather than green.
 func TestGatewayFlagsSkippedBuildAndTest(t *testing.T) {
 	rep := Audit(AuditInput{EventName: "pull_request", Needs: map[string]NeedResult{
 		"changes":                  ok(map[string]string{"go": "false", "agm": "false", "engram": "false"}),
 		"ci":                       {Result: "skipped"},
+		"build-and-test":           {Result: "skipped"},
 		"integration-tests":        {Result: "skipped"},
 		"agm-codex-contracts":      {Result: "skipped"},
 		"engram-storage-hardening": {Result: "skipped"},
@@ -92,10 +97,24 @@ func TestGatewayFlagsSkippedBuildAndTest(t *testing.T) {
 	}
 }
 
+func TestGatewayFailsWhenTheTestShardsWereWronglySkipped(t *testing.T) {
+	rep := Audit(AuditInput{EventName: "push", Needs: map[string]NeedResult{
+		"changes":                  ok(map[string]string{"go": "true", "agm": "false", "engram": "false"}),
+		"ci":                       {Result: "skipped"},
+		"build-and-test":           {Result: "success"},
+		"agm-codex-contracts":      {Result: "skipped"},
+		"engram-storage-hardening": {Result: "skipped"},
+	}})
+	if joined := strings.Join(rep.Violations, ","); !strings.Contains(joined, "ci was SKIPPED") {
+		t.Fatalf("skipped test shards on a Go change must fail the gateway, got %v", rep.Violations)
+	}
+}
+
 func TestGatewayFlagsAJobMissingFromNeeds(t *testing.T) {
 	rep := Audit(AuditInput{EventName: "pull_request", Needs: map[string]NeedResult{
-		"changes": ok(map[string]string{"go": "true", "agm": "true", "engram": "true"}),
-		"ci":      {Result: "success"},
+		"changes":        ok(map[string]string{"go": "true", "agm": "true", "engram": "true"}),
+		"ci":             {Result: "success"},
+		"build-and-test": {Result: "success"},
 	}})
 	if !rep.Failed() {
 		t.Fatal("a job dropped from the gateway's needs must be flagged")

@@ -136,8 +136,9 @@ func TestRetryEnterAfterPaste_DetectsStuckPaste(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 
-	// Verify text is on the input line (simulates stuck paste)
-	cmdCapture := exec.Command("tmux", "-S", socketPath, "capture-pane", "-t", normalizedName, "-p", "-S", "-3")
+	// Verify text is on the input line (simulates stuck paste). A long prompt
+	// can wrap it, so join wrapped lines (-J) as retryEnterAfterPaste does.
+	cmdCapture := exec.Command("tmux", "-S", socketPath, "capture-pane", "-t", normalizedName, "-p", "-J", "-S", "-3")
 	output, err := cmdCapture.Output()
 	require.NoError(t, err)
 	content := string(output)
@@ -150,7 +151,7 @@ func TestRetryEnterAfterPaste_DetectsStuckPaste(t *testing.T) {
 
 	// After retry, the command should have executed
 	time.Sleep(200 * time.Millisecond)
-	cmdCapture2 := exec.Command("tmux", "-S", socketPath, "capture-pane", "-t", normalizedName, "-p", "-S", "-5")
+	cmdCapture2 := exec.Command("tmux", "-S", socketPath, "capture-pane", "-t", normalizedName, "-p", "-J", "-S", "-5")
 	output2, err := cmdCapture2.Output()
 	require.NoError(t, err)
 	// The echo command should have produced output (meaning Enter was delivered)

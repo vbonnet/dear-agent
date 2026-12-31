@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/testutil"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
 
@@ -487,6 +488,7 @@ func TestIsProjectComplete_CorruptedStatusFile(t *testing.T) {
 }
 
 func TestCheckChildrenComplete_PermissionDenied(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	tmpDir := t.TempDir()
 	createStatusFile(t, tmpDir, "in-progress", false)
 

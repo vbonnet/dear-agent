@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,6 +82,49 @@ var newMergeReviewer = func() (personaReviewer, error) {
 	}, nil
 }
 
+// checkPersonaGate is the P4 required-persona gate. It runs only when
+// .safe-merge.yml lists required_personas, over the requested pull request and
+// every one below it that merges along. It records in gated what was reviewed,
+// and reports whether a persona had to be asked just now.
+func checkPersonaGate(ctx context.Context, cfg MergeConfig, now time.Time, gated *gatedMerge) (asked bool, err error) {
+	if cfg.config == nil || len(cfg.config.RequiredPersonas) == 0 {
+		return false, nil
+	}
+	gated.reviewed = make(map[int]liveBaseSnapshot)
+	parts := append(slices.Clone(gated.lower), stackedPR{Number: cfg.PRNumber, baseRef: gated.state.BaseRefName})
+	parts[len(parts)-1].Head.SHA = gated.state.HeadRefOid
+	names := strings.Join(cfg.config.RequiredPersonas, ", ")
+	for _, pr := range parts {
+		if err := runGate(ctx, "personas", func() error {
+			at, err := personaRevision(ctx, pr.Number, cfg.Repo, pr.baseRef, pr.Head.SHA)
+			if err != nil {
+				return err
+			}
+			gated.reviewed[pr.Number] = at
+			fresh, err := checkRequiredPersonas(ctx, pr.Number, cfg.Repo, cfg.config.RequiredPersonas, at, now)
+			asked = asked || fresh
+			return err
+		}); err != nil {
+			appendAuditEntry(cfg.Repo, pr.Number, "gate_check", "personas: "+err.Error())
+			return asked, fmt.Errorf("%w: PR #%d: %w", ErrPersonaGate, pr.Number, err)
+		}
+		appendAuditEntry(cfg.Repo, pr.Number, "gate_check", "personas: passed "+names)
+		fmt.Fprintf(os.Stderr, "safe-merge: ✓ required personas found nothing that must be fixed in PR #%d (%s)\n", pr.Number, names)
+	}
+	return asked, nil
+}
+
+// confirmReviewed refuses the merge when the live base or head is not the one
+// the personas read, so a review never vouches for another revision.
+func (g gatedMerge) confirmReviewed(prNum int, live liveBaseSnapshot) error {
+	if g.reviewed == nil || g.reviewed[prNum] == live {
+		return nil
+	}
+	read := g.reviewed[prNum]
+	return fmt.Errorf("%w: PR #%d changed after the review (reviewed %s onto %s@%s, now %s onto %s@%s); retry",
+		ErrPersonaGate, prNum, read.HeadOID, read.Branch, read.OID, live.HeadOID, live.Branch, live.OID)
+}
+
 // personaRevision resolves the exact base and head to review, and refuses when
 // the pull request is no longer the one the earlier gates checked.
 func personaRevision(ctx context.Context, prNum int, repo, gatedBase, gatedHead string) (liveBaseSnapshot, error) {
@@ -106,52 +150,54 @@ func compareDiff(ctx context.Context, repo string, at liveBaseSnapshot) ([]byte,
 		fmt.Sprintf("repos/%s/compare/%s...%s", repoPath, url.PathEscape(at.OID), url.PathEscape(at.HeadOID))))
 }
 
-// checkRequiredPersonas returns nil only when every listed persona has reviewed
-// the diff between the given base and head and found nothing that must be
-// fixed. A review that could not run, for want of a sign-in or because it
-// broke, blocks: nothing after this gate would catch an unreviewed change.
-func checkRequiredPersonas(ctx context.Context, prNum int, repo string, ids []string, at liveBaseSnapshot, now time.Time) error {
+// checkRequiredPersonas returns no error only when every listed persona has
+// reviewed the diff between the given base and head and found nothing that must
+// be fixed. A review that could not run, for want of a sign-in or because it
+// broke, blocks: nothing after this gate would catch an unreviewed change. It
+// also reports whether it asked for a review that was not on record.
+func checkRequiredPersonas(ctx context.Context, prNum int, repo string, ids []string, at liveBaseSnapshot, now time.Time) (asked bool, err error) {
 	diff, err := compareDiff(ctx, repo, at)
 	if err != nil {
-		return fmt.Errorf("reading the diff to review: %w", err)
+		return asked, fmt.Errorf("reading the diff to review: %w", err)
 	}
 	if strings.TrimSpace(string(diff)) == "" {
-		return errors.New("the pull request has an empty diff, so there is nothing to review")
+		return asked, errors.New("the pull request has an empty diff, so there is nothing to review")
 	}
 	// Before any recorded review counts, so a backend setting that names
 	// something unusable is reported and never hidden by an old pass.
 	review, err := newMergeReviewer()
 	if err != nil {
-		return fmt.Errorf("%w: %w", errPersonaReviewIncomplete, err)
+		return asked, fmt.Errorf("%w: %w", errPersonaReviewIncomplete, err)
 	}
 	var blocked []string
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
-			return err
+			return asked, err
 		}
 		persona, err := reviewpersona.Lookup(id)
 		if err != nil {
-			return err
+			return asked, err
 		}
 		digest := personaReviewDigest(repo, persona, diff)
 		result, done := findPersonaReview(digest, persona.ID)
 		if !done {
+			asked = true
 			result, err = runPersonaReview(ctx, review, persona, prNum, string(diff))
 			if err != nil {
-				return err
+				return asked, err
 			}
 			if err := recordPersonaReview(personaReviewRecord{
 				Timestamp: now.UTC().Format(time.RFC3339), Repo: repo, PR: prNum, Digest: digest, Review: result,
 			}); err != nil {
-				return fmt.Errorf("%w: %w", errPersonaReviewIncomplete, err)
+				return asked, fmt.Errorf("%w: %w", errPersonaReviewIncomplete, err)
 			}
 		}
 		blocked = append(blocked, mustFix(persona, result)...)
 	}
 	if len(blocked) == 0 {
-		return nil
+		return asked, nil
 	}
-	return fmt.Errorf("a required persona found problems that must be fixed first:\n  - %s\n"+
+	return asked, fmt.Errorf("a required persona found problems that must be fixed first:\n  - %s\n"+
 		"Fix them and push. If a finding is wrong, correct that persona's focus in pkg/reviewpersona/personas.yaml, "+
 		"which asks for a new review, or have a human merge", strings.Join(blocked, "\n  - "))
 }
