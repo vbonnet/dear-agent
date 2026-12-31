@@ -19,7 +19,7 @@ func TestReadmePostApplyRulesetIDAssertion(t *testing.T) {
 
 	var assertions []string
 	for line := range strings.SplitSeq(string(readme), "\n") {
-		if strings.Contains(line, `printf '%s\n' "$state"`) && strings.Contains(line, "18061003") {
+		if strings.HasSuffix(line, `<<<"$state"`) && strings.Contains(line, "18061003") {
 			assertions = append(assertions, line)
 		}
 	}
