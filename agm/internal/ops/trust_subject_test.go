@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -130,21 +131,41 @@ func TestLookupTrustSubject_SuppliedIDPicksTheSession(t *testing.T) {
 	}
 }
 
-// listFailStorage cannot list sessions, so a lookup by name cannot tell
-// whether the session exists.
-type listFailStorage struct{ *dolt.MockAdapter }
-
-func (listFailStorage) ListSessions(*dolt.SessionFilter) ([]*manifest.Manifest, error) {
-	return nil, errors.New("storage unavailable")
+func TestLookupTrustSubject_FailedNameLookupIsNotNotFound(t *testing.T) {
+	store := resultStore(t, "worker")
+	ctx := &OpContext{Storage: store}
+	if got := lookupTrustSubject(ctx, "absent", ""); got.Attribution != TrustAttributionNotFound || got.Err != nil {
+		t.Fatalf("missing session = %+v, want not_found", got)
+	}
+	// The worker exists, but its tags cannot be decoded. A UUID miss
+	// cannot establish absence when the name lookup failed.
+	if _, err := store.Conn().ExecContext(t.Context(), `UPDATE agm_sessions SET context_tags = '{}'`); err != nil {
+		t.Fatal(err)
+	}
+	got := lookupTrustSubject(ctx, "worker", "")
+	var decodeErr *json.UnmarshalTypeError
+	if got.Attribution != TrustAttributionLookupFailed || !errors.As(got.Err, &decodeErr) ||
+		got.Subject != (TrustSubject{}) || got.SessionID != "" {
+		t.Fatalf("unreadable session = %+v, want lookup_failed with the decoding error", got)
+	}
 }
 
-// TestLookupTrustSubject_FailedNameLookupIsNotNotFound: when sessions can't
-// be listed and no UUID matches, the lookup reports a failure, not a missing
-// session.
-func TestLookupTrustSubject_FailedNameLookupIsNotNotFound(t *testing.T) {
-	ctx := &OpContext{Storage: listFailStorage{dolt.NewMockAdapter()}}
-	got := lookupTrustSubject(ctx, "worker-by-name", "")
-	if got.Attribution != TrustAttributionLookupFailed || got.Err == nil {
-		t.Fatalf("lookup with listing down = %+v, want lookup_failed with an error", got)
+func TestLookupTrustSubject_UnverifiedModel(t *testing.T) {
+	store, err := dolt.NewSQLiteAdapter(filepath.Join(t.TempDir(), "agm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	worker := newManifest("worker-id", "worker", t.TempDir())
+	worker.Model = "requested"
+	worker.Claude.UUID = writeStatusLine(t, `{not json`)
+	if err := store.CreateSession(worker); err != nil {
+		t.Fatal(err)
+	}
+
+	got := lookupTrustSubject(&OpContext{Storage: store}, worker.Name, "")
+	if got.Attribution != TrustAttributionModelUnverified || got.Err == nil ||
+		got.Subject != (TrustSubject{Harness: worker.Harness}) || got.SessionID != worker.SessionID {
+		t.Fatalf("malformed statusline = %+v, want model_unverified with an error, harness and session ID only", got)
 	}
 }
