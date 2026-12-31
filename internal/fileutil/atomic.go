@@ -132,19 +132,29 @@ func tempPattern(base string) string {
 // on the way is synced: the ones holding the links, and the ones holding
 // each intermediate and final target.
 //
-// An existing ancestor that the caller cannot open is skipped. The caller
-// cannot have created it, and its entry is its owner's to persist.
+// An existing ancestor that the caller cannot open is skipped. An ancestor
+// created here still needs a sync even if its mode or the umask denies reads.
 func MkdirAllDurable(path string, perm os.FileMode) error {
 	return mkdirAllDurable(path, perm, SyncDir)
 }
 
 func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) error {
-	if err := os.MkdirAll(path, perm); err != nil {
-		return err
-	}
 	abs, err := rawAbs(path, "")
 	if err != nil {
 		return fmt.Errorf("resolve directory %s: %w", path, err)
+	}
+	// Only an existing holder qualifies for the access exception. Keep
+	// MkdirAll's native path semantics and walk again after creation so we
+	// also sync any entries made concurrently.
+	var before *holderWalk
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		before = &holderWalk{seen: make(map[string]bool), missing: make(map[string]bool)}
+		if _, err := before.resolve(abs); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(path, perm); err != nil {
+			return err
+		}
 	}
 	holders, err := entryHolders(abs)
 	if err != nil {
@@ -163,7 +173,8 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 		}
 		// FILEUTIL-06 only exempts ancestors we could not open. Once open,
 		// a denied sync or close means persistence is unconfirmed.
-		if access, ok := errors.AsType[*dirAccessError](err); ok && errors.Is(access, fs.ErrPermission) {
+		if access, ok := errors.AsType[*dirAccessError](err); ok && errors.Is(access, fs.ErrPermission) &&
+			(before == nil || (before.seen[dir] && !before.missing[dir])) {
 			continue
 		}
 		return fmt.Errorf("persist directory entry in %s: %w", dir, err)
@@ -214,9 +225,10 @@ func entryHolders(abs string) ([]string, error) {
 }
 
 type holderWalk struct {
-	seen  map[string]bool
-	order []string
-	hops  int
+	seen    map[string]bool
+	order   []string
+	hops    int
+	missing map[string]bool // non-nil only for the walk before MkdirAll
 }
 
 func (w *holderWalk) record(dir string) {
@@ -248,6 +260,12 @@ func (w *holderWalk) resolve(abs string) (string, error) {
 		w.record(cur)
 		next := filepath.Join(cur, name)
 		info, err := os.Lstat(next)
+		if w.missing != nil && errors.Is(err, fs.ErrNotExist) {
+			// A later ".." may bring us back to an existing directory.
+			w.missing[next] = true
+			cur = next
+			continue
+		}
 		if err != nil {
 			return "", fmt.Errorf("inspect path component %s: %w", next, err)
 		}
