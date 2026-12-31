@@ -240,7 +240,7 @@ func TestTrustBySubject_ReportsMalformedLines(t *testing.T) {
 	if err := RecordTrustEventForManifest(&manifest.Manifest{Name: "damaged", Harness: "claude-code", Model: "m"}, TrustEventSuccess, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(trustFilePath("broken"), []byte("{not json\n"), 0o600); err != nil {
+	if err := os.WriteFile(trustFilePath("broken"), []byte("null\n{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.OpenFile(trustFilePath("damaged"), os.O_APPEND|os.O_WRONLY, 0o600)

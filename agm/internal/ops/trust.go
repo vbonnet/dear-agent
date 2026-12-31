@@ -448,7 +448,7 @@ func readTrustEventsCounted(sessionName string) ([]TrustEvent, int, error) {
 			continue
 		}
 		var event TrustEvent
-		if err := json.Unmarshal(line, &event); err != nil {
+		if err := json.Unmarshal(line, &event); err != nil || event.EventType == "" {
 			skipped++
 			continue
 		}
