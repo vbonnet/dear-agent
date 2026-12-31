@@ -214,16 +214,28 @@ func tailLines(s string, n int) string {
 func resolveSessionByIdentifier(ctx *OpContext, identifier string) (*manifest.Manifest, error) {
 	m, err := ctx.Storage.GetSession(identifier)
 	if err != nil || m == nil {
-		if m2, nameErr := findByName(ctx, identifier); nameErr == nil {
+		m2, nameErr := findByName(ctx, identifier)
+		if nameErr == nil {
 			return m2, nil
 		}
 		m, err = ctx.Storage.GetSessionByUUID(identifier)
 		if err != nil {
 			return nil, err
 		}
+		if m == nil && !isSessionNotFound(nameErr) {
+			// The name lookup could not list sessions, so "no such
+			// session" is not known: report why rather than not-found.
+			return nil, nameErr
+		}
 	}
 	if m == nil {
 		return nil, ErrSessionNotFound(identifier)
 	}
 	return m, nil
+}
+
+// isSessionNotFound reports whether err is the not-found OpError.
+func isSessionNotFound(err error) bool {
+	var opErr *OpError
+	return errors.As(err, &opErr) && opErr.Code == ErrCodeSessionNotFound
 }

@@ -1,11 +1,13 @@
 package ops
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
+	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/session"
 )
@@ -125,5 +127,24 @@ func TestLookupTrustSubject_SuppliedIDPicksTheSession(t *testing.T) {
 	}
 	if got := lookupTrustSubject(ctx, "worker", "sess-id-9"); got.Subject != (TrustSubject{}) || got.Attribution != TrustAttributionNotFound {
 		t.Errorf("ID that is only another session's name = %+v, want empty and not_found", got)
+	}
+}
+
+// listFailStorage cannot list sessions, so a lookup by name cannot tell
+// whether the session exists.
+type listFailStorage struct{ *dolt.MockAdapter }
+
+func (listFailStorage) ListSessions(*dolt.SessionFilter) ([]*manifest.Manifest, error) {
+	return nil, errors.New("storage unavailable")
+}
+
+// TestLookupTrustSubject_FailedNameLookupIsNotNotFound: when sessions can't
+// be listed and no UUID matches, the lookup reports a failure, not a missing
+// session.
+func TestLookupTrustSubject_FailedNameLookupIsNotNotFound(t *testing.T) {
+	ctx := &OpContext{Storage: listFailStorage{dolt.NewMockAdapter()}}
+	got := lookupTrustSubject(ctx, "worker-by-name", "")
+	if got.Attribution != TrustAttributionLookupFailed || got.Err == nil {
+		t.Fatalf("lookup with listing down = %+v, want lookup_failed with an error", got)
 	}
 }
