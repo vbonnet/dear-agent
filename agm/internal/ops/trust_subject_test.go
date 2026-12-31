@@ -150,6 +150,39 @@ func TestLookupTrustSubject_FailedNameLookupIsNotNotFound(t *testing.T) {
 	}
 }
 
+func TestLookupTrustSubject_IDLookupIsAuthoritative(t *testing.T) {
+	privateStatusLineDir(t)
+	store := resultStore(t, "other")
+	ctx := &OpContext{Storage: store}
+	// The target ID is also another worker's UUID. A generic lookup may
+	// use that UUID only while the ID is genuinely absent.
+	if _, err := store.Conn().ExecContext(t.Context(), `UPDATE agm_sessions SET claude_uuid = 'target-id' WHERE name = 'other'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := lookupTrustSubject(ctx, "target-id", ""); got.SessionID != "other-id" || got.Attribution != TrustAttributionResolved {
+		t.Fatalf("UUID fallback = %+v, want other-id", got)
+	}
+	if err := store.CreateSession(newManifest("target-id", "target", t.TempDir())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Conn().ExecContext(t.Context(), `UPDATE agm_sessions SET context_tags = '{}' WHERE id = 'target-id'`); err != nil {
+		t.Fatal(err)
+	}
+	// The unreadable row also breaks the name scan. A definite ID miss
+	// needs no name or UUID lookup.
+	if got := lookupTrustSubject(ctx, "other", "absent-id"); got != (trustLookup{Attribution: TrustAttributionNotFound}) {
+		t.Errorf("missing ID = %+v, want not_found", got)
+	}
+	for _, id := range []string{"", "target-id"} {
+		got := lookupTrustSubject(ctx, "target-id", id)
+		var decodeErr *json.UnmarshalTypeError
+		if got.Attribution != TrustAttributionLookupFailed || !errors.As(got.Err, &decodeErr) ||
+			got.Subject != (TrustSubject{}) || got.SessionID != "" {
+			t.Errorf("supplied ID %q = %+v, want lookup_failed with the decoding error", id, got)
+		}
+	}
+}
+
 func TestLookupTrustSubject_UnverifiedModel(t *testing.T) {
 	store, err := dolt.NewSQLiteAdapter(filepath.Join(t.TempDir(), "agm.db"))
 	if err != nil {

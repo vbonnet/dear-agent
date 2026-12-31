@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/session"
 )
@@ -213,6 +214,10 @@ func tailLines(s string, n int) string {
 // — the same order GetSession uses.
 func resolveSessionByIdentifier(ctx *OpContext, identifier string) (*manifest.Manifest, error) {
 	m, err := ctx.Storage.GetSession(identifier)
+	if err != nil && !isSessionNotFound(err) {
+		// A name or UUID match cannot disprove an unreadable exact ID.
+		return nil, err
+	}
 	if err != nil || m == nil {
 		m2, nameErr := findByName(ctx, identifier)
 		if nameErr == nil {
@@ -234,8 +239,11 @@ func resolveSessionByIdentifier(ctx *OpContext, identifier string) (*manifest.Ma
 	return m, nil
 }
 
-// isSessionNotFound reports whether err is the not-found OpError.
+// isSessionNotFound recognizes a confirmed miss at the operation or storage boundary.
 func isSessionNotFound(err error) bool {
 	var opErr *OpError
-	return errors.As(err, &opErr) && opErr.Code == ErrCodeSessionNotFound
+	if errors.As(err, &opErr) {
+		return opErr.Code == ErrCodeSessionNotFound
+	}
+	return errors.Is(err, dolt.ErrSessionNotFound)
 }

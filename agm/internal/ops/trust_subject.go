@@ -105,9 +105,8 @@ type trustLookup struct {
 	Err         error
 }
 
-// lookupTrustSubject resolves the subject from storage through the canonical
-// session resolver: by sessionID when the caller holds one, otherwise by
-// sessionName (as an ID, name or UUID). Recording stays
+// lookupTrustSubject uses only the exact sessionID when the caller holds
+// one, otherwise it resolves sessionName as an ID, name or UUID. Recording stays
 // best-effort, so the caller still records the event when this fails, but the
 // result says which of "no storage", "no such session" and "lookup failed"
 // left the subject empty rather than collapsing them into "unknown".
@@ -115,21 +114,20 @@ func lookupTrustSubject(ctx *OpContext, sessionName, sessionID string) trustLook
 	if ctx == nil || ctx.Storage == nil {
 		return trustLookup{Attribution: TrustAttributionNoStorage}
 	}
-	identifier := sessionName
+	var m *manifest.Manifest
+	var err error
 	if sessionID != "" {
-		identifier = sessionID
+		m, err = ctx.Storage.GetSession(sessionID)
+	} else {
+		m, err = resolveSessionByIdentifier(ctx, sessionName)
 	}
-	m, err := resolveSessionByIdentifier(ctx, identifier)
 	if err != nil {
-		var opErr *OpError
-		if errors.As(err, &opErr) && opErr.Code == ErrCodeSessionNotFound {
+		if isSessionNotFound(err) {
 			return trustLookup{Attribution: TrustAttributionNotFound}
 		}
 		return trustLookup{Attribution: TrustAttributionLookupFailed, Err: err}
 	}
-	// The resolver also matches names and UUIDs. A session found that way
-	// cannot stand in for a different stable ID the caller supplied.
-	if sessionID != "" && m.SessionID != sessionID {
+	if m == nil || (sessionID != "" && m.SessionID != sessionID) {
 		return trustLookup{Attribution: TrustAttributionNotFound}
 	}
 	subject, err := trustSubjectFromManifest(m)
