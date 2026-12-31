@@ -165,6 +165,36 @@ func TestFailingCountsTheJobThatFailedFirst(t *testing.T) {
 	}
 }
 
+func TestFailingChoosesTheSameCauseInEitherJobOrder(t *testing.T) {
+	timeout := Job{Name: "scan", Conclusion: "timed_out", Ended: now}
+	failure := Job{Name: "gate", Conclusion: "failure", Ended: now}
+	missingTimeout, missingFailure := timeout, failure
+	missingTimeout.Ended, missingFailure.Ended = time.Time{}, time.Time{}
+	for _, tc := range []struct {
+		name string
+		a, b Job
+		want string
+	}{
+		{"known timeout", timeout, missingFailure, "scan"},
+		{"known failure", missingTimeout, failure, "gate"},
+		{"same end", timeout, failure, "gate"},
+		{"both ends unknown", missingTimeout, missingFailure, "gate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, jobs := range [][]Job{{tc.a, tc.b}, {tc.b, tc.a}} {
+				runs := history(9, steady(1)) // a success after eight affected branches
+				for i := 1; i < len(runs); i++ {
+					runs[i].Conclusion, runs[i].Jobs = "failure", jobs
+				}
+				got := evaluate(runs...).Findings
+				if len(got) != 1 || got[0].Kind != KindFailing || !strings.HasPrefix(got[0].Summary, tc.want+" ") {
+					t.Errorf("with %s listed first, got %+v, want cause %s", jobs[0].Name, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestFailingNeedsEightNamedBranches(t *testing.T) {
 	runs := history(40, steady(1))
 	for i := 1; i <= 8; i++ {

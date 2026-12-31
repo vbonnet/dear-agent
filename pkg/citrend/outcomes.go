@@ -175,16 +175,28 @@ func (w workflow) failing(runs []Run) (Finding, bool) {
 }
 
 func firstFailure(r Run) string {
-	name, ended := "", time.Time{}
+	var first Job
 	for _, j := range r.Jobs {
 		if j.Conclusion != "failure" && j.Conclusion != "timed_out" {
 			continue
 		}
-		if name == "" || j.Ended.Before(ended) {
-			name, ended = j.Name, j.Ended
+		if first.Conclusion == "" || failedEarlier(j, first) {
+			first = j
 		}
 	}
-	return name
+	return first.Name
+}
+
+// Prefer observed end times. Names settle ties, including two missing times,
+// so reordering jobs cannot change the reported cause.
+func failedEarlier(a, b Job) bool {
+	if a.Ended.IsZero() != b.Ended.IsZero() {
+		return !a.Ended.IsZero()
+	}
+	if a.Ended.Equal(b.Ended) {
+		return a.Name < b.Name
+	}
+	return a.Ended.Before(b.Ended)
 }
 
 // overdue compares the time since the last scheduled run with the usual gap.
