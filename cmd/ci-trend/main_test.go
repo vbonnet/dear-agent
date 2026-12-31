@@ -302,6 +302,29 @@ func TestOldRunsAreReadForTheUsualTrigger(t *testing.T) {
 	}
 }
 
+func TestOldRunsDoNotHideRecentCancellations(t *testing.T) {
+	for _, oldDuration := range []time.Duration{time.Minute, 10 * time.Minute} {
+		t.Run(oldDuration.String(), func(t *testing.T) {
+			g := newGitHub(t, 100, "cancelled", "pull_request")
+			// Twenty recent measurements are enough to judge wasted work.
+			// The last eligible cancellation is exactly seven days old.
+			for i := 19; i < len(g.runs); i++ {
+				r := &g.runs[i]
+				r.CreatedAt = g.job.CompletedAt.Add(-7*24*time.Hour - time.Duration(i-19)*time.Hour)
+				r.StartedAt = r.CreatedAt
+				r.UpdatedAt = r.StartedAt.Add(10 * time.Minute)
+				if i >= 20 {
+					r.UpdatedAt = r.StartedAt.Add(oldDuration)
+				}
+			}
+			code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+			if code != exitDegraded || !strings.Contains(out, "[cancelled] ci.yml") {
+				t.Errorf("missing recent cancellation work: exit %d\n%s", code, out)
+			}
+		})
+	}
+}
+
 func TestSkipsDoNotHideCancelledWork(t *testing.T) {
 	g := newGitHub(t, 100, "cancelled", "pull_request")
 	for i := range 50 {

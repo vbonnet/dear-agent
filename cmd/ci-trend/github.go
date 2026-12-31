@@ -211,8 +211,10 @@ func (f fetcher) workflow(ctx context.Context, repo string, w apiWorkflow) (part
 	}
 	// The share needs runs without a gap between them, so runs that were read by
 	// their outcome don't count here. Behind a page of skips it stays unknown.
-	if timed || isSlow(newest.Runs, "cancelled") {
-		ended := slices.DeleteFunc(slices.Clone(newest.Runs), func(r apiRun) bool { return r.Conclusion == "" || r.Conclusion == "skipped" })
+	ended := slices.DeleteFunc(slices.Clone(newest.Runs), func(r apiRun) bool {
+		return r.Conclusion == "" || r.Conclusion == "skipped" || f.now.Sub(r.CreatedAt) > f.cfg.RecentAge
+	})
+	if timed || isSlow(ended, "cancelled") {
 		keep(spread(ended, sampled), true)
 	}
 	return f.measure(ctx, repo, w.Path, runs, wanted), nil
