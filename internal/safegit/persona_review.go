@@ -117,10 +117,16 @@ func checkPersonaGate(ctx context.Context, cfg MergeConfig, now time.Time, gated
 // confirmReviewed refuses the merge when the live base or head is not the one
 // the personas read, so a review never vouches for another revision.
 func (g gatedMerge) confirmReviewed(prNum int, live liveBaseSnapshot) error {
-	if g.reviewed == nil || g.reviewed[prNum] == live {
+	if g.reviewed == nil {
+		return nil // no persona is required
+	}
+	read, ok := g.reviewed[prNum]
+	if !ok {
+		return fmt.Errorf("%w: PR #%d has not been reviewed; retry", ErrPersonaGate, prNum)
+	}
+	if read == live {
 		return nil
 	}
-	read := g.reviewed[prNum]
 	return fmt.Errorf("%w: PR #%d changed after the review (reviewed %s onto %s@%s, now %s onto %s@%s); retry",
 		ErrPersonaGate, prNum, read.HeadOID, read.Branch, read.OID, live.HeadOID, live.Branch, live.OID)
 }

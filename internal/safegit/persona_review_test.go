@@ -301,6 +301,9 @@ func TestPersonaReviewIsPinnedToTheGatedRevision(t *testing.T) {
 	if err := gated.confirmReviewed(6, reviewedRevision); !errors.Is(err, ErrPersonaGate) {
 		t.Errorf("err = %v, want a refusal of a pull request that nobody reviewed", err)
 	}
+	if err := gated.confirmReviewed(6, liveBaseSnapshot{}); !errors.Is(err, ErrPersonaGate) {
+		t.Errorf("a pull request nobody reviewed, with nothing known about it: err = %v", err)
+	}
 	for name, final := range map[string]liveBaseSnapshot{
 		"head moved": {Branch: "main", OID: freshnessBaseOID, HeadOID: freshnessOldBaseOID},
 		"base moved": {Branch: "main", OID: freshnessOldBaseOID, HeadOID: freshnessHeadOID},
@@ -355,6 +358,19 @@ func TestParseConfigRequiredPersonas(t *testing.T) {
 		if _, err := ParseConfig([]byte("required_personas: [" + ids + "]\n")); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", ids, err, want)
 		}
+	}
+}
+
+// TestRequiredPersonasThroughAYAMLAlias pins that a list written once and
+// referred to is read like any other, so an empty entry in it is refused too.
+func TestRequiredPersonasThroughAYAMLAlias(t *testing.T) {
+	const doc = "approval_policy:\n  human_required:\n    - {name: a, reason: r, patterns: &ids [%s]}\nrequired_personas: *ids\n"
+	cfg, err := ParseConfig(fmt.Appendf(nil, doc, "qa-engineer"))
+	if err != nil || len(cfg.RequiredPersonas) != 1 {
+		t.Errorf("cfg = %+v, err = %v, want one persona", cfg, err)
+	}
+	if _, err := ParseConfig(fmt.Appendf(nil, doc, "qa-engineer, null")); err == nil || !strings.Contains(err.Error(), "no persona ID") {
+		t.Errorf("err = %v, want the empty entry refused", err)
 	}
 }
 
