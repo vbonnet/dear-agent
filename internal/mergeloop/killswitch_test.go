@@ -66,6 +66,80 @@ func TestTick_UnreadableKillSwitchFailsClosed(t *testing.T) {
 	}
 }
 
+// duringPass is a lister and merger that runs a hook in the middle of a pass,
+// after the driver's first look at the kill switch.
+type duringPass struct {
+	fakeLister
+	fakeMerger
+	onList, onMerge func()
+}
+
+func (p *duringPass) ListOpen(ctx context.Context, repo string, limit int) ([]PR, error) {
+	p.onList()
+	return p.fakeLister.ListOpen(ctx, repo, limit)
+}
+
+func (p *duringPass) Merge(ctx context.Context, repo string, pr PR) error {
+	p.onMerge()
+	return p.fakeMerger.Merge(ctx, repo, pr)
+}
+
+// A switch that engages after a pass has started must stop the next merge and
+// end the pass, without paging anyone about the pull request it held.
+func TestTick_KillSwitchEngagedDuringAPassStopsTheNextMerge(t *testing.T) {
+	on := fakePause{paused: true, reason: "stop now"}
+	for name, tc := range map[string]struct {
+		to          fakePause
+		afterMerge  bool
+		wantMerges  int
+		wantInCause string
+	}{
+		"turned on before the first merge":  {on, false, 0, "stop now"},
+		"unreadable before the first merge": {fakePause{err: errors.New("HTTP 502")}, false, 0, "failing closed"},
+		"turned on during the first merge":  {on, true, 1, "stop now"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sw := &fakePause{}
+			flip, nothing := func() { *sw = tc.to }, func() {}
+			pass := &duringPass{onList: flip, onMerge: nothing}
+			if tc.afterMerge {
+				pass.onList, pass.onMerge = nothing, flip
+			}
+			pass.prs = []PR{greenPR(1), greenPR(2), {Number: 3, MergeStateStatus: "BEHIND", Mergeable: "MERGEABLE"}}
+			reb := &fakeRebaser{}
+			var audits []AuditEvent
+			d, tr := newTestDriver(t, nil, &Deps{Merger: pass, Rebaser: reb,
+				Audit: func(e AuditEvent) { audits = append(audits, e) }})
+			d.Deps.Lister, d.Pause, d.StallThreshold = pass, sw, time.Minute
+			for n := 1; n <= 2; n++ { // Both have been ready for longer than that.
+				tr.Get(n, d.now())
+				tr.NoteActionable(n, true, d.now().Add(-time.Hour))
+			}
+
+			res, err := d.Tick(context.Background())
+			if err != nil {
+				t.Fatalf("Tick: %v", err)
+			}
+			if len(pass.calls) != tc.wantMerges || res.MergeAttempts != tc.wantMerges {
+				t.Errorf("merged %v (attempts=%d), want %d", pass.calls, res.MergeAttempts, tc.wantMerges)
+			}
+			if len(reb.calls) != 0 {
+				t.Errorf("rebased %v after the kill switch engaged", reb.calls)
+			}
+			if !res.Paused || !strings.Contains(res.PauseReason, tc.wantInCause) || !hasAction(audits, "paused") {
+				t.Errorf("paused=%v reason=%q audits=%v, want an audited pause for %q",
+					res.Paused, res.PauseReason, auditActions(audits), tc.wantInCause)
+			}
+			if res.Escalated != 0 || res.Stalled != 0 {
+				t.Errorf("escalated=%d stalled=%d, want neither for a paused PR", res.Escalated, res.Stalled)
+			}
+			if _, err := os.Stat(tr.path); err != nil {
+				t.Errorf("what the pass did before the pause was not saved: %v", err)
+			}
+		})
+	}
+}
+
 func TestFilePause(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mergeloop.paused")
 	fp := FilePause{Path: path}
