@@ -536,3 +536,28 @@ func TestSimpleFileProvider_RejectsMemoryIDTraversal(t *testing.T) {
 		})
 	}
 }
+
+func TestConcurrentAppends(t *testing.T) {
+	p := SimpleFileProvider{storagePath: t.TempDir()}
+	ns := []string{"blue"}
+	if err := p.StoreMemory(t.Context(), ns, consolidation.Memory{ID: "log", Content: ""}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 24)
+	for range cap(done) {
+		go func() {
+			other := SimpleFileProvider{storagePath: p.storagePath}
+			s := "x"
+			done <- other.UpdateMemory(t.Context(), ns, "log", consolidation.MemoryUpdate{AppendContent: &s})
+		}()
+	}
+	for range cap(done) {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	got, err := p.RetrieveMemory(t.Context(), ns, consolidation.Query{})
+	if err != nil || len(got) != 1 || got[0].Content != strings.Repeat("x", cap(done)) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}

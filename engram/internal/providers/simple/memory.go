@@ -10,8 +10,24 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/vbonnet/dear-agent/engram/internal/consolidation"
 )
+
+// Lock a stable directory across processes, since atomic writes replace the file.
+func lockNamespace(path string) (func(), error) {
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	closeDir := func() { _ = d.Close() }
+	if err = unix.Flock(int(d.Fd()), unix.LOCK_EX); err != nil {
+		closeDir()
+		return nil, err
+	}
+	return closeDir, nil
+}
 
 // StoreMemory stores a memory entry as a JSON file.
 //
@@ -64,18 +80,18 @@ func (p *SimpleFileProvider) StoreMemory(ctx context.Context, namespace []string
 		return fmt.Errorf("store memory: create directory: %w", err)
 	}
 
-	// 5. Serialize to JSON (pretty-printed for git-friendliness)
-	data, jsonErr := json.MarshalIndent(memory, "", "  ")
-	if jsonErr != nil {
-		err = jsonErr
-		return fmt.Errorf("store memory: serialize: %w", err)
+	unlock, err := lockNamespace(filePath)
+	if os.IsNotExist(err) {
+		return consolidation.ErrNotFound
 	}
+	if err != nil {
+		return fmt.Errorf("lock namespace: %w", err)
+	}
+	defer unlock()
 
-	// 6. Write to file atomically
-	if err = os.WriteFile(filePath, data, 0o600); err != nil {
+	if err = writeSessionJSON(filePath, memory); err != nil {
 		return fmt.Errorf("store memory: write file: %w", err)
 	}
-
 	success = true
 
 	// Publish eventbus event
@@ -215,6 +231,15 @@ func (p *SimpleFileProvider) UpdateMemory(ctx context.Context, namespace []strin
 		return fmt.Errorf("update memory: %w", err)
 	}
 
+	unlock, err := lockNamespace(filePath)
+	if os.IsNotExist(err) {
+		return consolidation.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock namespace: %w", err)
+	}
+	defer unlock()
+
 	// 3. Read existing memory
 	// #nosec G304 -- filePath comes from getMemoryPath, which validates namespace/memory ID and checks storage-root containment.
 	data, readErr := os.ReadFile(filePath)
@@ -241,13 +266,7 @@ func (p *SimpleFileProvider) UpdateMemory(ctx context.Context, namespace []strin
 	}
 
 	// 5. Write back atomically
-	data, marshalErr := json.MarshalIndent(memory, "", "  ")
-	if marshalErr != nil {
-		err = marshalErr
-		return fmt.Errorf("update memory: serialize: %w", err)
-	}
-
-	if err = os.WriteFile(filePath, data, 0o600); err != nil {
+	if err = writeSessionJSON(filePath, memory); err != nil {
 		return fmt.Errorf("update memory: write file: %w", err)
 	}
 
@@ -303,6 +322,15 @@ func (p *SimpleFileProvider) DeleteMemory(ctx context.Context, namespace []strin
 		err = pathErr
 		return fmt.Errorf("delete memory: %w", err)
 	}
+
+	unlock, err := lockNamespace(filePath)
+	if os.IsNotExist(err) {
+		return consolidation.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock namespace: %w", err)
+	}
+	defer unlock()
 
 	// 3. Check file exists
 	if _, statErr := os.Stat(filePath); os.IsNotExist(statErr) {
