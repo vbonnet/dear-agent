@@ -15,7 +15,7 @@ func TestList(t *testing.T) {
 	const retro = retroStart + "\n" + retroEnd
 	const step = `{"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"Exit code: 1\nOutput:\n"}}`
 	now := time.Now()
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), "team[1]")
 	write := func(path string, age time.Duration, record ...string) {
 		t.Helper()
 		path = filepath.Join(home, path)

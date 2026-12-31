@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -90,11 +91,12 @@ func list(stdout io.Writer, home string, since time.Time) error {
 func sessionsSince(home string, since time.Time) ([]*session, error) {
 	latest := make(map[string]*session)
 	for _, records := range sessionRecords {
-		paths, err := filepath.Glob(filepath.Join(home, records.pattern))
+		paths, err := fs.Glob(os.DirFS(home), records.pattern)
 		if err != nil {
 			return nil, fmt.Errorf("finding %s sessions: %w", records.harness, err)
 		}
-		for _, path := range paths {
+		for _, name := range paths {
+			path := filepath.Join(home, name)
 			info, err := os.Stat(path)
 			if err != nil || info.ModTime().Before(since) {
 				continue // gone meanwhile, or older
