@@ -146,3 +146,25 @@ func TestAstraAliasResolves(t *testing.T) {
 		t.Errorf("Lookup(astra) = %+v, want the $10.00 input rate", got)
 	}
 }
+
+// AGM starts Codex on these two, under either spelling. "6-luna" is also part
+// of "gpt-5.6-luna", an older and dearer model that must not take its rate.
+func TestCodexDefaultsPrice(t *testing.T) {
+	want := map[string][2]float64{"gpt-6.2-sol": {2, 10}, "gpt-6-luna": {0.10, 0.50}}
+	for model, rate := range want {
+		for _, name := range []string{model, "openai/" + model, model[len("gpt-"):]} {
+			got := Lookup(name)
+			if got.InputPerMillion != rate[0] || got.OutputPerMillion != rate[1] {
+				t.Errorf("Lookup(%q) = $%.2f/$%.2f, want $%.2f/$%.2f", name, got.InputPerMillion, got.OutputPerMillion, rate[0], rate[1])
+			}
+			if got.Source == "" || got.AsOf == "" {
+				t.Errorf("Lookup(%q) has no source or date: %+v", name, got)
+			}
+		}
+	}
+	for _, name := range []string{"gpt-5.6-luna", "5.6-luna"} {
+		if got := Lookup(name); got.InputPerMillion == 0.10 {
+			t.Errorf("Lookup(%q) took GPT-6 Luna's rate: %+v", name, got)
+		}
+	}
+}

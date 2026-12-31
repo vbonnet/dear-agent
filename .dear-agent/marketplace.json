@@ -1,7 +1,7 @@
 {
   "schema_version": "dear-agent.marketplace/v1",
   "name": "dear-agent",
-  "description": "DEAR (Define, Execute, Audit, Retro) agent tooling: AGM session management, Wayfinder SDLC workflow, and YouTube transcript extraction.",
+  "description": "DEAR (Definitions, Enforcement, Audit, Retro) agent tooling: AGM session management, Wayfinder SDLC workflow, and YouTube transcript extraction.",
   "owner": {
     "name": "dear-agent",
     "email": "tools@example.com"

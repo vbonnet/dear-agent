@@ -56,6 +56,8 @@ func TestModelFamilyForHarnessModelMapsAliasTables(t *testing.T) {
 		{"pi provider-qualified alias", "pi-cli", "sonnet", "anthropic"},
 		{"open-model alias", "opencode-cli", "glm-5.2", "glm"},
 		{"cross-harness tier alias", "claude-code", "5.6-terra", "anthropic"},
+		{"codex default on claude", "claude-code", "6.2-sol", "anthropic"},
+		{"codex fast tier on claude", "claude-code", "6-luna", "anthropic"},
 		{"legacy alias", "agy", "gemini-2.5-flash", "gemini"},
 		{"vendor-named full identifier", "claude-code", "claude-opus-4-8", "anthropic"},
 		{"registered label naming no vendor", "claude-code", "opusplan", "anthropic"},

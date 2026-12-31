@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/cleanup"
@@ -161,7 +161,7 @@ func archiveResolvedSession(ctx *OpContext, m *manifest.Manifest, req *ArchiveSe
 	if err := checkSupervisorProtection(m, req.Force || req.AllowSupervisorReap); err != nil {
 		return nil, err
 	}
-	if err := checkActiveTmuxBlock(m, req.Force || req.AllowActiveTmux); err != nil {
+	if err := checkActiveTmuxBlock(archiveOperationContext(ctx), m, req.Force || req.AllowActiveTmux); err != nil {
 		return nil, err
 	}
 
@@ -269,8 +269,18 @@ func runArchiveCleanup(ctx *OpContext, m *manifest.Manifest, req *ArchiveSession
 		slog.Info("Cleaned up MCP processes during archive", "session", m.SessionID, "killed", mcpKilled)
 	}
 
-	killTmuxAndProcessGroup(m)
+	if err := killTmuxAndProcessGroup(archiveOperationContext(ctx), m); err != nil {
+		// Whatever still runs may be writing to the session's folders and branch,
+		// so those stay. The worktree sweep takes them once nothing uses them.
+		return mcpKilled, &CleanupResult{TmuxStopError: err.Error()}, nil, archiveLegacySessionDir(req.LegacySessionsDir, legacyManifestPath)
+	}
+	postCleanup, sessionCleanup := cleanupSessionFolders(ctx, m, req, sandboxPath, hasOpenPR)
+	return mcpKilled, postCleanup, sessionCleanup, archiveLegacySessionDir(req.LegacySessionsDir, legacyManifestPath)
+}
 
+// cleanupSessionFolders removes what a stopped session leaves on the disk: its
+// worktree and branch, its sandbox and the resources tracked for it.
+func cleanupSessionFolders(ctx *OpContext, m *manifest.Manifest, req *ArchiveSessionRequest, sandboxPath string, hasOpenPR bool) (*CleanupResult, *cleanup.Result) {
 	cleanSandbox := sandboxCleanupFunc(cleanupSandboxDir)
 	if ctx.archiveSandboxCleaner != nil {
 		cleanSandbox = ctx.archiveSandboxCleaner
@@ -294,8 +304,7 @@ func runArchiveCleanup(ctx *OpContext, m *manifest.Manifest, req *ArchiveSession
 			slog.Warn("Failed to remove sandbox from additionalDirectories", "session", m.SessionID, "path", sandboxPath, "error", err)
 		}
 	}
-	legacyArchivePath := archiveLegacySessionDir(req.LegacySessionsDir, legacyManifestPath)
-	return mcpKilled, postCleanup, sessionCleanup, legacyArchivePath
+	return postCleanup, sessionCleanup
 }
 
 func shouldSkipHostArchiveCleanup(storage dolt.Storage, m *manifest.Manifest) bool {
@@ -406,7 +415,9 @@ func checkSupervisorProtection(m *manifest.Manifest, force bool) error {
 // explicit field was empty, but status computation still matched the fallback name
 // — so a live detached pane could report "active" yet be archived. Resolving the
 // name the same way here closes that bypass.
-func checkActiveTmuxBlock(m *manifest.Manifest, force bool) error {
+//
+// A tmux server that does not answer blocks too: it may well hold the session.
+func checkActiveTmuxBlock(ctx context.Context, m *manifest.Manifest, force bool) error {
 	if force {
 		return nil
 	}
@@ -414,10 +425,23 @@ func checkActiveTmuxBlock(m *manifest.Manifest, force bool) error {
 	if tmuxSessionName == "" {
 		return nil
 	}
-	socketPath := inttmux.GetSocketPath()
-	cmd := exec.Command("tmux", "-S", socketPath, "has-session", "-t", tmuxSessionName)
-	if err := cmd.Run(); err != nil {
-		return nil //nolint:nilerr // tmux has-session failure means session doesn't exist; nothing to block
+	mayRun, err := inttmux.SessionMayRun(ctx, tmuxSessionName)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if err != nil {
+		return &OpError{
+			Status:      400,
+			Type:        "archive/tmux_state_unknown",
+			cause:       err,
+			Code:        ErrCodeVerificationFailed,
+			Title:       "Cannot tell whether the session still runs",
+			Detail:      fmt.Sprintf("tmux did not say whether the session is still running: %v", err),
+			Suggestions: []string{"try again once tmux answers", "use --force to archive anyway"},
+		}
+	}
+	if !mayRun {
+		return nil
 	}
 	return &OpError{
 		Status:      400,
@@ -497,20 +521,83 @@ func blockOnPendingDelegations(m *manifest.Manifest, force bool) error {
 }
 
 // killTmuxAndProcessGroup terminates the session's tmux process group and the
-// tmux session itself (best-effort).
-func killTmuxAndProcessGroup(m *manifest.Manifest) {
-	if m.Tmux.SessionName == "" {
-		return
+// tmux session itself. A session that already ended is no error; one that may
+// still run is, because its processes hold on to what the archive cleans up.
+//
+// It talks to AGM's own tmux server and matches the name exactly. tmux on its
+// own uses the person's default server and treats a name as a prefix, so the
+// archived session would keep running while a tmux session of theirs that
+// happens to have a similar name is stopped.
+func killTmuxAndProcessGroup(caller context.Context, m *manifest.Manifest) error {
+	name := inttmux.NormalizeTmuxSessionName(session.TmuxSessionName(m))
+	if name == "" {
+		return nil
 	}
-	if pidOut, err := exec.Command("tmux", "display-message", "-t", m.Tmux.SessionName, "-p", "#{pane_pid}").Output(); err == nil {
-		if pid := strings.TrimSpace(string(pidOut)); pid != "" {
-			exec.Command("kill", "-TERM", "-"+pid).Run()
-			time.Sleep(contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration)
+	// A late server failure must not get a fresh timeout for every probe.
+	deadline := time.Now().Add(inttmux.GetTimeout())
+	ctx, cancel := context.WithDeadline(caller, deadline)
+	defer cancel()
+	mayRun, err := inttmux.SessionMayRun(ctx, name)
+	if err != nil {
+		slog.Warn("tmux did not say whether the session runs during archive", "session", m.SessionID, "tmux", name, "error", err)
+		return err
+	}
+	if !mayRun {
+		return nil
+	}
+	if pid, err := inttmux.ActivePanePID(ctx, name); err == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if terminateGroup(pid) == nil {
+			// Only an actual grace wait extends the shared tmux budget.
+			// The caller's own deadline and cancellation still take precedence.
+			grace := contracts.Load().SessionLifecycle.ProcessKillGracePeriod.Duration
+			var stopCancel context.CancelFunc
+			ctx, stopCancel = context.WithDeadline(caller, deadline.Add(grace))
+			defer stopCancel()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(grace):
+			}
 			slog.Info("Killed process group during archive", "session", m.SessionID, "pane_pid", pid)
 		}
 	}
-	exec.Command("tmux", "kill-session", "-t", m.Tmux.SessionName).Run()
-	slog.Info("Killed tmux session during archive", "session", m.SessionID, "tmux", m.Tmux.SessionName)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := inttmux.KillSessionCheckedContext(ctx, name); err != nil && sessionMayStillRun(ctx, name) {
+		if cancelled := caller.Err(); cancelled != nil {
+			return cancelled
+		}
+		slog.Warn("Could not stop the tmux session during archive", "session", m.SessionID, "tmux", name, "error", err)
+		return err
+	}
+	slog.Info("Tmux session is stopped", "session", m.SessionID, "tmux", name)
+	return nil
+}
+
+// sessionMayStillRun is asked after tmux refused to end a session. The session,
+// and the server with it, may have ended by itself in the meantime.
+func sessionMayStillRun(ctx context.Context, name string) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	mayRun, err := inttmux.SessionMayRun(ctx, name)
+	return err != nil || mayRun
+}
+
+// terminateGroup sends SIGTERM to the process group that leader leads.
+//
+// It asks the kernel instead of running kill(1). The one in Ubuntu 24.04 (procps
+// 4.0.4) reads only the first digit of a negative PID after the signal, so
+// `kill -TERM -1234` becomes a signal to -1: every process of the user.
+func terminateGroup(leader int) error {
+	if leader <= 1 {
+		return fmt.Errorf("%d does not lead a process group of a session", leader)
+	}
+	return syscall.Kill(-leader, syscall.SIGTERM)
 }
 
 // cleanupSandboxDir unmounts and removes the sandbox directory for a session.

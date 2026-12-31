@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/safegit"
 	"github.com/vbonnet/dear-agent/internal/safepr"
 	"github.com/vbonnet/dear-agent/pkg/otelsetup"
 	pkgversion "github.com/vbonnet/dear-agent/pkg/version"
@@ -181,6 +182,11 @@ func runContext(ctx context.Context, argv []string) error {
 	if err := p.req.Validate(); err != nil {
 		return err
 	}
+	// A request the REST route would refuse must fail now, not after an hour of
+	// preflight.
+	if err := checkCloudRequest(ctx, &p.req); err != nil {
+		return err
+	}
 
 	var githubOutcome githubExecution
 	execute := func(transaction *safepr.WorktreeTransaction) error {
@@ -289,12 +295,34 @@ var runPreflightFull = func(dir string, transaction *safepr.WorktreeTransaction)
 	}
 	if err := cmd.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("preflight-full failed — fix issues before creating PR (timed out after %s)", preflightTimeout)
+			return fmt.Errorf("%s failed — fix issues before creating PR (timed out after %s)", preflightName(), preflightTimeout)
 		}
 		return describePreflightFailure(gateLog, err)
 	}
 	return nil
 }
+
+// preflightTargets names the make targets create runs first.
+//
+// A cloud session gets a shorter gate for now. The full suite does not pass
+// there even on an unchanged main (the session runs as root with an older Git),
+// so holding pull requests to it would only stop them. In exchange the pull
+// request has to be a draft (restCreateCalls), and CI still runs the full suite
+// before safe-merge will merge. Once the suite passes in a cloud session,
+// delete the short gate here and requireCloudDraft with it.
+func preflightTargets() []string {
+	if safegit.RESTOnlySession() {
+		return []string{"preflight", "test-affected"}
+	}
+	return []string{"preflight-full"}
+}
+
+func preflightCommand(dir string) *exec.Cmd {
+	// #nosec G204 -- fixed target names; make receives them without a shell.
+	return exec.Command("make", append([]string{"-C", dir}, preflightTargets()...)...)
+}
+
+func preflightName() string { return strings.Join(preflightTargets(), " and ") }
 
 // preflightGateLogEnv names the file scripts/preflight.sh writes its failing
 // gate to. The first line is the gate name; any further lines are details the
@@ -311,13 +339,13 @@ const preflightGateDetailLimit = 10
 func describePreflightFailure(gateLog string, runErr error) error {
 	gate, details := readPreflightGateReport(gateLog)
 	if gate == "" {
-		return fmt.Errorf("preflight-full failed — fix issues before creating PR: %w", runErr)
+		return fmt.Errorf("%s failed — fix issues before creating PR: %w", preflightName(), runErr)
 	}
 	if len(details) == 0 {
-		return fmt.Errorf("preflight-full failed at gate %q — fix it before creating PR", gate)
+		return fmt.Errorf("%s failed at gate %q — fix it before creating PR", preflightName(), gate)
 	}
-	return fmt.Errorf("preflight-full failed at gate %q — fix it before creating PR:\n  %s",
-		gate, strings.Join(details, "\n  "))
+	return fmt.Errorf("%s failed at gate %q — fix it before creating PR:\n  %s",
+		preflightName(), gate, strings.Join(details, "\n  "))
 }
 
 // readPreflightGateReport reads the gate name and its detail lines. A missing
@@ -359,7 +387,7 @@ func runPreflightGuard(dir string) error {
 	if err := closeOnExec(preflightTransactionGuardFD); err != nil {
 		return fmt.Errorf("mark transaction guard close-on-exec: %w", err)
 	}
-	cmd := exec.Command("make", "-C", guardDir, "preflight-full")
+	cmd := preflightCommand(guardDir)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
@@ -405,20 +433,28 @@ func execGh(ctx context.Context, req *safepr.Request, timeout time.Duration, ver
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	args := req.StampedArgs()
-	// #nosec G702 -- the executable is the fixed gh binary; Request.Validate
-	// admits only supported PR verbs/flags, and argv is never interpreted by a shell.
-	cmd := exec.CommandContext(commandCtx, "gh", args...)
-	var out bytes.Buffer
-	cmd.Stdout = io.MultiWriter(os.Stdout, &out)
-	cmd.Stderr = io.MultiWriter(os.Stderr, &out)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
-	if err := protectTransactionCommand(transaction, cmd); err != nil {
+	calls, err := githubCalls(commandCtx, req, transaction)
+	if err != nil {
 		return githubExecution{}, err
 	}
-
+	var out bytes.Buffer
 	_, span := otel.Tracer("safe-pr").Start(commandCtx, "safepr."+req.Verb)
-	runErr := cmd.Run()
+	var runErr error
+	for _, args := range calls {
+		// #nosec G702 -- the executable is the fixed gh binary; Request.Validate
+		// admits only supported PR verbs/flags, and argv is never interpreted by a shell.
+		cmd := exec.CommandContext(commandCtx, "gh", args...)
+		cmd.Stdout = io.MultiWriter(os.Stdout, &out)
+		cmd.Stderr = io.MultiWriter(os.Stderr, &out)
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
+		if err := protectTransactionCommand(transaction, cmd); err != nil {
+			span.End()
+			return githubExecution{}, err
+		}
+		if runErr = cmd.Run(); runErr != nil {
+			break
+		}
+	}
 	prURL := prURLRe.FindString(out.String())
 
 	exitCode := 0
@@ -616,8 +652,9 @@ func warnIfNoCI(ctx context.Context, prURL string, transaction *safepr.WorktreeT
 	}
 }
 
-// prURLPathRe captures owner/repo and PR number from a github.com PR URL.
-var prURLPathRe = regexp.MustCompile(`github\.com/([^/]+/[^/]+)/pull/(\d+)\b`)
+// prURLPathRe captures owner/repo and PR number from a whole github.com PR URL,
+// which may go on to a tab such as /files, a query or a fragment.
+var prURLPathRe = regexp.MustCompile(`^https://github\.com/([^/?#\s]+/[^/?#\s]+)/pull/(\d+)(?:[/?#]\S*)?$`)
 
 // parsePRURL extracts "owner/repo" and the PR number string from a PR URL.
 func parsePRURL(prURL string) (repo, number string, ok bool) {
@@ -639,7 +676,11 @@ func shortSHA(sha string) string {
 func ghHeadSHA(ctx context.Context, repo, num string, transaction *safepr.WorktreeTransaction) string {
 	commandCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(commandCtx, "gh", "pr", "view", num, "--repo", repo, "--json", "headRefOid", "--jq", ".headRefOid")
+	args := []string{"pr", "view", num, "--repo", repo, "--json", "headRefOid", "--jq", ".headRefOid"}
+	if safegit.RESTOnlySession() {
+		args = []string{"api", fmt.Sprintf("repos/%s/pulls/%s", repo, num), "--jq", ".head.sha"}
+	}
+	cmd := exec.CommandContext(commandCtx, "gh", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
 	if err := protectTransactionCommand(transaction, cmd); err != nil {
 		return ""
@@ -720,6 +761,12 @@ Flags:
   -h, --help          show this help
 
 All other arguments pass through to 'gh pr create' / 'gh pr close' / 'gh pr reopen'.
+In a Claude Code cloud session, where 'gh pr' is refused, the same steps go
+through GitHub's REST API. There, create takes only --title, --body, --base,
+--head, --repo and --draft, close and reopen take only --comment and --repo, and
+anything else is refused rather than dropped. create runs 'make preflight' and
+'make test-affected' there instead of 'make preflight-full', which does not pass
+in a cloud session yet, so it opens drafts only. CI still runs the full suite.
 The session trace is stamped into the PR body (create) or comment (close/reopen).
 On create, 'make preflight-full' is run first to ensure local build/test/lint
 health before the PR hits CI (shift-left gate). Use --skip-preflight only for
@@ -728,7 +775,7 @@ On create, safe-pr stops after provider-visible PR creation. Once checks and
 review are ready, use safe-merge for routine agent-authored merge admission.
 A PR created with --draft is left for its owner to advance. For an ordinary
 PR that is the authoring agent; for the autonomous-merge carve-out categories
-(security, product behavior, money, agent governance, agent control surfaces)
+(security, money, agent governance, agent control surfaces)
 it is a human.
 Refused for create: --web, --fill*, --body-file/-F, --editor (interactive or
 unstampable); --title is required. Every run appends a JSONL audit record to

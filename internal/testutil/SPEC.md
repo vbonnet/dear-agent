@@ -12,6 +12,8 @@
 
 **STU-04** When shared fixtures are generated, the helpers shall produce deterministic valid content for the consuming package.
 
+**STU-05** When a test asks for file permissions to be enforced on Linux, the helper shall make the kernel apply file modes to that test's goroutine for every user, including root, and shall restore the previous access when the test ends.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/test_support_package_guardrails.feature`

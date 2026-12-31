@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/vbonnet/dear-agent/internal/testutil"
 	"github.com/vbonnet/dear-agent/internal/tokens/tokenizers"
 )
 
@@ -412,6 +413,7 @@ func TestCountFile_FileNotFound(t *testing.T) {
 }
 
 func TestCountFile_ReadError(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	// Test that we handle read errors properly
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "unreadable.md")

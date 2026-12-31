@@ -30,11 +30,13 @@ func (f *fakeRebaser) Rebase(_ context.Context, _ string, pr int) error {
 
 type fakeMerger struct {
 	calls []int
+	heads []string
 	err   error
 }
 
-func (f *fakeMerger) Merge(_ context.Context, _ string, pr int) error {
-	f.calls = append(f.calls, pr)
+func (f *fakeMerger) Merge(_ context.Context, _ string, pr PR) error {
+	f.calls = append(f.calls, pr.Number)
+	f.heads = append(f.heads, pr.HeadSHA)
 	return f.err
 }
 

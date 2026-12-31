@@ -32,6 +32,8 @@ handling stay centralized.
 
 **SAFE-REBASE-08** If `--pr` is combined with `-C`, `--base` or `--auto`, or given without `--repo`, then the system shall reject the command before contacting GitHub.
 
+**SAFE-REBASE-09** While the session cannot use the provider's GraphQL interface, when invoked with `--pr` and `--repo`, the system shall apply the same refusals, shall ask GitHub to merge the base into that pull request's head with the head SHA it read as the expected head, since REST offers no rebase, and shall instead report that nothing is to be done when the head already contains the base's newest commit.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
@@ -40,3 +42,4 @@ handling stay centralized.
 
 - Unit package: `cmd/safe-rebase`
 - PR mode policy: `internal/safegit/pr_rebase_test.go` (SAFE-REBASE-06, SAFE-REBASE-07)
+- PR mode without GraphQL: `internal/safegit/pr_rebase_rest_test.go` (SAFE-REBASE-09)

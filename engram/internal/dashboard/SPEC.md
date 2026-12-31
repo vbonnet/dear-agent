@@ -11,7 +11,7 @@ formats them for human and machine consumption.
 
 **EDB-01** When dashboard display is requested, the system shall validate the metric name before opening telemetry storage.
 
-**EDB-02** When telemetry storage is missing, inaccessible, or empty, the system shall return an actionable data-availability error.
+**EDB-02** When telemetry storage is missing, inaccessible, or empty, the system shall return an actionable data-availability error without creating the storage.
 
 **EDB-03** When date bounds are supplied, the system shall apply them consistently to specificity, example, token-efficiency, and trend queries.
 

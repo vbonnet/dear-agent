@@ -561,7 +561,7 @@ func cmdContinueResolve(ctx context.Context, rest []string) int {
 		return fail("continuation receipt was issued for provider host %s, but the current provider host is %s; no body source was read and no provider request was made\n%s",
 			receipt.ProviderHost, providerHost, continuationIssuerStateRecoveryGuidance(receiptToken, bodyFile))
 	}
-	body, err := loadReplyBody(bodyFile, os.Stdin)
+	body, err := loadSessionReplyBody(bodyFile, os.Stdin)
 	if err != nil {
 		return fail("%v", err)
 	}

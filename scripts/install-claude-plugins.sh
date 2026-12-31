@@ -2,14 +2,14 @@
 # Install dear-agent Claude Code plugins (agm, wayfinder, youtube, research-pipeline).
 #
 # This script registers the dear-agent marketplace (from a local repo checkout
-# or from GitHub) and installs every plugin it declares. It is idempotent:
+# or from GitHub) and manages only the four plugins above. It is idempotent:
 # running it twice on an up-to-date repo is a no-op.
 #
 # Usage:
 #   scripts/install-claude-plugins.sh                # install from this repo (default)
 #   scripts/install-claude-plugins.sh --github       # install from github.com/vbonnet/dear-agent
 #   scripts/install-claude-plugins.sh --dry-run      # print actions without running them
-#   scripts/install-claude-plugins.sh --uninstall    # uninstall every dear-agent plugin
+#   scripts/install-claude-plugins.sh --uninstall    # uninstall the four default plugins
 #   scripts/install-claude-plugins.sh --scope user   # pass --scope to `claude plugin install`
 #
 # Environment overrides (mainly for tests):
@@ -75,25 +75,6 @@ require_marketplace_manifest() {
   [[ -f "$manifest" ]] || die "marketplace manifest not found at: $manifest"
 }
 
-# Parse plugin names from .claude-plugin/marketplace.json without jq.
-# Looks for `"name": "<name>"` lines inside the plugins[] block.
-list_plugin_names() {
-  local manifest="$REPO_ROOT/.claude-plugin/marketplace.json"
-  awk '
-    /"plugins"[[:space:]]*:[[:space:]]*\[/ { in_plugins=1; next }
-    in_plugins && /\]/                     { in_plugins=0 }
-    in_plugins && /"name"[[:space:]]*:/ {
-      match($0, /"name"[[:space:]]*:[[:space:]]*"[^"]+"/)
-      if (RSTART) {
-        s = substr($0, RSTART, RLENGTH)
-        sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", s)
-        sub(/".*/, "", s)
-        print s
-      }
-    }
-  ' "$manifest"
-}
-
 marketplace_name() {
   if [[ -n "${MARKETPLACE_NAME:-}" ]]; then
     printf '%s\n' "$MARKETPLACE_NAME"
@@ -136,12 +117,8 @@ require_marketplace_manifest
 MARKET="$(marketplace_name)"
 [[ -n "$MARKET" ]] || die "could not parse marketplace name from .claude-plugin/marketplace.json"
 
-# Bash 3.2-compatible array population (no mapfile).
-PLUGINS=()
-while IFS= read -r _name; do
-  [[ -n "$_name" ]] && PLUGINS+=("$_name")
-done < <(list_plugin_names)
-[[ ${#PLUGINS[@]} -gt 0 ]] || die "no plugins found in marketplace manifest"
+# Catalog additions are opt-in, including during uninstall.
+PLUGINS=(agm wayfinder youtube research-pipeline)
 
 case "$SOURCE_MODE" in
   local)  SOURCE_ARG="$REPO_ROOT" ;;

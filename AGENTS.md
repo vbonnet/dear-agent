@@ -25,8 +25,8 @@ older subsystem documentation:
 - [Wayfinder canonical workflow](docs/policies/wayfinder-v2-canonical.ai.md):
   the nine-phase workflow is the only active Wayfinder model.
 - [Autonomous merge](docs/policies/autonomous-merge.ai.md): routine changes may
-  be marked ready and merged by the agent that owns them once all gates pass;
-  security, product-behavior, money, and agent-governance/control-surface
+  be marked ready and merged by an agent once all gates pass and the Codex and
+  Gemini reviews are clean; security, money, and agent-governance/control-surface
   changes require a human merge.
 
 Repository policy never overrides system, user, or orchestrator instructions.
@@ -133,6 +133,7 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
   PR title, PR body, or PR comment. It names a private transcript, gives
   reviewers nothing, and squash-merge makes it permanent. `safe-push` and
   `safe-pr` reject it.
+- In a cloud session, first follow `docs/cloud-sessions.md`.
 - Publish branches with `safe-push`.
 - Rebase stale branches with `safe-rebase`; do not resolve semantic conflicts
   automatically.
@@ -141,11 +142,11 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
   mode.
 - Read PR state and checks with the read-only GitHub commands. Diagnose any
   non-merging PR with `pr-blockers <number>` before other investigation; never
-  guess at a merge blocker. Resolve review threads with
-  `resolve-review-threads` after addressing the underlying issue.
-- Merge eligible routine PRs with `safe-merge`. For an ordinary draft you
-  opened, you may mark it ready for review yourself once it is otherwise
-  mergeable — the draft→ready transition is agent-owned for routine PRs, not
+  guess at a merge blocker. After addressing a review thread's issue, any agent
+  may resolve it, in a cloud session too, with `resolve-review-threads`.
+- Merge eligible routine PRs with `safe-merge`. For an ordinary draft,
+  you may mark it ready for review yourself once both reviews are clean and it
+  is otherwise mergeable — the draft→ready transition is agent-owned for routine PRs, not
   human-only. Create the human-required categories with `safe-pr create
   --draft`; for those, do not mark them ready or arm auto-merge. A human owns
   that transition and the merge for the carve-out categories only.
