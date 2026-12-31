@@ -52,7 +52,7 @@ func TestList(t *testing.T) {
 	write(".gemini/antigravity-cli/brain/d/.system_generated/logs/transcript_full.jsonl", 8*time.Hour+time.Second,
 		`{"step_index":1,"source":"MODEL","status":"ERROR","type":"VIEW_FILE","content":"both files"}`)
 	write(".codex/sessions/2026/12/30/rollout-1.jsonl", 8*time.Hour, `{"type":"session_meta","payload":{"source":"cli"}}`, step)
-	write(".codex/archived_sessions/rollout-2.jsonl", 7*time.Hour, `{"type":"session_meta","payload":{"source":"cli"}}`, step)
+	write(".codex/archived_sessions/rollout-2.jsonl", 7*time.Hour, `{"type":"session_meta","payload":{"source":"exec"}}`, step)
 	write(".claude/projects/p/with.jsonl", 6*time.Hour, append(steps("a", 5, 1), says("It's in.\n\n"+retro))...)
 	write(".claude/projects/p/killed.jsonl", 5*time.Hour, steps("a", 5, 0)...)
 	write(".claude/projects/p/killed-later.jsonl", 4*time.Hour,
@@ -92,7 +92,7 @@ func TestList(t *testing.T) {
 			"  Antigravity  1 of 1 steps failed  NO RETRO  ",
 			"  Antigravity  1 of 1 steps failed  NO RETRO  ",
 			"  Codex  1 of 1 steps failed  NO RETRO  ",
-			"  Codex  1 of 1 steps failed  NO RETRO  ",
+			"  Codex  1 of 1 steps failed  (a program read the answer)  NO RETRO  ",
 			"  Claude Code  1 of 5 steps failed  /",
 		}, retroLines,
 		[]string{
