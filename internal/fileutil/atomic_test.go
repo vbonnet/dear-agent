@@ -547,3 +547,25 @@ func TestTempPattern_CutsOnRuneBoundary(t *testing.T) {
 		t.Fatalf("tempPattern(state.yaml) = %q, want the whole short name", short)
 	}
 }
+
+func TestAtomicWrite_RefusesDirectoryAndRemovesReadOnlyStage(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "destination")
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(dst, "keep")
+	if err := os.WriteFile(original, []byte("saved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := AtomicWrite(dst, []byte("replacement"), 0o400)
+	if _, ok := errors.AsType[*os.LinkError](err); !ok {
+		t.Fatalf("expected a failed rename, got %v", err)
+	}
+	if got, err := os.ReadFile(original); err != nil || string(got) != "saved" {
+		t.Fatalf("existing destination = %q, %v", got, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected staging file, directory contains %v, %v", entries, err)
+	}
+}
