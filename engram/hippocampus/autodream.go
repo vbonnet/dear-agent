@@ -46,9 +46,13 @@ func NewAutodream(memoryDir string, harness HarnessAdapter, llm LLMProvider, con
 	if llm == nil {
 		llm = &NoopLLM{}
 	}
-	memoryDir = filepath.Clean(memoryDir)
-	if isProjectDir(memoryDir) && config.StateFile == DefaultConfig().StateFile {
-		config.StateFile = filepath.Join(memoryDir, "trigger-state.json")
+	// Project roots and session memory paths are absolute, even when the
+	// caller supplies a relative path to the same memory directory.
+	if dir, err := filepath.Abs(memoryDir); err == nil && isProjectDir(dir) {
+		memoryDir = dir
+		if config.StateFile == DefaultConfig().StateFile {
+			config.StateFile = filepath.Join(memoryDir, "trigger-state.json")
+		}
 	}
 	return &Autodream{
 		memoryDir: memoryDir,
