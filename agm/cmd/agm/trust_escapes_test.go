@@ -271,3 +271,46 @@ func TestTrustEscapesCommand_ImportsOnce(t *testing.T) {
 		t.Errorf("replay changed the log:\n%s", got)
 	}
 }
+
+// TestTrustEscapesCommand_MatchesTheWatchdogLoginLoosely: GitHub logins
+// ignore case, so a padded or differently cased --watchdog-author still
+// reads the watchdog's issue and comments, and nobody else's.
+func TestTrustEscapesCommand_MatchesTheWatchdogLoginLoosely(t *testing.T) {
+	const repo = "vbonnet/dear-agent"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".agm", "trust")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opened := `{"timestamp":"2026-12-01T00:00:00Z","event_type":"success","session_name":"author","session_id":"id-1","repo":"` + repo + `","pr_number":5}` + "\n" +
+		`{"timestamp":"2026-12-01T00:00:00Z","event_type":"success","session_name":"author","session_id":"id-1","repo":"` + repo + `","pr_number":6}` + "\n" +
+		`{"timestamp":"2026-12-01T00:00:00Z","event_type":"success","session_name":"author","session_id":"id-1","repo":"` + repo + `","pr_number":7}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "author.jsonl"), []byte(opened), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeGH(t, func(args []string) ([]byte, error) {
+		if len(args) > 1 && args[1] == "search/issues" {
+			return []byte(`{"total_count":1,"items":[{"number":9,"html_url":"https://example.invalid/9","body":"<!-- ci-escape: pr=5 sha=aaaaaa1 class=gating-gap -->","user":{"login":"github-actions[bot]"}}]}`), nil
+		}
+		return []byte(`[{"body":"<!-- ci-escape: pr=6 sha=bbbbbb1 class=gating-gap -->","user":{"login":"GitHub-Actions[bot]"}},{"body":"<!-- ci-escape: pr=7 sha=ccccccc class=gating-gap -->","user":{"login":"someone-else"}}]`), nil
+	})
+	setEscapeFlags(t, repo, "  GITHUB-ACTIONS[bot] ", true)
+	useJSONOutput(t)
+	var err error
+	out := captureStdout(t, func() { err = runTrustEscapes(nil, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res ops.TrustRecordEscapesResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("decoding %q: %v", out, err)
+	}
+	var prs []int
+	for _, r := range res.Recorded {
+		prs = append(prs, r.Escape.PRNumber)
+	}
+	if len(prs) != 2 || prs[0] != 5 || prs[1] != 6 {
+		t.Fatalf("recorded PRs = %v, want 5 and 6 (the watchdog's issue and comment only)", prs)
+	}
+}

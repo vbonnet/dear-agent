@@ -68,12 +68,12 @@ type escapeIssue struct {
 // from the watchdog's own comments on it. A title search alone does not show
 // that an issue is a brief, so an issue or comment by anyone else is ignored.
 func escapeRefsFromIssue(issue escapeIssue, comments []escapeIssue, watchdog string) []ops.EscapeRef {
-	if watchdog == "" || issue.User.Login != watchdog {
+	if watchdog == "" || !sameLogin(issue.User.Login, watchdog) {
 		return nil
 	}
 	refs := ops.ParseEscapeMarkers(issue.Body, issue.HTMLURL)
 	for _, c := range comments {
-		if c.User.Login != watchdog {
+		if !sameLogin(c.User.Login, watchdog) {
 			continue
 		}
 		refs = append(refs, ops.ParseEscapeMarkers(c.Body, issue.HTMLURL)...)
@@ -81,11 +81,17 @@ func escapeRefsFromIssue(issue escapeIssue, comments []escapeIssue, watchdog str
 	return refs
 }
 
+// sameLogin compares GitHub logins, which GitHub treats case-insensitively.
+func sameLogin(a, b string) bool {
+	return strings.EqualFold(a, b)
+}
+
 func runTrustEscapes(_ *cobra.Command, _ []string) error {
 	if !gitpkg.ValidRepoSlug(trustEscapesRepo) {
 		return handleError(ops.ErrInvalidInput("repo", "expected owner/name"))
 	}
-	if strings.TrimSpace(trustEscapesAuthor) == "" {
+	watchdog := strings.TrimSpace(trustEscapesAuthor)
+	if watchdog == "" {
 		// A blank login matches no brief, so the import would report zero
 		// escapes as if there were none.
 		return handleError(ops.ErrInvalidInput("watchdog-author", "a GitHub login is required"))
@@ -97,14 +103,14 @@ func runTrustEscapes(_ *cobra.Command, _ []string) error {
 	}
 	var escapes []ops.EscapeRef
 	for _, issue := range issues {
-		if issue.User.Login != trustEscapesAuthor {
+		if !sameLogin(issue.User.Login, watchdog) {
 			continue
 		}
 		comments, err := fetchIssueComments(trustEscapesRepo, issue.Number)
 		if err != nil {
 			return fmt.Errorf("read comments on #%d: %w", issue.Number, err)
 		}
-		escapes = append(escapes, escapeRefsFromIssue(issue, comments, trustEscapesAuthor)...)
+		escapes = append(escapes, escapeRefsFromIssue(issue, comments, watchdog)...)
 	}
 
 	result, err := ops.TrustRecordEscapes(newOpContext(), &ops.TrustRecordEscapesRequest{
