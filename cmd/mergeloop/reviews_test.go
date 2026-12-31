@@ -171,6 +171,32 @@ func TestMissingReviews(t *testing.T) {
 	}
 }
 
+func TestLatestGeminiReview(t *testing.T) {
+	clean := geminiSays("owner", reviewedSHA, geminiCleanLine)
+	clean.CommitID = reviewedSHA
+	wrong, user := clean, clean
+	wrong.CommitID = changedSHA
+	user.User.Login, user.User.Type = workflowLogin, "User"
+	for name, next := range map[string]ghPost{
+		"wrong commit":  wrong,
+		"short head":    geminiSays("owner", reviewedSHA[:10], geminiFindingsLine),
+		"contradiction": geminiSays("owner", reviewedSHA, geminiCleanLine+"Gemini verdict: findings (see above)"),
+		"indented":      geminiSays("owner", reviewedSHA, geminiCleanLine+"  "+geminiFindingsLine),
+		"two heads":     geminiSays("owner", reviewedSHA, "Reviewed head: "+changedSHA+"\n"+geminiCleanLine),
+		"no head":       inState(stateCommented, post("owner", geminiFindingsLine)),
+		"not a bot":     user,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeReviewAPI(t, []ghPost{codexSays(reviewedSHA)}, []ghPost{clean, later(1, next)})
+			pr := mergeloop.PR{Number: 7, BaseRefName: "main", HeadSHA: reviewedSHA}
+			got, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", pr)
+			if err != nil || !reflect.DeepEqual(got, []string{"Gemini"}) {
+				t.Fatalf("missing %v, error %v, want Gemini", got, err)
+			}
+		})
+	}
+}
+
 // One pull request goes through three passes of the loop: approved, held by a
 // newer answer, and approved again.
 func TestLoopFollowsTheNewestReview(t *testing.T) {
