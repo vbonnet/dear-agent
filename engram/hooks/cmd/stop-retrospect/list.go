@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +16,8 @@ import (
 )
 
 // sessionRecords is where each harness keeps its sessions, under the home
-// folder. A file named by unless, in the same folder, holds the same session.
-var sessionRecords = []struct{ harness, pattern, unless string }{
+// folder. A file named by sameAs, in the same folder, holds the same session.
+var sessionRecords = []struct{ harness, pattern, sameAs string }{
 	{"Claude Code", ".claude/projects/*/*.jsonl", ""},
 	{"Codex", ".codex/sessions/*/*/*/rollout-*.jsonl", ""},
 	{"Codex", ".codex/archived_sessions/rollout-*.jsonl", ""},
@@ -58,7 +60,7 @@ func list(stdout io.Writer, home string, since time.Time) error {
 			fmt.Fprintf(os.Stderr, "[stop-retrospect] %v\n", err)
 			continue
 		}
-		if !s.work.isReal() && len(s.retros) == 0 {
+		if !s.work.isReal() {
 			continue
 		}
 		worked++
@@ -86,7 +88,7 @@ func list(stdout io.Writer, home string, since time.Time) error {
 
 // sessionsSince finds the records written since then, the oldest first.
 func sessionsSince(home string, since time.Time) ([]*session, error) {
-	var sessions []*session
+	latest := make(map[string]*session)
 	for _, records := range sessionRecords {
 		paths, err := filepath.Glob(filepath.Join(home, records.pattern))
 		if err != nil {
@@ -97,19 +99,24 @@ func sessionsSince(home string, since time.Time) ([]*session, error) {
 			if err != nil || info.ModTime().Before(since) {
 				continue // gone meanwhile, or older
 			}
-			if records.unless != "" {
-				beside, err := os.Stat(filepath.Join(filepath.Dir(path), records.unless))
-				if err == nil && !beside.ModTime().Before(since) {
-					continue // listed already
-				}
-			}
 			if stophook.CodexSubagent(path) {
 				continue // leaves the retro to its parent, as in the other harnesses
 			}
-			sessions = append(sessions, &session{harness: records.harness, path: path, ended: info.ModTime()})
+			// Either Antigravity log can stop first. Keep the newer copy,
+			// preferring the first pattern when the times match.
+			key := path
+			if records.sameAs != "" {
+				key = filepath.Join(filepath.Dir(path), records.sameAs)
+			}
+			if prev := latest[key]; prev == nil || info.ModTime().After(prev.ended) {
+				latest[key] = &session{harness: records.harness, path: path, ended: info.ModTime()}
+			}
 		}
 	}
-	slices.SortFunc(sessions, func(a, b *session) int { return a.ended.Compare(b.ended) })
+	sessions := slices.Collect(maps.Values(latest))
+	slices.SortFunc(sessions, func(a, b *session) int {
+		return cmp.Or(a.ended.Compare(b.ended), strings.Compare(a.path, b.path))
+	})
 	return sessions, nil
 }
 

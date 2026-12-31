@@ -32,6 +32,14 @@ func TestList(t *testing.T) {
 	stamped := func(age time.Duration, line string) string {
 		return strings.Replace(line, "{", `{"timestamp":"`+now.Add(-age).Format(time.RFC3339)+`",`, 1)
 	}
+	// Either Antigravity log can continue after the other stops inside the window.
+	const failed = `{"step_index":1,"source":"MODEL","status":"ERROR","type":"VIEW_FILE"}`
+	const retried = `{"step_index":2,"source":"MODEL","status":"DONE","type":"VIEW_FILE"}`
+	const answered = `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","content":"**Retro:** 1 of 2 steps failed."}`
+	write(".gemini/antigravity-cli/brain/a/.system_generated/logs/transcript.jsonl", 12*time.Hour, failed)
+	write(".gemini/antigravity-cli/brain/a/.system_generated/logs/transcript_full.jsonl", 11*time.Hour, failed, retried, answered)
+	write(".gemini/antigravity-cli/brain/a2/.system_generated/logs/transcript_full.jsonl", 12*time.Hour, failed)
+	write(".gemini/antigravity-cli/brain/a2/.system_generated/logs/transcript.jsonl", 10*time.Hour, failed, retried)
 	write(".gemini/antigravity-cli/brain/b/.system_generated/logs/transcript.jsonl", 9*time.Hour,
 		`{"step_index":1,"source":"MODEL","status":"ERROR","type":"VIEW_FILE","content":""}`)
 	write(".gemini/antigravity-cli/brain/b/.system_generated/logs/transcript_full.jsonl", 9*time.Hour,
@@ -61,6 +69,10 @@ func TestList(t *testing.T) {
 		`{"type":"session_meta","payload":{"source":{"subagent":{"thread_spawn":{"depth":1}}}}}`, step)
 	write(".claude/projects/p/look.jsonl", time.Hour, steps("a", 1, 0)...)
 	write(".claude/projects/p/old.jsonl", 30*time.Hour, steps("a", 5, 0)...)
+	// A recent retro alone, or after a short look, is not recent real work.
+	write(".claude/projects/p/retro-only.jsonl", time.Hour,
+		stamped(30*time.Hour, steps("old", 1, 1)[0]), stamped(time.Hour, says(retro)))
+	write(".claude/projects/p/short-retro.jsonl", time.Hour, steps("a", 1, 0)[0], says(retro))
 
 	var stdout strings.Builder
 	if err := list(&stdout, home, now.Add(-24*time.Hour)); err != nil {
@@ -73,6 +85,9 @@ func TestList(t *testing.T) {
 	}
 	want := slices.Concat( // parts of each line, the oldest session first
 		[]string{
+			"  Antigravity  1 of 2 steps failed  /",
+			"    **Retro:** 1 of 2 steps failed.",
+			"  Antigravity  1 of 2 steps failed  NO RETRO  ",
 			"  Antigravity  1 of 1 steps failed  NO RETRO  ",
 			"  Antigravity  1 of 1 steps failed  NO RETRO  ",
 			"  Antigravity  1 of 1 steps failed  NO RETRO  ",
@@ -88,7 +103,7 @@ func TestList(t *testing.T) {
 		[]string{"  Claude Code  1 of 5 steps failed  (a program read the answer)  /"}, retroLines,
 		[]string{
 			"  Claude Code  1 of 1 steps failed  NO RETRO  ",
-			"3 of 11 sessions with real work ended with a retro.",
+			"4 of 13 sessions with real work ended with a retro.",
 		})
 	if len(got) != len(want) {
 		t.Fatalf("listed %d lines, want %d:\n%s", len(got), len(want), stdout.String())
