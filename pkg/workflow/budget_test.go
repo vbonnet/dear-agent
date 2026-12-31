@@ -10,10 +10,10 @@ import (
 // budgetFakeAI is a minimal AIExecutor used by budget tests. It records the
 // last cost it was configured to report and exposes it via CostReporter.
 type budgetFakeAI struct {
-	out     string
-	err     error
-	cost    CostEstimate
-	calls   int
+	out   string
+	err   error
+	cost  CostEstimate
+	calls int
 }
 
 func (f *budgetFakeAI) Generate(ctx context.Context, n *AINode, _ map[string]string, _ map[string]string) (string, error) {
@@ -165,6 +165,22 @@ func TestRunLimitStopsPaidRetries(t *testing.T) {
 		if !errors.Is(err, ErrBudgetExceeded) || inner.calls != 1 || spent != 2 {
 			t.Errorf("%s: calls=%d dollars=%g err=%v", mode, inner.calls, spent, err)
 		}
+	}
+}
+
+func TestRunLimitStopsRetriesAfterPaidFailures(t *testing.T) {
+	inner := &budgetFakeAI{err: errors.New("stream broke"), cost: CostEstimate{Dollars: 1}}
+	m := NewMeter(0, 2, 0)
+	r := NewRunner(&MeteredAIExecutor{Inner: inner, Meter: m})
+	r.Budget = m
+	wf := &Workflow{Name: "paid-failures", Nodes: []Node{{
+		ID: "n", Kind: KindAI, AI: &AINode{Prompt: "paid"},
+		Retry: &RetryPolicy{MaxAttempts: 5, Backoff: time.Nanosecond},
+	}}}
+
+	report, err := r.Run(t.Context(), wf, nil)
+	if !errors.Is(err, ErrBudgetExceeded) || inner.calls != 3 || report.TotalDollars != 3 {
+		t.Fatalf("calls=%d dollars=%g err=%v, want 3 calls, $3 and ErrBudgetExceeded", inner.calls, report.TotalDollars, err)
 	}
 }
 
