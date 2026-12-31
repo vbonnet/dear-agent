@@ -70,15 +70,15 @@ func goGateEnv(dir, lang string) []string {
 	return []string{"GOFLAGS=" + flags}
 }
 
-// gateCacheKey names env, a goGateEnv result, for Gate 9's cache: for Go,
-// "GOFLAGS=" and the kept entries, so -tags=integration or -race tell two runs
-// apart, and "" for other languages, whose commands keep Wayfinder's own
-// environment. Gate 9 stores it with a cached pass and reuses the pass only for
-// the same value. It takes the settings rather than reading GOFLAGS again, so
-// the key names exactly what the build and test commands got. The blank that
-// stands in for no kept entries is trimmed, so that run's key is "GOFLAGS=".
+// gateCacheKey records exactly the settings passed to both commands.
+// Older Go entries stored a separate probe that could disagree with the
+// tested flags. Prefix the shared snapshot so those passes expire at once.
+// Other languages still inherit the environment and use the empty key.
 func gateCacheKey(env []string) string {
-	return strings.TrimSpace(strings.Join(env, "\n"))
+	if len(env) == 0 {
+		return ""
+	}
+	return "snapshot:" + strings.Join(env, "\n")
 }
 
 // effectiveGoFlags returns the GOFLAGS the go command would use in dir.

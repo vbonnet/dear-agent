@@ -322,3 +322,25 @@ if [ "$1" = env ]; then : > "$GOENV"; fi
 		}
 	}
 }
+
+func TestGate9RechecksGoPassBeforeSharedFlags(t *testing.T) {
+	dir := writeTaggedGoModule(t)
+	t.Setenv("GOFLAGS", "-tags=wfbroken")
+	t.Setenv("GOENV", "off")
+	files, err := findCodeFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, hash, _ := checkCodeVerificationCache(dir, dir, files)
+	// Older entries recorded a separate probe, even when go test ran
+	// without the failing tag. Reproduce one of those stored passes.
+	if err := cacheVerifiedPass(dir, dir, hash, "GOFLAGS=-tags=wfbroken"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, hit := checkCodeVerificationCache(dir, dir, files); !hit {
+		t.Fatal("missing legacy pass")
+	}
+	if err := validateCodeDeliverables("BUILD", dir, nil); err == nil || !strings.Contains(err.Error(), "TestTagged") {
+		t.Errorf("want failure of TestTagged despite old pass, got %v", err)
+	}
+}
