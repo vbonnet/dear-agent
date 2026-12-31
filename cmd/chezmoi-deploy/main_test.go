@@ -61,7 +61,8 @@ func TestRunRejectsBadFlags(t *testing.T) {
 func TestRun_SourceCheckout(t *testing.T) {
 	// gittest isolates its own commands, but run inherits the test process
 	// environment. Git distinguishes an unset path from an empty one.
-	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+	checkoutVars := []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+	for _, key := range checkoutVars {
 		t.Setenv(key, "") // Restore the original value or absence at cleanup.
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -94,20 +95,27 @@ exit "$RESULT"
 	if err := os.Mkdir(filepath.Join(repo, "nested"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("RESULT", "0")
-	for _, path := range []string{"", filepath.Join(repo, "nested")} {
-		t.Setenv("SOURCE", path)
-		if err := run(nil); err == nil {
-			t.Errorf("accepted %q", path)
+	t.Setenv("RESULT", "1") // Stop at apply if a bad checkout slips through.
+	requireRefusal := func(t *testing.T, cause string) {
+		t.Helper()
+		if err := run(nil); err == nil || !strings.Contains(err.Error(), cause) {
+			t.Errorf("run() = %v, want refusal mentioning %q", err, cause)
 		}
 	}
+	t.Setenv("SOURCE", "")
+	requireRefusal(t, "absolute chezmoi source path")
+	t.Setenv("SOURCE", filepath.Join(repo, "nested"))
+	requireRefusal(t, "checkout root")
 	t.Setenv("SOURCE", repo)
-	t.Run("inherited index", func(t *testing.T) {
-		t.Setenv("GIT_INDEX_FILE", filepath.Join(bin, "index"))
-		if err := run(nil); err == nil {
-			t.Fatal("accepted a redirected index")
-		}
-	})
+	for _, key := range checkoutVars {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, filepath.Join(bin, "redirect"))
+			requireRefusal(t, "with "+key+" set")
+			t.Setenv(key, "")
+			requireRefusal(t, "with "+key+" set")
+		})
+	}
+	t.Setenv("RESULT", "0")
 	t.Run("preview source changes only", func(t *testing.T) {
 		output, err := os.CreateTemp(t.TempDir(), "preview")
 		if err != nil {

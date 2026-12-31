@@ -102,7 +102,7 @@ func run(argv []string) error {
 		return fmt.Errorf("expected an absolute chezmoi source path, got %q", source)
 	}
 	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
-		if os.Getenv(key) != "" {
+		if _, set := os.LookupEnv(key); set {
 			return fmt.Errorf("refusing deployment with %s set", key)
 		}
 	}
