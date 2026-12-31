@@ -27,8 +27,10 @@
 **STOPHOOK-11** When a stop hook keeps an agent going, the system shall answer in the form that Claude Code and Codex share.
 
 **STOPHOOK-12** When a Codex session record says that `codex exec` started its last turn, or names no turn and says that `codex exec` started the session, the system shall report the session as one that a program reads.
-
+**STOPHOOK-13** When the last entry point that a Claude Code session record names is an SDK, the system shall report the session as one that a program reads.
+**STOPHOOK-14** When a line of a session record has a time stamp, the system shall give that time with each event of the line.
 **STOPHOOK-15** When a session record is read, the system shall say which texts are parts of one message.
+**STOPHOOK-16** When a Codex session record names a subagent as its source, the system shall report the session as the work of another session.
 
 ## BDD Traceability
 
