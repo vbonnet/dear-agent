@@ -132,7 +132,7 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 	if err := os.MkdirAll(path, perm); err != nil {
 		return err
 	}
-	abs, err := rawAbs(path)
+	abs, err := rawAbs(path, "")
 	if err != nil {
 		return fmt.Errorf("resolve directory %s: %w", path, err)
 	}
@@ -156,17 +156,29 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 	return nil
 }
 
-// rawAbs makes path absolute without cleaning it, so ".." keeps its meaning
-// relative to whatever the preceding components resolve to.
-func rawAbs(path string) (string, error) {
+// rawAbs anchors path at the link's directory, or the working directory
+// when base is empty. Keep ".." until earlier links have been followed.
+func rawAbs(path, base string) (string, error) {
 	if filepath.IsAbs(path) {
 		return path, nil
 	}
-	wd, err := os.Getwd()
+	var err error
+	if volume := filepath.VolumeName(path); volume != "" {
+		// A drive-relative path like C:dir starts at that drive's working
+		// directory. Ask Windows for the anchor alone, never the suffix.
+		base, err = filepath.Abs(volume + ".")
+		path = path[len(volume):]
+	} else if base == "" {
+		base, err = os.Getwd()
+	}
 	if err != nil {
 		return "", err
 	}
-	return wd + string(filepath.Separator) + path, nil
+	if len(path) > 0 && os.IsPathSeparator(path[0]) {
+		// A rooted name without a drive uses the containing volume's root.
+		return filepath.VolumeName(base) + path, nil
+	}
+	return base + string(filepath.Separator) + path, nil
 }
 
 // maxSymlinkHops bounds symlink resolution, as the kernel's own ELOOP limit
@@ -236,11 +248,9 @@ func (w *holderWalk) resolve(abs string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read symlink %s: %w", next, err)
 		}
-		// Keep the target's components as written: cleaning it would apply
-		// ".." lexically, before a link earlier in the target is followed,
-		// and so name a different directory than the kernel reaches.
-		if !filepath.IsAbs(target) {
-			target = cur + string(filepath.Separator) + target
+		target, err = rawAbs(target, cur)
+		if err != nil {
+			return "", fmt.Errorf("resolve symlink %s: %w", next, err)
 		}
 		if cur, err = w.resolve(target); err != nil {
 			return "", err

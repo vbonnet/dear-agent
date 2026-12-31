@@ -210,6 +210,32 @@ func TestMkdirAllDurable_SyncsSlashSeparatedAncestors(t *testing.T) {
 	assertWholeAncestrySynced(t, synced, nested)
 }
 
+func TestMkdirAllDurable_AnchorsPaths(t *testing.T) {
+	base := resolvedDir(t, t.TempDir())
+	t.Chdir(base)
+	// A leading separator starts at the volume root. On Windows, a drive
+	// letter without a separator starts at that drive's current directory.
+	volume := filepath.VolumeName(base)
+	rooted := strings.TrimPrefix(base, volume)
+	paths := map[string]string{
+		"relative": filepath.Join("relative", "sub"),
+		"rooted":   filepath.Join(rooted, "rooted", "sub"),
+		"slash":    filepath.ToSlash(filepath.Join(rooted, "slash", "sub")),
+	}
+	if strings.HasSuffix(volume, ":") {
+		paths["drive"] = volume + filepath.Join("drive", "sub")
+	}
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			var synced []string
+			if err := mkdirAllDurable(path, 0o700, recordSyncs(&synced)); err != nil {
+				t.Fatal(err)
+			}
+			assertWholeAncestrySynced(t, synced, filepath.Join(base, name, "sub"))
+		})
+	}
+}
+
 // A directory that already exists may have been made by a concurrent writer
 // that has not synced its parent yet, so its presence must not skip the sync.
 func TestMkdirAllDurable_ResyncsAncestryOfExistingDirectory(t *testing.T) {
@@ -281,7 +307,8 @@ func TestMkdirAllDurable_SyncsAncestryOfSymlinkTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(base, "link")
-	if err := os.Symlink(target, link); err != nil {
+	// A target rooted without a drive belongs to the link's volume.
+	if err := os.Symlink(strings.TrimPrefix(target, filepath.VolumeName(target)), link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	var synced []string
