@@ -3,7 +3,9 @@
 package override
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -240,5 +242,85 @@ func TestFailedDurableRollbackKeepsConcurrentOrdinaryRecord(t *testing.T) {
 	}
 	if n := ordinaryAppendsWithoutLock.Load(); n != before {
 		t.Fatalf("ordinary append wrote without the lock (%d times), want it serialized", n-before)
+	}
+}
+
+func TestRequireAuditedPersistsOwnerOnlyRecord(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested", "audit")
+	t.Setenv("OVERRIDE_AUDIT_DIR", dir)
+	g := Guard{
+		Tool: "agm send-compact", Flag: "--force", Gate: "anti-loop guard", Risk: RiskP0,
+		Judge: allowAllJudge{},
+	}
+	if err := RequireAudited(context.Background(), g, "host recovery requires one governed compaction"); err != nil {
+		t.Fatalf("RequireAudited() error = %v", err)
+	}
+
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("audit directory mode = %o, want 700", got)
+	}
+	path := filepath.Join(dir, "override-audit.jsonl")
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("audit file mode = %o, want 600", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry auditEntry
+	if err := json.Unmarshal(bytes.TrimSpace(data), &entry); err != nil {
+		t.Fatalf("decode durable audit: %v", err)
+	}
+	if !entry.Allowed || entry.Reason != "host recovery requires one governed compaction" || entry.Timestamp == "" {
+		t.Fatalf("durable audit entry = %+v", entry)
+	}
+}
+
+func TestRequireAuditedTightensExistingAuditPermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "audit")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "override-audit.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OVERRIDE_AUDIT_DIR", dir)
+
+	g := Guard{
+		Tool: "agm send-compact", Flag: "--force", Gate: "anti-loop guard", Risk: RiskP0,
+		Judge: allowAllJudge{},
+	}
+	if err := RequireAudited(context.Background(), g, "host recovery requires one governed compaction"); err != nil {
+		t.Fatalf("RequireAudited() error = %v", err)
+	}
+
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("audit directory mode = %o, want 700", got)
+	}
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("audit file mode = %o, want 600", got)
 	}
 }
