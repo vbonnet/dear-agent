@@ -282,6 +282,19 @@ assert_allowed() {
     done
 }
 
+@test "env split-string respects both host interpretations of unset names across adapters" {
+    export PR_GUARD_PRINTER=echo PR_GUARD_TEST_CMD=gh
+    # Both hosts still expand inherited names with -i. An unrelated unset
+    # does not change the printer either.
+    assert_preview "env -i -S '\${PR_GUARD_PRINTER} gh pr merge 42'"
+    assert_preview "env -u OTHER -S '\${PR_GUARD_PRINTER} gh pr merge 42'"
+    # macOS applies -u before splitting. GNU env still sees the old value.
+    # Check both readings of these inert JSON inputs.
+    assert_merge_denied "env -u PR_GUARD_PRINTER -S '\${PR_GUARD_PRINTER} gh pr merge 42'"
+    assert_merge_denied "env -iuPR_GUARD_PRINTER -S '\${PR_GUARD_PRINTER} gh pr merge 42'"
+    assert_merge_denied "env -u PR_GUARD_TEST_CMD -S '\${PR_GUARD_TEST_CMD} pr merge 42'"
+}
+
 @test "a stale parent project cannot disconnect the checked-in PR guard" {
     local payload hook_path
     payload="$(jq -cn --arg c 'gh pr create --title fixture' '{tool_name:"Bash",tool_input:{command:$c}}')"
@@ -359,6 +372,14 @@ assert_merge_denied() {
     assert_preview 'PR_GUARD_DRY_RUN=echo; ${PR_GUARD_DRY_RUN} gh pr merge 42'
     assert_preview 'PR_GUARD_DRY_RUN="echo"; ${PR_GUARD_DRY_RUN} gh pr merge 42'
     assert_preview 'PR_GUARD_DRY_RUN=printf; ${PR_GUARD_DRY_RUN} "%s\n" gh pr merge 42'
+}
+
+@test "literal array reassignment updates the tracked command across adapters" {
+    assert_preview 'args=(gh pr merge 42); args=(gh pr view 42); "${args[@]}"'
+    assert_preview 'args=(gh pr merge 42); args=(); "${args[@]}"'
+    assert_merge_denied 'args=(gh pr view 42); args=(gh pr merge 42); "${args[@]}"'
+    assert_merge_denied 'args=(gh pr merge 42); other=(); "${args[@]}"'
+    assert_merge_denied 'args=(gh pr merge 42); false && args=(); "${args[@]}"'
 }
 
 @test "constructing and printing an argument array is inert across adapters" {

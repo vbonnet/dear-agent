@@ -196,11 +196,23 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
   }
   function safe_heredoc_delimiter(t) { return t ~ /^[A-Za-z0-9_.:\/+-]+$/ }
 
+  # Both hosts expand inherited variables with -i. Only macOS applies a
+  # preceding -u before -S. If the name matters, check both interpretations.
+  function split_value(name, outer, env_at, removed, j) {
+    if (name in removed) {
+      if (apply_unsets) return ""
+      check_unsets=1
+    }
+    for (j=env_at-1; j>=1; j--) {
+      if (substr(outer[j],1,length(name)+1)==name "=") return substr(outer[j],length(name)+2)
+    }
+    return (name in ENVIRON) ? ENVIRON[name] : ""
+  }
   # env -S has its own grammar: spaces and tabs split words, \_ is a word
   # boundary outside quotes, shell separators are literal, and ${NAME} expands
   # from envs inherited by the inspected command. Parsed words are prepended
   # with env because split-string results are reprocessed as env arguments.
-  function env_split_and_classify(s, outer, env_at, next_at, end, depth, words, n, word, active, quote, sq, parse_error, stop, i, ch, next_ch, close_at, name, value, known, j, found) {
+  function env_split_and_classify(s, outer, env_at, next_at, end, depth, removed, words, n, word, active, quote, sq, parse_error, stop, i, ch, next_ch, close_at, name, value, j, found) {
     words[1]="env"; n=1; word=""; active=0; quote=""; sq=sprintf("%c",39); parse_error=0; stop=0
     for (i=1; i<=length(s); i++) {
       ch=substr(s,i,1)
@@ -225,13 +237,9 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
         if (ch=="$" && substr(s,i+1,1)=="{") {
           close_at=index(substr(s,i+2),"}")
           if (!close_at) { parse_error=1; break }
-          name=substr(s,i+2,close_at-1); value=""; known=0
+          name=substr(s,i+2,close_at-1)
           if (name !~ /^[A-Za-z_][A-Za-z0-9_]*$/) { parse_error=1; break }
-          for (j=1; j<env_at; j++) {
-            if (substr(outer[j],1,length(name)+1)==name "=") { value=substr(outer[j],length(name)+2); known=1 }
-          }
-          if (!known && name in ENVIRON) { value=ENVIRON[name]; known=1 }
-          if (known) word=word value
+          word=word split_value(name,outer,env_at,removed)
           active=1; i+=close_at+1; continue
         }
         word=word ch; active=1; continue
@@ -251,13 +259,10 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
       if (ch=="$" && substr(s,i+1,1)=="{") {
         close_at=index(substr(s,i+2),"}")
         if (!close_at) { parse_error=1; break }
-        name=substr(s,i+2,close_at-1); value=""; known=0
+        name=substr(s,i+2,close_at-1)
         if (name !~ /^[A-Za-z_][A-Za-z0-9_]*$/) { parse_error=1; break }
-        for (j=1; j<env_at; j++) {
-          if (substr(outer[j],1,length(name)+1)==name "=") { value=substr(outer[j],length(name)+2); known=1 }
-        }
-        if (!known && name in ENVIRON) { value=ENVIRON[name]; known=1 }
-        if (known && value!="") { word=word value; active=1 }
+        value=split_value(name,outer,env_at,removed)
+        if (value!="") { word=word value; active=1 }
         i+=close_at+1; continue
       }
       if (ch ~ /[ \t]/) {
@@ -275,12 +280,18 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
     return found=="" ? "inert" : found
   }
 
-  function env_split_at(a, start, end, depth, i, t, c, next_at, action, chars, pos) {
+  function env_split_at(a, start, end, depth, i, t, c, next_at, action, chars, pos, removed, name) {
     if (depth>=16) return ""
     for (i=start+1; i<=end; i++) {
       t=a[i]
       if (t=="--") return ""
       action=env_short_action(t)
+      if (t ~ /^-[0iv]*u/) {
+        name=t; sub(/^-[0iv]*u/,"",name)
+        if (name=="") name=a[++i]
+        removed[name]=1
+        continue
+      }
       if (action==2 || runner_takes_value("env",t)) { i++; continue }
       if (action==4 || t=="--split-string") {
         if (i>=end) return ""
@@ -292,7 +303,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
         c=t; sub(/^--split-string=/,"",c); next_at=i+1
       } else continue
 
-      return env_split_and_classify(c,a,start,next_at,end,depth+1)
+      return env_split_and_classify(c,a,start,next_at,end,depth+1,removed)
     }
     return ""
   }
@@ -361,7 +372,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
   # Tokenize shell words, redirections, and simple-command separators without
   # evaluating the command. Quotes and escapes define word boundaries, so
   # assignment/option values cannot manufacture or hide standalone syntax.
-  function lex_and_classify(s, depth, words, hdelim, htab, pieces, n, word, active, protected, discard, heredoc_capture, heredoc_tabs, hcount, quote, sq, parse_error, heredoc_missing, matched, i, ch, next_ch, h1, h2, code, close_at, name, value, part_count, p, found, j, k, line_start, line_size, line, compared, digits, limit, ansi_truncated, control, leading, literal, array_name, array_verbs) {
+  function lex_and_classify(s, depth, words, hdelim, htab, pieces, n, word, active, protected, discard, heredoc_capture, heredoc_tabs, hcount, quote, sq, parse_error, heredoc_missing, matched, i, ch, next_ch, h1, h2, code, close_at, name, value, part_count, p, found, j, k, line_start, line_size, line, compared, digits, limit, ansi_truncated, control, leading, literal, array_name, array_verbs, compound) {
     n=0; word=""; active=0; protected=0; discard=0; heredoc_capture=0; heredoc_tabs=0; hcount=0; quote=""; sq=sprintf("%c",39); parse_error=0; heredoc_missing=0; ansi_truncated=0
     leading=1
     for (i=1; i<=length(s); i++) {
@@ -579,6 +590,11 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
           leading=0
           for (name in literal) delete literal[name]
         }
+        # A standalone literal assignment replaces the old array, including
+        # an empty list. A conditional or subshell may leave it unchanged.
+        if (array_name!="" && ch==")") {
+          if (!compound && substr(s,i+1) ~ /^[ \t]*([;\n]|$)/) delete array_verbs[array_name]
+        } else if ((ch!=";" && ch!="\n") || (n && (is_control_prefix(words[1]) || is_compound_prefix(words[1])))) compound=1
         if (n>0) {
           found=classify_tokens(words,1,n,depth)
           if (found!="") {
@@ -627,6 +643,10 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
   { source=source (NR==1 ? "" : "\n") $0 }
   END {
     found=lex_and_classify(source,0)
+    if (found=="" && check_unsets) {
+      apply_unsets=1
+      found=lex_and_classify(source,0)
+    }
     if (found!="") print found
   }')"
 [ -n "$verb" ] || exit 0
