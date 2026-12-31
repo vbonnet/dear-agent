@@ -77,7 +77,29 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-34** When a fail-first test run ends, reaches its time limit, or is interrupted, the system shall stop the processes left in its process group on Unix systems, and remove the temporary copy when the proof ends.
 
-## Traceability
+**WFVALID-47** When a multi-persona gate runs with `WAYFINDER_REVIEW_BACKEND=claude-cli`, the system shall obtain each required persona's review through the Claude Code CLI login and shall not use an API key or provider configured in user settings or the parent environment.
+
+**WFVALID-48** When a multi-persona gate runs with no review backend selected and no API key or Vertex AI configuration, the system shall skip the gate and name the `WAYFINDER_REVIEW_BACKEND=claude-cli` opt-in instead of falling back to the CLI.
+
+**WFVALID-49** When `WAYFINDER_REVIEW_BACKEND` names an unknown backend, the system shall reject completion of a gated phase.
+
+**WFVALID-50** When `WAYFINDER_REVIEW_BACKEND=claude-cli` is set and the `claude` CLI is missing or lacks an isolation option the reviews rely on, the system shall reject completion of a gated phase.
+
+**WFVALID-51** When the `claude-cli` backend reviews a gate, the system shall run at most two persona reviews at once.
+
+**WFVALID-52** When a persona reviewer reports that the deliverable contains text trying to direct the review, the system shall record a NO-GO vote for that persona.
+
+**WFVALID-53** When persona reviews start, the system shall print the phase, the number of personas and the review backend.
+
+**WFVALID-54** When persona reviews have not finished within the gate time limit, the system shall stop them and record no vote for them.
+
+**WFVALID-55** When an interrupt or termination signal arrives during persona reviews, the system shall stop the reviews and reject completion of the phase.
+
+**WFVALID-56** When no persona review completes on an advisory gate, the system shall print a warning that the deliverable was not reviewed.
+
+**WFVALID-57** When a persona review reports a usage limit, the system shall stop the remaining persona reviews of that gate and print one usage-limit warning.
+
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`

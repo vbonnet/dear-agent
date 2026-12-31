@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/history"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
+	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/validator"
 )
 
 func TestRunCompletePhaseLeavesLegacyHistoryUntouchedWhenTrackerSetupFails(t *testing.T) {
@@ -272,5 +273,17 @@ func TestRunCompletePhaseRecordsVerificationStamp(t *testing.T) {
 	// before it looks for any (WFVALID-25).
 	if got, want := events[0].Data["verification"], "none; code-verification=skipped (no code deliverables in CHARTER)"; got != want {
 		t.Errorf("verification = %v, want %q", got, want)
+	}
+}
+
+// The review gate opt-in must be discoverable from complete-phase --help.
+func TestCompletePhaseHelpNamesReviewBackend(t *testing.T) {
+	for _, want := range []string{
+		validator.ReviewBackendEnv, validator.BackendClaudeCLI, validator.BackendMultiPersonaReview,
+		validator.ReviewModelEnv, validator.ReviewEffortEnv,
+	} {
+		if !strings.Contains(CompletePhaseCmd.Long, want) {
+			t.Errorf("complete-phase help does not mention %s", want)
+		}
 	}
 }
