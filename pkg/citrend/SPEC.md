@@ -45,7 +45,7 @@ evaluation a day, for June 20 to September 20 and December 8 to 29, 2026.
 
 ## BDD Traceability
 
-- Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
+- Feature: `agm/test/bdd/features/ci_trend_rules.feature`
 
 ## Test Traceability
 

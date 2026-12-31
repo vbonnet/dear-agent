@@ -1167,6 +1167,13 @@ current Linux or macOS test host.
 Linux-only `/proc` probe made the command unusable on macOS even though AGM's
 session lifecycle and circuit breaker support both platforms.
 
+### CI Trend
+
+- [`ci_trend_rules.feature`](../test/bdd/features/ci_trend_rules.feature)
+  checks how missing branch names affect push and schedule failures.
+- [`ci_trend_command.feature`](../test/bdd/features/ci_trend_command.feature)
+  checks the command's exit status immediately before and at the third failure.
+
 ### Observability Package Guardrails
 
 **File:** [`observability_package_guardrails.feature`](../test/bdd/features/observability_package_guardrails.feature)

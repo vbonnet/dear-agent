@@ -23,7 +23,7 @@ It shares the absence-probe contract that `pkg/absencealarm/SPEC.md` owns: exit
 
 ## BDD Traceability
 
-- Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
+- Feature: `agm/test/bdd/features/ci_trend_command.feature`
 
 ## Test Traceability
 
