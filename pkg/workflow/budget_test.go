@@ -164,16 +164,20 @@ func TestSlogChargeLoggerWritesLine(t *testing.T) {
 }
 
 func TestRunnerChargesReportedCostOnce(t *testing.T) {
-	for _, mode := range []string{"plain", "shared", "separate", "node"} {
+	for _, mode := range []string{"plain", "shared", "executor limit", "run limit", "both limits", "node"} {
 		inner := &budgetFakeAI{cost: CostEstimate{Dollars: 2}}
 		r := NewRunner(inner)
 		r.Budget = NewMeter(0, 1, 0)
 		switch mode {
 		case "shared":
 			r.AI = &MeteredAIExecutor{Inner: inner, Meter: r.Budget}
-		case "separate":
+		case "executor limit":
 			r.AI = &MeteredAIExecutor{Inner: inner, Meter: NewMeter(0, 1, 0)}
 			r.Budget = NewMeter(0, 9, 0)
+		case "run limit":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: NewMeter(0, 9, 0)}
+		case "both limits":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: NewMeter(0, 1, 0)}
 		case "node":
 			r.Budget = nil
 		}
