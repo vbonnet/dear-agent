@@ -3,6 +3,7 @@ package fsguard
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -43,9 +44,11 @@ func TestClaudeMemoryCarveout(t *testing.T) {
 		filepath.Join(projects, "memory"),
 	}
 	for _, p := range blocked {
-		ok, _ := g.ClassifyResolved(p)
+		ok, msg := g.ClassifyResolved(p)
 		if ok {
 			t.Errorf("path should remain blocked: %s", p)
+		} else if !strings.Contains(msg, "chezmoi") {
+			t.Errorf("blocked %s without chezmoi guidance: %q", p, msg)
 		}
 	}
 }
@@ -92,16 +95,22 @@ func TestClaudeMemoryClassifiesResolvedDestination(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, ".claude"), filepath.Join(memory, "config")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(memory, filepath.Join(project, "notes")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		path    string
 		allowed bool
 	}{
 		{"memory/MEMORY.md", true},
+		{"notes/MEMORY.md", true},
 		{"memory/../notes.md", false},
 		{"memory/config/settings.json", false},
 	} {
 		if got, msg := g.Classify(tc.path, project); got != tc.allowed {
 			t.Errorf("Classify(%q) = %t (%s), want %t", tc.path, got, msg, tc.allowed)
+		} else if !got && !strings.Contains(msg, "chezmoi") {
+			t.Errorf("blocked %s without chezmoi guidance: %q", tc.path, msg)
 		}
 	}
 }
