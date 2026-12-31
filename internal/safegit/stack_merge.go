@@ -113,6 +113,7 @@ func checkLowerStack(ctx context.Context, cfg MergeConfig, now time.Time, stackN
 	for i, pr := range lower {
 		part := cfg
 		part.PRNumber = pr.Number
+		part.ExpectedBase, part.ExpectedHead = "", "" // they describe the requested one
 		state, err := checkPullRequestGates(ctx, part, now)
 		if err != nil {
 			return nil, fmt.Errorf("PR #%d below it: %w", pr.Number, err)

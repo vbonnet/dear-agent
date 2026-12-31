@@ -29,7 +29,10 @@ boundary that keeps consequential changes in front of a human.
 - Merge a PR with unresolved review threads.
 - Mark a PR ready before both reviews under ALWAYS are clean, or remove a
   person's hold (the `needs-human` label, or a request in the PR to wait).
-  `mergeloop` merges ready PRs and does not read the reviews itself.
+  The scheduled `mergeloop` checks both reviews again (`--require-reviews`), but
+  `safe-merge` on its own does not. A workflow verdict cannot lift the owner's
+  hold. Verify both reviews before marking a PR ready, including any active
+  Codex security review.
 
 These categories are enforced in code by `internal/mergeloop.DefaultSensitiveGlobs`
 (`Classify` returns `blocked-policy`). A category added here without a matching
@@ -55,15 +58,19 @@ Use the label to stop every loop: a cloud session cannot read the variable.
   neither has an open finding, checks are green and threads are resolved, mark
   it ready and merge it with `safe-merge --pr <number>`, via the normal gate.
   Any agent may do this for any routine PR, not only its author. An update from
-  `main` that leaves the PR's own diff unchanged keeps its reviews.
+  the target branch that leaves the PR's own diff unchanged keeps its reviews.
+  A PR pointed at another branch, or whose target branch was force-pushed,
+  needs both reviews again.
+  After a Codex finding on the same commit, resolve the discussion and get a
+  fresh clean receipt. Editing the summary alone cannot clear the finding.
 - Get both reviews while the PR is still a draft: comment `@codex review`, and
   run Gemini yourself on the whole diff (`agy`), then post its result as a PR
   review that starts `Reviewed head: <sha>` and has the line
   `Gemini verdict: clean` or `Gemini verdict: findings`. `gemini-review.yml`
   and `external-pr-reviewer` skip drafts, so don't wait for them.
 - Before you push new code to a ready PR, turn it back into a draft
-  (`gh pr ready <n> --undo`), then get both reviews again. `mergeloop` would
-  otherwise merge code that nobody reviewed.
+  (`gh pr ready <n> --undo`), then get both reviews again. A ready PR can
+  otherwise merge before anyone reviews the new code.
 - Route every PR through Wayfinder V2 + `safe-pr`.
 - When unsure whether something is security/money/governance/control-surface,
   treat it as yes and leave the PR as a draft for a human. A product change

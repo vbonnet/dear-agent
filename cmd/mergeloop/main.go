@@ -70,6 +70,7 @@ type options struct {
 	pauseFile        string
 	pauseLabel       string
 	pauseVariable    string
+	requireReviews   bool
 }
 
 func run(argv []string) error {
@@ -167,6 +168,10 @@ func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 		Metrics: mergeloop.NewMetrics(),
 	}
 
+	if opts.requireReviews {
+		deps.Reviews = ghReviewGate{}
+	}
+
 	variablePause := newRepoVariablePause(repo, opts.pauseVariable)
 	if opts.pauseLabel != "" {
 		variablePause.others = append(variablePause.others, fmt.Sprintf("the label %q", opts.pauseLabel))
@@ -214,6 +219,7 @@ func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
 	fs.StringVar(&opts.agentModel, "agent-model", "", "optional AGM model or model-family alias for repair agents")
 	fs.IntVar(&opts.maxUpdates, "max-updates-in-flight", mergeloop.DefaultMaxUpdatesInFlight, "behind PRs kept up to date at a time, least recently updated first; the rest wait their turn (0 = no cap)")
 	fs.IntVar(&opts.maxMergesPerTick, "max-merges-per-tick", mergeloop.DefaultMaxMergesPerTick, "merges started per tick; further green PRs wait for the next tick (0 = no cap)")
+	fs.BoolVar(&opts.requireReviews, "require-reviews", false, "merge only when a clean Codex and a clean Gemini review cover the pull request's current code")
 	fs.StringVar(&opts.pauseFile, "pause-file", mergeloop.DefaultPauseFile(), "kill switch: while this file exists the loop does nothing (empty disables)")
 	fs.StringVar(&opts.pauseLabel, "pause-label", DefaultPauseLabel, "kill switch: label that pauses the loop while it is on any open issue or pull request (empty disables)")
 	fs.StringVar(&opts.pauseVariable, "pause-variable", DefaultPauseVariable, "kill switch: repo Actions variable that pauses the loop when true (empty disables)")

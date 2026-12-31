@@ -39,7 +39,7 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-14** When the shared effective required-check policy is authoritatively empty, the command shall classify every reported check instead of treating the pull request as green.
 
-**MLC-15** When listing open pull requests, the command shall act only on pull requests whose head branch is in the repository itself and whose author is the repository owner or Dependabot; a pull request from a fork, from any other author, or with no reported author shall be left alone.
+**MLC-15** When listing open pull requests, the command shall act only on pull requests whose head branch is in the repository itself and whose author is the repository owner or Dependabot and whose target is the repository's default branch; a pull request from a fork, from any other author, with no reported author, or stacked on another pull request's branch shall be left alone.
 
 **MLC-16** When a bot review thread is withheld from auto-resolution on severity grounds, the command shall record a distinct audit event naming the withheld count, so the withholding is observable rather than silent.
 
@@ -66,6 +66,8 @@ session operations to the persistent merge-loop policy engine.
 **MLC-27** While the session cannot read repository variables, when the pause variable is configured, the command shall treat the switch as unreadable, and shall name the switches in use that it can read and the flag with which a person can choose to rely on them, or shall ask for one when none is in use.
 
 **MLC-28** While a job that failed in a workflow run for a push to the repository's default branch in the last 14 days has not been cleared, the command shall treat the loop as paused and shall name the workflow, commit and job, so that nothing merges on top of a break. A failure is cleared when the same job passes in a later run of that workflow on the branch, when a repeat of the failed run passes as a whole, when a later scheduled or hand-started run of the workflow does, or when the workflow is removed or turned off. A later run that skipped or cancelled the job, or has not finished, clears nothing, however many there are, and neither does a repeat of the failed run that was cancelled, has not finished or failed without that job. When the runs or jobs cannot be read in full, or no run for a push has passed in those 14 days, the command shall treat the state as unreadable.
+
+**MLC-30** When `--require-reviews` is set, the command shall require clean latest Codex and Gemini results on the head or an earlier commit with the identical diff against the PR's target branch. Results from before the PR last changed its target branch, or that branch's history was rewritten, do not count. Only the owner or repository workflow may post Gemini's verdict. Missing times and conflicting simultaneous results hold the merge. A completed Codex summary explicitly reporting no findings can establish coverage. A finding on the same commit requires a fresh clean receipt and the separate thread checks still apply. Any active security review must finish cleanly on that commit. Dependabot PRs need neither review. An owner's request for changes holds any PR until dismissal or later owner approval.
 
 ## BDD Traceability
 

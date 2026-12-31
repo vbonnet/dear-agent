@@ -9,6 +9,19 @@ import (
 	"time"
 )
 
+// checkExpected refuses a pull request that changed since the caller checked it.
+func checkExpected(cfg MergeConfig, st PRState) error {
+	if cfg.ExpectedBase != "" && st.BaseRefName != cfg.ExpectedBase {
+		return fmt.Errorf("PR #%d not ready: its target changed from %s to %s since the caller checked it",
+			cfg.PRNumber, cfg.ExpectedBase, st.BaseRefName)
+	}
+	if cfg.ExpectedHead != "" && st.HeadRefOid != cfg.ExpectedHead {
+		return fmt.Errorf("PR #%d not ready: its head moved from %s to %s since the caller checked it",
+			cfg.PRNumber, cfg.ExpectedHead, st.HeadRefOid)
+	}
+	return nil
+}
+
 // checkStateGate is gate 0. It returns the state that later gates anchor to.
 func checkStateGate(ctx context.Context, cfg MergeConfig) (PRState, error) {
 	var attemptState PRState
@@ -31,6 +44,9 @@ func checkStateGate(ctx context.Context, cfg MergeConfig) (PRState, error) {
 		}
 		if s := strings.ToUpper(st.State); s != "OPEN" {
 			return fmt.Errorf("PR #%d is %s; nothing to merge", cfg.PRNumber, s)
+		}
+		if err := checkExpected(cfg, st); err != nil {
+			return err
 		}
 		var lines []string
 		for _, b := range StateBlockers(st, cfg.Repo) {

@@ -58,6 +58,8 @@ type MergeConfig struct {
 	Repo          string        // "owner/repo"
 	Now           time.Time     // injectable for tests; zero → time.Now()
 	DryRun        bool          // check gates but do not execute merge
+	ExpectedBase  string        // merge only into this branch when supplied by the caller
+	ExpectedHead  string        // merge only this head commit; empty → whatever head passes the gates
 	Watch         bool          // poll until gates pass or WatchTimeout elapses
 	WatchTimeout  time.Duration // zero → DefaultWatchTimeout
 	WatchInterval time.Duration // poll interval in watch mode; zero → 30s
