@@ -128,6 +128,39 @@ esac`)
 	}
 }
 
+// Anything but one full commit id stops the check before it compares. A tag or
+// a missing type leaves the answer empty, because the query asks for a commit.
+func TestTargetBranchMustBeOneCommit(t *testing.T) {
+	compared := filepath.Join(t.TempDir(), "compared")
+	t.Setenv("COMPARED", compared)
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  *'select(.type == "commit")'*git/ref/*) printf '%s' "$TIP" ;;
+  *compare/*) : > "$COMPARED"; echo 'diff --git a/x b/x' ;;
+  *) echo "unexpected: $*" >&2; exit 2 ;;
+esac`)
+	for name, tip := range map[string]string{
+		"no commit":     "",
+		"short":         movedSHA[:12],
+		"too long":      movedSHA + "0",
+		"not hex":       "g" + movedSHA[1:],
+		"two commits":   movedSHA + "\n" + updatedSHA,
+		"error message": "Not Found",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TIP", tip)
+			s := sameChange{repo: "owner/repo", base: "main", head: updatedSHA}
+			ok, err := s.as(t.Context(), reviewedSHA)
+			if ok || err == nil || !strings.Contains(err.Error(), "invalid target branch commit") {
+				t.Errorf("covered=%t, error %v", ok, err)
+			}
+			if _, err := os.Stat(compared); !os.IsNotExist(err) {
+				t.Errorf("compared against %q", tip)
+			}
+		})
+	}
+}
+
 func TestMergeRefusesRetargetAfterReview(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
