@@ -359,6 +359,42 @@ func TestWaitingRunsAreNotBilled(t *testing.T) {
 	})
 }
 
+func TestAsOfBillsWorkWithoutFinishingTheRun(t *testing.T) {
+	g := newGitHub(t, 3, "", "schedule")
+	g.private = true
+	g.job.Labels = []string{"ubuntu-latest"}
+	cutoff, start := g.job.CompletedAt, g.job.StartedAt
+	// Three scheduled runs in each of two workflows have used ten minutes
+	// apiece by the cutoff. Only failures already complete count as broken.
+	for _, tt := range []struct {
+		name           string
+		started, ended time.Time
+		outcome        string
+		exit           int
+		minutes        float64
+	}{
+		{"still running", start, time.Time{}, "", exitHealthy, 60},
+		{"finished later", start, cutoff.Add(time.Hour), "failure", exitHealthy, 60},
+		{"finished at cutoff", start, cutoff, "failure", exitDegraded, 60},
+		{"started later", cutoff.Add(time.Minute), time.Time{}, "", exitHealthy, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g.job.StartedAt, g.job.CompletedAt, g.job.Conclusion = tt.started, tt.ended, tt.outcome
+			for i := range g.runs {
+				g.runs[i].Conclusion = tt.outcome
+			}
+			code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--json")
+			var got report
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if code != tt.exit || len(got.Usage) != 1 || got.Usage[0].Minutes != tt.minutes || got.Usage[0].LastDay != tt.minutes {
+				t.Errorf("exit %d, usage %+v, want exit %d and %g minutes in each window", code, got.Usage, tt.exit, tt.minutes)
+			}
+		})
+	}
+}
+
 func TestUnreadableBillingIsNotFree(t *testing.T) {
 	g := newGitHub(t, 48, "success", "pull_request")
 	g.private = true

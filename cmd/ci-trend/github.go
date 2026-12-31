@@ -483,6 +483,13 @@ func (f fetcher) sample(ctx context.Context, repo string, runs []apiRun, total i
 			continue
 		}
 		read++
+		// These jobs have a runner. Count work through the cutoff for a
+		// running job in this billing sample only. The outcome is still open.
+		for i, job := range jobs {
+			if !job.Started.IsZero() && job.Ended.IsZero() && job.Conclusion == "" {
+				jobs[i].Ended = f.now
+			}
+		}
 		sum += citrend.Run{Jobs: between(jobs, from, f.now)}.Billed()
 	}
 	if missed > read {
