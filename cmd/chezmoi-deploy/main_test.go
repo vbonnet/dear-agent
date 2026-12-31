@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
 func TestAutoMessage(t *testing.T) {
@@ -51,5 +55,65 @@ func TestRunRejectsBadFlags(t *testing.T) {
 	}
 	if err := run([]string{"--bogus"}); err == nil || !strings.Contains(err.Error(), "unknown flag") {
 		t.Errorf("run(--bogus) = %v, want unknown-flag error", err)
+	}
+}
+
+func TestRun_SourceCheckout(t *testing.T) {
+	repo := gittest.InitRepo(t, filepath.Join(t.TempDir(), "source "))
+	t.Chdir(repo)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TRACE", filepath.Join(bin, "calls"))
+	const script = `#!/bin/sh
+if [ "$1" = source-path ]; then echo "$SOURCE"; exit 0; fi
+echo "$*" >> "$TRACE"
+exit "$RESULT"
+`
+	for _, name := range []string{"chezmoi", "gh"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile("draft", []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("nested", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RESULT", "0")
+	for _, path := range []string{"", filepath.Join(repo, "nested")} {
+		t.Setenv("SOURCE", path)
+		if err := run(nil); err == nil {
+			t.Errorf("accepted %q", path)
+		}
+	}
+	t.Setenv("SOURCE", repo)
+	t.Run("inherited index", func(t *testing.T) {
+		t.Setenv("GIT_INDEX_FILE", filepath.Join(bin, "index"))
+		if err := run(nil); err == nil {
+			t.Fatal("accepted a redirected index")
+		}
+	})
+	if err := run([]string{"--dry-run", "one"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RESULT", "1")
+	if err := run([]string{"one"}); err == nil || !strings.Contains(err.Error(), "apply failed") {
+		t.Fatalf("lost apply failure: %v", err)
+	}
+	if got := gittest.Run(t, repo, "status", "--porcelain"); got != "?? draft\n" {
+		t.Fatalf("premature staging or commit: %q", got)
+	}
+	t.Setenv("RESULT", "0")
+	if err := run([]string{"two"}); err == nil || !strings.Contains(err.Error(), "safe-push") {
+		t.Fatalf("expected push failure with recovery instructions: %v", err)
+	}
+	if got := gittest.Run(t, repo, "show", "HEAD:draft"); got != "notes" {
+		t.Fatalf("lost local commit: %q", got)
+	}
+	if calls, err := os.ReadFile(os.Getenv("TRACE")); err != nil || string(calls) != "diff one\napply --verbose one\napply --verbose two\n" {
+		t.Fatalf("unexpected calls: %q, %v", calls, err)
 	}
 }
