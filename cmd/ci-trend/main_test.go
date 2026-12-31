@@ -219,6 +219,32 @@ func TestReadsEveryPageOfJobs(t *testing.T) {
 	}
 }
 
+func TestFirstPageDoesNotHideDefaultBranchFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, conclusion string
+		topicFailures    int
+	}{
+		{"unfinished", "", 0},
+		{"cancelled", "cancelled", 0},
+		{"one failing branch among skips", "skipped", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGitHub(t, 103, tc.conclusion, "pull_request_review")
+			for i := range tc.topicFailures {
+				g.runs[i].Conclusion, g.runs[i].HeadBranch = "failure", "topic"
+			}
+			for i := 100; i < len(g.runs); i++ {
+				r := &g.runs[i]
+				r.Conclusion, r.Event, r.HeadBranch = "failure", "push", "main"
+			}
+			code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+			if code != exitDegraded || !strings.Contains(out, "[broken] ci.yml") {
+				t.Errorf("missing failure streak on main: exit %d\n%s", code, out)
+			}
+		})
+	}
+}
+
 func TestSkipsDoNotHideABrokenWorkflow(t *testing.T) {
 	for conclusion, want := range map[string]string{
 		"failure": "[broken] ci.yml: its last 3", "startup_failure": "[broken] ci.yml: GitHub refused to start its last 3",

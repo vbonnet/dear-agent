@@ -307,16 +307,30 @@ func (f fetcher) failures(ctx context.Context, base, until string, known []apiRu
 	return nil
 }
 
+// enoughOutcomes checks whether a full page can settle the failure streak.
+// One topic can fail repeatedly while older failures on main remain hidden.
+func enoughOutcomes(runs []apiRun, needed int) bool {
+	finished, passed := 0, false
+	branches := map[string]bool{}
+	for _, r := range runs {
+		switch r.Conclusion {
+		case "", "skipped", "cancelled":
+			continue
+		case "success", "neutral":
+			passed = true
+		}
+		finished++
+		if r.HeadBranch != "" {
+			branches[r.branch()] = true
+		}
+	}
+	return finished >= needed && (passed || len(branches) >= needed)
+}
+
 // outcomes reads what the newest page alone cannot answer: how a workflow that
 // mostly skips did when it ran, when its schedule last fired, and what failures
 // have in common. It returns the runs that say how the workflow usually does.
 func (f fetcher) outcomes(ctx context.Context, base, until string, newest []apiRun, keep func([]apiRun, bool)) ([]apiRun, error) {
-	ran := 0
-	for _, r := range newest {
-		if r.Conclusion != "skipped" {
-			ran++
-		}
-	}
 	// A busy workflow's newest page holds no scheduled run, and an old one read
 	// for another rule would look like a schedule that stopped.
 	var scheduled runPage
@@ -324,7 +338,7 @@ func (f fetcher) outcomes(ctx context.Context, base, until string, newest []apiR
 		return nil, err
 	}
 	keep(scheduled.Runs, false)
-	if ran >= f.cfg.FailingBranches || len(newest) < pageSize {
+	if len(newest) < pageSize || enoughOutcomes(newest, f.cfg.FailingBranches) {
 		return newest, f.failures(ctx, base, until, newest, keep)
 	}
 	var behind []apiRun
