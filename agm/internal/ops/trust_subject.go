@@ -217,9 +217,12 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 			continue
 		}
 		sessionName := f.Name()[:len(f.Name())-len(".jsonl")]
-		events, err := readTrustEvents(sessionName)
-		if err != nil {
+		events, skipped, err := readTrustEventsCounted(sessionName)
+		switch {
+		case err != nil:
 			incomplete = append(incomplete, TrustReadFailure{SessionName: sessionName, Error: err.Error()})
+		case skipped > 0:
+			incomplete = append(incomplete, TrustReadFailure{SessionName: sessionName, Error: fmt.Sprintf("skipped %d malformed line(s)", skipped)})
 		}
 		for _, e := range events {
 			key := trustSubjectKey(by, e)

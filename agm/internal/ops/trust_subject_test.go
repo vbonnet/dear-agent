@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,8 +224,43 @@ func TestTrustBySubject_NoData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TrustBySubject: %v", err)
 	}
-	if res.By != TrustGroupHarnessModel || len(res.Entries) != 0 {
-		t.Errorf("empty store = %+v, want harness-model with no entries", res)
+	if res.By != TrustGroupHarnessModel || res.Entries == nil || len(res.Entries) != 0 {
+		t.Errorf("empty store = %+v, want harness-model with an empty, non-nil entries list", res)
+	}
+	if b, err := json.Marshal(res); err != nil || !strings.Contains(string(b), `"entries":[]`) {
+		t.Errorf("empty store JSON = %s (%v), want \"entries\":[]", b, err)
+	}
+}
+
+// TestTrustBySubject_ReportsMalformedLines: a log with lines that are not
+// events still counts the good ones but is listed as incomplete, so a
+// damaged log doesn't read as complete evidence.
+func TestTrustBySubject_ReportsMalformedLines(t *testing.T) {
+	setupTrustDir(t)
+	if err := RecordTrustEventForManifest(&manifest.Manifest{Name: "damaged", Harness: "claude-code", Model: "m"}, TrustEventSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trustFilePath("broken"), []byte("{not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(trustFilePath("damaged"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{oops\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel})
+	if err != nil {
+		t.Fatalf("TrustBySubject: %v", err)
+	}
+	if len(res.Incomplete) != 2 || res.Incomplete[0].SessionName != "broken" || res.Incomplete[1].SessionName != "damaged" {
+		t.Fatalf("incomplete = %+v, want broken and damaged", res.Incomplete)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].Counts[TrustEventSuccess] != 1 {
+		t.Errorf("entries = %+v, want the one good event counted", res.Entries)
 	}
 }
 
