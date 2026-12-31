@@ -434,13 +434,29 @@ func TestZeroIncludedMinutesOverridesTheConfig(t *testing.T) {
 }
 
 func TestBadConfigIsUsage(t *testing.T) {
-	for _, body := range []string{"", "{}", `{"repos": ["nope"]}`, `{"repo": ["o/r"]}`} {
-		if code, _, _ := call(t, nil, "--config", writeFile(t, body)); code != exitUsage {
-			t.Errorf("%q: exit %d, want %d", body, code, exitUsage)
+	for _, body := range []string{
+		"", "{}", `{"repos": ["nope"]}`, `{"repo": ["o/r"]}`,
+		`{"repos":["o/r"],"included_minutes":-1}`,
+		`{"repos":["o/r"]} {}`, `{"repos":["o/r"]} trailing`,
+	} {
+		g := newGitHub(t, 0, "", "")
+		code, _, _ := call(t, g.get, "--config", writeFile(t, body))
+		if code != exitUsage || len(g.asked) != 0 {
+			t.Errorf("%q: exit %d, requests %v", body, code, g.asked)
 		}
 	}
 	if code, _, _ := call(t, nil, "--config", "/nonexistent"); code != exitUsage {
 		t.Errorf("missing file: exit %d, want %d", code, exitUsage)
+	}
+}
+
+func TestInvalidIncludedMinutesAreUsage(t *testing.T) {
+	for _, value := range []string{"-1", "-0.5", "NaN", "+Inf", "-Inf"} {
+		g := newGitHub(t, 0, "", "")
+		code, _, _ := call(t, g.get, "--repo", "o/r", "--included-minutes", value)
+		if code != exitUsage || len(g.asked) != 0 {
+			t.Errorf("--included-minutes %s: exit %d, requests %v", value, code, g.asked)
+		}
 	}
 }
 

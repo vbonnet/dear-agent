@@ -35,7 +35,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,7 +84,15 @@ func run(args []string, stdout, stderr io.Writer, get getFunc) int {
 	configPath := fs.String("config", "", "read the repositories and the included minutes from this JSON file")
 	data := fs.String("data", "", "read saved runs from this file instead of GitHub")
 	asOf := fs.String("as-of", "", "judge this moment (RFC 3339) instead of now")
-	included := fs.Float64("included-minutes", -1, "Linux minutes the account includes a month for private repositories, instead of the config file's; 0 skips that check")
+	var included *float64
+	fs.Func("included-minutes", "Linux minutes the account includes a month for private repositories, instead of the config file's; 0 skips that check", func(value string) error {
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+			return errors.New("expected a finite, nonnegative number")
+		}
+		included = &n
+		return nil
+	})
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	timeout := fs.Duration("timeout", 5*time.Minute, "overall time limit")
 	if err := fs.Parse(args); err != nil {
@@ -92,7 +102,7 @@ func run(args []string, stdout, stderr io.Writer, get getFunc) int {
 		return exitUsage
 	}
 	watch, now, err := checkFlags(*repos, *configPath, *data, *asOf, fs.NArg())
-	if err == nil && *included >= 0 {
+	if err == nil && included != nil {
 		watch.IncludedMinutes = *included
 	}
 	if err != nil {
@@ -192,6 +202,12 @@ func repositories(repos, configPath string) (config, error) {
 		dec.DisallowUnknownFields() // a misspelled key would silently watch less
 		if err := dec.Decode(&watch); err != nil {
 			return config{}, fmt.Errorf("--config: %w", err)
+		}
+		if err := dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+			return config{}, errors.New("--config: unexpected data after the configuration")
+		}
+		if watch.IncludedMinutes < 0 {
+			return config{}, errors.New("--config: included_minutes cannot be negative")
 		}
 		if len(watch.Repos) == 0 {
 			return config{}, errors.New("--config: it lists no repos")
