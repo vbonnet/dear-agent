@@ -313,6 +313,31 @@ func TestMkdirAllDurable_RetryAfterFailedSyncResyncsAncestry(t *testing.T) {
 	assertWholeAncestrySynced(t, synced, nested)
 }
 
+func TestAtomicWrite_RefusesDeniedAncestorPersistence(t *testing.T) {
+	for _, op := range []string{"sync", "close"} {
+		t.Run(op, func(t *testing.T) {
+			ancestor := resolvedDir(t, t.TempDir())
+			path := filepath.Join(ancestor, "nested", "state")
+			if err := AtomicWrite(path, []byte("original"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			denied := &fs.PathError{Op: op, Path: ancestor, Err: fs.ErrPermission}
+			err := atomicWrite(path, []byte("replacement"), 0o600, func(dir string) error {
+				if dir == ancestor {
+					return fmt.Errorf("persist directory: %w", denied)
+				}
+				return SyncDir(dir)
+			})
+			if !errors.Is(err, denied) {
+				t.Errorf("AtomicWrite returned %v, want the denied %s", err, op)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "original" {
+				t.Fatalf("destination after refusal = %q, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestMkdirAllDurable_SkipsAncestorItCannotOpen(t *testing.T) {
 	base := t.TempDir()
 	nested := filepath.Join(base, "first", "nested")
@@ -324,7 +349,7 @@ func TestMkdirAllDurable_SkipsAncestorItCannotOpen(t *testing.T) {
 		synced = append(synced, path)
 		if path == parent {
 			denied = true
-			return fmt.Errorf("open directory for sync: %w", fs.ErrPermission)
+			return fmt.Errorf("open directory for sync: %w", &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission})
 		}
 		return nil
 	})

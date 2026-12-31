@@ -158,7 +158,12 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 	})
 	for _, dir := range holders {
 		err := syncDir(dir)
-		if err == nil || errors.Is(err, fs.ErrPermission) {
+		if err == nil {
+			continue
+		}
+		// FILEUTIL-06 only exempts ancestors we could not open. Once open,
+		// a denied sync or close means persistence is unconfirmed.
+		if pe, ok := errors.AsType[*fs.PathError](err); ok && pe.Op == "open" && errors.Is(pe.Err, fs.ErrPermission) {
 			continue
 		}
 		return fmt.Errorf("persist directory entry in %s: %w", dir, err)
