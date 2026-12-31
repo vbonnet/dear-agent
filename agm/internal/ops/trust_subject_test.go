@@ -264,6 +264,30 @@ func TestTrustBySubject_ReportsMalformedLines(t *testing.T) {
 	}
 }
 
+func TestTrustBySubject_Since(t *testing.T) {
+	setupTrustDir(t)
+
+	old := TrustEvent{Timestamp: time.Now().Add(-60 * 24 * time.Hour), EventType: TrustEventSuccess, SessionName: "s", Harness: "claude-code", Model: "m"}
+	recent := TrustEvent{Timestamp: time.Now().Add(-time.Hour), EventType: TrustEventEscapedFailure, SessionName: "s", Harness: "claude-code", Model: "m"}
+	for _, e := range []TrustEvent{old, recent} {
+		if err := appendTrustEvent("s", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	since := time.Now().Add(-30 * 24 * time.Hour)
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel, Since: since})
+	if err != nil {
+		t.Fatalf("TrustBySubject: %v", err)
+	}
+	if !res.Since.Equal(since) {
+		t.Errorf("Since = %v, want %v", res.Since, since)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].TotalEvents != 1 || res.Entries[0].Counts[TrustEventEscapedFailure] != 1 {
+		t.Fatalf("entries = %+v, want only the recent escape", res.Entries)
+	}
+}
+
 func TestLookupTrustSubject_ResolvesByName(t *testing.T) {
 	m := newManifest("sess-id-1", "worker-by-name", "/tmp/project")
 	m.Model = "model-a"
@@ -492,6 +516,34 @@ func TestTrustBySubject_ModelGroupingAndPartialSubjects(t *testing.T) {
 		if got[want] != 1 {
 			t.Errorf("subject %s = %d events, want 1 (have %v)", want, got[want], got)
 		}
+	}
+}
+
+// TestTrustBySubject_SinceBoundary counts an event exactly at the cutoff and
+// leaves out a session whose events are all older.
+func TestTrustBySubject_SinceBoundary(t *testing.T) {
+	setupTrustDir(t)
+	cutoff := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	events := map[string]TrustEvent{
+		"at-cutoff": {Timestamp: cutoff, EventType: TrustEventSuccess, Harness: "claude-code", Model: "m"},
+		"only-old":  {Timestamp: cutoff.Add(-time.Second), EventType: TrustEventFalseCompletion, Harness: "claude-code", Model: "m"},
+	}
+	for name, e := range events {
+		e.SessionName = name
+		if err := appendTrustEvent(name, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := TrustBySubject(nil, &TrustBySubjectRequest{By: TrustGroupHarnessModel, Since: cutoff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entries) != 1 {
+		t.Fatalf("entries = %+v, want one", res.Entries)
+	}
+	e := res.Entries[0]
+	if e.Sessions != 1 || e.TotalEvents != 1 || e.Counts[TrustEventSuccess] != 1 || e.Counts[TrustEventFalseCompletion] != 0 {
+		t.Errorf("entry = %+v, want only the at-cutoff session's success", e)
 	}
 }
 

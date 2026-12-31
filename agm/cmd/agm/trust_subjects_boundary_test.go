@@ -128,6 +128,38 @@ func TestTrustSubjectsCommand_EmptyEntriesAreAnArray(t *testing.T) {
 	}
 }
 
+// TestTrustSubjectsCommand_AllEventsOutsideTheWindow: when --since filters
+// out every event, JSON readers still get "entries": [], not null.
+func TestTrustSubjectsCommand_AllEventsOutsideTheWindow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".agm", "trust")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339)
+	log := `{"timestamp":"` + stale + `","event_type":"success","session_name":"old","harness":"claude-code","model":"m"}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "old.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevBy, prevSince := trustSubjectBy, trustSubjectSince
+	t.Cleanup(func() { trustSubjectBy, trustSubjectSince = prevBy, prevSince })
+	trustSubjectBy, trustSubjectSince = "", time.Hour
+	useJSONOutput(t)
+	var err error
+	out := captureStdout(t, func() { err = runTrustSubjects(nil, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &fields); err != nil {
+		t.Fatalf("decoding %q: %v", out, err)
+	}
+	if got := strings.TrimSpace(string(fields["entries"])); got != "[]" {
+		t.Errorf("entries = %s with every event outside the window, want []", got)
+	}
+}
+
 // TestTrustSubjectsCommand_InvalidGroupingIsAnInputError: an unknown --by
 // value is refused as invalid input, not answered with an empty report.
 func TestTrustSubjectsCommand_InvalidGroupingIsAnInputError(t *testing.T) {

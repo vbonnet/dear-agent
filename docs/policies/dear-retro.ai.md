@@ -45,6 +45,11 @@ disambiguation in the ADRs.)
   Turn into a check / Probation / Retire) IN the retro — see
   [harness-hygiene](harness-hygiene.ai.md). Prefer "Turn into a check" so the
   prevention is deterministic, not prose.
+- For an agent-authored defect, run
+  `agm trust subjects --since 720h --markdown` and paste the table into the
+  retro. If a log is unreadable, include the warning and describe the counts
+  as lower bounds. Use these 30 days of harness and model data to choose a
+  prevention. Counts alone cannot establish who caused a defect.
 - Keep it short and specific — the prevention is the point, not the narrative.
 
 ## REMINDER

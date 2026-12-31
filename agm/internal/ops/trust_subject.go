@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
@@ -156,6 +157,9 @@ const UnknownTrustSubject = "unknown"
 // TrustBySubjectRequest is the input for TrustBySubject.
 type TrustBySubjectRequest struct {
 	By TrustSubjectGroup `json:"by"`
+	// Since, when set, keeps only events at or after it, so a Retro can read
+	// the evidence for its own window.
+	Since time.Time `json:"since,omitzero"`
 }
 
 // TrustSubjectEntry is the evidence recorded for one subject. It reports
@@ -170,6 +174,7 @@ type TrustSubjectEntry struct {
 // TrustBySubjectResult is the output of TrustBySubject.
 type TrustBySubjectResult struct {
 	By      TrustSubjectGroup   `json:"by"`
+	Since   time.Time           `json:"since,omitzero"`
 	Entries []TrustSubjectEntry `json:"entries"`
 	// Incomplete names the sessions whose trust log could not be read to the
 	// end. Their events up to the failure are counted; the rest are missing,
@@ -186,9 +191,12 @@ type TrustReadFailure struct {
 // TrustBySubject pools every session's trust events by harness, model, or
 // both, so evidence about a configuration builds up across sessions.
 func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectResult, error) {
-	by := TrustGroupHarnessModel
+	by, since := TrustGroupHarnessModel, time.Time{}
 	if req != nil && req.By != "" {
 		by = req.By
+	}
+	if req != nil {
+		since = req.Since
 	}
 	switch by {
 	case TrustGroupHarness, TrustGroupModel, TrustGroupHarnessModel:
@@ -201,16 +209,12 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 		if os.IsNotExist(err) {
 			// An empty list, not null: JSON readers should not have to
 			// tell "no subjects" from a missing field.
-			return &TrustBySubjectResult{By: by, Entries: []TrustSubjectEntry{}}, nil
+			return &TrustBySubjectResult{By: by, Since: since, Entries: []TrustSubjectEntry{}}, nil
 		}
 		return nil, ErrStorageError("trust-by-subject", err)
 	}
 
-	type acc struct {
-		sessions map[string]bool
-		entry    TrustSubjectEntry
-	}
-	groups := map[string]*acc{}
+	groups := subjectGroups{}
 	var incomplete []TrustReadFailure
 	for _, f := range files {
 		if f.IsDir() || filepath.Ext(f.Name()) != ".jsonl" {
@@ -225,34 +229,53 @@ func TrustBySubject(_ *OpContext, req *TrustBySubjectRequest) (*TrustBySubjectRe
 			incomplete = append(incomplete, TrustReadFailure{SessionName: sessionName, Error: fmt.Sprintf("skipped %d malformed line(s)", skipped)})
 		}
 		for _, e := range events {
-			key := trustSubjectKey(by, e)
-			g, ok := groups[key]
-			if !ok {
-				g = &acc{
-					sessions: map[string]bool{},
-					entry:    TrustSubjectEntry{Subject: key, Counts: map[TrustEventType]int{}},
-				}
-				groups[key] = g
+			if since.IsZero() || !e.Timestamp.Before(since) {
+				groups.add(trustSubjectKey(by, e), trustSessionKey(sessionName, e), e.EventType)
 			}
-			g.sessions[trustSessionKey(sessionName, e)] = true
-			g.entry.TotalEvents++
-			g.entry.Counts[e.EventType]++
 		}
 	}
 
-	result := &TrustBySubjectResult{By: by, Entries: []TrustSubjectEntry{}, Incomplete: incomplete}
-	for _, g := range groups {
-		g.entry.Sessions = len(g.sessions)
-		result.Entries = append(result.Entries, g.entry)
-	}
-	sort.Slice(result.Entries, func(i, j int) bool {
-		a, b := result.Entries[i], result.Entries[j]
-		if a.TotalEvents != b.TotalEvents {
-			return a.TotalEvents > b.TotalEvents
+	return &TrustBySubjectResult{By: by, Since: since, Entries: groups.entries(), Incomplete: incomplete}, nil
+}
+
+// subjectGroups accumulates pooled evidence per subject key.
+type subjectGroups map[string]*subjectGroup
+
+type subjectGroup struct {
+	sessions map[string]bool
+	entry    TrustSubjectEntry
+}
+
+func (gs subjectGroups) add(key, sessionKey string, et TrustEventType) {
+	g, ok := gs[key]
+	if !ok {
+		g = &subjectGroup{
+			sessions: map[string]bool{},
+			entry:    TrustSubjectEntry{Subject: key, Counts: map[TrustEventType]int{}},
 		}
-		return a.Subject < b.Subject
+		gs[key] = g
+	}
+	g.sessions[sessionKey] = true
+	g.entry.TotalEvents++
+	g.entry.Counts[et]++
+}
+
+// entries returns the groups sorted by event count, then subject.
+func (gs subjectGroups) entries() []TrustSubjectEntry {
+	// Never nil: an empty directory or a window that filters out every event
+	// still reports "entries": [] to JSON readers.
+	out := make([]TrustSubjectEntry, 0, len(gs))
+	for _, g := range gs {
+		g.entry.Sessions = len(g.sessions)
+		out = append(out, g.entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TotalEvents != out[j].TotalEvents {
+			return out[i].TotalEvents > out[j].TotalEvents
+		}
+		return out[i].Subject < out[j].Subject
 	})
-	return result, nil
+	return out
 }
 
 // trustSessionKey identifies the session an event belongs to. Logs are keyed

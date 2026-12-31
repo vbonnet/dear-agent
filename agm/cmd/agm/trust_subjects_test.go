@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +85,216 @@ func TestCLITrustRecording_StampsSubjectFromStorage(t *testing.T) {
 	}
 }
 
+func TestRenderTrustSubjectsMarkdown(t *testing.T) {
+	r := &ops.TrustBySubjectResult{
+		By:    ops.TrustGroupHarnessModel,
+		Since: time.Date(2026, 11, 26, 14, 5, 7, 123, time.UTC),
+		Entries: []ops.TrustSubjectEntry{{
+			Subject:     "claude-code/model-a",
+			Sessions:    3,
+			TotalEvents: 6,
+			Counts: map[ops.TrustEventType]int{
+				ops.TrustEventSuccess:        3,
+				ops.TrustEventEscapedFailure: 1,
+				ops.TrustEventGCArchived:     2,
+			},
+		}},
+	}
+	got := renderTrustSubjectsMarkdown(r)
+	for _, want := range []string{
+		"Trust evidence by harness-model (events since 2026-11-26T14:05:07.000000123Z):",
+		"| harness-model | sessions | success | false_completion | quality_gate_failure | escaped_failure | other |",
+		"| claude-code/model-a | 3 | 3 | 0 | 0 | 1 | 2 |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("markdown missing %q:\n%s", want, got)
+		}
+	}
+
+	empty := renderTrustSubjectsMarkdown(&ops.TrustBySubjectResult{By: ops.TrustGroupModel})
+	if !strings.Contains(empty, "(all recorded events)") || !strings.Contains(empty, "_No trust events in this window._") {
+		t.Errorf("empty markdown = %q", empty)
+	}
+
+	partial := renderTrustSubjectsMarkdown(&ops.TrustBySubjectResult{
+		By:         ops.TrustGroupModel,
+		Entries:    []ops.TrustSubjectEntry{{Subject: "m", Sessions: 1, TotalEvents: 1, Counts: map[ops.TrustEventType]int{ops.TrustEventSuccess: 1}}},
+		Incomplete: []ops.TrustReadFailure{{SessionName: "s", Error: "token too long"}},
+	})
+	if !strings.Contains(partial, "1 trust log(s) could not be read in full, so these counts are a lower bound.") {
+		t.Errorf("partial markdown does not flag the lower bound:\n%s", partial)
+	}
+}
+
+func TestRenderTrustSubjectsMarkdown_Separator(t *testing.T) {
+	got := renderTrustSubjectsMarkdown(&ops.TrustBySubjectResult{
+		By:      ops.TrustGroupModel,
+		Entries: []ops.TrustSubjectEntry{{Subject: "m", Sessions: 1, TotalEvents: 1, Counts: map[ops.TrustEventType]int{ops.TrustEventSuccess: 1}}},
+	})
+	lines := strings.Split(got, "\n")
+	var header, sep string
+	for i, l := range lines {
+		if strings.HasPrefix(l, "| model |") && i+1 < len(lines) {
+			header, sep = l, lines[i+1]
+			break
+		}
+	}
+	if sep != "|---|---:|---:|---:|---:|---:|---:|" {
+		t.Errorf("separator = %q, want one left column and six right-aligned", sep)
+	}
+	if strings.Count(header, "|") != strings.Count(sep, "|") {
+		t.Errorf("header and separator differ in columns:\n%s\n%s", header, sep)
+	}
+}
+
+// TestTrustSubjectsCommand_MarkdownWhenRedirected runs the documented retro
+// command through the root command with stdout on a pipe, the way
+// `agm trust subjects --markdown > retro.md` runs, where agent mode would
+// otherwise pick JSON.
+func TestTrustSubjectsCommand_MarkdownWhenRedirected(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := ops.RecordTrustEventForManifest(&manifest.Manifest{Name: "s", Harness: "claude-code", Model: "m"}, ops.TrustEventSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+	prevBy, prevSince, prevMD, prevOut := trustSubjectBy, trustSubjectSince, trustSubjectMarkdown, outputFormat
+	t.Cleanup(func() {
+		trustSubjectBy, trustSubjectSince, trustSubjectMarkdown, outputFormat = prevBy, prevSince, prevMD, prevOut
+		rootCmd.SetArgs(nil)
+		// Parsing marks flags as changed; clear that so other tests in the
+		// package see the command as fresh.
+		for _, name := range []string{"markdown", "since"} {
+			if f := trustSubjectsCmd.Flags().Lookup(name); f != nil {
+				f.Changed = false
+			}
+		}
+	})
+
+	rootCmd.SetArgs([]string{"trust", "subjects", "--markdown", "--since", "720h"})
+	var err error
+	out := captureStdout(t, func() { err = rootCmd.Execute() })
+	if err != nil {
+		t.Fatalf("agm trust subjects --markdown: %v", err)
+	}
+	if !strings.Contains(out, "| harness-model | sessions |") || !strings.Contains(out, "| claude-code/m | 1 | 1 |") {
+		t.Errorf("redirected output is not the Markdown table:\n%s", out)
+	}
+	if strings.HasPrefix(strings.TrimSpace(out), "{") {
+		t.Errorf("redirected output is JSON:\n%s", out)
+	}
+}
+
+func TestTrustSubjectsCommand_RejectsNegativeSince(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevSince := trustSubjectSince
+	t.Cleanup(func() { trustSubjectSince = prevSince })
+	trustSubjectSince = -time.Hour
+	var err error
+	stderr := captureStderrTrust(t, func() { err = runTrustSubjects(nil, nil) })
+	if err == nil {
+		t.Fatal("negative --since: want an error, not all history")
+	}
+	if msg := err.Error() + stderr; !strings.Contains(msg, "since") || !strings.Contains(msg, "negative") {
+		t.Errorf("diagnostic %q does not name --since or say it is negative", msg)
+	}
+}
+
+// TestTrustSubjectsCommand_SinceThroughTheParser runs `agm trust subjects`
+// through the real command tree, so a --since flag that stopped reaching the
+// window, or lost its validation, fails here and not only in the handler tests.
+func TestTrustSubjectsCommand_SinceThroughTheParser(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".agm", "trust")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	log := fmt.Sprintf(`{"timestamp":%q,"event_type":"success","session_name":"w","harness":"claude-code","model":"current-model"}
+{"timestamp":%q,"event_type":"success","session_name":"w","harness":"claude-code","model":"expired-model"}
+`, now.Add(-time.Hour).Format(time.RFC3339), now.Add(-60*24*time.Hour).Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(dir, "w.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	execute := func(args ...string) (string, error) {
+		restoreCommandTreeFlagsForTest(t, rootCmd)
+		prevMD, prevSince := trustSubjectMarkdown, trustSubjectSince
+		t.Cleanup(func() { trustSubjectMarkdown, trustSubjectSince = prevMD, prevSince })
+		rootCmd.SetArgs(args)
+		t.Cleanup(func() { rootCmd.SetArgs(nil) })
+		var err error
+		out := captureStdout(t, func() { err = rootCmd.Execute() })
+		return out, err
+	}
+
+	out, err := execute("trust", "subjects", "--markdown", "--since", "720h")
+	if err != nil {
+		t.Fatalf("--since 720h: %v", err)
+	}
+	if !strings.Contains(out, "current-model") || strings.Contains(out, "expired-model") {
+		t.Errorf("--since 720h output should keep only the current event:\n%s", out)
+	}
+
+	out, err = execute("trust", "subjects", "--markdown", "--since", "0")
+	if err != nil {
+		t.Fatalf("--since 0: %v", err)
+	}
+	if !strings.Contains(out, "expired-model") {
+		t.Errorf("--since 0 output should include all events:\n%s", out)
+	}
+
+	if _, err := execute("trust", "subjects", "--since=-1h"); err == nil {
+		t.Error("--since=-1h through the parser: want an error")
+	}
+}
+
+func captureStderrTrust(t *testing.T, fn func()) string {
+	t.Helper()
+	// A file, not a pipe: nothing has to drain it while fn runs, so a large
+	// diagnostic cannot block. Restored even if fn panics or the test fails.
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stderr
+	os.Stderr = f
+	restore := func() { os.Stderr = orig }
+	t.Cleanup(restore)
+	func() {
+		defer restore()
+		fn()
+	}()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestTrustSubjectsCommand_MarkdownWinsOverExplicitJSON: --markdown is the
+// more specific request, so it also wins over an explicit --output json.
+func TestTrustSubjectsCommand_MarkdownWinsOverExplicitJSON(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := ops.RecordTrustEventForManifest(&manifest.Manifest{Name: "s", Harness: "claude-code", Model: "m"}, ops.TrustEventSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+	prevMD, prevOut := trustSubjectMarkdown, outputFormat
+	t.Cleanup(func() { trustSubjectMarkdown, outputFormat = prevMD, prevOut })
+	trustSubjectMarkdown, outputFormat = true, "json"
+
+	var err error
+	out := captureStdout(t, func() { err = runTrustSubjects(nil, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(strings.TrimSpace(out), "{") || !strings.Contains(out, "| claude-code/m |") {
+		t.Errorf("--markdown with --output json printed:\n%s", out)
+	}
+}
+
 // TestVerifyQualityGate_StampsSubject runs a passing quality gate for a
 // session whose name differs from its ID and checks that the recorded success
 // pools under the session's harness and model.
@@ -140,6 +351,38 @@ func TestVerifyQualityGate_StampsSubject(t *testing.T) {
 	}
 }
 
+func TestRenderTrustSubjectsMarkdown_EmptyButIncomplete(t *testing.T) {
+	got := renderTrustSubjectsMarkdown(&ops.TrustBySubjectResult{
+		By:         ops.TrustGroupModel,
+		Incomplete: []ops.TrustReadFailure{{SessionName: "s", Error: "token too long"}},
+	})
+	if strings.Contains(got, "_No trust events in this window._") {
+		t.Errorf("an incomplete read is reported as a confirmed empty window:\n%s", got)
+	}
+	if !strings.Contains(got, "1 trust log(s) could not be read in full") {
+		t.Errorf("missing the incomplete-log warning:\n%s", got)
+	}
+}
+
+func TestRenderTrustSubjectsMarkdown_EscapesSubjects(t *testing.T) {
+	got := renderTrustSubjectsMarkdown(&ops.TrustBySubjectResult{
+		By:      ops.TrustGroupModel,
+		Entries: []ops.TrustSubjectEntry{{Subject: "a|b\nc\r\nd", Sessions: 1, TotalEvents: 1, Counts: map[ops.TrustEventType]int{ops.TrustEventSuccess: 1}}},
+	})
+	if !strings.Contains(got, "| a\\|b c d | 1 | 1 |") {
+		t.Errorf("subject not kept in one cell:\n%s", got)
+	}
+	rows := 0
+	for l := range strings.SplitSeq(got, "\n") {
+		if strings.HasPrefix(l, "| a") {
+			rows++
+		}
+	}
+	if rows != 1 {
+		t.Errorf("subject spans %d lines, want 1:\n%s", rows, got)
+	}
+}
+
 // TestRecordTrustEvent_UsesTheVerifiedSessionNotANamesake: an archived
 // session updated more recently shares the name. verify holds the live
 // session's manifest, so the event must carry that session's ID and subject.
@@ -170,32 +413,6 @@ func TestRecordTrustEvent_UsesTheVerifiedSessionNotANamesake(t *testing.T) {
 	if !strings.Contains(line, `"session_id":"live-id"`) || !strings.Contains(line, `"harness":"codex-cli"`) || !strings.Contains(line, `"model":"live-model"`) {
 		t.Errorf("event attributed to the namesake, not the verified session: %s", line)
 	}
-}
-
-func captureStderrTrust(t *testing.T, fn func()) string {
-	t.Helper()
-	// A file, not a pipe: nothing has to drain it while fn runs, so a large
-	// diagnostic cannot block. Restored even if fn panics or the test fails.
-	f, err := os.CreateTemp(t.TempDir(), "stderr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	orig := os.Stderr
-	os.Stderr = f
-	restore := func() { os.Stderr = orig }
-	t.Cleanup(restore)
-	func() {
-		defer restore()
-		fn()
-	}()
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(f.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
 
 // TestWarnQualityGateTrust: a quality-gate run warns, like a plain trust
