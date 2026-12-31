@@ -12,6 +12,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"sync"
@@ -46,6 +47,9 @@ func Parse(data []byte) (map[string]Persona, error) {
 	var file registryFile
 	if err := dec.Decode(&file); err != nil {
 		return nil, fmt.Errorf("decode review personas: %w", err)
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("review personas: want exactly one YAML document")
 	}
 	if file.Version != 1 {
 		return nil, fmt.Errorf("review personas: unsupported version %d", file.Version)

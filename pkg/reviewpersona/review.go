@@ -1,10 +1,11 @@
 package reviewpersona
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/go-json-experiment/json"
 )
 
 // MaxArtifactBytes bounds the artifact a review receives. A larger artifact is
@@ -48,7 +49,9 @@ func userPrompt(artifactName, content string) string {
 
 // parseReview extracts the JSON object from a model answer. Prose or a code
 // fence around the object is tolerated; anything else is an error, because a
-// review that cannot be read never ran.
+// review that cannot be read never ran. This JSON package refuses a field that
+// is given twice, where encoding/json keeps the last one, so an empty list
+// after the real one can't clear a finding.
 func parseReview(text string) (Review, error) {
 	start := strings.Index(text, "{")
 	end := strings.LastIndex(text, "}")
@@ -56,7 +59,7 @@ func parseReview(text string) (Review, error) {
 		return Review{}, errors.New("review answer holds no JSON object")
 	}
 	var r Review
-	if err := json.Unmarshal([]byte(text[start:end+1]), &r); err != nil {
+	if err := json.Unmarshal([]byte(text[start:end+1]), &r, json.MatchCaseInsensitiveNames(true)); err != nil {
 		return Review{}, fmt.Errorf("decode review answer: %w", err)
 	}
 	if strings.TrimSpace(r.Summary) == "" && len(r.Findings) == 0 {
