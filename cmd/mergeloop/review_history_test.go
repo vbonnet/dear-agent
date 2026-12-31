@@ -49,7 +49,7 @@ func TestRequireReviewsCodexEvidence(t *testing.T) {
 			serveCodexEvidence(t, tc.summary, tc.finding, tc.receiptMinute, tc.answered)
 			t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
 			var opts options
-			if err := newMergeLoopFlagSet("tick", &opts).Parse([]string{"--require-reviews", "--dry-run", "--pause-variable=", "--pause-label="}); err != nil {
+			if err := newMergeLoopFlagSet("tick", &opts).Parse([]string{"--require-reviews", "--dry-run"}); err != nil {
 				t.Fatal(err)
 			}
 			d, err := newDriver("owner/repo", opts)
@@ -57,7 +57,7 @@ func TestRequireReviewsCodexEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			merger := &recordingMerger{}
-			d.Deps.Merger, d.Deps.Spawner = merger, nil
+			d.Deps.Merger, d.Deps.Spawner, d.Pause = merger, nil, nil
 			d.Deps.Lister = onePR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN",
 				Checks: []mergeloop.Check{{Name: "ci", Required: true, Verdict: mergeloop.CheckPass}}}
 			var held string

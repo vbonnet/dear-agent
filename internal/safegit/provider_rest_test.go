@@ -332,15 +332,16 @@ func TestCloudMergeTransport(t *testing.T) {
 		stack, name, route string
 	}{
 		{"", "REST merge", "repos/o/r/pulls/7/merge"},
-		{`"stack":{"id":1},`, "asynchronous REST merge", "repos/o/r/pulls/7/merge-async"},
+		{`"stack":{"number":1},`, "asynchronous REST merge", "repos/o/r/pulls/7/merge-async"},
 	} {
 		replies := cloudReplies()
 		replies[callPull] = strings.Replace(replies[callPull], `"number":7,`, `"number":7,`+tc.stack, 1)
 		cloudGH(t, replies)
-		stacked, err := resolveMergeTransport(context.Background(), 7, "o/r")
+		stackNumber, err := resolveMergeTransport(context.Background(), 7, "o/r")
 		if err != nil {
 			t.Fatal(err)
 		}
+		stacked := stackNumber != 0
 		args := mergeArgsForTransport(stacked, 7, "o/r", cloudHead)
 		if got := transportName(stacked); got != tc.name || !slices.Contains(args, tc.route) || !slices.Contains(args, "sha="+cloudHead) {
 			t.Errorf("stack %q merges by %q with %q, want %q through %s", tc.stack, got, args, tc.name, tc.route)
