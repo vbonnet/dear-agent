@@ -25,12 +25,60 @@ At risk level L or XL, BUILD evidence must also include a `## Rollback`
 section: how to undo the change, and the observable signal that should
 trigger it, specific enough to act on without a meeting.
 
+For a `feature`, `bugfix`, `refactor` or `infrastructure` project, BUILD is
+checked against the code, not the session folder. Phase documents usually live
+in a research repository, so say where the code is in a `## Code change`
+section:
+
+- `Repo:` path to the worktree that holds the change (default: the Fail-first
+  proof's `Repo:`, then the session's `repository` when it is a local
+  directory, then the session folder);
+- `Base:` the branch or commit the change starts from (default: origin's
+  default branch; with no `origin`, name it).
+
+Completing BUILD requires that worktree, from its top, to have nothing
+uncommitted or untracked but documentation and the session's own Wayfinder
+files, since the checks run on the worktree and must build what was committed
+(an ancestor `go.mod`, a sibling package or a test fixture changes the build as
+much as the `Repo:` directory does), and at least one committed
+change between HEAD and its merge base with `Base:`; this
+session's own Wayfinder documents do not count. The build, test and Gate 9
+checks then run there, and the `code-change` entry of the verification stamp
+names the worktree and the commit range. A feature, bugfix or refactor change
+must also be in a project those checks recognise (Go, JavaScript, TypeScript
+including `.jsx` and `.tsx`, Python, Rust or Java) and touch its source, tests or a build file such as
+`go.mod` or a lock file; documentation alone is not a code change. Each
+changed code file belongs to its owning project: the nearest directory at or
+above it with a manifest for its language (`go.mod`, `package.json`,
+`Cargo.toml`, `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`,
+`pom.xml` or `build.gradle`, a `Makefile` or `CMakeLists.txt`; C beside Go
+source is Go's, and a file under a `testdata` directory below `Repo:`, in any
+language, belongs to the project around that directory). Go never builds a
+file under a name beginning with `.` or `_`, or a vendored package that
+`vendor/modules.txt` does not list. A file counts as built only when the
+checks ran a build of its language in that directory, or in `Repo:` when
+`Repo:` is inside it. While any changed code file is not built, such as
+`web/app.js` beside a root `go.mod` or a file in a nested module or crate, a
+feature, bugfix or refactor BUILD is rejected with the file and its project
+named: point `Repo:` at that project, or split the change into one session
+per project. An infrastructure BUILD names those files in the stamp instead.
+Infrastructure needs a change to something other than documentation. When a
+project of these types changes no code, a `No code change: <reason>` line of at
+least eight words replaces the others and is recorded as a skip. Research
+projects keep the old checks.
+
 For a `bugfix` project, BUILD evidence must also show that the fix fixes
 something, in a `## Fail-first proof` section:
 
-- `Repo:` path to the worktree that holds the fix (default: the session's repository);
-- `Base:` a branch or commit without the fix (default: origin's default branch);
+- `Repo:` path to the worktree that holds the fix (default: the `## Code change`
+  section's `Repo:`, then the session's repository);
+- `Base:` a branch or commit without the fix (default: the `## Code change`
+  section's `Base:`, then origin's default branch);
 - `Test:` a `./package` and a `TestName`, once per test.
+
+The proof and the `## Code change` checks use one repository and one base. If
+both sections name a `Repo:` or a `Base:`, they must name the same one, or
+BUILD is rejected; naming them once, under `## Code change`, is simplest.
 
 Completing BUILD runs each test itself, on a new copy of the committed code: it
 must fail without the fix and pass with it, and the failure is printed. A

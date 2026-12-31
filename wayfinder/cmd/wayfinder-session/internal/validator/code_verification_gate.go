@@ -31,12 +31,18 @@ type CodeVerificationCache struct {
 	TestPassed      bool      `json:"test_passed"`
 	ArtifactsPassed bool      `json:"artifacts_passed"`
 	LastVerified    time.Time `json:"last_verified"`
+	// Checkout is gateEvidence for the run that passed: a run in another
+	// directory, on another commit or with another toolchain does not reuse
+	// the pass.
+	Checkout string `json:"checkout"`
 }
 
 // validateCodeDeliverables checks code deliverables for all beads in current phase.
 // Returns ValidationError if any verification check fails.
-// This is Gate 9: Working Code Verification.
-func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) error {
+// This is Gate 9: Working Code Verification. It builds and tests codeDir, the
+// repository that holds the change, and keeps its cache in projectDir, so a
+// check never leaves files in the code repository.
+func validateCodeDeliverables(phaseName, projectDir, codeDir string, ledger *GateLedger) error {
 	// ADR-001 scopes the build and test commands to BUILD completion: they are
 	// evidence that an implementation works. Every other phase delivers prose,
 	// so running the project's whole toolchain there verifies nothing about the
@@ -48,8 +54,8 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 		return nil
 	}
 
-	// Find all code files in project directory
-	codeFiles, err := findCodeFiles(projectDir)
+	// Find all code files in the code repository
+	codeFiles, err := findCodeFiles(codeDir)
 	if err != nil {
 		return NewValidationError(
 			"complete "+phaseName,
@@ -65,46 +71,85 @@ func validateCodeDeliverables(phaseName, projectDir string, ledger *GateLedger) 
 		return nil
 	}
 
-	// Detect language from file extensions
-	language, err := detectLanguage(codeFiles)
+	// The toolchain the directory's manifest names, as the build and tests
+	// gates pick it, else the most common source extension.
+	language, err := gateLanguage(codeDir, codeFiles)
 	if err != nil {
 		// Unsupported language - graceful degradation
 		fmt.Fprintf(os.Stderr, "⚠️  %v - skipping Gate 9 verification\n", err)
 		ledger.skip(GateCodeVerification, "unsupported language")
 		return nil
 	}
+	if _, supported := buildCommandFor(language); !supported {
+		// Recorded as a skip: no Gate 9 command reads this language's code.
+		fmt.Fprintf(os.Stderr, "⚠️  Gate 9 has no build or test commands for %s - skipping Gate 9 verification\n", language)
+		ledger.skip(GateCodeVerification, "no Gate 9 commands for "+language)
+		return nil
+	}
 
-	// Check cache (skip validation if files unchanged)
-	cache, inputHash, cacheHit := checkCodeVerificationCache(projectDir, projectDir, codeFiles)
-	if cacheHit && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed {
+	// Check cache (skip validation if files and checkout unchanged). The hash
+	// covers codeDir's code and build inputs; the cache lives in projectDir.
+	run := startGate9Run(projectDir, codeDir, language, codeFiles)
+	if run.cached {
 		fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed (cached)\n")
 		ledger.pass(GateCodeVerification, "cached")
 		return nil
 	}
 
 	// Run build command
-	if err := runBuildCommand(projectDir, language); err != nil {
+	if err := runBuildCommand(codeDir, language); err != nil {
 		return err
 	}
 
 	// Run test command (test hygiene gate)
-	if err := runTestCommand(projectDir, language); err != nil {
+	if err := runTestCommand(codeDir, language); err != nil {
 		return err
 	}
 
 	// Verify artifacts exist
-	if err := validateArtifactsExist(projectDir, language); err != nil {
+	if err := validateArtifactsExist(codeDir, language); err != nil {
 		return err
 	}
 
-	// Cache the pass (non-critical, don't fail on error)
-	if err := cacheVerifiedPass(projectDir, projectDir, inputHash); err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  Failed to update verification cache: %v\n", err)
-	}
+	run.storePass()
 
 	fmt.Fprintf(os.Stderr, "✓ Gate 9 verification passed\n")
 	ledger.pass(GateCodeVerification, "")
 	return nil
+}
+
+// gate9Run is one Gate 9 run's cache bookkeeping: the evidence a pass would
+// stand for, the input hash before the commands ran, and whether the checkout
+// may be cached at all.
+type gate9Run struct {
+	projectDir, codeDir string
+	head, evidence      string
+	inputHash           string
+	cacheable, cached   bool
+}
+
+// startGate9Run reads the checkout and the cache before the commands run.
+func startGate9Run(projectDir, codeDir, language string, codeFiles []string) gate9Run {
+	run := gate9Run{projectDir: projectDir, codeDir: codeDir}
+	run.head, run.cacheable = gateCheckout(codeDir, projectDir)
+	run.evidence = gateEvidence(codeDir, run.head, language)
+	cache, inputHash, hit := checkCodeVerificationCache(projectDir, codeDir, codeFiles)
+	run.inputHash = inputHash
+	run.cached = run.cacheable && hit && cache.Checkout == run.evidence && cache.BuildPassed && cache.TestPassed && cache.ArtifactsPassed
+	return run
+}
+
+// storePass caches the pass, which is not critical, so a failure only warns.
+// It stores nothing unless the checkout was cacheable before the commands and
+// is still cacheable, on the same commit, after them.
+func (r gate9Run) storePass() {
+	if head, cacheable := gateCheckout(r.codeDir, r.projectDir); !r.cacheable || !cacheable || head != r.head {
+		fmt.Fprintf(os.Stderr, "ℹ️  Gate 9: the checkout has uncommitted build inputs or changed during verification - not caching this pass\n")
+		return
+	}
+	if err := cacheVerifiedPass(r.projectDir, r.codeDir, r.inputHash, r.evidence); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠️  Failed to update verification cache: %v\n", err)
+	}
 }
 
 // phaseRunsCodeVerification reports whether a phase produces code deliverables,
@@ -114,23 +159,33 @@ func phaseRunsCodeVerification(phaseName string) bool {
 	return phaseName == "BUILD"
 }
 
+// codeFileExtensions are the source extensions Gate 9 recognises, from the
+// canonical SPEC contract. The code-change check counts the same files as a
+// change, so the two cannot disagree about what code is.
+var codeFileExtensions = map[string]bool{
+	".go":   true,
+	".py":   true,
+	".js":   true,
+	".jsx":  true,
+	".ts":   true,
+	".tsx":  true,
+	".rs":   true,
+	".c":    true,
+	".cpp":  true,
+	".cc":   true,
+	".cxx":  true,
+	".java": true,
+}
+
+// isCodeFile reports whether a file name has a source extension Gate 9
+// recognises. Test files are source files too.
+func isCodeFile(name string) bool { return codeFileExtensions[filepath.Ext(name)] }
+
 // findCodeFiles recursively finds all code files in project directory, whatever
 // the directory itself is called: a session can live in a hidden worktree.
 // Returns list of absolute file paths.
 func findCodeFiles(projectDir string) ([]string, error) {
 	var codeFiles []string
-
-	// Supported extensions from the canonical SPEC contract.
-	supportedExts := map[string]bool{
-		".go":   true,
-		".py":   true,
-		".js":   true,
-		".ts":   true,
-		".rs":   true,
-		".c":    true,
-		".cpp":  true,
-		".java": true,
-	}
 
 	// Walk project directory
 	err := filepath.Walk(projectDir, func(path string, info os.FileInfo, err error) error {
@@ -146,9 +201,7 @@ func findCodeFiles(projectDir string) ([]string, error) {
 			return nil
 		}
 
-		// Check if file has supported extension
-		ext := filepath.Ext(path)
-		if supportedExts[ext] {
+		if isCodeFile(path) {
 			codeFiles = append(codeFiles, path)
 		}
 
@@ -262,11 +315,11 @@ func detectLanguage(filePaths []string) (string, error) {
 			langCounts["go"]++
 		case ".py":
 			langCounts["python"]++
-		case ".js", ".ts":
+		case ".js", ".jsx", ".ts", ".tsx":
 			langCounts["javascript"]++
 		case ".rs":
 			langCounts["rust"]++
-		case ".c", ".cpp":
+		case ".c", ".cpp", ".cc", ".cxx":
 			langCounts["c++"]++
 		}
 	}
@@ -531,8 +584,10 @@ func checkCodeVerificationCache(projectDir, codeRoot string, codeFiles []string)
 // the build ran, if codeRoot still holds exactly those inputs. When the run or
 // anyone else changed them meanwhile, no single state of the tree was built and
 // tested, so nothing is stored and the next run verifies again. The same holds
-// for an empty inputHash, which means the inputs could not be hashed.
-func cacheVerifiedPass(projectDir, codeRoot, inputHash string) error {
+// for an empty inputHash, which means the inputs could not be hashed. checkout
+// is the gateEvidence stored with the pass, so only a run in the same
+// directory at the same commit with the same toolchain reuses it.
+func cacheVerifiedPass(projectDir, codeRoot, inputHash, checkout string) error {
 	if inputHash == "" {
 		return nil
 	}
@@ -551,6 +606,7 @@ func cacheVerifiedPass(projectDir, codeRoot, inputHash string) error {
 		TestPassed:      true,
 		ArtifactsPassed: true,
 		LastVerified:    time.Now(),
+		Checkout:        checkout,
 	})
 }
 

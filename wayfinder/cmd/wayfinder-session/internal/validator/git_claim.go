@@ -91,21 +91,14 @@ func checkCodeFiles(_ string, phaseName string, uncommittedFiles []string) []str
 		return []string{}
 	}
 
+	// Gate 9's source types, and shell scripts, which an agent commits as
+	// code although no gate builds them.
 	violations := []string{}
-	codeExtensions := []string{
-		".go", ".py", ".js", ".ts", ".tsx", ".jsx",
-		".java", ".c", ".cpp", ".rs", ".sh", ".bash",
-	}
-
 	for _, name := range uncommittedFiles {
-		for _, ext := range codeExtensions {
-			if strings.HasSuffix(name, ext) {
-				violations = append(violations, name)
-				break // Avoid duplicate entries if multiple extensions match
-			}
+		if isCodeFile(name) || strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".bash") {
+			violations = append(violations, name)
 		}
 	}
-
 	return violations
 }
 

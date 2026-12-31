@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 
-	"github.com/vbonnet/dear-agent/internal/markdownvisible"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/boundedexec"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/internal/status"
 )
@@ -47,10 +45,9 @@ var (
 )
 
 // failFirstDeclaration is what a BUILD deliverable says about the proof. It is
-// a request for the gate to run, never evidence that anything was run.
+// a request for the gate to run, never evidence that anything was run. Its
+// Repo and Base are read with the Code change section's, by resolveBuildCode.
 type failFirstDeclaration struct {
-	repo   string
-	base   string
 	waived string
 	tests  []failFirstTest
 }
@@ -62,6 +59,9 @@ type failFirstTest struct {
 }
 
 func (t failFirstTest) String() string { return t.pkg + " " + t.name }
+
+// failFirstSectionName is the heading the proof is declared under.
+const failFirstSectionName = "Fail-first proof"
 
 // validateFailFirstProof requires a bug-fix BUILD to prove its fix: every
 // declared test must fail on the code without the fix and pass with it. A test
@@ -79,13 +79,15 @@ func validateFailFirstProof(projectDir, phaseName string, st *status.StatusV2, l
 		ledger.skip(GateFailFirst, "waived: "+declaration.waived)
 		return nil
 	}
-	repo, err := resolveFailFirstRepo(projectDir, declaration.repo, st.Repository)
+	// The code-change check resolves the same repository and base, so the
+	// proof is about the change BUILD builds and tests.
+	code, err := resolveBuildCode(projectDir, st.Repository)
 	if err != nil {
 		return err
 	}
 	prover := failFirstProver{testTimeout: failFirstTestTimeout, runTimeout: failFirstRunTimeout}
 	if err := untilInterrupted(func(ctx context.Context) error {
-		return prover.prove(ctx, repo, declaration.base, declaration.tests)
+		return prover.prove(ctx, code.repo, code.base, declaration.tests)
 	}); err != nil {
 		return err
 	}
@@ -116,47 +118,15 @@ func untilInterrupted(prove func(context.Context) error) error {
 // readFailFirstDeclaration finds the first BUILD-*.md with a Fail-first proof
 // section and parses it.
 func readFailFirstDeclaration(projectDir string) (failFirstDeclaration, error) {
-	matches, err := filepath.Glob(filepath.Join(projectDir, status.PhaseV2Build+"-*.md"))
+	section, found, err := readBuildSection(projectDir, failFirstHeadingRe)
 	if err != nil {
-		return failFirstDeclaration{}, fmt.Errorf("failed to search for BUILD deliverable: %w", err)
+		return failFirstDeclaration{}, err
 	}
-	for _, path := range matches {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return failFirstDeclaration{}, NewValidationError(failFirstAction,
-				fmt.Sprintf("failed to read %s: %v", filepath.Base(path), err),
-				"Check file permissions and try again")
-		}
-		if section, found := failFirstSection(data); found {
-			return parseFailFirstSection(section)
-		}
+	if !found {
+		return failFirstDeclaration{}, NewValidationError(failFirstAction,
+			"bugfix BUILD has no Fail-first proof section", failFirstFormat)
 	}
-	return failFirstDeclaration{}, NewValidationError(failFirstAction,
-		"bugfix BUILD has no Fail-first proof section", failFirstFormat)
-}
-
-// failFirstSection returns the visible lines under the Fail-first proof
-// heading, up to the next heading of the same or a higher level. Comments and
-// code blocks are not visible, so a template or an example is not a claim.
-func failFirstSection(content []byte) ([]string, bool) {
-	var section []string
-	level := 0
-	for _, line := range markdownvisible.Lines(content) {
-		if !line.Visible {
-			continue
-		}
-		if level == 0 {
-			if heading := failFirstHeadingRe.FindStringSubmatch(line.Text); heading != nil {
-				level = len(heading[1])
-			}
-			continue
-		}
-		if heading := anyHeadingRe.FindStringSubmatch(line.Text); heading != nil && len(heading[1]) <= level {
-			break
-		}
-		section = append(section, line.Text)
-	}
-	return section, level > 0
+	return parseFailFirstSection(section)
 }
 
 func parseFailFirstSection(lines []string) (failFirstDeclaration, error) {
@@ -171,13 +141,6 @@ func parseFailFirstSection(lines []string) (failFirstDeclaration, error) {
 		}
 		value := field[2]
 		switch strings.ToLower(field[1]) {
-		case "repo":
-			declaration.repo = value
-		case "base":
-			if !failFirstBaseRe.MatchString(value) {
-				return reject(fmt.Sprintf("Fail-first proof Base %q is not a branch or commit", value))
-			}
-			declaration.base = value
 		case "waived":
 			declaration.waived = value
 		case "test":
@@ -206,28 +169,6 @@ func (d failFirstDeclaration) problem() string {
 		return fmt.Sprintf("Fail-first proof waiver is too thin (%d words < %d)", words, minWaiverWords)
 	}
 	return ""
-}
-
-// resolveFailFirstRepo picks the directory the tests run in: the declared
-// path, else the session's repository when that is a local path, else the
-// project directory. Wayfinder run artifacts usually live outside the
-// repository being fixed, so the project directory is only the last resort.
-func resolveFailFirstRepo(projectDir, declared, sessionRepository string) (string, error) {
-	if declared != "" {
-		path, err := resolvePhaseEngramPath(projectDir, declared)
-		if err == nil && isDirectory(path) {
-			return path, nil
-		}
-		return "", NewValidationError(failFirstAction,
-			fmt.Sprintf("Fail-first proof Repo %q is not a directory", declared),
-			"Point Repo at the local worktree that holds the fix")
-	}
-	if sessionRepository != "" {
-		if path, err := resolvePhaseEngramPath(projectDir, sessionRepository); err == nil && isDirectory(path) {
-			return path, nil
-		}
-	}
-	return projectDir, nil
 }
 
 func isDirectory(path string) bool {

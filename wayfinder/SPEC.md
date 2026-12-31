@@ -61,6 +61,8 @@
 
 **WAY-28** When BUILD is completed for a bugfix session, the system shall require a declared test that fails without the fix and passes with it, or a stated reason why no test can show the bug.
 
+**WAY-30** When BUILD is completed for a feature, bugfix, refactor, or infrastructure session, the system shall require a committed change in the repository that holds the code and run the build and test gates there, and shall reject a feature, bugfix, or refactor change any of whose code files was not built in its owning project, the nearest directory at or above it with a manifest for its language, or require a stated reason why the session changes no code.
+
 ## Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`

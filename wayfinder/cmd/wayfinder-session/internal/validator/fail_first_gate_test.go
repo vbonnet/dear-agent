@@ -78,7 +78,7 @@ type fixRepo struct {
 
 func newFixRepo(t *testing.T) fixRepo {
 	t.Helper()
-	r := fixRepo{dir: t.TempDir(), git: gittest.New(t)}
+	r := fixRepo{dir: canonicalTempDir(t), git: gittest.New(t)}
 	r.run(t, "init", "--quiet")
 	r.git.HardenRepo(t, r.dir)
 	r.commit(t, "bug", map[string]string{
@@ -352,6 +352,7 @@ func TestFailFirstGate_Declaration(t *testing.T) {
 		{name: "commented-out waiver", section: heading + "<!--\n- Waived: one two three four five six seven eight\n-->\n", reason: "names no test"},
 		{name: "example in a code block", section: "```\n" + heading + "- Waived: one two three four five six seven eight\n```\n", reason: "no Fail-first proof section"},
 		{name: "repo is missing", section: heading + "- Repo: ./nowhere\n- Test: ./a TestB\n", reason: `Repo "./nowhere" is not a directory`},
+		{name: "repo is a flag", section: heading + "- Repo: -C/tmp\n- Test: ./a TestB\n", reason: `Repo "-C/tmp" starts with a dash`},
 		{name: "base is a flag", section: heading + "- Base: --upload-pack=x\n- Test: ./a TestB\n", reason: "is not a branch or commit"},
 		{name: "package is a flag", section: heading + "- Test: -exec=sh TestB\n", reason: "is not one ./package and one TestName"},
 		{name: "package leaves the repo", section: heading + "- Test: ./../other TestB\n", reason: "is not one ./package and one TestName"},
