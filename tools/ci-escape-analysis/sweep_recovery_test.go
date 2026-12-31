@@ -65,8 +65,8 @@ func TestSelectMainRunRecordsWhatCameBefore(t *testing.T) {
 	}
 }
 
-// fakeOnsetGH puts a gh on PATH that answers the commit lookup with parent and
-// the job lookup with jobs; "FAIL" makes that call fail.
+// Serve the parent's jobs as provider JSON. Running the supplied jq filter
+// exercises the same name selection that determines attribution.
 func fakeOnsetGH(t *testing.T, parent, jobs string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -79,10 +79,17 @@ func fakeOnsetGH(t *testing.T, parent, jobs string) {
 dir=$(dirname "$0")
 case "$1 $2" in
   "api repos/o/r/commits/c") f=parent ;;
+  "run list") echo "7 success"; exit 0 ;;
   "run view") f=jobs ;;
   *) exit 1 ;;
 esac
 grep -q '^FAIL' "$dir/$f" && exit 1
+if [ "$f" = jobs ]; then
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--jq" ]; then exec jq -r "$2" "$dir/$f"; fi
+    shift
+  done
+fi
 cat "$dir/$f"
 `
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
@@ -96,20 +103,21 @@ cat "$dir/$f"
 // failing check itself.
 func TestOnsetProven(t *testing.T) {
 	green := &mainRun{DatabaseID: 7, HeadSHA: "b", Conclusion: "success"}
+	const passed = `{"jobs":[{"name":"lint","conclusion":"success"}]}`
 	tests := []struct {
 		name         string
 		previous     *mainRun
 		parent, jobs string
 		want         bool
 	}{
-		{"green parent that passed the check", green, "b\n", "success\n", true},
-		{"last green run is not the parent", green, "x\n", "success\n", false},
-		{"check was skipped on the parent", green, "b\n", "skipped\n", false},
-		{"check did not run on the parent", green, "b\n", "", false},
-		{"one of the matrix legs failed", green, "b\n", "success\nfailure\n", false},
-		{"predecessor was cancelled", &mainRun{DatabaseID: 7, HeadSHA: "b", Conclusion: "cancelled"}, "b\n", "success\n", false},
-		{"no predecessor", nil, "b\n", "success\n", false},
-		{"parent lookup fails", green, "FAIL", "success\n", false},
+		{"green parent that passed the check", green, "b\n", passed, true},
+		{"last green run is not the parent", green, "x\n", passed, false},
+		{"check was skipped on the parent", green, "b\n", `{"jobs":[{"name":"lint","conclusion":"skipped"}]}`, false},
+		{"check did not run on the parent", green, "b\n", `{"jobs":[{"name":"other","conclusion":"success"}]}`, false},
+		{"one of the matrix legs failed", green, "b\n", `{"jobs":[{"name":"lint","conclusion":"success"},{"name":"lint","conclusion":"failure"}]}`, false},
+		{"predecessor was cancelled", &mainRun{DatabaseID: 7, HeadSHA: "b", Conclusion: "cancelled"}, "b\n", passed, false},
+		{"no predecessor", nil, "b\n", passed, false},
+		{"parent lookup fails", green, "FAIL", passed, false},
 		{"job lookup fails", green, "b\n", "FAIL", false},
 	}
 	for _, tt := range tests {
@@ -121,8 +129,18 @@ func TestOnsetProven(t *testing.T) {
 			}
 		})
 	}
+	t.Run("exact check name containing nonprinting characters", func(t *testing.T) {
+		fakeOnsetGH(t, "b\n", `{"jobs":[{"name":"lint\u007f","conclusion":"success"},{"name":"lint","conclusion":"failure"}]}`)
+		run := mainRun{HeadSHA: "c", Conclusion: "failure", previous: green}
+		if !onsetProven("o/r", run, "lint\x7f", io.Discard) || onsetProven("o/r", run, "lint", io.Discard) {
+			t.Error("only the exact job with a successful parent should establish the onset")
+		}
+		if !checkRecovered("o/r", "CI", "lint\x7f", io.Discard) || checkRecovered("o/r", "CI", "lint", io.Discard) {
+			t.Error("only the exact job that succeeded should count as recovered")
+		}
+	})
 	t.Run("no failing job name", func(t *testing.T) {
-		fakeOnsetGH(t, "b\n", "success\n")
+		fakeOnsetGH(t, "b\n", passed)
 		if onsetProven("o/r", mainRun{HeadSHA: "c", previous: green}, "", io.Discard) {
 			t.Error("a workflow-level failure has no check to prove the onset on")
 		}

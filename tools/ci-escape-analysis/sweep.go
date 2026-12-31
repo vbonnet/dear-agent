@@ -456,7 +456,7 @@ func onsetProven(repo string, run mainRun, failing string, stderr io.Writer) boo
 		return false
 	}
 	out, ok = gh(stderr, "run", "view", fmt.Sprint(prev.DatabaseID), "--repo", repo,
-		"--json", "jobs", "--jq", fmt.Sprintf(".jobs[] | select(.name == %q) | .conclusion", failing))
+		"--json", "jobs", "--jq", jobConclusionsFilter(failing))
 	if !ok {
 		return false
 	}
@@ -639,6 +639,13 @@ func failingCheckForRun(repo string, run mainRun, stderr io.Writer) (string, job
 		}
 	}
 	return "", noJobs
+}
+
+// jq reads JSON string literals. Go's %q can emit escapes such as \x7f
+// that jq rejects, leaving a previously successful job unverified.
+func jobConclusionsFilter(name string) string {
+	literal, _ := json.Marshal(name) // A string is always JSON-encodable.
+	return fmt.Sprintf(`.jobs[] | select(.name == %s) | .conclusion`, literal)
 }
 
 // jqInSet builds a jq membership predicate from the same map the Go side
@@ -838,7 +845,7 @@ func checkRecovered(repo, workflow, check string, stderr io.Writer) bool {
 		// ran this job decides: a success closes the incident, a failure means
 		// the newest evidence is still red and the scan stops.
 		jobs, ok := gh(stderr, "run", "view", id, "--repo", repo, "--json", "jobs",
-			"--jq", fmt.Sprintf(`.jobs[] | select(.name == %q) | .conclusion`, check))
+			"--jq", jobConclusionsFilter(check))
 		if !ok {
 			return false
 		}
