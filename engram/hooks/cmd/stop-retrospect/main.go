@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -223,9 +224,9 @@ func findConversationFile(sessionID string) string {
 	if err != nil {
 		return ""
 	}
-	matches, err := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl"))
+	matches, err := fs.Glob(os.DirFS(home), ".claude/projects/*/"+sessionID+".jsonl")
 	if err != nil || len(matches) == 0 {
 		return ""
 	}
-	return matches[0]
+	return filepath.Join(home, matches[0])
 }

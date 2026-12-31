@@ -317,6 +317,26 @@ func TestStop_OnlyCountsFinishedSteps(t *testing.T) {
 	}
 }
 
+func TestStop_LiteralHome(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	t.Setenv("DEAR_RETRO", "")
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "team[1]"))
+	for home, record := range map[string][]string{"team[1]": steps("a", 8, 2), "team1": steps("b", 1, 1)} {
+		dir := filepath.Join(root, home, ".claude", "projects", "p")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "work.jsonl"), []byte(strings.Join(record, "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := stop(t, nil, "Done.", map[string]any{"transcript_path": "", "session_id": "work"})
+	if !strings.Contains(got, "2 of 8 steps failed") {
+		t.Errorf("request = %q, want only the current home's work", got)
+	}
+}
+
 func TestFindConversationFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
