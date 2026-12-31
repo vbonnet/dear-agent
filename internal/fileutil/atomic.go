@@ -205,7 +205,7 @@ func (w *holderWalk) resolve(abs string) (string, error) {
 	volume := filepath.VolumeName(abs)
 	cur := volume + string(filepath.Separator)
 	rest := strings.TrimPrefix(abs[len(volume):], string(filepath.Separator))
-	for _, name := range strings.Split(rest, string(filepath.Separator)) {
+	for name := range strings.SplitSeq(rest, string(filepath.Separator)) {
 		if name == "" || name == "." {
 			continue
 		}
