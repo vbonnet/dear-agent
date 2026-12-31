@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -257,14 +258,17 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 		}
 	}
 
-	var unsure map[string]bool
+	var protected map[string]bool
 	if len(existingEntries) > 0 && len(incomingEntries) > 0 {
 		contradictions, err := a.llm.DetectContradictions(ctx, existingEntries, incomingEntries)
 		if err == nil && len(contradictions) > 0 {
-			result.contradictions, unsure = settleContradictions(contradictions, existingEntries, incomingEntries)
+			result.contradictions, protected = settleContradictions(contradictions, existingEntries, incomingEntries)
 		}
 	}
 	for _, c := range result.contradictions {
+		// A decision applies to this exact pair. A winning note must neither
+		// replace a similar third note nor be replaced by one later in the batch.
+		protected[c.Existing], protected[c.New] = true, true
 		if c.Winner == "new" {
 			for i := range state.MemoryDoc.Sections {
 				sec := &state.MemoryDoc.Sections[i]
@@ -289,8 +293,7 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 		sec := state.MemoryDoc.FindSection(section)
 		if sec != nil {
 			existingIdx := findSimilarEntry(sec.Content, entry)
-			// Similar wording doesn't settle a contradiction, so keep both notes.
-			if existingIdx >= 0 && (sec.Content[existingIdx] == entry || !unsure[entry] && !unsure[sec.Content[existingIdx]]) {
+			if existingIdx >= 0 && (sec.Content[existingIdx] == entry || !protected[entry] && !protected[sec.Content[existingIdx]]) {
 				// Update existing entry (newer wins)
 				sec.Content[existingIdx] = entry
 				result.updated = append(result.updated, entry)
@@ -683,6 +686,10 @@ func formatSignalEntry(s Signal) string {
 }
 
 func findSimilarEntry(entries []string, newEntry string) int {
+	// A related note can precede the exact entry in the same section.
+	if exact := slices.Index(entries, newEntry); exact >= 0 {
+		return exact
+	}
 	// Simple keyword overlap check
 	newWords := extractKeywords(newEntry)
 

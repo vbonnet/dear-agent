@@ -491,6 +491,44 @@ func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
 	}
 }
 
+func TestContradictionDoesNotReplaceSimilarPreferences(t *testing.T) {
+	const old = "- I prefer spaces when formatting source examples for Python"
+	python := Signal{Type: SignalPreference, Content: "I prefer tabs when formatting source examples for Python"}
+	kotlin := Signal{Type: SignalPreference, Content: "I prefer tabs when formatting source examples for Kotlin"}
+	fresh, other := formatSignalEntry(python), formatSignalEntry(kotlin)
+	// Only the Python preference is in dispute. The Kotlin note can be
+	// stored already or arrive later in the same batch.
+	for _, tc := range []struct {
+		name, winner string
+		stored       []string
+		signals      []Signal
+		want         []string
+	}{
+		{"unrelated stored", "new", []string{old, other}, []Signal{python}, []string{fresh, other}},
+		{"unrelated later", "new", []string{old}, []Signal{python, kotlin}, []string{fresh, other}},
+		{"existing wins", "existing", []string{old}, []Signal{python, kotlin}, []string{old, other}},
+		{"no valid choice", "invalid", []string{old, other}, []Signal{python}, []string{old, fresh, other}},
+		{"winner already stored", "new", []string{old, other, fresh}, []Signal{python}, []string{fresh, other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := ParseMemoryMD("# Preferences\n" + strings.Join(tc.stored, "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+				return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, old, fresh, tc.winner), nil
+			})
+			NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, tc.signals)
+			got := slices.Clone(doc.FindSection("Preferences").Content)
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("preferences = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConsolidateSettlesOnlyUndisputedContradictions(t *testing.T) {
 	const old = "- Always use spaces for indentation"
 	signals := []Signal{
