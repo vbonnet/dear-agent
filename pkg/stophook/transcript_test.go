@@ -1,10 +1,14 @@
 package stophook
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func writeTranscript(t *testing.T, lines ...string) string {
@@ -32,6 +36,36 @@ func summarize(t *testing.T, path string) (failed map[string]bool, texts []strin
 	return failed, texts
 }
 
+func TestTranscriptRecordBoundary(t *testing.T) {
+	const records = "first\nlast"
+	for _, tc := range []struct {
+		name    string
+		wantErr error
+		want    []string
+	}{
+		{"ordinary EOF", nil, []string{"first\n", "last"}},
+		{"interrupted read", io.ErrUnexpectedEOF, []string{"first\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var texts []string
+			var src io.Reader = strings.NewReader(records)
+			if tc.wantErr != nil {
+				src = io.MultiReader(src, iotest.ErrReader(tc.wantErr))
+			}
+			err := scanTranscript(src, func(line []byte) bool {
+				texts = append(texts, string(line))
+				return true
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("read error %v, want %v", err, tc.wantErr)
+			}
+			if !slices.Equal(texts, tc.want) {
+				t.Errorf("visited %q, want %q", texts, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadTranscript(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -39,6 +73,15 @@ func TestReadTranscript(t *testing.T) {
 		failed map[string]bool
 		text   string
 	}{
+		{
+			name: "Claude Code with a null payload",
+			lines: []string{
+				`{"type":"user","payload":null,"message":{"content":[{"type":"tool_result","tool_use_id":"failed","is_error":true}]}}`,
+				`{"type":"assistant","payload":null,"message":{"content":"Done."}}`,
+			},
+			failed: map[string]bool{"failed": true},
+			text:   "Done.",
+		},
 		{
 			name: "Claude Code",
 			lines: []string{

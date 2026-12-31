@@ -29,6 +29,17 @@ type Event struct {
 // order. It reads the records of Claude Code, Codex and Antigravity, and skips
 // lines that it does not know.
 func ReadTranscript(path string, visit func(Event)) error {
+	return readLines(path, func(line []byte) bool {
+		for _, event := range parseLine(line) {
+			visit(event)
+		}
+		return true
+	})
+}
+
+// readLines calls visit for each line of a session record until it returns
+// false.
+func readLines(path string, visit func([]byte) bool) error {
 	if rest, ok := strings.CutPrefix(path, "~/"); ok {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -41,19 +52,21 @@ func ReadTranscript(path string, visit func(Event)) error {
 		return fmt.Errorf("opening the transcript: %w", err)
 	}
 	defer file.Close()
+	return scanTranscript(file, visit)
+}
 
+func scanTranscript(src io.Reader, visit func([]byte) bool) error {
 	// One tool result can be megabytes long, so no line length is assumed.
-	reader := bufio.NewReader(file)
+	reader := bufio.NewReader(src)
 	for {
 		line, err := reader.ReadBytes('\n')
-		for _, event := range parseLine(line) {
-			visit(event)
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
+		// Only a clean EOF can finish a record without a newline.
+		eof := errors.Is(err, io.EOF)
+		if err != nil && !eof {
 			return fmt.Errorf("reading the transcript: %w", err)
+		}
+		if len(line) == 0 || !visit(line) || eof {
+			return nil
 		}
 	}
 }
@@ -67,7 +80,7 @@ type transcriptLine struct {
 	} `json:"message"`
 
 	// Codex.
-	Payload json.RawMessage `json:"payload"`
+	Payload *json.RawMessage `json:"payload"`
 
 	// Antigravity.
 	StepIndex *int   `json:"step_index"`
@@ -87,8 +100,8 @@ func parseLine(line []byte) []Event {
 	switch {
 	case entry.StepIndex != nil:
 		return antigravityEvents(entry)
-	case len(entry.Payload) > 0:
-		return codexEvents(entry.Payload)
+	case entry.Payload != nil:
+		return codexEvents(*entry.Payload)
 	default:
 		return claudeEvents(entry)
 	}
