@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/pkg/llm/quota"
 )
 
 func TestResolveRelayTargetPrefersLiveFileOverFallback(t *testing.T) {
@@ -215,6 +217,7 @@ func envReturning(value string) func(string) string {
 
 func TestReadQuotaStatusWarnsOnThrottleAndLowRemaining(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
 	path := QuotaPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("MkdirAll() error: %v", err)
@@ -237,6 +240,7 @@ func TestReadQuotaStatusWarnsOnThrottleAndLowRemaining(t *testing.T) {
 
 func TestReadQuotaStatusSelectsCodexBarProviderRecord(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
 	path := QuotaPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("MkdirAll() error: %v", err)
@@ -355,6 +359,7 @@ func TestReadQuotaStatusWarnsOnStringThrottleFlag(t *testing.T) {
 func writeQuota(t *testing.T, payload string) string {
 	t.Helper()
 	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
 	path := QuotaPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("MkdirAll() error: %v", err)
@@ -363,4 +368,21 @@ func writeQuota(t *testing.T, payload string) string {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 	return home
+}
+
+// The meter and this reader have to agree on the file, or a used-up plan shows
+// as unknown on a machine that sets XDG_STATE_HOME.
+func TestQuotaPathIsWhereTheMeterWrites(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, dir := range []string{"", filepath.Join(home, "state")} {
+		t.Setenv("XDG_STATE_HOME", dir)
+		want, err := quota.DefaultStateFilePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := QuotaPath(home); got != want {
+			t.Errorf("XDG_STATE_HOME=%q: QuotaPath = %q, the meter writes %q", dir, got, want)
+		}
+	}
 }

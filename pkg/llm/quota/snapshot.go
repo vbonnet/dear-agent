@@ -18,7 +18,10 @@
 // See docs/adr/ADR-038-codexbar-quota-routing.md for the design.
 package quota
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Availability records whether a provider produced a usable reading and,
 // when it did not, why. It exists so that an operator (and the router)
@@ -65,7 +68,8 @@ type Snapshot struct {
 	// meter itself publishes rather than guessing.
 	StaleAfter time.Duration
 
-	// Providers is one entry per provider family the source reported.
+	// Providers is one entry per budget the source reported. Several can feed
+	// one provider family.
 	Providers []ProviderQuota
 }
 
@@ -138,6 +142,15 @@ type Pace struct {
 	// Summary is the source's one-line explanation, kept verbatim so an
 	// operator sees the same sentence the meter's own UI shows.
 	Summary string
+
+	// Window is the ID of the window the burn rate was measured on, so the
+	// reading can end when that window does. Empty when the source's name for
+	// it is unknown.
+	Window string
+
+	// Others are the provider's burn rates on its other overspent windows, the
+	// first to run out first. They take over when this one's window ends.
+	Others []*Pace
 }
 
 // Overspending reports whether the pace reading indicates consumption
@@ -184,18 +197,26 @@ func (s *Snapshot) Age(now time.Time) time.Duration {
 	return age
 }
 
-// Provider returns the reading for one family. The second result is
-// false when the snapshot does not mention that family at all.
+// Provider returns the reading that binds one family, as of the snapshot's own
+// time. Several sources can feed a family, such as the Gemini CLI and
+// Antigravity, each with a budget of its own. The second result is false when
+// the snapshot does not mention that family at all.
 func (s *Snapshot) Provider(family string) (ProviderQuota, bool) {
 	if s == nil {
 		return ProviderQuota{}, false
 	}
+	var binding ProviderQuota
+	var verdict Decision
+	found := false
 	for _, p := range s.Providers {
-		if p.Family == family {
-			return p, true
+		if p.Family != family {
+			continue
+		}
+		if d := evaluateSource(p, s.GeneratedAt, Policy{MaxSnapshotAge: -1}); !found || d.binds(verdict) {
+			binding, verdict, found = p, d, true
 		}
 	}
-	return ProviderQuota{}, false
+	return binding, found
 }
 
 // MostConstrained returns the window with the least remaining quota —
@@ -212,4 +233,76 @@ func (p ProviderQuota) MostConstrained() (Window, bool) {
 		}
 	}
 	return worst, true
+}
+
+// MostConstrainedActive is MostConstrained restricted to windows whose
+// reset time has not yet passed.
+//
+// A window past its own ResetAt no longer reflects the active quota
+// period: CodexBar can still report an exhausted window's stale 0%
+// alongside a healthy window that has already rolled over, and picking
+// the expired one as "most constrained" would open the breaker (and
+// refuse admission) on a period that has actually reset. Routing and
+// breaker verdicts must derive from this rather than from
+// MostConstrained. The second result is false when every window is
+// either absent or expired — not "no windows", but "no window that is
+// currently binding" — which callers treat the same way: no usable
+// reading.
+func (p ProviderQuota) MostConstrainedActive(now time.Time) (Window, bool) {
+	var worst Window
+	found := false
+	for _, w := range p.Windows {
+		if !w.ResetAt.IsZero() && !now.Before(w.ResetAt) {
+			continue
+		}
+		if !found || w.RemainingPercent < worst.RemainingPercent {
+			worst = w
+			found = true
+		}
+	}
+	return worst, found
+}
+
+// livePace drops each burn rate once the window it was measured on has reset.
+// That needn't be the window with the least left. A burn rate that names no
+// window in the reading can't be checked, and stays.
+func (p ProviderQuota) livePace(now time.Time) *Pace {
+	return p.Pace.only(func(rung *Pace) bool {
+		w, ok := p.window(rung.Window)
+		return !ok || w.ResetAt.IsZero() || now.Before(w.ResetAt)
+	})
+}
+
+// paceEnded reports whether the burn rate a verdict rests on no longer counts.
+func (p ProviderQuota) paceEnded(now time.Time) bool {
+	live := p.livePace(now)
+	return p.Pace != nil && (live == nil || live.Window != p.Pace.Window)
+}
+
+func (p ProviderQuota) window(id string) (Window, bool) {
+	i := slices.IndexFunc(p.Windows, func(w Window) bool { return id != "" && w.ID == id })
+	if i < 0 {
+		return Window{}, false
+	}
+	return p.Windows[i], true
+}
+
+// only returns the burn rates that keep accepts, in the same order.
+func (p *Pace) only(keep func(*Pace) bool) *Pace {
+	if p == nil {
+		return nil
+	}
+	var kept *Pace
+	for _, rung := range append([]*Pace{p}, p.Others...) {
+		switch {
+		case !keep(rung):
+		case kept == nil:
+			first := *rung
+			first.Others = nil
+			kept = &first
+		default:
+			kept.Others = append(kept.Others, rung)
+		}
+	}
+	return kept
 }

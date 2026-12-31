@@ -194,11 +194,27 @@ func (m *Meter) DecisionFor(family string) Decision {
 		return d
 	}
 	snapshot, err := m.Snapshot()
+	return m.decisionIn(snapshot, err, family)
+}
+
+// decisionIn is DecisionFor in what Snapshot returned.
+func (m *Meter) decisionIn(snapshot *Snapshot, err error, family string) Decision {
 	decision := Evaluate(snapshot, family, m.now(), m.policy)
 	if err != nil && decision.Class == ClassUnknown {
 		decision.Reason = "quota unreadable: " + err.Error()
 	}
 	return decision
+}
+
+// DecisionForSource is DecisionFor one source of a family, in a snapshot from
+// generatedAt.
+func (m *Meter) DecisionForSource(p ProviderQuota, generatedAt time.Time) Decision {
+	if !m.Enabled() {
+		d := disabledDecision()
+		d.Family = p.Family
+		return d
+	}
+	return Evaluate(&Snapshot{GeneratedAt: generatedAt, Providers: []ProviderQuota{p}}, p.Family, m.now(), m.policy)
 }
 
 // DecisionForModel resolves a model id to its family and returns that

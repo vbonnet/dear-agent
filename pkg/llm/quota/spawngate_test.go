@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -318,46 +318,40 @@ func TestSpawnGateWarnsOnEveryFailOpen(t *testing.T) {
 // grow the dedup set forever. Two calls whose only difference is dynamic
 // detail must now print once, not twice (gemini review on #1325).
 func TestSpawnGateDedupesWarningsByCauseNotByMessage(t *testing.T) {
-	attempt := 0
-	gate := &quota.SpawnGate{
-		ReadState: func(string) (*quota.State, error) {
-			attempt++
-			// A distinct message on every call — e.g. a wrapped OS error
-			// whose text embeds a syscall detail that varies by run — but
-			// the same underlying cause each time.
-			return nil, errors.New(strings.Repeat("x", attempt) + " read failed")
-		},
-	}
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	original := os.Stderr
-	os.Stderr = w
-	t.Cleanup(func() { os.Stderr = original })
-
-	for range 3 {
-		gate.AllowSpawn("claude-opus-4-8")
-	}
-
-	if err := w.Close(); err != nil {
-		t.Fatalf("close writer: %v", err)
-	}
-	os.Stderr = original
-	var buf strings.Builder
-	if _, err := io.Copy(&buf, r); err != nil {
-		t.Fatalf("read captured stderr: %v", err)
-	}
-
-	lines := 0
-	for line := range strings.SplitSeq(strings.TrimRight(buf.String(), "\n"), "\n") {
-		if line != "" {
-			lines++
+	// Warning deduplication lasts for the process lifetime. Exercise the
+	// real default warning channel in a fresh process on every repetition.
+	const child = "QUOTA_TEST_WARNING_CHILD"
+	if os.Getenv(child) == "1" {
+		gate := &quota.SpawnGate{Path: filepath.Join(t.TempDir(), "quota.json")}
+		reasons := make(map[string]bool)
+		for _, malformed := range []string{"[", "!", "true"} {
+			if err := os.WriteFile(gate.Path, []byte(malformed), 0600); err != nil {
+				t.Fatal(err)
+			}
+			decision := gate.AllowSpawn("claude-opus-4-8")
+			if !decision.Allowed || decision.Evaluated {
+				t.Fatalf("invalid reading treated as measured: %+v", decision)
+			}
+			reasons[decision.Reason] = true
 		}
+		if len(reasons) != 3 {
+			t.Fatalf("fixture needs three different diagnostics, got %v", reasons)
+		}
+		gate.AllowSpawn("unmapped-local-model")
+		return
 	}
-	if lines != 1 {
-		t.Fatalf("printed %d warning line(s) for three fail-opens with the same cause, want 1:\n%s", lines, buf.String())
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	home := t.TempDir()
+	cmd.Env = []string{child + "=1", "HOME=" + home, "TMPDIR=" + home}
+	var warnings strings.Builder
+	cmd.Stderr = &warnings
+	if output, err := cmd.Output(); err != nil {
+		t.Fatalf("run warning checks: %v\n%s\n%s", err, output, warnings.String())
+	}
+	got := warnings.String()
+	if strings.Count(got, "quota guardrail:") != 2 || strings.Count(got, "unmapped-local-model") != 1 {
+		t.Fatalf("want one warning for all parse failures and one for an unmapped model, got:\n%s", got)
 	}
 }
 
@@ -368,5 +362,194 @@ func TestSpawnGateMarksMeasuredVerdictsEvaluated(t *testing.T) {
 	healthy := publish(t, now, provider("openai", 80, nil))
 	if got := (&quota.SpawnGate{Path: healthy, Now: func() time.Time { return now }}).AllowSpawn("gpt-5.5-pro"); !got.Evaluated {
 		t.Error("a healthy measured pass must report Evaluated")
+	}
+}
+
+// One file carries several plans, and each was sampled at its own time. A plan
+// whose sample has run out must not go on halting or passing launches on the
+// strength of the dashboard around it.
+func TestSpawnGateExpiresEachPlanOnItsOwnClock(t *testing.T) {
+	sampled := time.Now()
+	anthropic, openai := provider("anthropic", 0, nil), provider("openai", 0, nil)
+	anthropic.UpdatedAt, openai.UpdatedAt = sampled.Add(-14*time.Minute), sampled
+	path := publish(t, sampled, anthropic, openai)
+
+	for _, tc := range []struct {
+		after     time.Duration
+		model     string
+		allowed   bool
+		evaluated bool
+	}{
+		{0, "claude-opus", false, true},
+		{2 * time.Minute, "claude-opus", true, false},
+		{2 * time.Minute, "gpt-6", false, true},
+		{-time.Second, "gpt-6", true, false},
+	} {
+		var warned string
+		gate := &quota.SpawnGate{
+			Path: path,
+			Now:  func() time.Time { return sampled.Add(tc.after) },
+			Warn: func(msg string) { warned = msg },
+		}
+		got := gate.AllowSpawn(tc.model)
+		if got.Allowed != tc.allowed || got.Evaluated != tc.evaluated {
+			t.Errorf("%s after %s: allowed %t, evaluated %t (%s)", tc.model, tc.after, got.Allowed, got.Evaluated, got.Reason)
+		}
+		if want := map[bool]string{true: "16m0s old", false: "in the future"}[tc.after > 0]; !tc.evaluated && !strings.Contains(warned, want) {
+			t.Errorf("%s after %s passed unchecked without saying why: %q", tc.model, tc.after, warned)
+		}
+	}
+}
+
+// A refusal lasts until the window behind it resets. From then on the plan is
+// judged by the windows that are still running, or not at all.
+func TestSpawnGateRejudgesAPlanWhenItsWindowResets(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	session := quota.Window{ID: "session", Label: "Session", RemainingPercent: 0, UsedPercent: 100, ResetAt: now.Add(time.Minute)}
+	weekly := func(remaining float64) quota.Window {
+		return quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: remaining, UsedPercent: 100 - remaining, ResetAt: now.Add(72 * time.Hour)}
+	}
+	for _, tc := range []struct {
+		name               string
+		windows            []quota.Window
+		pace               *quota.Pace
+		allowed, evaluated bool
+	}{
+		{"nothing else to go by", []quota.Window{session}, nil, true, false},
+		{"week has room", []quota.Window{session, weekly(60)}, nil, true, true},
+		{"week is used up too", []quota.Window{session, weekly(1)}, nil, false, true},
+		{"burn rate of the old window", []quota.Window{session, weekly(18)}, burning("session"), true, true},
+		{"burn rate of the week", []quota.Window{session, weekly(18)}, burning("weekly"), false, true},
+		{"burn rate of an unnamed window", []quota.Window{session, weekly(18)}, burning(""), true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := publish(t, now, quota.ProviderQuota{
+				Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, Windows: tc.windows, Pace: tc.pace,
+			})
+			at := now
+			gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return at }, Warn: func(string) {}}
+			if got := gate.AllowSpawn("gpt-6"); got.Allowed {
+				t.Fatalf("an empty session window was let through: %s", got.Reason)
+			}
+			at = now.Add(2 * time.Minute)
+			got := gate.AllowSpawn("gpt-6")
+			if got.Allowed != tc.allowed || got.Evaluated != tc.evaluated {
+				t.Fatalf("allowed %t, evaluated %t (%s)", got.Allowed, got.Evaluated, got.Reason)
+			}
+			if !got.Allowed && !got.ResetsAt.Equal(now.Add(72*time.Hour)) {
+				t.Errorf("refusal points at %s, not at the week's reset", got.ResetsAt)
+			}
+		})
+	}
+}
+
+// A burn rate can end before the window that has the least left. A refusal that
+// rests on it ends with it.
+func TestSpawnGateForgetsABurnRateWithItsWindow(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for name, tc := range map[string]struct {
+		session quota.Window
+		pace    string
+		allowed bool
+	}{
+		"its window resets":        {quota.Window{ResetAt: now.Add(time.Minute)}, "session", true},
+		"its window still runs":    {quota.Window{ResetAt: now.Add(time.Hour)}, "session", false},
+		"it was the week's":        {quota.Window{ResetAt: now.Add(time.Minute)}, "weekly", false},
+		"nobody said whose it was": {quota.Window{ResetAt: now.Add(time.Minute)}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.session.ID, tc.session.Label, tc.session.RemainingPercent, tc.session.UsedPercent = "session", "Session", 60, 40
+			path := publish(t, now, quota.ProviderQuota{
+				Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, UpdatedAt: now, Pace: burning(tc.pace),
+				Windows: []quota.Window{tc.session, {ID: "weekly", Label: "Weekly", RemainingPercent: 18, UsedPercent: 82, ResetAt: now.Add(72 * time.Hour)}},
+			})
+			at := now
+			gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return at }, Warn: func(string) {}}
+			if got := gate.AllowSpawn("gpt-6"); got.Allowed {
+				t.Fatalf("18%% left and burning fast was let through: %s", got.Reason)
+			}
+			at = now.Add(2 * time.Minute)
+			if got := gate.AllowSpawn("gpt-6"); got.Allowed != tc.allowed || !got.Evaluated {
+				t.Errorf("allowed %t, evaluated %t (%s)", got.Allowed, got.Evaluated, got.Reason)
+			}
+		})
+	}
+}
+
+// When both windows are overspent, the week's burn rate still counts after the
+// session's has ended.
+func TestSpawnGateFallsBackToTheOtherBurnRate(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	both := burning("session")
+	both.Others = []*quota.Pace{{Window: "weekly", DeltaPercent: 30, Summary: "week runs out in 9h"}}
+	path := publish(t, now, quota.ProviderQuota{
+		Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, UpdatedAt: now, Pace: both,
+		Windows: []quota.Window{
+			{ID: "session", Label: "Session", RemainingPercent: 60, UsedPercent: 40, ResetAt: now.Add(time.Minute)},
+			{ID: "weekly", Label: "Weekly", RemainingPercent: 18, UsedPercent: 82, ResetAt: now.Add(72 * time.Hour)},
+		},
+	})
+	gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return now.Add(2 * time.Minute) }, Warn: func(string) {}}
+	if got := gate.AllowSpawn("gpt-6"); got.Allowed || !strings.Contains(got.Reason, "week runs out in 9h") {
+		t.Errorf("allowed %t: %s", got.Allowed, got.Reason)
+	}
+}
+
+func burning(window string) *quota.Pace {
+	pace := overspending()
+	pace.Window = window
+	return pace
+}
+
+// Two sources can feed one family, each with its own sample time. When the
+// sample behind the verdict runs out, the other source's still counts.
+func TestSpawnGateFallsBackToTheFresherSource(t *testing.T) {
+	now := time.Now()
+	reset := now.Add(72 * time.Hour)
+	for _, tc := range []struct {
+		remaining float64
+		allowed   bool
+	}{{40, true}, {1, false}} {
+		source := func(id string, age time.Duration, remaining float64) quota.ProviderQuota {
+			return quota.ProviderQuota{
+				Family: "gemini", SourceID: id, Availability: quota.AvailabilityOK, UpdatedAt: now.Add(-age),
+				Windows: []quota.Window{{ID: "weekly", Label: id + " weekly", RemainingPercent: remaining, ResetAt: reset}},
+			}
+		}
+		path := publish(t, now, source("gemini", 14*time.Minute, 0), source("antigravity", 0, tc.remaining))
+		at := now
+		gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return at }, Warn: func(string) {}}
+		if got := gate.AllowSpawn("gemini-3"); got.Allowed {
+			t.Fatalf("a used-up daily window was let through: %s", got.Reason)
+		}
+		at = now.Add(2 * time.Minute)
+		if got := gate.AllowSpawn("gemini-3"); got.Allowed != tc.allowed || !got.Evaluated {
+			t.Errorf("%.0f%% on the fresher source: allowed %t, evaluated %t (%s)", tc.remaining, got.Allowed, got.Evaluated, got.Reason)
+		}
+	}
+}
+
+// A verdict that is judged again keeps to the floors it was published with.
+func TestSpawnGateRejudgesByThePublishedPolicy(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for floor, allowed := range map[float64]bool{0: true, 10: false} {
+		p := quota.ProviderQuota{Family: "openai", SourceID: "codex", Availability: quota.AvailabilityOK, UpdatedAt: now, Windows: []quota.Window{
+			{ID: "session", Label: "Session", RemainingPercent: 0, ResetAt: now.Add(time.Minute)},
+			{ID: "weekly", Label: "Weekly", RemainingPercent: 8, ResetAt: now.Add(72 * time.Hour)},
+		}}
+		snapshot := snapshotAt(now, p)
+		meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snapshot}, RefreshInterval: -1, Now: func() time.Time { return now }})
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "latest.json")
+		breaker := quota.NewBreaker(meter, quota.BreakerPolicy{HaltBelowRemainingPercent: floor})
+		if err := quota.WriteStateFile(path, quota.BuildState(snapshot, meter, breaker, now)); err != nil {
+			t.Fatal(err)
+		}
+		gate := &quota.SpawnGate{Path: path, Now: func() time.Time { return now.Add(2 * time.Minute) }, Warn: func(string) {}}
+		if got := gate.AllowSpawn("gpt-6"); got.Allowed != allowed || !got.Evaluated {
+			t.Errorf("halt floor %.0f%%: allowed %t, evaluated %t (%s)", floor, got.Allowed, got.Evaluated, got.Reason)
+		}
 	}
 }

@@ -72,6 +72,46 @@ func TestEvaluateUsesMostConstrainedWindow(t *testing.T) {
 	}
 }
 
+// A window whose reset time has already passed no longer reflects the
+// active quota period. CodexBar can report a stale exhausted window
+// alongside a healthy one that has already rolled over; Evaluate must
+// pick the active window, not the expired one, or a provider that has
+// actually reset gets classified as avoided (codex review on #1218).
+func TestEvaluateSkipsExpiredWindow(t *testing.T) {
+	now := time.Now()
+	snap := snapshotAt(now, readable("openai",
+		quota.Window{ID: "daily", Label: "Daily", RemainingPercent: 0, UsedPercent: 100, ResetAt: now.Add(-time.Hour)},
+		quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 60, UsedPercent: 40, ResetAt: now.Add(6 * 24 * time.Hour)},
+	))
+	got := quota.Evaluate(snap, "openai", now, quota.Policy{})
+	if got.RemainingPercent != 60 {
+		t.Errorf("RemainingPercent = %.1f, want 60 (expired window excluded)", got.RemainingPercent)
+	}
+	if got.ConstrainedWindow != "Weekly" {
+		t.Errorf("ConstrainedWindow = %q, want Weekly", got.ConstrainedWindow)
+	}
+	if got.Class != quota.ClassHealthy {
+		t.Errorf("Class = %q, want healthy", got.Class)
+	}
+}
+
+// When every window is expired, the family has no currently-binding
+// reading at all — not the same as reporting zero windows, but callers
+// treat it identically: unknown, never avoid.
+func TestEvaluateTreatsAllWindowsExpiredAsNoUsableWindow(t *testing.T) {
+	now := time.Now()
+	snap := snapshotAt(now, readable("openai",
+		quota.Window{ID: "daily", Label: "Daily", RemainingPercent: 0, UsedPercent: 100, ResetAt: now.Add(-time.Hour)},
+	))
+	got := quota.Evaluate(snap, "openai", now, quota.Policy{})
+	if got.Class != quota.ClassUnknown {
+		t.Errorf("Class = %q, want unknown when every window is expired", got.Class)
+	}
+	if !strings.Contains(got.Reason, "no usage windows") {
+		t.Errorf("Reason = %q, want it to say no usage windows", got.Reason)
+	}
+}
+
 // The fail-safe contract: every way of not knowing produces ClassUnknown,
 // never ClassAvoid. A provider nobody can read must keep routing.
 func TestEvaluateNeverAvoidsOnAMissingReading(t *testing.T) {
@@ -247,5 +287,80 @@ func TestBandHonoursTunedThresholdsOverQuartiles(t *testing.T) {
 	}
 	if got := quota.Band(decision); got != 3 {
 		t.Errorf("Band = %d, want 3", got)
+	}
+}
+
+// CodexBar keeps a provider's last windows when its refresh fails. The
+// published file must not offer those as a reading: the spawn gate looks at
+// Readable, and would report a stale plan as checked.
+func TestBuildStateMarksACarriedOverReadingUnreadable(t *testing.T) {
+	now := time.Now()
+	stale := readable("anthropic", quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 60, UsedPercent: 40})
+	stale.UpdatedAt = now.Add(-time.Hour)
+	fresh := readable("openai", quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 60, UsedPercent: 40})
+	fresh.UpdatedAt = now
+	snap := snapshotAt(now, stale, fresh)
+	meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+	if _, err := meter.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state := quota.BuildState(snap, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+	for family, want := range map[string]bool{"anthropic": false, "openai": true} {
+		p, ok := state.Provider(family)
+		if !ok || p.Readable != want {
+			t.Errorf("%s: found %t, readable %t, want readable %t (%s)", family, ok, p.Readable, want, p.Reason)
+		}
+	}
+	if p, _ := state.Provider("anthropic"); p.Availability != string(quota.AvailabilityUnavailable) {
+		t.Errorf("stale plan published as %q", p.Availability)
+	}
+}
+
+// A plan nobody could read has windows worth keeping for diagnosis, but no
+// verdict. A burn-rate warning or a reset time beside it would read as one.
+func TestBuildStatePublishesNoWarningForAnUnreadablePlan(t *testing.T) {
+	now := time.Now()
+	stale := readable("openai", quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 5, UsedPercent: 95, ResetAt: now.Add(time.Hour)})
+	stale.UpdatedAt = now.Add(-time.Hour)
+	stale.Pace = &quota.Pace{DeltaPercent: 40, Summary: "runs out in 10m", Window: "weekly"}
+	fresh := stale
+	fresh.Family, fresh.UpdatedAt = "anthropic", now
+	snap := snapshotAt(now, stale, fresh)
+	meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+	if _, err := meter.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state := quota.BuildState(snap, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+
+	p, _ := state.Provider("openai")
+	if p.Readable || p.Overspending || p.PaceSummary != "" || p.PaceWindow != "" || p.ResetsAt != nil {
+		t.Errorf("unreadable plan published a warning or a reset: %+v", p)
+	}
+	if len(p.Windows) != 1 {
+		t.Errorf("unreadable plan lost its windows: %+v", p)
+	}
+	if p, _ = state.Provider("anthropic"); !p.Readable || !p.Overspending || p.PaceSummary == "" || p.ResetsAt == nil {
+		t.Errorf("readable plan lost its warning or its reset: %+v", p)
+	}
+}
+
+// CodexBar can hand over a session that has reset since it was sampled. The
+// session's burn rate is over too, and must not open the breaker for the week.
+func TestBuildStateIgnoresTheBurnRateOfAWindowThatHasReset(t *testing.T) {
+	now := time.Now()
+	for reset, burning := range map[time.Duration]bool{0: false, time.Hour: true} {
+		p := readable("openai",
+			quota.Window{ID: "session", Label: "Session", RemainingPercent: 50, UsedPercent: 50, ResetAt: now.Add(reset)},
+			quota.Window{ID: "weekly", Label: "Weekly", RemainingPercent: 18, UsedPercent: 82, ResetAt: now.Add(72 * time.Hour)})
+		p.UpdatedAt, p.Pace = now, &quota.Pace{DeltaPercent: 40, Summary: "runs out in 10m", Window: "session"}
+		snap := snapshotAt(now, p)
+		meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := quota.BuildState(snap, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now).Provider("openai")
+		if (got.BreakerState == string(quota.BreakerOpen)) != burning || got.Overspending != burning || (got.PaceSummary != "") != burning {
+			t.Errorf("session resets in %s: %+v", reset, got)
+		}
 	}
 }

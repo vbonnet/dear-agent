@@ -26,7 +26,9 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-05** When a dashboard provider is parsed, the system shall map its source identifier to a provider family through the configured alias table and shall fall back to the source identifier when no alias matches.
 
-**LLM-QUOTA-06** When a dashboard provider reports at least one usage window, the system shall classify it as readable regardless of any accompanying error.
+**LLM-QUOTA-06** When a dashboard source has not been explicitly disabled and reports at least one usage window for a budget, the system shall classify that budget as readable regardless of any accompanying error.
+
+**LLM-QUOTA-48** When a dashboard source is explicitly disabled, the system shall treat its own and partner budgets as disabled and retain their windows only for diagnosis.
 
 **LLM-QUOTA-07** When a dashboard provider reports no usage window, the system shall classify it as disabled, authentication-required, or unavailable, and shall never classify it as exhausted.
 
@@ -60,7 +62,9 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-22** When a burn-rate read fails, the system shall retain the quota windows already parsed.
 
-**LLM-QUOTA-23** When a provider reports burn rate for more than one window, the system shall retain the reading that will exhaust first.
+**LLM-QUOTA-23** When a provider reports burn rate for more than one window, the system shall put the reading that will exhaust first ahead, and those with no estimate after the others by the size of the overspend.
+
+**LLM-QUOTA-44** When a pace window omits its reset forecast or reports it as null, the system shall ignore that window while retaining complete forecasts, including explicit negative forecasts.
 
 **LLM-QUOTA-24** When a provider's remaining quota is at or below the halt floor, the system shall open the guardrail for that provider.
 
@@ -94,11 +98,26 @@ loses a candidate slot. See `docs/adr/ADR-038-codexbar-quota-routing.md`.
 
 **LLM-QUOTA-39** When a spawn is allowed because the guardrail could not evaluate it, the system shall announce the cause on an operator-visible channel.
 
+**LLM-QUOTA-40** When a published reading is consulted, the system shall treat a provider whose own sample is past the gating age as unreadable, whatever the age of the reading around it.
+
+**LLM-QUOTA-41** When the window behind a published verdict has reset, the system shall judge the provider by its windows that are still running and the guardrail policy it was published with, and shall treat it as unreadable when there are none.
+
+**LLM-QUOTA-42** When several sources feed one provider family, the system shall judge and publish each source's budget as an entry of its own, and shall go by the entry that holds back the most work, then by the one with the least left.
+
+**LLM-QUOTA-43** When a new reading has no newer sample from a source whose published guardrail is open, the system shall carry that source's entry over with its original sample time unless the source is explicitly disabled or the previous dashboard is dated in the future. Disabling a source clears its own and partner refusals even if the dashboard omits its partner windows. Other sources keep their own limits.
+
+**LLM-QUOTA-45** When the window a burn rate was measured on has reset, the system shall judge the provider by its other overspent windows, if any, and otherwise without a burn rate, both when publishing and when a published reading is consulted, even while the constrained window is still running.
+
+**LLM-QUOTA-46** When a provider has no usable reading, the system shall publish its windows for diagnosis and no burn-rate warning or reset time for it.
+
+**LLM-QUOTA-47** When a source reports a separate budget for the Claude and GPT models that Antigravity offers, the system shall publish it as a plan of its own, with the burn rates measured on its windows, and shall not count it for or against the Gemini one.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/llm_runtime_guardrails.feature`
 - Package tests: `pkg/llm/quota/codexbar_test.go`
 - Package tests: `pkg/llm/quota/policy_test.go`
+- Package tests: `pkg/llm/quota/pace_forecast_test.go`
 - Package tests: `pkg/llm/quota/meter_test.go`
 - Package tests: `pkg/llm/quota/breaker_test.go`
 - Package tests: `pkg/llm/quota/spawngate_test.go`

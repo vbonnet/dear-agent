@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -42,16 +44,27 @@ type State struct {
 	Source        string `json:"source"`
 	SourceVersion string `json:"sourceVersion,omitempty"`
 
-	// Providers is one entry per provider family.
+	// Guardrail is the policy behind the verdicts, left out when it is the
+	// default. A verdict whose evidence runs out is judged by it again.
+	Guardrail BreakerPolicy `json:"guardrail,omitzero"`
+
+	// Providers is one entry per budget. Several sources can feed a family; the
+	// one that binds it is written first, for readers that take the first match.
 	Providers []ProviderState `json:"providers"`
 }
 
-// ProviderState is the published reading for one provider family.
+// ProviderState is the published reading of one source's budget for a provider
+// family.
 type ProviderState struct {
+	// UpdatedAt is when this plan was last sampled. It can be earlier than the
+	// dashboard, and each plan expires on its own clock.
+	UpdatedAt time.Time `json:"updatedAt,omitzero"`
+
 	// Family is the dear-agent provider family, the key callers join on.
 	Family string `json:"family"`
 
-	// SourceID is the meter's own provider name, for diagnostics.
+	// SourceID is the meter's own provider name. Only a newer reading from the
+	// same source can take back what this one says.
 	SourceID string `json:"sourceId"`
 
 	// Plan is the subscription tier, when reported.
@@ -90,12 +103,24 @@ type ProviderState struct {
 	// PaceSummary is the meter's own burn-rate sentence, when it has one.
 	PaceSummary string `json:"paceSummary,omitempty"`
 
+	// PaceWindow is the ID of the window that burn rate was measured on.
+	PaceWindow string `json:"paceWindow,omitempty"`
+
+	// OtherPaces are the burn rates that count once PaceWindow has ended.
+	OtherPaces []PaceState `json:"otherPaces,omitempty"`
+
 	// Reason is the one-line explanation behind BreakerState.
 	Reason string `json:"reason"`
 
 	// Windows is every sub-budget, so a consumer can render detail
 	// without a second read.
 	Windows []WindowState `json:"windows"`
+}
+
+// PaceState is one published burn rate that will not reach its reset.
+type PaceState struct {
+	Window  string `json:"window,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 // WindowState is one published sub-budget.
@@ -119,17 +144,155 @@ func (s *State) Age(now time.Time) time.Duration {
 	return 0
 }
 
-// Provider returns one family's published reading.
+// Provider returns the published reading that binds one family.
 func (s *State) Provider(family string) (ProviderState, bool) {
 	if s == nil {
 		return ProviderState{}, false
 	}
+	var binding ProviderState
+	found := false
 	for _, p := range s.Providers {
-		if p.Family == family {
-			return p, true
+		if p.Family == family && (!found || p.binds(binding)) {
+			binding, found = p, true
 		}
 	}
-	return ProviderState{}, false
+	return binding, found
+}
+
+// binds reports whether p, rather than other, is what their family goes by: the
+// one that holds back the most work, then the one with the least left.
+func (p ProviderState) binds(other ProviderState) bool {
+	if p.Readable != other.Readable {
+		return p.Readable
+	}
+	if !p.Readable {
+		return p.Availability == string(AvailabilityAuthRequired) && other.Availability != p.Availability
+	}
+	if a, b := BreakerState(p.BreakerState).severity(), BreakerState(other.BreakerState).severity(); a != b {
+		return a > b
+	}
+	return p.RemainingPercent < other.RemainingPercent
+}
+
+// At returns the reading as it stands now. The file fixes each verdict when it
+// is written, but the evidence behind a verdict runs out on its own clock: one
+// plan's sample can pass maxAge while the others are fresh, and the window that
+// bound a plan can reset before the next refresh. A plan with no evidence left
+// comes back unreadable. A maxAge of zero or less accepts any age.
+func (s *State) At(now time.Time, maxAge time.Duration) *State {
+	if s == nil {
+		return nil
+	}
+	current := *s
+	current.Providers = make([]ProviderState, 0, len(s.Providers))
+	for _, p := range s.Providers {
+		current.Providers = append(current.Providers, p.at(now, s.GeneratedAt, maxAge, s.Guardrail))
+	}
+	current.sort()
+	return &current
+}
+
+// sort groups the entries by family, the binding one first.
+func (s *State) sort() {
+	slices.SortStableFunc(s.Providers, func(a, b ProviderState) int {
+		switch {
+		case a.Family != b.Family:
+			return strings.Compare(a.Family, b.Family)
+		case a.binds(b):
+			return -1
+		case b.binds(a):
+			return 1
+		}
+		return 0
+	})
+}
+
+func (p ProviderState) at(now, generatedAt time.Time, maxAge time.Duration, guardrail BreakerPolicy) ProviderState {
+	if !p.Readable {
+		return p
+	}
+	if sampled := firstTime(p.UpdatedAt, generatedAt); maxAge > 0 && !sampled.IsZero() {
+		switch age := now.Sub(sampled); {
+		case age > maxAge:
+			return p.unreadable(fmt.Sprintf("%s reading is %s old, past the %s limit", p.Family, age.Round(time.Second), maxAge))
+		case age < 0:
+			return p.unreadable(p.Family + " reading is dated in the future")
+		}
+	}
+	reset := p.ResetsAt != nil && !now.Before(*p.ResetsAt)
+	q := p.quota()
+	if !reset && !q.paceEnded(now) {
+		return p
+	}
+	if current, ok := p.rejudge(q, now, guardrail); ok {
+		return current
+	}
+	if reset {
+		return p.unreadable(fmt.Sprintf("%s has no reading since its window reset at %s", p.Family, p.ResetsAt.Format(time.RFC3339)))
+	}
+	return p.unreadable(p.Family + " has no window still running")
+}
+
+// quota turns a published entry back into the reading it came from.
+func (p ProviderState) quota() ProviderQuota {
+	q := ProviderQuota{Family: p.Family, Availability: AvailabilityOK}
+	for _, w := range p.Windows {
+		window := Window{ID: w.ID, Label: w.Label, RemainingPercent: w.RemainingPercent, UsedPercent: w.UsedPercent}
+		if w.ResetAt != nil {
+			window.ResetAt = *w.ResetAt
+		}
+		q.Windows = append(q.Windows, window)
+	}
+	if p.Overspending {
+		q.Pace = &Pace{Summary: p.PaceSummary, Window: p.PaceWindow}
+		for _, other := range p.OtherPaces {
+			q.Pace.Others = append(q.Pace.Others, &Pace{Summary: other.Summary, Window: other.Window})
+		}
+	}
+	return q
+}
+
+// rejudge replaces a verdict whose own evidence has run out, going by the
+// windows that are still running. It reports false when none are.
+func (p ProviderState) rejudge(q ProviderQuota, now time.Time, guardrail BreakerPolicy) (ProviderState, bool) {
+	// A burn rate that names no window belonged to the verdict that just ended,
+	// as far as anyone knows.
+	pace := q.livePace(now).only(func(rung *Pace) bool {
+		_, named := q.window(rung.Window)
+		return named
+	})
+	decision := evaluateSource(q, now, Policy{MaxSnapshotAge: -1})
+	if !decision.Known() {
+		return p, false
+	}
+	p.setPace(pace)
+	verdict := (&Breaker{policy: guardrail}).verdictFor(decision, pace)
+	p.RoutingClass, p.BreakerState, p.Reason = string(decision.Class), string(verdict.State), verdict.Reason
+	p.RemainingPercent, p.ConstrainedWindow = decision.RemainingPercent, decision.ConstrainedWindow
+	p.ResetsAt = nil
+	if !decision.ResetsAt.IsZero() {
+		p.ResetsAt = &decision.ResetsAt
+	}
+	return p, true
+}
+
+func (p *ProviderState) setPace(pace *Pace) {
+	p.Overspending, p.PaceSummary, p.PaceWindow, p.OtherPaces = pace.Overspending(), "", "", nil
+	if pace == nil {
+		return
+	}
+	p.PaceSummary, p.PaceWindow = pace.Summary, pace.Window
+	for _, other := range pace.Others {
+		p.OtherPaces = append(p.OtherPaces, PaceState{Window: other.Window, Summary: other.Summary})
+	}
+}
+
+func (p ProviderState) unreadable(reason string) ProviderState {
+	p.Readable, p.Availability = false, string(AvailabilityUnavailable)
+	p.RoutingClass, p.BreakerState, p.Reason = string(ClassUnknown), string(BreakerClosed), reason
+	p.ResetsAt = nil
+	p.setPace(nil)
+	return p
 }
 
 // DefaultStateFilePath resolves the published state file's location,
@@ -159,27 +322,38 @@ func BuildState(snapshot *Snapshot, meter *Meter, breaker *Breaker, now time.Tim
 	state.GeneratedAt = snapshot.GeneratedAt
 	state.Source = snapshot.Source
 	state.SourceVersion = snapshot.SourceVersion
+	if breaker != nil {
+		state.Guardrail = breaker.policy
+	}
 
 	for _, p := range snapshot.Providers {
-		decision := meter.DecisionFor(p.Family)
-		verdict := breaker.Evaluate(p.Family)
+		decision := meter.DecisionForSource(p, snapshot.GeneratedAt)
+		verdict := breaker.verdictOn(p, decision)
 		entry := ProviderState{
 			Family:            p.Family,
 			SourceID:          p.SourceID,
 			Plan:              p.Plan,
-			Readable:          p.Availability.Known(),
+			Readable:          decision.Known(),
 			Availability:      string(p.Availability),
 			RoutingClass:      string(decision.Class),
 			BreakerState:      string(verdict.State),
 			RemainingPercent:  decision.RemainingPercent,
 			ConstrainedWindow: decision.ConstrainedWindow,
-			Overspending:      p.Pace.Overspending(),
 			Reason:            verdict.Reason,
 		}
-		if p.Pace != nil {
-			entry.PaceSummary = p.Pace.Summary
+		// An undated plan is as old as the dashboard that carried it.
+		entry.UpdatedAt = firstTime(p.UpdatedAt, snapshot.GeneratedAt)
+		if p.Availability.Known() && !decision.Known() {
+			// Windows arrived, but they are stale or already reset. That is
+			// no usable reading, and a consumer must not see it as one.
+			entry.Availability = string(AvailabilityUnavailable)
 		}
-		if !verdict.ResetsAt.IsZero() {
+		// A plan nobody could read keeps its windows for diagnosis, but a
+		// burn-rate warning or a reset time beside them would look current.
+		if entry.Readable {
+			entry.setPace(p.livePace(now))
+		}
+		if entry.Readable && !verdict.ResetsAt.IsZero() {
 			resets := verdict.ResetsAt
 			entry.ResetsAt = &resets
 		}
@@ -211,6 +385,7 @@ func WriteStateFile(path string, state *State) error {
 	if state == nil {
 		return errors.New("quota: refusing to write a nil state")
 	}
+	state.sort()
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("quota: create state directory %s: %w", dir, err)

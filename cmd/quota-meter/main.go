@@ -157,7 +157,7 @@ func buildReport(snapshot *quota.Snapshot, meter *quota.Meter, cfg config) repor
 		rep.SourceStaleAfterSeconds = snapshot.StaleAfter.Seconds()
 		rep.Stale = cfg.maxAge > 0 && snapshot.Age(now) > cfg.maxAge
 		for _, p := range snapshot.Providers {
-			rep.Providers = append(rep.Providers, buildProvider(p, meter))
+			rep.Providers = append(rep.Providers, buildProvider(p, meter.DecisionForSource(p, snapshot.GeneratedAt)))
 		}
 	}
 	if cfg.showRoles {
@@ -168,8 +168,7 @@ func buildReport(snapshot *quota.Snapshot, meter *quota.Meter, cfg config) repor
 	return rep
 }
 
-func buildProvider(p quota.ProviderQuota, meter *quota.Meter) providerReport {
-	decision := meter.DecisionFor(p.Family)
+func buildProvider(p quota.ProviderQuota, decision quota.Decision) providerReport {
 	out := providerReport{
 		Family:            p.Family,
 		SourceID:          p.SourceID,

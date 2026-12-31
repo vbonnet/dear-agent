@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,8 +47,9 @@ func TestParseCodexBarDashboardLiveCapture(t *testing.T) {
 	if want := 180 * time.Second; snapshot.StaleAfter != want {
 		t.Errorf("StaleAfter = %v, want %v", snapshot.StaleAfter, want)
 	}
-	if len(snapshot.Providers) != 3 {
-		t.Fatalf("got %d providers, want 3", len(snapshot.Providers))
+	// Three sources, one of which reports two budgets.
+	if len(snapshot.Providers) != 4 {
+		t.Fatalf("got %d providers, want 4", len(snapshot.Providers))
 	}
 }
 
@@ -103,6 +106,150 @@ func TestParseCodexBarDashboardExcludesForeignWindowsFromGeminiFamily(t *testing
 	}
 	if strings.Contains(strings.ToLower(worst.Label), "claude") || strings.Contains(strings.ToLower(worst.Label), "gpt") {
 		t.Errorf("MostConstrained picked a foreign window: %+v", worst)
+	}
+}
+
+func TestDashboardKeepsPartnerWindowEvidenceSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, note string
+		readable           bool
+	}{
+		{"only a partner window", `"enabled":true`, "", true},
+		{"flag omitted", `"name":"Antigravity"`, "", true},
+		{"partial failure", `"enabled":true,"error":{"message":"cost refresh timed out"}`, "cost refresh timed out", true},
+		{"source error with a usable window", `"enabled":true,"error":{"message":"Not logged in to Gemini."}`, "Not logged in to Gemini.", true},
+		{"disabled with cached windows", `"enabled":false`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := `{"schemaVersion":1,"providers":[{"id":"antigravity",` + tc.source + `,
+				"windows":[{"kind":"weekly","label":"Claude/GPT weekly","remainingPercent":0}]}]}`
+			s, err := quota.ParseCodexBarDashboard([]byte(data), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if own, ok := s.Provider("gemini"); !ok || own.Availability.Known() {
+				t.Errorf("partner window credited to Gemini: %+v", own)
+			}
+			p, ok := s.Provider(quota.PartnerFamily)
+			if !tc.readable {
+				if !ok || p.Availability != quota.AvailabilityDisabled || len(p.Windows) != 1 {
+					t.Errorf("disabled source should retain its window only for diagnosis: %+v", p)
+				}
+				return
+			}
+			if !ok || !p.Availability.Known() || len(p.Windows) != 1 || p.Note != tc.note {
+				t.Errorf("want a readable partner with note %q, got %+v", tc.note, p)
+			}
+		})
+	}
+}
+
+func TestDisabledSourceCannotExhaustEitherBudget(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	data := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%q,"providers":[
+		{"id":"antigravity","enabled":false,"windows":[
+			{"kind":"session","label":"Gemini","remainingPercent":0},
+			{"kind":"weekly","label":"Claude/GPT","remainingPercent":0}]}]}`, now.Format(time.RFC3339))
+	s, err := quota.ParseCodexBarDashboard([]byte(data), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range []string{"gemini", quota.PartnerFamily} {
+		d := quota.Evaluate(s, family, now, quota.Policy{})
+		if d.Known() || d.Availability != quota.AvailabilityDisabled {
+			t.Errorf("disabled %s affected routing: %+v", family, d)
+		}
+	}
+}
+
+func TestSourceStatusOutranksCachedSampleAge(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, offset := range []time.Duration{-time.Hour, time.Hour} {
+		t.Run(offset.String(), func(t *testing.T) {
+			data := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%[1]q,"providers":[
+				{"id":"antigravity","enabled":false,"updatedAt":%[2]q,"windows":[
+					{"kind":"session","label":"Gemini","remainingPercent":0},
+					{"kind":"weekly","label":"Claude/GPT","remainingPercent":0}]},
+				{"id":"claude","updatedAt":%[2]q,"error":{"message":"Not logged in"}},
+				{"id":"codex","updatedAt":%[2]q,"windows":[{"kind":"session","remainingPercent":0}]}]}`,
+				now.Format(time.RFC3339), now.Add(offset).Format(time.RFC3339))
+			s, err := quota.ParseCodexBarDashboard([]byte(data), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meter := quota.New(quota.Options{Reader: quota.CodexBarReader{}, Now: func() time.Time { return now }})
+			state := quota.BuildState(s, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+			ageReason := "future"
+			if offset < 0 {
+				ageReason = "old"
+			}
+			for _, tc := range []struct {
+				family string
+				want   quota.Availability
+				reason string
+				stale  bool
+			}{
+				{"gemini", quota.AvailabilityDisabled, "disabled", false},
+				{quota.PartnerFamily, quota.AvailabilityDisabled, "disabled", false},
+				{"anthropic", quota.AvailabilityAuthRequired, "credentials", false},
+				{"openai", quota.AvailabilityUnavailable, ageReason, offset < 0},
+			} {
+				d := quota.Evaluate(s, tc.family, now, quota.Policy{})
+				if d.Stale != tc.stale {
+					t.Errorf("%s stale = %t, want %t", tc.family, d.Stale, tc.stale)
+				}
+				if d.Known() || d.Availability != tc.want || !strings.Contains(d.Reason, tc.reason) {
+					t.Errorf("decision for %s: got %s (%s), want %s and no routing advice", tc.family, d.Availability, d.Reason, tc.want)
+				}
+				p, ok := state.Provider(tc.family)
+				if !ok || p.Readable || p.Availability != string(tc.want) || !strings.Contains(p.Reason, tc.reason) {
+					t.Errorf("published %s: got %s (%s), want %s and no usable reading", tc.family, p.Availability, p.Reason, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// Antigravity's Claude and GPT models draw on a budget of their own, so it is a
+// plan of its own. Either one can be empty while the other has room.
+func TestParseCodexBarDashboardKeepsThePartnerBudgetApart(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct{ gemini, partner float64 }{{0, 70}, {70, 0}} {
+		dashboard := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":%[1]q,"host":{"codexBarVersion":"0.45.2"},"providers":[
+			{"id":"antigravity","enabled":true,"updatedAt":%[1]q,"windows":[
+				{"kind":"session","label":"Gemini Models","remainingPercent":%[2]v},{"kind":"weekly","label":"Claude/GPT weekly","remainingPercent":%[3]v}]}]}`,
+			now.Format(time.RFC3339), tc.gemini, tc.partner)
+		usage := `[{"provider":"antigravity","pace":{
+			"primary":{"deltaPercent":40,"willLastToReset":false},"secondary":{"deltaPercent":50,"willLastToReset":false},"tertiary":{"deltaPercent":30,"willLastToReset":false}}}]`
+		reader := quota.CodexBarReader{Runner: &fakeRunner{out: []byte(dashboard), paceOut: []byte(usage)}}
+		snapshot, err := reader.Read(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for family, want := range map[string]float64{"gemini": tc.gemini, quota.PartnerFamily: tc.partner} {
+			p, ok := snapshot.Provider(family)
+			if !ok || len(p.Windows) != 1 || p.Windows[0].RemainingPercent != want || p.SourceID != "antigravity" || !p.UpdatedAt.Equal(now) {
+				t.Errorf("%s: want one window at %v%%, got %+v", family, want, p)
+			}
+			// A burn rate goes with the budget that has its window. One on a
+			// window nobody lists stays with the plan's own.
+			var burning []string
+			if p.Pace != nil {
+				for _, pace := range append([]*quota.Pace{p.Pace}, p.Pace.Others...) {
+					burning = append(burning, pace.Window)
+				}
+			}
+			if want := map[string][]string{"gemini": {"session", ""}, quota.PartnerFamily: {"weekly"}}[family]; !slices.Equal(burning, want) {
+				t.Errorf("%s: burn rates on %q, want %q", family, burning, want)
+			}
+		}
+	}
+	snapshot, err := quota.ParseCodexBarDashboard(liveFixture(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := snapshot.Provider(quota.PartnerFamily); len(p.Windows) != 3 {
+		t.Errorf("live capture: %+v", p)
 	}
 }
 
@@ -263,6 +410,136 @@ func TestParseCodexBarDashboardTakesMostConstrainedWhenBothSourcesReadable(t *te
 	}
 	if worst.RemainingPercent != 12 {
 		t.Errorf("RemainingPercent = %.1f, want 12 (the tighter of the two sources)", worst.RemainingPercent)
+	}
+}
+
+// An exhausted window that has already reset says nothing about the period that
+// is running, so its source must not bind the family on the strength of it
+// (codex review on #1218, fourth pass).
+func TestExpiredWindowsDoNotDecideWhichSourceBinds(t *testing.T) {
+	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","providers":[
+	  {"id":"gemini","enabled":true,"windows":[
+	    {"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100,"resetAt":"2025-12-31T00:00:00Z"},
+	    {"kind":"weekly","label":"Gemini weekly","remainingPercent":80,"usedPercent":20,"resetAt":"2026-01-08T00:00:00Z"}
+	  ]},
+	  {"id":"antigravity","enabled":true,"windows":[
+	    {"kind":"weekly","label":"Antigravity weekly","remainingPercent":10,"usedPercent":90,"resetAt":"2026-01-08T00:00:00Z"}
+	  ]}
+	]}`
+	snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	gemini, ok := snapshot.Provider("gemini")
+	if !ok {
+		t.Fatal("no gemini entry")
+	}
+	worst, ok := gemini.MostConstrainedActive(snapshot.GeneratedAt)
+	if !ok {
+		t.Fatal("no active windows")
+	}
+	if worst.RemainingPercent != 10 {
+		t.Errorf("RemainingPercent = %.1f, want 10 (antigravity's active reading, not gemini's expired 0%%"+
+			" or its own active 80%%)", worst.RemainingPercent)
+	}
+}
+
+// Both sources bind the family, so when the tighter one's window resets the
+// other one's limit is what counts (codex review on #1720).
+func TestTheOtherSourcesLimitCountsAfterAReset(t *testing.T) {
+	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T00:00:00Z","providers":[
+	  {"id":"gemini","enabled":true,"updatedAt":"2026-01-01T00:00:00Z","windows":[
+	    {"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100,"resetAt":"2026-01-01T00:01:00Z"},
+	    {"kind":"weekly","label":"Gemini weekly","remainingPercent":80,"usedPercent":20,"resetAt":"2026-01-08T00:00:00Z"}
+	  ]},
+	  {"id":"antigravity","enabled":true,"updatedAt":"2025-12-31T23:58:00Z","windows":[
+	    {"kind":"weekly","label":"weekly","remainingPercent":10,"usedPercent":90,"resetAt":"2026-01-08T00:00:00Z"}
+	  ]}
+	]}`
+	snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	for after, want := range map[time.Duration]float64{0: 0, 2 * time.Minute: 10} {
+		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt.Add(after), quota.Policy{}); !d.Known() || d.RemainingPercent != want {
+			t.Errorf("after %s: %+v, want %.0f%%", after, d, want)
+		}
+	}
+}
+
+// A source CodexBar failed to refresh keeps its last windows. Its old 0% must
+// not stand in for the source that did answer, unless the caller's own policy
+// accepts readings that old.
+func TestParseCodexBarDashboardPrefersTheSourceThatIsUpToDate(t *testing.T) {
+	payload := `{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[
+	  {"id":"gemini","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100}]},
+	  {"id":"antigravity","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":40,"usedPercent":60}]}
+	]}`
+	snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	for maxAge, want := range map[time.Duration]float64{0: 40, 4 * time.Hour: 0, -1: 0} {
+		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{MaxSnapshotAge: maxAge}); !d.Known() || d.RemainingPercent != want {
+			t.Errorf("max age %s: %+v, want %.0f%%", maxAge, d, want)
+		}
+	}
+}
+
+// Vertex AI makes three sources for one family. The freshest must not make an
+// old one look new, whatever order CodexBar lists them in.
+func TestEachSourceKeepsItsOwnSampleTime(t *testing.T) {
+	sources := []string{
+		`{"id":"gemini","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"daily","label":"Gemini daily","remainingPercent":0,"usedPercent":100}]}`,
+		`{"id":"antigravity","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":40,"usedPercent":60}]}`,
+		`{"id":"vertexai","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":80,"usedPercent":20}]}`,
+	}
+	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		payload := fmt.Sprintf(`{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[%s,%s,%s]}`, sources[order[0]], sources[order[1]], sources[order[2]])
+		snapshot, err := quota.ParseCodexBarDashboard([]byte(payload), nil)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if d := quota.Evaluate(snapshot, "gemini", snapshot.GeneratedAt, quota.Policy{}); !d.Known() || d.RemainingPercent != 40 {
+			t.Errorf("order %v: %+v, want antigravity's 40%%", order, d)
+		}
+	}
+}
+
+// One source with no sample time, or an impossible one, must not spoil the date
+// of the source beside it (review on #1720).
+func TestParseCodexBarDashboardDatesAFamilyByItsUsableSource(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	const (
+		undated = `{"id":"codex","enabled":true,"windows":[{"kind":"weekly","label":"weekly","remainingPercent":30,"usedPercent":70}]}`
+		old     = `{"id":"openai","enabled":true,"updatedAt":"2026-01-01T09:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":0,"usedPercent":100}]}`
+		fresh   = `{"id":"codex","enabled":true,"updatedAt":"2026-01-01T12:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":20,"usedPercent":80}]}`
+		future  = `{"id":"openai","enabled":true,"updatedAt":"2026-01-01T13:00:00Z","windows":[{"kind":"weekly","label":"weekly","remainingPercent":0,"usedPercent":100}]}`
+	)
+	for name, tc := range map[string]struct {
+		first, second string
+		want          float64
+	}{
+		"undated, then old":  {undated, old, 30},
+		"old, then undated":  {old, undated, 30},
+		"fresh, then future": {fresh, future, 20},
+		"future, then fresh": {future, fresh, 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshot, err := quota.ParseCodexBarDashboard(fmt.Appendf(nil, `{"schemaVersion":1,"generatedAt":"2026-01-01T12:00:00Z","providers":[%s,%s]}`, tc.first, tc.second), nil)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snapshot}, RefreshInterval: -1, Now: func() time.Time { return now }})
+			if _, err := meter.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			state := quota.BuildState(snapshot, meter, quota.NewBreaker(meter, quota.BreakerPolicy{}), now)
+			p, _ := state.Provider("openai")
+			if !p.Readable || p.RemainingPercent != tc.want || !p.UpdatedAt.Equal(now) {
+				t.Errorf("published %.0f%%, readable %t, dated %s (%s), want %.0f%% dated %s", p.RemainingPercent, p.Readable, p.UpdatedAt, p.Reason, tc.want, now)
+			}
+		})
 	}
 }
 
@@ -504,6 +781,9 @@ func TestParseCodexBarPaceTakesTheMostPressingRung(t *testing.T) {
 	if byID["codex"].DeltaPercent != 39 {
 		t.Errorf("DeltaPercent = %v, want the worst rung's 39", byID["codex"].DeltaPercent)
 	}
+	if byID["codex"].Window != "weekly" {
+		t.Errorf("Window = %q, want the week the worst rung was measured on", byID["codex"].Window)
+	}
 }
 
 func TestNilPaceIsNotOverspending(t *testing.T) {
@@ -522,5 +802,76 @@ func TestCodexBarReaderReportsCommandFailure(t *testing.T) {
 	}
 	if snapshot != nil {
 		t.Error("want a nil snapshot on failure")
+	}
+}
+
+// ADR-038 requires every consumer to reject CodexBar versions below
+// the audited minimum before acting on a reading.
+func TestMeetsMinCodexBarVersion(t *testing.T) {
+	tests := []struct {
+		name      string
+		installed string
+		want      bool
+	}{
+		{name: "audited version", installed: "0.49.0", want: true},
+		{name: "well above the floor", installed: "0.49.2", want: true},
+		{name: "future major version", installed: "1.0.0", want: true},
+		{name: "below the floor", installed: "0.48.9", want: false},
+		{name: "well below the floor", installed: "0.30.0", want: false},
+		{name: "unparseable version does not meet the floor", installed: "not-a-version", want: false},
+		{name: "empty version does not meet the floor", installed: "", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := quota.MeetsMinCodexBarVersion(tt.installed); got != tt.want {
+				t.Errorf("MeetsMinCodexBarVersion(%q) = %t, want %t", tt.installed, got, tt.want)
+			}
+		})
+	}
+}
+
+// A provider can overspend on two windows at once. The breaker names the worse
+// one, and the other has to be there when that one resets.
+func TestParseCodexBarPaceKeepsEveryOverspentWindow(t *testing.T) {
+	byID, err := quota.ParseCodexBarPace([]byte(`[{"provider":"codex","pace":{
+	  "primary":{"deltaPercent":50,"willLastToReset":false,"summary":"session"},
+	  "secondary":{"deltaPercent":30,"willLastToReset":false,"summary":"week"},
+	  "tertiary":{"deltaPercent":60,"willLastToReset":true,"summary":"fine"}}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pace := byID["codex"]
+	if pace == nil || pace.Window != "session" || len(pace.Others) != 1 || pace.Others[0].Window != "weekly" {
+		t.Errorf("%+v, want the session's burn rate and the week's behind it", pace)
+	}
+}
+
+// The burn rate that counts is the one whose window is empty first, however far
+// ahead of pace another is. One with no estimate comes after those with one.
+func TestParseCodexBarPacePutsTheFirstToRunOutFirst(t *testing.T) {
+	rung := func(delta, eta int) string {
+		return fmt.Sprintf(`{"deltaPercent":%d,"willLastToReset":false,"etaSeconds":%d,"summary":"%d in %d"}`, delta, eta, delta, eta)
+	}
+	const unknown = `{"deltaPercent":%d,"willLastToReset":false,"summary":"%d"}`
+	for name, tc := range map[string]struct {
+		session, weekly, first string
+	}{
+		"the week, at a smaller overspend":    {rung(50, 900), rung(20, 100), "weekly"},
+		"the session, at a smaller overspend": {rung(20, 100), rung(50, 900), "session"},
+		"together, at a larger overspend":     {rung(20, 100), rung(50, 100), "weekly"},
+		"the only one with an estimate":       {fmt.Sprintf(unknown, 50, 50), rung(20, 900), "weekly"},
+		"none with an estimate":               {fmt.Sprintf(unknown, 50, 50), fmt.Sprintf(unknown, 20, 20), "session"},
+		"nothing between them":                {rung(20, 100), rung(20, 100), "session"},
+	} {
+		for range 10 { // The order of a JSON object is lost.
+			byID, err := quota.ParseCodexBarPace(fmt.Appendf(nil, `[{"provider":"codex","pace":{"primary":%s,"secondary":%s,"tertiary":{"deltaPercent":90,"willLastToReset":true}}}]`, tc.session, tc.weekly))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := byID["codex"]; p.Window != tc.first || len(p.Others) != 1 || p.Others[0].Window == tc.first {
+				t.Errorf("%s: %+v, want the %s one", name, p, tc.first)
+				break
+			}
+		}
 	}
 }

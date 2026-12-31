@@ -2,6 +2,7 @@ package quota_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,40 @@ func TestBreakerHaltsOnExhaustedHeadroom(t *testing.T) {
 	}
 	if got.ResetsAt.IsZero() {
 		t.Error("a refusal should say when the window resets")
+	}
+}
+
+// An expired window must not gate the breaker. CodexBar can carry a
+// stale exhausted window forward alongside a healthy one that has
+// already reset; picking the expired 0% reading would open the breaker
+// and refuse admission even though the actual period has room again
+// (codex review on #1218).
+func TestBreakerIgnoresAnExpiredWindow(t *testing.T) {
+	now := time.Now()
+	expired := quota.ProviderQuota{
+		Family:       "openai",
+		SourceID:     "openai",
+		Availability: quota.AvailabilityOK,
+		Windows: []quota.Window{
+			{ID: "daily", Label: "Daily", RemainingPercent: 0, UsedPercent: 100, ResetAt: now.Add(-time.Hour)},
+			{ID: "weekly", Label: "Weekly", RemainingPercent: 60, UsedPercent: 40, ResetAt: now.Add(6 * 24 * time.Hour)},
+		},
+	}
+	meter := quota.New(quota.Options{
+		Reader:          &stubReader{snapshot: &quota.Snapshot{Source: "test", GeneratedAt: now, Providers: []quota.ProviderQuota{expired}}},
+		RefreshInterval: -1,
+		Now:             func() time.Time { return now },
+	})
+	if _, err := meter.Refresh(context.Background()); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	b := quota.NewBreaker(meter, quota.BreakerPolicy{})
+	got := b.Evaluate("openai")
+	if got.State != quota.BreakerClosed {
+		t.Errorf("State = %q, want closed (expired window must not gate): %s", got.State, got.Reason)
+	}
+	if !got.Allowed {
+		t.Error("an active 60%% window must admit new work")
 	}
 }
 
@@ -252,4 +287,90 @@ func TestBreakerNegativeThrottleAllowanceBehavesAsClosed(t *testing.T) {
 			t.Fatal("a negative allowance must not refuse work")
 		}
 	}
+}
+
+// The source with the least left isn't always the one that stops the family:
+// another can be burning too fast to reach its reset.
+func TestBreakerHeedsTheBurnRateOfEverySource(t *testing.T) {
+	now := time.Now()
+	source := func(id string, left float64, pace *quota.Pace) quota.ProviderQuota {
+		p := readable("gemini", quota.Window{ID: "weekly", Label: id, RemainingPercent: left, ResetAt: now.Add(time.Hour)})
+		p.SourceID, p.Pace = id, pace
+		return p
+	}
+	burning := &quota.Pace{DeltaPercent: 40, Window: "weekly"}
+	unreadable := quota.ProviderQuota{Family: "gemini", SourceID: "vertexai", Availability: quota.AvailabilityUnavailable}
+	for _, tc := range []struct {
+		sources []quota.ProviderQuota
+		want    string
+		state   quota.BreakerState
+	}{
+		{[]quota.ProviderQuota{source("gemini", 18, burning), source("antigravity", 16, nil)}, "gemini", quota.BreakerOpen},
+		{[]quota.ProviderQuota{source("gemini", 18, burning), source("antigravity", 16, burning)}, "antigravity", quota.BreakerOpen},
+		{[]quota.ProviderQuota{source("gemini", 38, burning), source("antigravity", 36, burning)}, "antigravity", quota.BreakerThrottled},
+		{[]quota.ProviderQuota{source("gemini", 60, nil), source("antigravity", 50, nil), unreadable}, "antigravity", quota.BreakerClosed},
+	} {
+		for range 2 {
+			slices.Reverse(tc.sources)
+			checkBinding(t, now, tc.sources, tc.want, tc.state)
+		}
+	}
+}
+
+// checkBinding expects the breaker and the published file to name the same
+// source for the family, whatever order they come in.
+func checkBinding(t *testing.T, now time.Time, sources []quota.ProviderQuota, want string, state quota.BreakerState) {
+	t.Helper()
+	snap := snapshotAt(now, sources...)
+	meter := quota.New(quota.Options{Reader: &stubReader{snapshot: snap}, RefreshInterval: -1, Now: func() time.Time { return now }})
+	if _, err := meter.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	breaker := quota.NewBreaker(meter, quota.BreakerPolicy{})
+	if v := breaker.Evaluate("gemini"); v.State != state || v.Window != want || !v.ResetsAt.Equal(now.Add(time.Hour)) {
+		t.Errorf("breaker: %+v, want %s at %s", v, state, want)
+	}
+	if p, _ := quota.BuildState(snap, meter, breaker, now).Provider("gemini"); p.BreakerState != string(state) || p.SourceID != want {
+		t.Errorf("published: %+v, want %s at %s", p, state, want)
+	}
+}
+
+// A refresh can land while a verdict is being worked out. The verdict has to
+// come from the reading before it or the one after, not from some of each.
+func TestBreakerJudgesOneReading(t *testing.T) {
+	now := time.Now()
+	reader := &stubReader{}
+	meter := quota.New(quota.Options{Reader: reader, RefreshInterval: -1, Now: func() time.Time { return now }})
+	refresh := func(left float64, pace *quota.Pace) {
+		p := readable("gemini", quota.Window{ID: "session", RemainingPercent: left, ResetAt: now.Add(time.Hour)})
+		p.Pace = pace
+		reader.snapshot = snapshotAt(now, p)
+		if _, err := meter.Refresh(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	burning := &quota.Pace{DeltaPercent: 40, Window: "session"}
+	refresh(18, burning)
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				refresh(70, nil)
+				refresh(18, burning)
+			}
+		}
+	}()
+	breaker := quota.NewBreaker(meter, quota.BreakerPolicy{})
+	for range 20000 {
+		if v := breaker.Evaluate("gemini"); (v.RemainingPercent == 18) != (v.State == quota.BreakerOpen) {
+			t.Errorf("%.0f%% left and %s, which neither reading says", v.RemainingPercent, v.State)
+			break
+		}
+	}
+	close(done)
+	<-stopped
 }

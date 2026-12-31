@@ -90,6 +90,10 @@ type Decision struct {
 	// so an operator can see which sub-budget is binding.
 	ConstrainedWindow string
 
+	// ResetsAt is when that window refills. Zero when the source reported no
+	// reset.
+	ResetsAt time.Time
+
 	// Availability distinguishes a credential problem from exhaustion.
 	Availability Availability
 
@@ -104,7 +108,22 @@ type Decision struct {
 // Known reports whether the decision carries a usable quota reading.
 func (d Decision) Known() bool { return d.Class != ClassUnknown }
 
-// Evaluate reduces a snapshot to a verdict for one family.
+// binds reports whether d, rather than other, is what their family goes by. Each
+// source has a budget of its own, so the one with the least left stops the
+// family first. One that can't be read says nothing. If none can, a missing
+// sign-in is the part an operator can act on.
+func (d Decision) binds(other Decision) bool {
+	switch {
+	case d.Known() != other.Known():
+		return d.Known()
+	case d.Known():
+		return d.RemainingPercent < other.RemainingPercent
+	}
+	return d.Availability == AvailabilityAuthRequired && other.Availability != AvailabilityAuthRequired
+}
+
+// Evaluate reduces a snapshot to a verdict for one family, from the source that
+// binds it.
 //
 // It never returns ClassAvoid on the strength of a missing reading: a
 // nil snapshot, a stale snapshot, an unknown family, and an unreadable
@@ -139,9 +158,29 @@ func Evaluate(snapshot *Snapshot, family string, now time.Time, policy Policy) D
 		}
 	}
 
-	quota, ok := snapshot.Provider(family)
-	if !ok {
-		decision.Reason = fmt.Sprintf("no quota reading for family %q", family)
+	decision.Reason = fmt.Sprintf("no quota reading for family %q", family)
+	found := false
+	for _, source := range snapshot.Providers {
+		if source.Family != family {
+			continue
+		}
+		if d := evaluateSource(source, now, policy); !found || d.binds(decision) {
+			decision, found = d, true
+		}
+	}
+	return decision
+}
+
+// evaluateSource judges one source of a family. The caller has judged the age
+// of the snapshot around it.
+func evaluateSource(quota ProviderQuota, now time.Time, policy Policy) Decision {
+	family, maxAge := quota.Family, policy.maxAge()
+	decision := Decision{Family: family, Class: ClassUnknown, Availability: AvailabilityUnavailable}
+	// An opt-out or sign-in failure describes the current source. The
+	// timestamp on its last cached sample only matters for usable readings.
+	if !quota.Availability.Known() {
+		decision.Availability = quota.Availability
+		decision.Reason = availabilityReason(quota)
 		return decision
 	}
 	if maxAge > 0 && !quota.UpdatedAt.IsZero() {
@@ -151,25 +190,27 @@ func Evaluate(snapshot *Snapshot, family string, now time.Time, policy Policy) D
 		// AvailabilityOK as long as it has windows. Apply the same age
 		// limit to the provider's own UpdatedAt so a stale carried-over
 		// reading expires even though the snapshot's GeneratedAt is fresh.
-		if age := now.Sub(quota.UpdatedAt); age > maxAge {
+		switch age := now.Sub(quota.UpdatedAt); {
+		case age > maxAge:
 			decision.Stale = true
 			decision.Reason = fmt.Sprintf("%s reading is %s old, past the %s limit", family, age.Round(time.Second), maxAge)
+			return decision
+		case age < 0:
+			// No later sample could ever replace it.
+			decision.Reason = family + " reading is dated in the future"
 			return decision
 		}
 	}
 	decision.Availability = quota.Availability
-	if !quota.Availability.Known() {
-		decision.Reason = availabilityReason(quota)
-		return decision
-	}
 
-	worst, ok := quota.MostConstrained()
+	worst, ok := quota.MostConstrainedActive(now)
 	if !ok {
 		decision.Reason = fmt.Sprintf("family %q reported no usage windows", family)
 		return decision
 	}
 	decision.RemainingPercent = worst.RemainingPercent
 	decision.ConstrainedWindow = windowName(worst)
+	decision.ResetsAt = worst.ResetAt
 
 	avoid := policy.avoidBelow()
 	deprioritize := policy.deprioritizeBelow()
@@ -206,6 +247,15 @@ func availabilityReason(quota ProviderQuota) string {
 	default:
 		return fmt.Sprintf("quota unreadable (not exhaustion): %s", note)
 	}
+}
+
+func firstTime(times ...time.Time) time.Time {
+	for _, t := range times {
+		if !t.IsZero() {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 func windowName(w Window) string {

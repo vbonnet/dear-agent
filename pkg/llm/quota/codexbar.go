@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 // Reader produces one Snapshot per call. Implementations must not surface
@@ -27,11 +29,33 @@ const DefaultCodexBarCommand = "codexbar"
 // for the slow path; the Meter keeps it off the routing path entirely.
 const DefaultReadTimeout = 45 * time.Second
 
+// MinAuditedCodexBarVersion is the minimum version accepted by ADR-038.
+// Older builds have a SQLite cost-store defect on large Codex histories.
+// Do not use their readings for launch or routing decisions.
+const MinAuditedCodexBarVersion = "0.49.0"
+
+// MeetsMinCodexBarVersion reports whether installed is at or above
+// MinAuditedCodexBarVersion. An unparseable installed version is treated
+// as not meeting the floor — silently trusting an unrecognized version
+// string would defeat the point of a floor check.
+func MeetsMinCodexBarVersion(installed string) bool {
+	v := installed
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	if !semver.IsValid(v) {
+		return false
+	}
+	floor := "v" + MinAuditedCodexBarVersion
+	return semver.Compare(v, floor) >= 0
+}
+
 // DefaultFamilyAliases maps CodexBar's provider ids onto dear-agent
 // provider families. Several source ids can feed one family: Gemini
 // quota is reported under "gemini" when the Gemini CLI is signed in and
 // under "antigravity" when the Antigravity CLI holds the Google
-// subscription. First reading with usable windows wins; see mergeFamily.
+// subscription. Each keeps a budget of its own; Snapshot.Provider picks the one
+// that binds the family.
 //
 // Operators extend this through CodexBarReader.FamilyAliases rather than
 // editing the table, so a new CodexBar provider does not need a release.
@@ -163,7 +187,7 @@ const supportedDashboardSchema = 1
 type codexBarProvider struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
-	Enabled   bool   `json:"enabled"`
+	Enabled   *bool  `json:"enabled"`
 	Source    string `json:"source"`
 	UpdatedAt string `json:"updatedAt"`
 	Identity  *struct {
@@ -217,27 +241,53 @@ func ParseCodexBarDashboard(data []byte, aliases map[string]string) (*Snapshot, 
 		StaleAfter:    time.Duration(payload.StaleAfterSeconds) * time.Second,
 	}
 
-	byFamily := make(map[string]ProviderQuota, len(payload.Providers))
-	order := make([]string, 0, len(payload.Providers))
 	for _, p := range payload.Providers {
-		quota := convertProvider(p, aliases)
-		existing, seen := byFamily[quota.Family]
-		if !seen {
-			order = append(order, quota.Family)
-			byFamily[quota.Family] = quota
-			continue
+		own := convertProvider(p, aliases)
+		snapshot.Providers = append(snapshot.Providers, own)
+		if partner := partnerBudget(p, own); len(partner.Windows) > 0 {
+			snapshot.Providers = append(snapshot.Providers, partner)
 		}
-		byFamily[quota.Family] = mergeFamily(existing, quota)
-	}
-
-	snapshot.Providers = make([]ProviderQuota, 0, len(order))
-	for _, family := range order {
-		snapshot.Providers = append(snapshot.Providers, byFamily[family])
 	}
 	sort.SliceStable(snapshot.Providers, func(i, j int) bool {
 		return snapshot.Providers[i].Family < snapshot.Providers[j].Family
 	})
 	return snapshot, nil
+}
+
+// PartnerFamily is the budget Antigravity gives its Claude and GPT models. It
+// is part of the Google plan but counted apart from the Gemini one, so either
+// can be empty while the other has room.
+const PartnerFamily = "gemini-partner"
+
+// partnerBudget reads the windows that convertProvider leaves out of p's own
+// family. It has none unless p is a Google source that reports them.
+func partnerBudget(p codexBarProvider, own ProviderQuota) ProviderQuota {
+	partner := own
+	partner.Family = PartnerFamily
+	partner.Windows = p.windows(func(label string) bool { return windowForeignToFamily(label, own.Family) })
+	partner.Availability, partner.Note = p.availability(partner.Windows)
+	return partner
+}
+
+// windows converts the windows whose label is wanted.
+func (p codexBarProvider) windows(want func(label string) bool) []Window {
+	var windows []Window
+	for _, w := range p.Windows {
+		// A window without an explicit remainingPercent unmarshals the field as
+		// 0, which is indistinguishable from genuine exhaustion. Drop it instead
+		// of letting a provider pass as AvailabilityOK on a phantom empty window.
+		if w.RemainingPercent == nil || !want(w.Label) {
+			continue
+		}
+		windows = append(windows, Window{
+			ID:               w.Kind,
+			Label:            w.Label,
+			RemainingPercent: *w.RemainingPercent,
+			UsedPercent:      w.UsedPercent,
+			ResetAt:          parseTime(w.ResetAt),
+		})
+	}
+	return windows
 }
 
 // windowForeignToFamily reports whether a CodexBar window's label
@@ -272,26 +322,17 @@ func convertProvider(p codexBarProvider, aliases map[string]string) ProviderQuot
 		quota.Account = p.Identity.AccountEmail
 		quota.Plan = p.Identity.Plan
 	}
-	for _, w := range p.Windows {
-		if w.RemainingPercent == nil {
-			// A window without an explicit remainingPercent unmarshals the
-			// field as 0, which is indistinguishable from genuine
-			// exhaustion. Drop it instead of letting convertProvider treat
-			// the provider as AvailabilityOK on a phantom empty window.
-			continue
-		}
-		if windowForeignToFamily(w.Label, family) {
-			continue
-		}
-		quota.Windows = append(quota.Windows, Window{
-			ID:               w.Kind,
-			Label:            w.Label,
-			RemainingPercent: *w.RemainingPercent,
-			UsedPercent:      w.UsedPercent,
-			ResetAt:          parseTime(w.ResetAt),
-		})
-	}
+	quota.Windows = p.windows(func(label string) bool { return !windowForeignToFamily(label, family) })
+	quota.Availability, quota.Note = p.availability(quota.Windows)
+	return quota
+}
 
+func (p codexBarProvider) availability(windows []Window) (Availability, string) {
+	// An explicit opt-out wins over cached windows. A missing flag alone
+	// says nothing about the windows the dashboard supplied.
+	if p.Enabled != nil && !*p.Enabled {
+		return AvailabilityDisabled, "provider disabled in codexbar"
+	}
 	var message string
 	if p.Error != nil {
 		message = p.Error.Message
@@ -300,27 +341,16 @@ func convertProvider(p codexBarProvider, aliases map[string]string) ProviderQuot
 	// Windows outrank the error field. CodexBar reports partial failures
 	// (a cost-refresh timeout, say) alongside good rate-limit windows; a
 	// provider that told us its remaining percentage is readable.
-	if len(quota.Windows) > 0 {
-		quota.Availability = AvailabilityOK
-		quota.Note = message
-		return quota
-	}
-
 	switch {
-	case !p.Enabled:
-		quota.Availability = AvailabilityDisabled
-		quota.Note = "provider disabled in codexbar"
+	case len(windows) > 0:
+		return AvailabilityOK, message
 	case classifyAuthFailure(message):
-		quota.Availability = AvailabilityAuthRequired
-		quota.Note = message
+		return AvailabilityAuthRequired, message
 	case message != "":
-		quota.Availability = AvailabilityUnavailable
-		quota.Note = message
+		return AvailabilityUnavailable, message
 	default:
-		quota.Availability = AvailabilityUnavailable
-		quota.Note = "provider reported no usage windows"
+		return AvailabilityUnavailable, "provider reported no usage windows"
 	}
-	return quota
 }
 
 // authFailureMarkers are the phrases CodexBar uses when a provider needs
@@ -355,33 +385,6 @@ func classifyAuthFailure(message string) bool {
 		}
 	}
 	return false
-}
-
-// mergeFamily folds a second source id into a family that already has a
-// reading. A readable entry always beats an unreadable one, so Gemini
-// resolves to whichever of gemini/antigravity is actually signed in. When
-// both are readable the more constrained one wins, because both budgets
-// bind the same family.
-func mergeFamily(existing, incoming ProviderQuota) ProviderQuota {
-	switch {
-	case existing.Availability.Known() && !incoming.Availability.Known():
-		return existing
-	case !existing.Availability.Known() && incoming.Availability.Known():
-		return incoming
-	case !existing.Availability.Known() && !incoming.Availability.Known():
-		// Neither is usable: keep the more actionable classification.
-		if existing.Availability == AvailabilityAuthRequired {
-			return existing
-		}
-		return incoming
-	}
-
-	existingWorst, _ := existing.MostConstrained()
-	incomingWorst, _ := incoming.MostConstrained()
-	if incomingWorst.RemainingPercent < existingWorst.RemainingPercent {
-		return incoming
-	}
-	return existing
 }
 
 // parseTime accepts RFC3339 and returns the zero time for anything else,
