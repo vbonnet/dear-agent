@@ -351,6 +351,12 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
     return ""
   }
 
+  function direct_print_operand(program, prefix) {
+    # A command substitution runs before the printer receives its output.
+    if (index(prefix,"$(") || index(prefix,"\140")) return 0
+    return program=="echo" || program=="printf"
+  }
+
   # Tokenize shell words, redirections, and simple-command separators without
   # evaluating the command. Quotes and escapes define word boundaries, so
   # assignment/option values cannot manufacture or hide standalone syntax.
@@ -431,7 +437,7 @@ verb="$(printf '%s' "$cmd" | LC_ALL=C awk '
       }
       # A stored mutation remains guarded if the array is later used as a
       # program or passed to a launcher. Direct print operands are data.
-      if (ch=="$" && !discard && !(n && words[1] ~ /^(echo|printf)$/ && word !~ /(\$\(|\140)/) &&
+      if (ch=="$" && !discard && !(n && direct_print_operand(words[1],word)) &&
           match(substr(s,i+1),/^[{]?[A-Za-z_][A-Za-z0-9_]*/)) {
         name=substr(s,i+1,RLENGTH); sub(/^[{]/,"",name)
         if (name in array_verbs) return array_verbs[name]
