@@ -16,10 +16,15 @@ operator or agent
   -> optional tracker and event publication
 ```
 
-The command layer is in `cmd/wayfinder-session/commands`. The status package
-owns schema 2.0 parsing and the nine named phases. The validator package owns
-deterministic phase gates. Tracker, history, review, lint-context, and
-telemetry packages are adapters around that core.
+The [command layer](cmd/wayfinder-session/commands) calls the
+[status package](cmd/wayfinder-session/internal/status) for schema 2.0 parsing
+and the nine named phases. The [validator](cmd/wayfinder-session/internal/validator)
+owns deterministic phase gates. The
+[tracker](cmd/wayfinder-session/internal/tracker),
+[history](cmd/wayfinder-session/internal/history),
+[review](cmd/wayfinder-session/internal/review), and
+[telemetry](cmd/wayfinder-session/internal/telemetry) packages are adapters
+around that core.
 
 ## State boundary
 
