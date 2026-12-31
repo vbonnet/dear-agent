@@ -62,9 +62,8 @@ var canonicalBaselineJSONMemberNames = [...]string{
 }
 
 type baselineChange struct {
-	Added                    map[string][]string
-	Removed                  map[string][]string
-	safeFileSizeReplacements int
+	Added   map[string][]string
+	Removed map[string][]string
 }
 
 func (c baselineChange) addedCount() int {
@@ -403,8 +402,8 @@ func validateDisjointTransitionKeys(transition baselineTransition) error {
 }
 
 func validateTransitionProvenance(transition baselineTransition) error {
-	requiresAuthorization := (keyMapCount(transition.Added) > 0 &&
-		!isFileSizeBudgetTightening(transition)) ||
+	change := baselineChange{Added: transition.Added, Removed: transition.Removed}
+	requiresAuthorization := change.admissionAddedCount() > 0 ||
 		transition.PreviousScannerVersion != transition.ScannerVersion
 	reason := strings.TrimSpace(transition.Reason)
 	reference := strings.TrimSpace(transition.Reference)
@@ -428,37 +427,6 @@ func validateTransitionProvenance(transition baselineTransition) error {
 		return errors.New("reference must contain a tracker ID, PR reference, HTTPS URL, or commit ID")
 	}
 	return nil
-}
-
-func isFileSizeBudgetTightening(transition baselineTransition) bool {
-	for _, scan := range scanNames {
-		if scan != "file-size" && len(transition.Added[scan]) > 0 {
-			return false
-		}
-	}
-	if len(transition.Added["file-size"]) == 0 || len(transition.Added["file-size"]) != len(transition.Removed["file-size"]) {
-		return false
-	}
-	removedByPath := make(map[string]int, len(transition.Removed["file-size"]))
-	for _, key := range transition.Removed["file-size"] {
-		path, lines, ok := parseFileSizeKey(key)
-		if !ok {
-			return false
-		}
-		removedByPath[path] = lines
-	}
-	for _, key := range transition.Added["file-size"] {
-		path, lines, ok := parseFileSizeKey(key)
-		if !ok {
-			return false
-		}
-		previousLines, exists := removedByPath[path]
-		if !exists || lines > previousLines {
-			return false
-		}
-		delete(removedByPath, path)
-	}
-	return len(removedByPath) == 0
 }
 
 func supportedHistoricalScannerVersion(version int) bool {
@@ -572,11 +540,7 @@ func planBaselineUpdate(
 	if err != nil {
 		return baselineUpdatePlan{}, err
 	}
-	change := normalizeFileSizeBudgetChanges(
-		previous.Findings,
-		currentKeys,
-		compareKeyMaps(previous.Findings, currentKeys),
-	)
+	change := compareKeyMaps(previous.Findings, currentKeys)
 	previousScannerVersion := effectiveScannerVersion(previous)
 	reason, reference, err := validateUpdateAuthorization(
 		change,
@@ -619,47 +583,6 @@ func planBaselineUpdate(
 	return baselineUpdatePlan{Baseline: planned, Change: change, Write: true}, nil
 }
 
-// normalizeFileSizeBudgetChanges keeps same-path budget reductions in the
-// transition history without treating them as newly admitted findings. The
-// exact added/removed pair remains recorded so the predecessor can be
-// reconstructed, while only growth requires --accept-new.
-func normalizeFileSizeBudgetChanges(
-	previous, current map[string][]string,
-	change baselineChange,
-) baselineChange {
-	previousByPath := make(map[string]struct {
-		key   string
-		lines int
-	}, len(previous["file-size"]))
-	for _, key := range previous["file-size"] {
-		if path, lines, ok := parseFileSizeKey(key); ok {
-			previousByPath[path] = struct {
-				key   string
-				lines int
-			}{key: key, lines: lines}
-		}
-	}
-	currentByPath := make(map[string]struct {
-		key   string
-		lines int
-	}, len(current["file-size"]))
-	for _, key := range current["file-size"] {
-		if path, lines, ok := parseFileSizeKey(key); ok {
-			currentByPath[path] = struct {
-				key   string
-				lines int
-			}{key: key, lines: lines}
-		}
-	}
-	for path, prior := range previousByPath {
-		now, exists := currentByPath[path]
-		if exists && now.key != prior.key && now.lines <= prior.lines {
-			change.safeFileSizeReplacements++
-		}
-	}
-	return change
-}
-
 func validateUpdateAuthorization(
 	change baselineChange,
 	previousScannerVersion int,
@@ -671,10 +594,11 @@ func validateUpdateAuthorization(
 	if err := validateUnboundAdmissionMetadata(request, reason, reference); err != nil {
 		return "", "", err
 	}
-	if err := validateAddedKeyAuthorization(change.admissionAddedCount(), request.AcceptNew); err != nil {
+	addedCount := change.admissionAddedCount()
+	if err := validateAddedKeyAuthorization(addedCount, request.AcceptNew); err != nil {
 		return "", "", err
 	}
-	if !request.bootstrap || change.admissionAddedCount() != 0 || request.AcceptScannerChange {
+	if !request.bootstrap || addedCount != 0 || request.AcceptScannerChange {
 		if err := validateScannerChangeAuthorization(
 			previousScannerVersion,
 			targetScannerVersion,
@@ -689,8 +613,28 @@ func validateUpdateAuthorization(
 	return reason, reference, nil
 }
 
+// admissionAddedCount treats each same-path, non-growing replacement as a
+// tightening regardless of other removals. Planning and history validation
+// use the same pairs, which remain recorded for predecessor reconstruction.
 func (c baselineChange) admissionAddedCount() int {
-	return c.addedCount() - c.safeFileSizeReplacements
+	count := c.addedCount()
+	if len(c.Added["file-size"]) == 0 {
+		return count
+	}
+	removedBudgets := make(map[string]int, len(c.Removed["file-size"]))
+	for _, key := range c.Removed["file-size"] {
+		if path, lines, ok := parseFileSizeKey(key); ok {
+			removedBudgets[path] = lines
+		}
+	}
+	for _, key := range c.Added["file-size"] {
+		path, lines, ok := parseFileSizeKey(key)
+		if previous, exists := removedBudgets[path]; ok && exists && lines <= previous {
+			count--
+			delete(removedBudgets, path)
+		}
+	}
+	return count
 }
 
 func validateUnboundAdmissionMetadata(request updateRequest, reason, reference string) error {

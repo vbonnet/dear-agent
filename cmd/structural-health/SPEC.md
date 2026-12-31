@@ -21,7 +21,7 @@ Schema v1 remains readable for one-way migration; all writes use schema v2.
 
 **STRUCT-HEALTH-02** When scanning repository files, the system shall skip generated, vendored, build, dependency, worktree, and VCS directories.
 
-**STRUCT-HEALTH-03** When baseline update mode is requested without expansion authorization and no current finding key is absent from the prior baseline, the system shall write current finding keys already present in the prior baseline, or replace a file-size key with a same-path key whose line-count budget is no larger, and shall exit successfully.
+**STRUCT-HEALTH-03** When an ordinary baseline update only removes resolved findings or replaces file-size budgets with no larger budgets for the same paths, the system shall accept those changes in one update without expansion authorization.
 
 **STRUCT-HEALTH-04** When a current non-file-size finding key is absent from the baseline, the system shall classify it as a regression; file-size findings shall compare the current line-count budget with the admitted budget for the same path.
 
@@ -57,7 +57,7 @@ Schema v1 remains readable for one-way migration; all writes use schema v2.
 
 **STRUCT-HEALTH-21** When ordinary scan mode reads a checked-in baseline that uses an older supported scanner-key version, the system shall reject it until baseline-update mode records an explicitly authorized scanner-version transition.
 
-**STRUCT-HEALTH-22** When baseline update mode is requested without expansion authorization and any current finding key is absent from the prior baseline, the system shall reject the entire update without removing fixed keys or otherwise modifying the baseline.
+**STRUCT-HEALTH-22** When an update without expansion authorization adds a new finding or increases an existing file-size budget, the system shall reject the entire update without modifying the baseline.
 
 **STRUCT-HEALTH-23** When a schema-v2 baseline with transition history is read, the system shall reject it if any reconstructable transition's `previous_baseline_sha256` differs from the SHA-256 of the predecessor baseline's deterministic canonical serialization.
 
@@ -73,11 +73,12 @@ Schema v1 remains readable for one-way migration; all writes use schema v2.
 
 - `agm/test/bdd/features/quality_command_guardrails.feature` enforces that this command keeps co-located SPEC coverage.
 - Test consequence: Deterministic schema test `cmd/structural-health/workflow_contract_test.go` validates STRUCT-HEALTH-27's private CI workflow configuration seam.
+- Test consequence: No new BDD scenario for STRUCT-HEALTH-03 and STRUCT-HEALTH-22; the persisted baseline update tests exercise the accepted and refused transitions against real temporary files.
 
 ## Test Traceability
 
 - Baseline transition and persistence behavior:
-  `cmd/structural-health/baseline_test.go`.
+  `cmd/structural-health/baseline_test.go` and `cmd/structural-health/baseline_mixed_tightening_test.go`.
 - Scan, diff, and report behavior: `cmd/structural-health/main_test.go`.
 - Workflow delivery contract: `cmd/structural-health/workflow_contract_test.go`.
 - Repository-level signal: `go run ./cmd/structural-health`.
