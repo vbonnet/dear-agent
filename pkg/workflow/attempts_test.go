@@ -1,6 +1,9 @@
 package workflow
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRepeatedNodeHistory(t *testing.T) {
 	for _, body := range []string{
@@ -15,12 +18,17 @@ func TestRepeatedNodeHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = r.Run(t.Context(), w, nil)
-		if w.Nodes[0].Loop.Parallel && err != nil {
-			t.Error(err)
+		if w.Nodes[0].Loop.Parallel {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "max_iters") {
+			t.Fatalf("expected the loop to reach its iteration limit, got %v", err)
 		}
 		checkAttempts(t, s, 3)
 	}
 }
+
 func TestResumeAfterFailedAttempt(t *testing.T) {
 	s := openTestState(t)
 	r := NewRunner(nil)
@@ -38,11 +46,31 @@ func TestResumeAfterFailedAttempt(t *testing.T) {
 	}
 	checkAttempts(t, s, 2)
 }
+
 func checkAttempts(t *testing.T, s *SQLiteState, want int) {
 	t.Helper()
-	var count, last, total int
-	err := s.DB().QueryRow(`SELECT count(*), max(attempt_no), attempts FROM node_attempts JOIN nodes USING(run_id,node_id) WHERE node_id='a'`).Scan(&count, &last, &total)
-	if err != nil || count != want || last != want || total != want {
-		t.Errorf("count=%d last=%d total=%d want %d: %v", count, last, total, want, err)
+	rows, err := s.DB().QueryContext(t.Context(), `
+		SELECT attempt_no, attempts FROM node_attempts JOIN nodes USING(run_id, node_id)
+		WHERE run_id = ? AND node_id = 'a' ORDER BY attempt_no`, s.RunID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var number, total int
+		if err := rows.Scan(&number, &total); err != nil {
+			t.Fatal(err)
+		}
+		count++
+		if number != count || total != want {
+			t.Fatalf("attempt %d of %d, want %d of %d", number, total, count, want)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if count != want {
+		t.Errorf("got %d attempts, want %d", count, want)
 	}
 }
