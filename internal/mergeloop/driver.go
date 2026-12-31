@@ -480,7 +480,7 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 		}
 		if d.reviewsHeld(ctx, pr) || ctx.Err() != nil {
 			res.Skipped++
-			return cls.State, ctx.Err() != nil // don't report a stall on cancellation
+			return cls.State, false
 		}
 		d.resolveBotThreads(ctx, pr)
 		return cls.State, d.doMerge(ctx, pr, now, res)

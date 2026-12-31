@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type fakeReviewGate struct {
@@ -71,14 +72,26 @@ func TestStopDuringCleanReview(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	m, threads := &fakeMerger{}, &fakeThreadResolver{}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	d, _ := newTestDriver(t, []PR{greenPR(7)}, &Deps{
-		Reviews: stopDuringReview{cancel}, Merger: m, Threads: threads,
+		Reviews: fakeReviewGate{missing: []string{"Gemini"}}, Merger: m, Threads: threads,
+		Clock: func() time.Time { return now },
 	})
+	// Let the PR wait long enough to report a stall on the next tick.
+	d.StallThreshold = time.Hour
+	if first, err := d.Tick(ctx); err != nil || first.Skipped != 1 {
+		t.Fatalf("waiting for review: %+v, error %v", first, err)
+	}
+	now = now.Add(2 * time.Hour)
+	d.Deps.Reviews = stopDuringReview{cancel}
 	res, err := d.Tick(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if res.Skipped != 1 || res.MergeAttempts != 0 || len(threads.calls)+len(threads.gateCalls)+len(m.calls) != 0 {
 		t.Fatalf("canceled during review: %+v, threads %+v, merges %v", res, threads, m.calls)
+	}
+	if res.Stalled != 0 || res.Escalated != 0 {
+		t.Errorf("cancellation reported as a stall: %+v", res)
 	}
 }
