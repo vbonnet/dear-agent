@@ -89,6 +89,8 @@ Each `TrustEvent` carries optional `harness` and `model` fields, stamped from th
 
 **Output:** `TrustRecordEscapesResult` — the `escaped_failure` events recorded, how many were already recorded, and the pull requests no session named.
 
+Before importing or simulating a batch, `TrustRecordEscapes` checks every entry. The pull request number must be positive and the main commit must be a nonempty hexadecimal string. An invalid key rejects the entire batch before any events are recorded.
+
 Each escape is attributed to the earliest session whose trust events name the same repository (compared without regard to case, as GitHub does) and pull request. On archive, a session with a confirmed open pull request records its number and the repository that `gh` resolved it in (so `GH_REPO` and a fork's upstream are respected, not `origin`) on the archive event. If that repository cannot be determined, no pull request is recorded. Later sessions on the same pull request (for example a merge-loop fix-up) are not blamed. An escape already recorded for that session, pull request and `main` commit is skipped, so the operation is idempotent. Imports hold a lock file in the trust directory across reading, checking and appending, so overlapping imports cannot record the same escape twice. If any trust log cannot be read in full, the operation fails and records nothing, because the missing events could hide the opening session or an escape already recorded.
 
 Escapes come from the `<!-- ci-escape: pr=N sha=S class=C -->` marker that `pkg/cihealth` writes into the main-health watchdog's incident briefs whenever the introducing pull request is known. Post-merge-only detections get no marker. CLI: `agm trust escapes --repo owner/name [--watchdog-author login] [--dry-run]` reads those briefs with `gh`. It reads only issues opened by the watchdog's login (`github-actions[bot]` by default), and only their body and that login's comments, since anyone can open an issue with a matching title. `--repo` must be a canonical `owner/name`. If GitHub's search returns partial results, more briefs than it can return, or an issue has more comments than the command will page through, it fails instead of importing part of the evidence.
@@ -134,7 +136,7 @@ A configuration or Git error can stop verification before it records an event. D
 - Session GC (`ops.GC`) — records `gc_archived` on collection
 - Ordinary `agm verify` records `success` or `false_completion`
 - Quality gates (`ops.RunQualityGates`, including `agm verify --quality-gate`) report `success` or `quality_gate_failure`
-- `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard, subjects)
+- `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard, subjects, escapes)
 - `agm session list --trust`, session summaries and session health — read the score for display and warnings
 
 ## Failure Modes
@@ -144,6 +146,7 @@ A configuration or Git error can stop verification before it records an event. D
 | Trust directory doesn't exist | Auto-created on first write (`os.MkdirAll`) |
 | Session has no trust file | `TrustScore` returns base score (50), `TrustHistory` returns empty list |
 | Malformed JSONL line or missing event type | Score, history and leaderboard skip the row silently. The subjects report counts valid events on both sides of a bad row, lists the log in `incomplete` in JSON and warns in text output that the counts are lower bounds. |
+| Escape import encounters a malformed event or a read error | Both a dry run and an import fail before recording any escapes. A missing event could change attribution or hide an earlier import. |
 | Concurrent writes to same file | Safe: append-only with per-write file open/close (no shared file handle) |
 | Trust recording fails during archive | Warning logged, archive continues (best-effort) |
 | Trust recording fails during a quality-gate run | Run result unchanged; `trust_error` says why and `agm verify --quality-gate` warns |
