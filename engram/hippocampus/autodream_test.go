@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -458,6 +459,29 @@ func TestConsolidateBindsBothSides(t *testing.T) {
 		got := doc.Render()
 		if !strings.Contains(got, "- redwood") || strings.Contains(got, "# Color\n- red") != tc.keepOld || strings.Contains(got, entry) != tc.keepNew {
 			t.Errorf("%+v: %q", tc, got)
+		}
+	}
+}
+
+func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
+	const old = "- Always use spaces for indentation"
+	signal := Signal{Type: SignalPreference, Content: "Always use tabs for indentation"}
+	entry := formatSignalEntry(signal)
+	for _, tc := range []struct{ name, memory, existing, incoming, winner string }{
+		{"unknown existing", old, "- Use spaces", entry, "existing"},
+		{"unknown incoming", old, old, "- Use tabs", "new"},
+		{"existing twice", old + "\n# Notes\n" + old, old, entry, "new"},
+	} {
+		doc, err := ParseMemoryMD("# Preferences\n" + tc.memory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+			return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, tc.existing, tc.incoming, tc.winner), nil
+		})
+		NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, []Signal{signal})
+		if got := doc.FindSection("Preferences").Content; !slices.Contains(got, old) || !slices.Contains(got, entry) {
+			t.Errorf("%s: %q", tc.name, got)
 		}
 	}
 }

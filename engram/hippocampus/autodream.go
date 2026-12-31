@@ -257,17 +257,21 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 		}
 	}
 
+	unsure := map[string]bool{} // entries in a contradiction that can't be settled
 	if len(existingEntries) > 0 && len(incomingEntries) > 0 {
 		contradictions, err := a.llm.DetectContradictions(ctx, existingEntries, incomingEntries)
 		if err == nil && len(contradictions) > 0 {
 
 			// Apply contradiction resolutions: remove losers from existing entries
 			for _, c := range contradictions {
-				c.Existing = resolveEntry(existingEntries, c.Existing)
-				c.New = resolveEntry(incomingEntries, c.New)
-				if c.Existing == "" || c.New == "" || (c.Winner != "new" && c.Winner != "existing") {
+				existing, incoming := matchEntries(existingEntries, c.Existing), matchEntries(incomingEntries, c.New)
+				if len(existing) != 1 || len(incoming) != 1 || (c.Winner != "new" && c.Winner != "existing") {
+					for _, e := range append(existing, incoming...) {
+						unsure[e] = true
+					}
 					continue
 				}
+				c.Existing, c.New = existing[0], incoming[0]
 				result.contradictions = append(result.contradictions, c)
 				if c.Winner == "new" {
 					// Remove the contradicted existing entry
@@ -296,7 +300,8 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 		sec := state.MemoryDoc.FindSection(section)
 		if sec != nil {
 			existingIdx := findSimilarEntry(sec.Content, entry)
-			if existingIdx >= 0 {
+			// Similar wording doesn't settle a contradiction, so keep both notes.
+			if existingIdx >= 0 && (sec.Content[existingIdx] == entry || !unsure[entry] && !unsure[sec.Content[existingIdx]]) {
 				// Update existing entry (newer wins)
 				sec.Content[existingIdx] = entry
 				result.updated = append(result.updated, entry)
@@ -312,22 +317,20 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 	return result
 }
 
-// Accept a missing bullet marker, but never remove a partial or ambiguous match.
-func resolveEntry(entries []string, target string) string {
+// matchEntries returns the entries that say exactly what target says, with or
+// without the bullet marker.
+func matchEntries(entries []string, target string) []string {
 	text := strings.TrimPrefix(strings.TrimSpace(target), "- ")
 	if text == "" {
-		return ""
+		return nil
 	}
-	var match string
+	var matches []string
 	for _, entry := range entries {
 		if strings.TrimPrefix(strings.TrimSpace(entry), "- ") == text {
-			if match != "" {
-				return ""
-			}
-			match = entry
+			matches = append(matches, entry)
 		}
 	}
-	return match
+	return matches
 }
 
 // removeEntry removes the resolved entry.
