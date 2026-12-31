@@ -134,6 +134,16 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+func TestRepositoryNeedsLiteralOwnerAndName(t *testing.T) {
+	for _, name := range []string{"./project", "../project", "owner/.", "owner/.."} {
+		g := newGitHub(t, 0, "", "")
+		code, _, _ := call(t, g.get, "--repo", name)
+		if code != exitUsage || len(g.asked) != 0 {
+			t.Errorf("%s: exit %d with %d requests", name, code, len(g.asked))
+		}
+	}
+}
+
 func TestNonpositiveTimeoutIsUsageBeforeReadingGitHub(t *testing.T) {
 	for _, timeout := range []string{"0s", "-1s"} {
 		g := newGitHub(t, 0, "", "")
@@ -313,6 +323,19 @@ func TestAsOfChecksTheCurrentAttempt(t *testing.T) {
 	}
 }
 
+func TestAsOfDoesNotFinishOpenJobs(t *testing.T) {
+	g := newGitHub(t, 4, "failure", "schedule")
+	cutoff := g.job.CompletedAt
+	g.job.CompletedAt = time.Time{}
+	g.job.Conclusion = ""
+	for _, start := range []time.Time{cutoff.Add(-time.Minute), cutoff.Add(time.Minute)} {
+		g.job.StartedAt = start
+		if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {
+			t.Errorf("unfinished job starting %s changed report: exit %d\n%s", start, code, out)
+		}
+	}
+}
+
 func TestAPastMomentKnowsOnlyWhatWasKnownThen(t *testing.T) {
 	g := newGitHub(t, 5, "failure", "schedule")
 	if _, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); !strings.Contains(out, "[broken] off.yml") {
@@ -396,6 +419,25 @@ func TestSkippedRunsCostNoJobRequests(t *testing.T) {
 	for _, path := range g.asked {
 		if strings.Contains(path, "/jobs") {
 			t.Fatalf("asked for %s", path)
+		}
+	}
+}
+
+func TestFastRunsWithoutStartTimesDoNotRequireJobHistory(t *testing.T) {
+	g := newGitHub(t, 30, "success", "push")
+	for i := range g.runs {
+		r := &g.runs[i]
+		r.StartedAt = time.Time{}
+		r.CreatedAt = r.CreatedAt.Add(-24 * time.Hour)
+		r.UpdatedAt = r.CreatedAt.Add(time.Minute)
+	}
+	code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if code != exitHealthy || len(g.asked) == 0 {
+		t.Fatalf("exit %d, requests %d: %s", code, len(g.asked), out)
+	}
+	for _, path := range g.asked {
+		if strings.Contains(path, "/jobs") {
+			t.Fatalf("requested job history for a one-minute run: %s", path)
 		}
 	}
 }

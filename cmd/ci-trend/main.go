@@ -152,7 +152,8 @@ func repositories(repos string) ([]string, error) {
 	names := strings.Split(repos, ",")
 	for _, n := range names {
 		owner, name, ok := strings.Cut(n, "/")
-		if !ok || owner == "" || name == "" || strings.ContainsAny(n, " ?#%") || strings.Contains(name, "/") {
+		if !ok || owner == "" || name == "" || owner == "." || owner == ".." ||
+			name == "." || name == ".." || strings.ContainsAny(n, " ?#%") || strings.Contains(name, "/") {
 			return nil, fmt.Errorf("%q is not owner/name", n)
 		}
 	}

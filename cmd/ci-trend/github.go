@@ -228,11 +228,7 @@ func (f fetcher) measure(ctx context.Context, repo, path string, runs map[int64]
 		// GitHub only tells how a run ended, not that it was still going at that
 		// moment. Its jobs tell, and none of them may take longer than this.
 		// A retry keeps the original creation time, even days later.
-		start := r.StartedAt
-		if start.IsZero() {
-			start = r.CreatedAt
-		}
-		if f.past && r.Conclusion != "skipped" && f.now.Sub(start) < longestJob {
+		if f.past && r.Conclusion != "skipped" && f.now.Sub(r.attemptStart()) < longestJob {
 			wanted[id] = true
 		}
 	}
@@ -248,6 +244,9 @@ func (f fetcher) measure(ctx context.Context, repo, path string, runs map[int64]
 				mu.Unlock()
 			}
 			r.Jobs = jobs
+			if f.past && slices.ContainsFunc(jobs, func(j citrend.Job) bool { return j.Ended.IsZero() }) {
+				r.Conclusion = ""
+			}
 		}
 		out.runs[i] = r
 	})
@@ -360,14 +359,21 @@ func (f fetcher) outcomes(ctx context.Context, base, until string, newest []apiR
 	return behind, f.failures(ctx, base, until, behind, keep)
 }
 
+func (r apiRun) attemptStart() time.Time {
+	if r.StartedAt.IsZero() {
+		return r.CreatedAt
+	}
+	return r.StartedAt
+}
+
 // isSlow reports whether runs that ended this way usually take long enough to
 // be worth reading. GitHub touches old runs, which makes them look slow; that
 // only costs requests.
 func isSlow(runs []apiRun, conclusion string) bool {
 	var took []time.Duration
 	for _, r := range runs {
-		if r.Conclusion == conclusion {
-			took = append(took, r.UpdatedAt.Sub(r.StartedAt))
+		if start := r.attemptStart(); r.Conclusion == conclusion && !start.IsZero() {
+			took = append(took, r.UpdatedAt.Sub(start))
 		}
 	}
 	slices.Sort(took)
@@ -408,7 +414,7 @@ func (f fetcher) jobs(ctx context.Context, repo string, id int64) ([]citrend.Job
 		if j.RunnerName == "" {
 			continue
 		}
-		if j.CompletedAt.IsZero() { // still going, and using time
+		if !f.past && j.CompletedAt.IsZero() { // live usage accrues until now
 			j.CompletedAt = f.now
 		}
 		jobs = append(jobs, citrend.Job{
