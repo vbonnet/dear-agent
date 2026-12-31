@@ -130,7 +130,9 @@ func persistAuditEntry(ctx context.Context, f *os.File, b []byte) (os.FileInfo, 
 	if err != nil {
 		return nil, err
 	}
-	record := append(separator, b...)
+	record := make([]byte, 0, len(separator)+len(b))
+	record = append(record, separator...)
+	record = append(record, b...)
 	written, err := auditWrite(f, record)
 	if err == nil && written != len(record) {
 		err = io.ErrShortWrite
