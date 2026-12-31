@@ -163,7 +163,7 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 		}
 		// FILEUTIL-06 only exempts ancestors we could not open. Once open,
 		// a denied sync or close means persistence is unconfirmed.
-		if pe, ok := errors.AsType[*fs.PathError](err); ok && pe.Op == "open" && errors.Is(pe.Err, fs.ErrPermission) {
+		if access, ok := errors.AsType[*dirAccessError](err); ok && errors.Is(access, fs.ErrPermission) {
 			continue
 		}
 		return fmt.Errorf("persist directory entry in %s: %w", dir, err)
@@ -274,6 +274,13 @@ func (w *holderWalk) resolve(abs string) (string, error) {
 	return cur, nil
 }
 
+// A directory lookup can report platform-specific operations such as
+// CreateFile. Keep the phase separate from the underlying OS operation.
+type dirAccessError struct{ cause error }
+
+func (e *dirAccessError) Error() string { return "open directory for sync: " + e.cause.Error() }
+func (e *dirAccessError) Unwrap() error { return e.cause }
+
 // SyncDir persists directory-entry changes such as file creation, rename, and
 // removal. Syncing a file alone does not make the name that reaches it durable
 // across a power loss.
@@ -283,13 +290,13 @@ func (w *holderWalk) resolve(abs string) (string, error) {
 func SyncDir(path string) error {
 	if runtime.GOOS == "windows" {
 		if _, err := os.Stat(path); err != nil {
-			return fmt.Errorf("open directory for sync: %w", err)
+			return &dirAccessError{err}
 		}
 		return nil
 	}
 	dir, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("open directory for sync: %w", err)
+		return &dirAccessError{err}
 	}
 	if err := dir.Sync(); err != nil {
 		_ = dir.Close()

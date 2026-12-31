@@ -171,7 +171,7 @@ func TestAtomicWrite_PublishesFinalModeBeforeDirectorySync(t *testing.T) {
 
 func TestSyncDir_RejectsMissingDirectory(t *testing.T) {
 	err := SyncDir(filepath.Join(t.TempDir(), "missing"))
-	if err == nil || !strings.Contains(err.Error(), "open directory for sync") {
+	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("SyncDir error = %v, want a missing-directory error", err)
 	}
 }
@@ -338,28 +338,62 @@ func TestAtomicWrite_RefusesDeniedAncestorPersistence(t *testing.T) {
 	}
 }
 
-func TestMkdirAllDurable_SkipsAncestorItCannotOpen(t *testing.T) {
+func TestAtomicWrite_ThroughSearchOnlyAncestor(t *testing.T) {
 	base := t.TempDir()
-	nested := filepath.Join(base, "first", "nested")
-	parent := filepath.Dir(resolvedDir(t, base))
-	denied := false
-	var synced []string
-
-	err := mkdirAllDurable(nested, 0o700, func(path string) error {
-		synced = append(synced, path)
-		if path == parent {
-			denied = true
-			return fmt.Errorf("open directory for sync: %w", &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission})
+	nested := filepath.Join(base, "writable")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0o111); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(base, 0o700); err != nil {
+			t.Error(err)
 		}
-		return nil
 	})
-	if err != nil {
-		t.Fatalf("mkdirAllDurable with an unreadable ancestor: %v", err)
+	// Only exercise the exception on systems that enforce directory read access.
+	if dir, err := os.Open(base); err == nil {
+		_ = dir.Close()
+		t.Skip("directory can still be opened")
+	} else if !errors.Is(err, fs.ErrPermission) {
+		t.Fatal(err)
 	}
-	if !denied {
-		t.Fatalf("never exercised the permission error at %s", parent)
+	path := filepath.Join(nested, "state")
+	if err := AtomicWrite(path, []byte("saved"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	assertWholeAncestrySynced(t, synced, nested)
+	if got, err := os.ReadFile(path); err != nil || string(got) != "saved" {
+		t.Fatalf("destination = %q, %v", got, err)
+	}
+}
+
+func TestMkdirAllDurable_SkipsAncestorItCannotOpen(t *testing.T) {
+	for _, op := range []string{"open", "CreateFile", "GetFileAttributesEx"} {
+		t.Run(op, func(t *testing.T) {
+			base := t.TempDir()
+			nested := filepath.Join(base, "first", "nested")
+			parent := filepath.Dir(resolvedDir(t, base))
+			denied := false
+			var synced []string
+
+			err := mkdirAllDurable(nested, 0o700, func(path string) error {
+				synced = append(synced, path)
+				if path == parent {
+					denied = true
+					return &dirAccessError{&fs.PathError{Op: op, Path: path, Err: fs.ErrPermission}}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("mkdirAllDurable with an unreadable ancestor: %v", err)
+			}
+			if !denied {
+				t.Fatalf("never exercised the permission error at %s", parent)
+			}
+			assertWholeAncestrySynced(t, synced, nested)
+		})
+	}
 }
 
 // With /base/link pointing at /base/target/new, the entry that holds "new"
