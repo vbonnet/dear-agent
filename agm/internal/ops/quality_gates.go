@@ -38,6 +38,9 @@ type QualityGateCheckResult struct {
 // RunQualityGatesRequest is the input for running quality gates.
 type RunQualityGatesRequest struct {
 	SessionName string `json:"session_name"`
+	// SessionID, when known, attributes recorded trust events to that exact
+	// session rather than whichever session the name resolves to.
+	SessionID   string `json:"session_id,omitempty"`
 	ConfigPath  string `json:"config_path"`
 	RepoDir     string `json:"repo_dir"`
 	Branch      string `json:"branch"`
@@ -52,6 +55,11 @@ type RunQualityGatesResult struct {
 	PassedCount int                      `json:"passed_count"`
 	FailedCount int                      `json:"failed_count"`
 	Gates       []QualityGateCheckResult `json:"gates"`
+	// Trust is the trust event recorded for this run, with how its subject
+	// was attributed, when RecordTrust was set and recording succeeded.
+	Trust *TrustRecordResult `json:"trust,omitempty"`
+	// TrustError says why the run could not be recorded as trust evidence.
+	TrustError string `json:"trust_error,omitempty"`
 }
 
 // LoadQualityGatesConfig reads and parses a quality gates YAML config file.
@@ -140,28 +148,38 @@ func RunQualityGates(ctx *OpContext, req *RunQualityGatesRequest) (*RunQualityGa
 	}
 
 	if req.RecordTrust {
-		if result.Passed {
-			_, _ = TrustRecord(ctx, &TrustRecordRequest{
-				SessionName: req.SessionName,
-				EventType:   string(TrustEventSuccess),
-				Detail:      fmt.Sprintf("all %d quality gates passed", result.TotalGates),
-			})
-		} else {
-			var failedNames []string
-			for _, g := range result.Gates {
-				if !g.Passed {
-					failedNames = append(failedNames, g.Name)
-				}
-			}
-			_, _ = TrustRecord(ctx, &TrustRecordRequest{
-				SessionName: req.SessionName,
-				EventType:   string(TrustEventQualityGateFailure),
-				Detail:      fmt.Sprintf("%d/%d gates failed: %s", result.FailedCount, result.TotalGates, strings.Join(failedNames, ", ")),
-			})
-		}
+		recordQualityGateTrust(ctx, req, result)
 	}
 
 	return result, nil
+}
+
+// recordQualityGateTrust records the run as trust evidence. Recording is
+// best-effort, so a failure does not fail the run, but the result keeps what
+// happened: the attribution, or why nothing was recorded.
+func recordQualityGateTrust(ctx *OpContext, req *RunQualityGatesRequest, result *RunQualityGatesResult) {
+	trustReq := &TrustRecordRequest{
+		SessionName: req.SessionName,
+		SessionID:   req.SessionID,
+		EventType:   string(TrustEventSuccess),
+		Detail:      fmt.Sprintf("all %d quality gates passed", result.TotalGates),
+	}
+	if !result.Passed {
+		var failedNames []string
+		for _, g := range result.Gates {
+			if !g.Passed {
+				failedNames = append(failedNames, g.Name)
+			}
+		}
+		trustReq.EventType = string(TrustEventQualityGateFailure)
+		trustReq.Detail = fmt.Sprintf("%d/%d gates failed: %s", result.FailedCount, result.TotalGates, strings.Join(failedNames, ", "))
+	}
+	trust, err := TrustRecord(ctx, trustReq)
+	if err != nil {
+		result.TrustError = err.Error()
+		return
+	}
+	result.Trust = trust
 }
 
 // runSingleGate executes a single quality gate check and returns the result.
