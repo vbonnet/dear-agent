@@ -316,6 +316,39 @@ assert_preview() {
     done
 }
 
+assert_merge_denied() {
+    local payload hook_path
+    payload="$(jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}')"
+    for hook_path in "${HOOK_PATHS[@]}"; do
+        hook_at "$hook_path" "$payload"
+        [ "$status" -eq 2 ] && [[ "$output" == *safe-merge* ]] || {
+            printf 'Expected merge denial for %s via %s\n' "$1" "$hook_path" >&2
+            return 1
+        }
+    done
+}
+
+@test "xargs optional replacement text leaves the following program intact across adapters" {
+    assert_merge_denied 'xargs --replace gh pr merge 42'
+    assert_merge_denied 'xargs --replace=ITEM gh pr merge ITEM'
+    assert_preview 'xargs --replace echo gh pr merge 42'
+    assert_preview 'xargs -I ITEM echo gh pr merge ITEM'
+}
+
+@test "env consumes separate option values before split strings across adapters" {
+    for option in -u -iu -C -P --unset --chdir --argv0; do
+        assert_merge_denied "env $option --split-string=echo -S 'gh pr merge 42'"
+    done
+    assert_preview "env --chdir directory -S 'echo gh pr merge 42'"
+}
+
+@test "prefixes preserve direct argument array previews across adapters" {
+    assert_preview 'args=(gh pr merge 42); if true; then echo "${args[@]}"; fi'
+    assert_preview 'args=(gh pr merge 42); if false; then :; else /bin/echo "${args[@]}"; fi'
+    assert_preview 'args=(gh pr merge 42); for n in 1; do LANG=C printf "%s\n" "${args[@]}"; done'
+    assert_preview 'args=(gh pr merge 42); LANG=C /usr/bin/printf "%s\n" "${args[@]}"'
+}
+
 @test "GNU env signal options leave print operands inert across adapters" {
     assert_preview "env --ignore-signal=PIPE printf '%s\n' gh pr merge"
     assert_preview 'env --default-signal --block-signal=INT,PIPE --list-signal-handling echo gh pr close'
@@ -358,14 +391,7 @@ assert_preview() {
         'args=(gh pr merge 42); printf "%s\n" "${args[@]}"; env "${args[@]}"' \
         'args=($(gh pr merge 42))'
     do
-        payload="$(jq -cn --arg c "$command_line" '{tool_name:"Bash",tool_input:{command:$c}}')"
-        for hook_path in "${HOOK_PATHS[@]}"; do
-            hook_at "$hook_path" "$payload"
-            [ "$status" -eq 2 ] && [[ "$output" == *safe-merge* ]] || {
-                printf 'Expected merge denial for %s via %s\n' "$command_line" "$hook_path" >&2
-                return 1
-            }
-        done
+        assert_merge_denied "$command_line"
     done
 }
 
