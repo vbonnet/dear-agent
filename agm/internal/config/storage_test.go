@@ -180,6 +180,48 @@ func TestHasWorkspaceMarker(t *testing.T) {
 }
 
 func TestEnsureSymlinkBootstrap(t *testing.T) {
+	t.Run("migration preserves both histories", func(t *testing.T) {
+		root := t.TempDir()
+		home := makeAuthorityDir(t, filepath.Join(root, "home"))
+		ws := makeAuthorityDir(t, filepath.Join(root, "workspace"))
+		t.Setenv("HOME", home)
+		clearWorkspaceDiscoveryEnv(t)
+		cfg, err := Load(writeRuntimeAuthorityConfig(t, root, ws, ".central"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := makeAuthorityDir(t, filepath.Join(home, ".agm"))
+		central := makeAuthorityDir(t, filepath.Join(ws, ".central"))
+		for path, body := range map[string]string{
+			filepath.Join(local, "first"):     "local",
+			filepath.Join(local, "history"):   "old",
+			filepath.Join(central, "history"): "current",
+			filepath.Join(central, "other"):   "keep",
+		} {
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := EnsureSymlinkBootstrap(cfg); err == nil {
+			t.Fatal("overwrote existing history")
+		}
+		assertFileContents(t, filepath.Join(local, "history"), "old")
+		assertFileContents(t, filepath.Join(central, "history"), "current")
+		assertFileContents(t, filepath.Join(central, "other"), "keep")
+		if err := os.Rename(filepath.Join(local, "history"), filepath.Join(local, "older")); err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureSymlinkBootstrap(cfg); err != nil {
+			t.Fatal(err)
+		}
+		assertFileContents(t, filepath.Join(central, "first"), "local")
+		backups, err := filepath.Glob(local + ".backup.*")
+		if err != nil || len(backups) != 1 {
+			t.Fatalf("backup: %v, %v", backups, err)
+		}
+		assertFileContents(t, filepath.Join(backups[0], "older"), "old")
+	})
+
 	t.Run("loaded dotfile mode does nothing", func(t *testing.T) {
 		home := physicalPath(t, t.TempDir())
 		t.Setenv("HOME", home)
@@ -391,19 +433,25 @@ func TestVerifyStorageIntegrityUsesLoadedDotfileAuthority(t *testing.T) {
 }
 
 func TestCopyDir(t *testing.T) {
-	// Create source directory with test files
-	srcDir := t.TempDir()
-	dstDir := t.TempDir()
+	clearWorkspaceDiscoveryEnv(t)
+	root := t.TempDir()
+	home := makeAuthorityDir(t, filepath.Join(root, "home"))
+	t.Setenv("HOME", home)
+	ws := makeAuthorityDir(t, filepath.Join(root, "workspace"))
+	cfg, err := Load(writeRuntimeAuthorityConfig(t, root, ws, ".central"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcDir := makeAuthorityDir(t, filepath.Join(home, ".agm"))
+	dstDir := filepath.Join(ws, ".central")
 
 	// Create test structure
 	os.WriteFile(filepath.Join(srcDir, "file1.txt"), []byte("content1"), 0644)
 	os.Mkdir(filepath.Join(srcDir, "subdir"), 0755)
 	os.WriteFile(filepath.Join(srcDir, "subdir", "file2.txt"), []byte("content2"), 0644)
 
-	// Copy directory
-	err := copyDir(srcDir, dstDir)
-	if err != nil {
-		t.Fatalf("copyDir failed: %v", err)
+	if err := EnsureSymlinkBootstrap(cfg); err != nil {
+		t.Fatal(err)
 	}
 
 	// Verify files copied
