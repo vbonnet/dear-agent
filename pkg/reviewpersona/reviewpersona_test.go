@@ -44,12 +44,13 @@ func TestBuiltinRegistry(t *testing.T) {
 
 func TestParseRejectsBadRegistries(t *testing.T) {
 	cases := map[string]string{
-		"misspelled key": "version: 1\npersonas:\n  - {id: a, name: A, focus: f, canblock: true}\n",
-		"duplicate id":   "version: 1\npersonas:\n  - {id: a, name: A, focus: f}\n  - {id: a, name: B, focus: g}\n",
-		"bad id":         "version: 1\npersonas:\n  - {id: A_1, name: A, focus: f}\n",
-		"no focus":       "version: 1\npersonas:\n  - {id: a, name: A}\n",
-		"wrong version":  "version: 2\npersonas:\n  - {id: a, name: A, focus: f}\n",
-		"empty":          "version: 1\npersonas: []\n",
+		"second document": "version: 1\npersonas:\n  - {id: a, name: A, focus: f}\n---\nunknown: true\n",
+		"misspelled key":  "version: 1\npersonas:\n  - {id: a, name: A, focus: f, canblock: true}\n",
+		"duplicate id":    "version: 1\npersonas:\n  - {id: a, name: A, focus: f}\n  - {id: a, name: B, focus: g}\n",
+		"bad id":          "version: 1\npersonas:\n  - {id: A_1, name: A, focus: f}\n",
+		"no focus":        "version: 1\npersonas:\n  - {id: a, name: A}\n",
+		"wrong version":   "version: 2\npersonas:\n  - {id: a, name: A, focus: f}\n",
+		"empty":           "version: 1\npersonas: []\n",
 	}
 	for name, doc := range cases {
 		if _, err := Parse([]byte(doc)); err == nil {
@@ -362,6 +363,37 @@ func TestParseReview(t *testing.T) {
 		if _, err := parseReview(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+// TestRepeatedFieldsCannotHideAFinding pins that an answer which gives a field
+// twice is no answer. The later value would replace the earlier one, so an
+// empty list could clear a HIGH finding.
+func TestRepeatedFieldsCannotHideAFinding(t *testing.T) {
+	const finding = `{"severity":"HIGH","message":"broken"}`
+	for name, answer := range map[string]string{
+		"cleared list":     `{"summary":"stop","findings":[` + finding + `],"findings":[]}`,
+		"other case":       `{"summary":"stop","findings":[` + finding + `],"Findings":[]}`,
+		"lowered severity": `{"summary":"stop","findings":[{"severity":"HIGH","severity":"LOW","message":"broken"}]}`,
+	} {
+		if r, err := parseReview(answer); err == nil {
+			t.Errorf("%s: accepted %+v", name, r)
+		}
+	}
+	if r, err := parseReview(`{"Summary":"stop","FINDINGS":[` + finding + `]}`); err != nil || len(r.Findings) != 1 {
+		t.Errorf("an answer in another case is still read: %+v, %v", r, err)
+	}
+}
+
+// TestCancelledReviewIsNotAMissingLogin pins that a caller who gave up hears
+// so even where no review could have run, because a missing login may be
+// skipped.
+func TestCancelledReviewIsNotAMissingLogin(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := (Runner{}).Review(ctx, Persona{ID: "qa-engineer"}, "PLAN", "plan.md", "plan")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoCredentials) {
+		t.Errorf("err = %v, want the cancellation", err)
 	}
 }
 

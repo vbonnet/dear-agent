@@ -58,6 +58,11 @@ type Runner struct {
 // failure is returned at once: a review that broke is never replaced by a
 // pass, and it is not retried on a backend that bills differently.
 func (r Runner) Review(ctx context.Context, p Persona, phase, artifactName, content string) (Review, error) {
+	// Before anything else: a missing login may be skipped, a cancelled
+	// review may not.
+	if err := ctx.Err(); err != nil {
+		return Review{}, fmt.Errorf("%s review: %w", p.ID, err)
+	}
 	if len(content) > MaxArtifactBytes {
 		return Review{}, fmt.Errorf("artifact %s is %d bytes; review limit is %d", artifactName, len(content), MaxArtifactBytes)
 	}

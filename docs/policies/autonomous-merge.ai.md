@@ -29,9 +29,10 @@ boundary that keeps consequential changes in front of a human.
 - Merge a PR with unresolved review threads.
 - Mark a PR ready before both reviews under ALWAYS are clean, or remove a
   person's hold (the `needs-human` label, or a request in the PR to wait).
-  `mergeloop` checks both reviewers only with `--require-reviews`. A workflow
-  verdict cannot lift the owner's hold. Verify both reviews before marking a
-  PR ready, including any active Codex security review.
+  The scheduled `mergeloop` checks both reviews again (`--require-reviews`), but
+  `safe-merge` on its own does not. A workflow verdict cannot lift the owner's
+  hold. Verify both reviews before marking a PR ready, including any active
+  Codex security review.
 
 These categories are enforced in code by `internal/mergeloop.DefaultSensitiveGlobs`
 (`Classify` returns `blocked-policy`). A category added here without a matching
