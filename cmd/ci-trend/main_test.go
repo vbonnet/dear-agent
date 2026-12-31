@@ -65,8 +65,12 @@ func TestReportsAFinding(t *testing.T) {
 }
 
 func TestAsOfReadsNoLaterRun(t *testing.T) {
-	if code, out := call(t, "--data", writeFile(t, broken), "--as-of", "2026-08-19T12:00:00Z"); code != exitHealthy {
+	file := writeFile(t, broken)
+	if code, out := call(t, "--data", file, "--as-of", "2026-08-20T02:59:59Z"); code != exitHealthy {
 		t.Errorf("exit %d\n%s", code, out)
+	}
+	if code, out := call(t, "--data", file, "--as-of", "2026-08-20T03:00:00Z"); code != exitDegraded || !strings.Contains(out, "[broken] nightly.yml") {
+		t.Errorf("at the third failure: exit %d\n%s", code, out)
 	}
 }
 

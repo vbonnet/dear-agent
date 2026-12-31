@@ -110,7 +110,7 @@ type Report struct {
 func Evaluate(in Input, cfg Config) Report {
 	byWorkflow := map[string][]Run{}
 	for _, r := range in.Runs {
-		if !r.Created.Before(in.Now) {
+		if r.Created.After(in.Now) {
 			continue
 		}
 		if r.endedAfter(in.Now) {

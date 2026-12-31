@@ -36,7 +36,7 @@ func passed(r Run) bool {
 // onDefault tells a run of the default branch from a pull request's. A fork can
 // open a pull request from its own branch of that name.
 func (w workflow) onDefault(r Run) bool {
-	return r.Branch == w.in.Default && !strings.HasPrefix(r.Event, "pull_request")
+	return w.in.Default != "" && r.Branch == w.in.Default && !strings.HasPrefix(r.Event, "pull_request")
 }
 
 // broken looks for an unbroken row of failures. Failures of one pull request
@@ -60,7 +60,9 @@ func (w workflow) broken(month []Run) (Finding, bool) {
 		}
 		streak++
 		startup = startup && r.Conclusion == "startup_failure"
-		branches[r.Branch] = true
+		if r.Branch != "" {
+			branches[r.Branch] = true
+		}
 		if r.Event == "schedule" || w.onDefault(r) {
 			steady++
 		}

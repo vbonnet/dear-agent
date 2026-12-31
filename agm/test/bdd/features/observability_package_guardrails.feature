@@ -65,5 +65,8 @@ Feature: Observability package guardrails
       | cmd/bead-health             | BH-05          | in the future           |
       | cmd/sweep-health            | SWEEP-05       | in the future           |
       | cmd/ci-trend                | CTC-02         | exit 2                  |
+      | cmd/ci-trend                | CTC-04         | read no later run       |
+      | pkg/citrend                 | CITREND-01     | the default branch      |
       | pkg/citrend                 | CITREND-02     | one pull request's failures |
+      | pkg/citrend                 | CITREND-18     | created later           |
       | pkg/recoveryloop            | RL-21          | bound execution with a timeout |

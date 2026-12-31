@@ -57,6 +57,7 @@ func TestBroken(t *testing.T) {
 		want string
 	}{
 		{"a schedule three times", outcome(3, "failure", "schedule", on("main")), "broken"},
+		{"a schedule without branch metadata", outcome(3, "failure", "schedule", on("")), "broken"},
 		{"a schedule twice", outcome(2, "failure", "schedule", on("main")), ""},
 		{"one pull request many times", outcome(30, "failure", "pull_request", on("feat/x")), ""},
 		{"many pull requests", outcome(8, "failure", "pull_request", many), "broken"},
@@ -69,6 +70,15 @@ func TestBroken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { wantKinds(t, evaluate(tt.runs...), tt.want) })
 	}
+}
+
+func TestBrokenRequiresKnownBranches(t *testing.T) {
+	pushes := outcome(3, "failure", "push", on(""))
+	wantKinds(t, Evaluate(Input{Now: now, Runs: pushes}, DefaultConfig()), "")
+
+	runs := outcome(8, "failure", "push", many)
+	runs[0].Branch = ""
+	wantKinds(t, evaluate(runs...), "")
 }
 
 func TestBrokenSaysWhyNoJobRan(t *testing.T) {
