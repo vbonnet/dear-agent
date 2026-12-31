@@ -60,7 +60,8 @@ func TestRunRejectsBadFlags(t *testing.T) {
 
 func TestRun_SourceCheckout(t *testing.T) {
 	repo := gittest.InitRepo(t, filepath.Join(t.TempDir(), "source "))
-	t.Chdir(repo)
+	caller := gittest.NewRepo(t)
+	t.Chdir(caller)
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	bin := t.TempDir()
@@ -76,10 +77,13 @@ exit "$RESULT"
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile("draft", []byte("notes"), 0600); err != nil {
+	if err := os.WriteFile("caller-only", []byte("unrelated"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir("nested", 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "draft"), []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "nested"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("RESULT", "0")
@@ -96,9 +100,25 @@ exit "$RESULT"
 			t.Fatal("accepted a redirected index")
 		}
 	})
-	if err := run([]string{"--dry-run", "one"}); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("preview source changes only", func(t *testing.T) {
+		output, err := os.CreateTemp(t.TempDir(), "preview")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout := os.Stdout
+		os.Stdout = output
+		t.Cleanup(func() {
+			os.Stdout = stdout
+			_ = output.Close()
+		})
+		if err := run([]string{"--dry-run", "one"}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(output.Name())
+		if err != nil || !strings.Contains(string(got), "?? draft\n") || strings.Contains(string(got), "?? caller-only\n") {
+			t.Errorf("preview should list only the source change: %q, %v", got, err)
+		}
+	})
 	t.Setenv("RESULT", "1")
 	if err := run([]string{"one"}); err == nil || !strings.Contains(err.Error(), "apply failed") {
 		t.Fatalf("lost apply failure: %v", err)
@@ -107,7 +127,11 @@ exit "$RESULT"
 		t.Fatalf("premature staging or commit: %q", got)
 	}
 	t.Setenv("RESULT", "0")
-	if err := run([]string{"two"}); err == nil || !strings.Contains(err.Error(), "safe-push") {
+	err := run([]string{"two"})
+	if got := gittest.Run(t, caller, "status", "--porcelain"); got != "?? caller-only\n" {
+		t.Errorf("changed caller checkout: %q", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "safe-push") {
 		t.Fatalf("expected push failure with recovery instructions: %v", err)
 	}
 	if got := gittest.Run(t, repo, "show", "HEAD:draft"); got != "notes" {
