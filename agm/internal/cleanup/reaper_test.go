@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
@@ -480,7 +481,21 @@ func TestReap_Integration_RealGit(t *testing.T) {
 	gitRun(t, aheadWT, "add", "a.txt")
 	gitRun(t, aheadWT, "commit", "-m", "work")
 
+	// A PR was merged before the local "work" commit.
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *headRefOid,commits*) printf 'MERGED\tclaude/ahead\t%s\n' "$MERGED" ;;
+  *) printf 'MERGED\tclaude/ahead\n' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MERGED", gittest.Run(t, repo, "rev-parse", "main"))
 	res := ReapStaleWorktrees(ReaperOptions{
+		CheckMergedPR: true,
 		RepoPath:      repo,
 		WorktreesBase: filepath.Join(root, "worktrees"),
 	}, RealReaperGitOps{}, nil)
@@ -494,6 +509,14 @@ func TestReap_Integration_RealGit(t *testing.T) {
 	for _, keep := range []string{dirtyWT, aheadWT, humanWT} {
 		if _, err := os.Stat(keep); err != nil {
 			t.Fatalf("worktree %s must still exist: %v", keep, err)
+		}
+	}
+	tip := gittest.Run(t, aheadWT, "rev-parse", "HEAD")
+	updated := strings.Repeat("d", 40) // GitHub merged main into the PR
+	for _, commits := range []string{tip, updated + "\t" + tip} {
+		t.Setenv("MERGED", commits)
+		if merged, known := (RealReaperGitOps{}).PRMerged(repo, "claude/ahead"); !known || !merged {
+			t.Errorf("a PR with commits %q covers the local tip %s", commits, tip)
 		}
 	}
 }
