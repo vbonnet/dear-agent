@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,6 +88,65 @@ func recordThroughCLI(t *testing.T, sessionName string) (ops.TrustRecordResult, 
 		t.Fatalf("decoding %q: %v", out, err)
 	}
 	return res, stderr
+}
+
+// TestTrustSubjectsCommand_EmptyEntriesAreAnArray: with no trust logs, and
+// with an empty log directory, JSON readers get "entries": [] and not null.
+func TestTrustSubjectsCommand_EmptyEntriesAreAnArray(t *testing.T) {
+	for _, tc := range []struct{ name, by string }{{"default grouping", ""}, {"by model", "model"}} {
+		for _, emptyDir := range []bool{false, true} {
+			name := tc.name + ", no log directory"
+			if emptyDir {
+				name = tc.name + ", empty log directory"
+			}
+			t.Run(name, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				if emptyDir {
+					if err := os.MkdirAll(filepath.Join(home, ".agm", "trust"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				prevBy := trustSubjectBy
+				t.Cleanup(func() { trustSubjectBy = prevBy })
+				trustSubjectBy = tc.by
+				useJSONOutput(t)
+				var err error
+				out := captureStdout(t, func() { err = runTrustSubjects(nil, nil) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(out), &fields); err != nil {
+					t.Fatalf("decoding %q: %v", out, err)
+				}
+				if got := strings.TrimSpace(string(fields["entries"])); got != "[]" {
+					t.Errorf("entries = %s (empty dir %v), want []", got, emptyDir)
+				}
+			})
+		}
+	}
+}
+
+// TestTrustSubjectsCommand_InvalidGroupingIsAnInputError: an unknown --by
+// value is refused as invalid input, not answered with an empty report.
+func TestTrustSubjectsCommand_InvalidGroupingIsAnInputError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevBy := trustSubjectBy
+	t.Cleanup(func() { trustSubjectBy = prevBy })
+	trustSubjectBy = "bogus"
+	useJSONOutput(t)
+	var err error
+	stderr := captureStderrTrust(t, func() {
+		captureStdout(t, func() { err = runTrustSubjects(nil, nil) })
+	})
+	var exit *exitError
+	if !errors.As(err, &exit) || exit.msg != ops.ErrCodeInvalidInput {
+		t.Fatalf("err = %v, want an exit error carrying %s", err, ops.ErrCodeInvalidInput)
+	}
+	if !strings.Contains(stderr, ops.ErrCodeInvalidInput) || !strings.Contains(stderr, "must be one of") {
+		t.Errorf("stderr %q does not carry the structured input error", stderr)
+	}
 }
 
 // TestCLITrustRecord_UnavailableStorage: when the session store cannot be
