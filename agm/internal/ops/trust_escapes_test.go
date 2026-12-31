@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,38 @@ func TestTrustRecordEscapes_RequiresRepo(t *testing.T) {
 	setupTrustDir(t)
 	if _, err := TrustRecordEscapes(nil, &TrustRecordEscapesRequest{}); err == nil {
 		t.Fatal("expected an error without a repository")
+	}
+}
+
+func TestTrustRecordEscapes_RejectsInvalidBatchBeforeWriting(t *testing.T) {
+	const repo = "owner/repo"
+	valid := EscapeRef{PRNumber: 42, MainSHA: "abC", Class: "gating-gap"}
+	for name, invalid := range map[string]EscapeRef{
+		"zero PR":           {PRNumber: 0, MainSHA: "abc", Class: "gating-gap"},
+		"negative PR":       {PRNumber: -1, MainSHA: "abc", Class: "gating-gap"},
+		"missing commit":    {PRNumber: 42, Class: "gating-gap"},
+		"blank commit":      {PRNumber: 42, MainSHA: " ", Class: "gating-gap"},
+		"partial hex match": {PRNumber: 42, MainSHA: "def-not-hex", Class: "gating-gap"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupTrustDir(t)
+			owner := &manifest.Manifest{Name: "author"}
+			if err := recordTrustEventWithPR(owner, TrustPullRequest{Repo: repo, Number: 42}, TrustEventSuccess, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, dry := range []bool{true, false} {
+				got, err := TrustRecordEscapes(nil, &TrustRecordEscapesRequest{
+					Repo: repo, Escapes: []EscapeRef{valid, invalid}, DryRun: dry,
+				})
+				var input *OpError
+				if got != nil || !errors.As(err, &input) || input.Code != ErrCodeInvalidInput {
+					t.Errorf("dry run %t got %+v, %v, want invalid input", dry, got, err)
+				}
+			}
+			if events, err := readTrustEvents(owner.Name); err != nil || len(events) != 1 || events[0].EventType != TrustEventSuccess {
+				t.Errorf("invalid batch changed trust history: %+v, %v", events, err)
+			}
+		})
 	}
 }
 

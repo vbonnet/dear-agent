@@ -57,7 +57,10 @@ type EscapeRef struct {
 	Source   string `json:"source,omitempty"` // where the marker was read, e.g. an issue URL
 }
 
-var escapeMarkerPattern = regexp.MustCompile(`<!-- ci-escape: pr=(\d+) sha=([0-9a-fA-F]+) class=([a-z-]+) -->`)
+const escapeSHAHex = `[0-9a-fA-F]+`
+
+var escapeMarkerPattern = regexp.MustCompile(`<!-- ci-escape: pr=(\d+) sha=(` + escapeSHAHex + `) class=([a-z-]+) -->`)
+var escapeCommitPattern = regexp.MustCompile(`^` + escapeSHAHex + `$`)
 
 // ParseEscapeMarkers reads the ci-escape markers that pkg/cihealth writes into
 // incident briefs (Retro.EscapeMarker). Text without markers yields nothing.
@@ -103,6 +106,16 @@ type TrustRecordEscapesResult struct {
 func TrustRecordEscapes(_ *OpContext, req *TrustRecordEscapesRequest) (*TrustRecordEscapesResult, error) {
 	if req == nil || !gitpkg.ValidRepoSlug(req.Repo) {
 		return nil, ErrInvalidInput("repo", "a GitHub repository (owner/name) is required")
+	}
+	// Direct callers can bypass the marker parser. Validate every key
+	// before a malformed entry can leave an earlier one recorded.
+	for i, esc := range req.Escapes {
+		if esc.PRNumber <= 0 {
+			return nil, ErrInvalidInput(fmt.Sprintf("escapes[%d].pr_number", i), "a positive pull request number is required")
+		}
+		if !escapeCommitPattern.MatchString(esc.MainSHA) {
+			return nil, ErrInvalidInput(fmt.Sprintf("escapes[%d].main_sha", i), "a hexadecimal main commit SHA is required")
+		}
 	}
 
 	// Reading the index, checking it and appending must be one step: two
@@ -262,7 +275,7 @@ func escapeDetail(e EscapeRef) string {
 	return d
 }
 
-var escapeDetailSHA = regexp.MustCompile(`sha=([0-9a-fA-F]+)`)
+var escapeDetailSHA = regexp.MustCompile(`sha=(` + escapeSHAHex + `)`)
 
 func escapeSHAFromDetail(detail string) string {
 	if m := escapeDetailSHA.FindStringSubmatch(detail); m != nil {
