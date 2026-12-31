@@ -180,6 +180,8 @@ func TestLatestGeminiReview(t *testing.T) {
 	for name, next := range map[string]ghPost{
 		"wrong commit":  wrong,
 		"short head":    geminiSays("owner", reviewedSHA[:10], geminiFindingsLine),
+		"short clean":   geminiSays("owner", reviewedSHA[:10], geminiCleanLine),
+		"extra suffix":  geminiSays("owner", reviewedSHA+"a", geminiCleanLine),
 		"contradiction": geminiSays("owner", reviewedSHA, geminiCleanLine+"Gemini verdict: findings (see above)"),
 		"indented":      geminiSays("owner", reviewedSHA, geminiCleanLine+"  "+geminiFindingsLine),
 		"two heads":     geminiSays("owner", reviewedSHA, "Reviewed head: "+changedSHA+"\n"+geminiCleanLine),
