@@ -16,7 +16,7 @@ func (w workflow) outcomes() []Finding {
 	return nil
 }
 
-// within counts the leading runs that are younger than age.
+// within counts the leading runs no older than age.
 func (w workflow) within(runs []Run, age time.Duration) int {
 	if i := slices.IndexFunc(runs, func(r Run) bool { return w.age(r) > age }); i >= 0 {
 		return i

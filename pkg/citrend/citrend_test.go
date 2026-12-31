@@ -72,6 +72,37 @@ func TestBroken(t *testing.T) {
 	}
 }
 
+func TestBrokenNeedsEvidenceWithPartialLimits(t *testing.T) {
+	for _, verdict := range []string{"success", "neutral", "cancelled", "skipped", "failure"} {
+		runs := outcome(1, verdict, "pull_request", on("feature"))
+		runs[0].Created = now
+		wantKinds(t, Evaluate(Input{Now: now, Runs: runs}, Config{}), "")
+	}
+	in := Input{Now: now, Runs: outcome(2, "failure", "schedule", on("main"))}
+	cfg := Config{BaseAge: 24 * time.Hour, FailingBranches: -1}
+	wantKinds(t, Evaluate(in, cfg), "")
+	wantKinds(t, Evaluate(Input{Now: now, Runs: outcome(3, "failure", "schedule", on("main"))}, cfg), "broken")
+	cfg.ScheduledFailStreak = 2
+	wantKinds(t, Evaluate(in, cfg), "broken")
+
+	in.Runs = outcome(2, "failure", "pull_request", many)
+	cfg = Config{BaseAge: 24 * time.Hour, ScheduledFailStreak: -1}
+	wantKinds(t, Evaluate(in, cfg), "")
+	wantKinds(t, Evaluate(Input{Now: now, Runs: outcome(8, "failure", "pull_request", many)}, cfg), "broken")
+	cfg.FailingBranches = 2
+	wantKinds(t, Evaluate(in, cfg), "broken")
+}
+
+func TestBrokenIncludesOnlyFailuresWithinBaseAge(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.BaseAge = 4 * time.Hour
+	in := Input{Now: now, Runs: outcome(3, "failure", "schedule", on("main"))}
+	in.Runs[2].Created = now.Add(-cfg.BaseAge)
+	wantKinds(t, Evaluate(in, cfg), "broken")
+	in.Runs[2].Created = in.Runs[2].Created.Add(-time.Nanosecond)
+	wantKinds(t, Evaluate(in, cfg), "")
+}
+
 func TestBrokenRequiresKnownBranches(t *testing.T) {
 	pushes := outcome(3, "failure", "push", on(""))
 	wantKinds(t, Evaluate(Input{Now: now, Runs: pushes}, DefaultConfig()), "")

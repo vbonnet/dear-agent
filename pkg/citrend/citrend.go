@@ -107,7 +107,15 @@ type Report struct {
 }
 
 // Evaluate reports what stopped working as of in.Now.
+// Nonpositive failure counts use the corresponding default.
+// BaseAge includes its boundary.
 func Evaluate(in Input, cfg Config) Report {
+	if cfg.FailingBranches <= 0 {
+		cfg.FailingBranches = DefaultConfig().FailingBranches
+	}
+	if cfg.ScheduledFailStreak <= 0 {
+		cfg.ScheduledFailStreak = DefaultConfig().ScheduledFailStreak
+	}
 	byWorkflow := map[string][]Run{}
 	for _, r := range in.Runs {
 		if r.Created.After(in.Now) {
