@@ -3,6 +3,7 @@ package delegation
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -46,6 +47,33 @@ func TestTracker_RecordAndPending(t *testing.T) {
 	}
 	if pending[0].Status != StatusPending {
 		t.Errorf("expected pending, got %s", pending[0].Status)
+	}
+}
+
+func TestTracker_RecordRestrictsExistingFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no owner-only mode bits")
+	}
+	tracker, err := NewTracker(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := tracker.filePath("research")
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.Record(&Delegation{MessageID: "msg-001", From: "research", To: "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0600 {
+		t.Errorf("mode = %o, want 600", mode)
 	}
 }
 

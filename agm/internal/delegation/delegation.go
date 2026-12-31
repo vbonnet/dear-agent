@@ -136,6 +136,10 @@ func (t *Tracker) appendEntry(sessionName string, d *Delegation) error {
 		return fmt.Errorf("delegation: open file: %w", err)
 	}
 	defer f.Close()
+	// The mode above applies only to a new file.
+	if err := f.Chmod(0600); err != nil {
+		return fmt.Errorf("delegation: restrict file: %w", err)
+	}
 
 	data, err := json.Marshal(d)
 	if err != nil {
