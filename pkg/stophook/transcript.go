@@ -1,0 +1,191 @@
+package stophook
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Event is one thing a session record shows: a tool call that came back, or
+// text that the agent wrote.
+type Event struct {
+	// ToolCall identifies the call. It is empty for text. A record can mention
+	// one call twice, so count distinct values.
+	ToolCall string
+	// Failed says that the harness marked the call as failed.
+	Failed bool
+	// Text is what the agent wrote.
+	Text string
+}
+
+// ReadTranscript calls visit for each event in a whole session record, in
+// order. It reads the records of Claude Code, Codex and Antigravity, and skips
+// lines that it does not know.
+func ReadTranscript(path string, visit func(Event)) error {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("finding the home folder: %w", err)
+		}
+		path = filepath.Join(home, rest)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening the transcript: %w", err)
+	}
+	defer file.Close()
+
+	// One tool result can be megabytes long, so no line length is assumed.
+	reader := bufio.NewReader(file)
+	for {
+		line, err := reader.ReadBytes('\n')
+		for _, event := range parseLine(line) {
+			visit(event)
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading the transcript: %w", err)
+		}
+	}
+}
+
+type transcriptLine struct {
+	Type string `json:"type"`
+
+	// Claude Code.
+	Message struct {
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+
+	// Codex.
+	Payload json.RawMessage `json:"payload"`
+
+	// Antigravity.
+	StepIndex *int   `json:"step_index"`
+	Source    string `json:"source"`
+	Status    string `json:"status"`
+	Content   string `json:"content"`
+}
+
+func parseLine(line []byte) []Event {
+	var entry transcriptLine
+	// Other kinds of line can use the same names for other types. Unmarshal
+	// fills in the rest, so only broken JSON is skipped here.
+	var otherType *json.UnmarshalTypeError
+	if err := json.Unmarshal(line, &entry); err != nil && !errors.As(err, &otherType) {
+		return nil
+	}
+	switch {
+	case entry.StepIndex != nil:
+		return antigravityEvents(entry)
+	case len(entry.Payload) > 0:
+		return codexEvents(entry.Payload)
+	default:
+		return claudeEvents(entry)
+	}
+}
+
+func claudeEvents(entry transcriptLine) []Event {
+	var text string
+	if json.Unmarshal(entry.Message.Content, &text) == nil {
+		if entry.Type == "assistant" && text != "" {
+			return []Event{{Text: text}}
+		}
+		return nil
+	}
+	var blocks []struct {
+		Type      string `json:"type"`
+		Text      string `json:"text"`
+		ToolUseID string `json:"tool_use_id"`
+		IsError   bool   `json:"is_error"`
+	}
+	if json.Unmarshal(entry.Message.Content, &blocks) != nil {
+		return nil
+	}
+	var events []Event
+	for _, block := range blocks {
+		switch {
+		case block.Type == "tool_result" && block.ToolUseID != "":
+			events = append(events, Event{ToolCall: block.ToolUseID, Failed: block.IsError})
+		case block.Type == "text" && entry.Type == "assistant" && block.Text != "":
+			events = append(events, Event{Text: block.Text})
+		}
+	}
+	return events
+}
+
+// codexFailure matches what Codex writes at the top of the output of a call
+// that failed. Codex has no error flag there. Only its own header lines can come
+// before the exit code, so what a command printed is never taken for one.
+var codexFailure = regexp.MustCompile(
+	`\A(?:(?:(?:Command|Chunk ID|Wall time): [^\n]*\n)*(?:Process exited with code|Exit code:) -?[1-9]` +
+		`|apply_patch verification failed|exec_command failed|unsupported call|unable to )`)
+
+func codexEvents(raw json.RawMessage) []Event {
+	var payload struct {
+		Type    string          `json:"type"`
+		Role    string          `json:"role"`
+		CallID  string          `json:"call_id"`
+		Output  json.RawMessage `json:"output"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Item struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	switch {
+	case strings.HasSuffix(payload.Type, "_call_output") && payload.CallID != "":
+		var output string
+		if json.Unmarshal(payload.Output, &output) != nil {
+			output = "" // pictures and other parts carry no exit code
+		}
+		return []Event{{ToolCall: payload.CallID, Failed: codexFailure.MatchString(output)}}
+	case payload.Type == "item_completed" && payload.Item.Status == "failed" && payload.Item.ID != "":
+		return []Event{{ToolCall: payload.Item.ID, Failed: true}}
+	case payload.Type == "message" && payload.Role == "assistant":
+		var events []Event
+		for _, part := range payload.Content {
+			if part.Text != "" {
+				events = append(events, Event{Text: part.Text})
+			}
+		}
+		return events
+	default:
+		return nil
+	}
+}
+
+// antigravityFailure matches the line in which Antigravity says how a command
+// ended. Only its own two time stamps come before it.
+var antigravityFailure = regexp.MustCompile(
+	`\A(?:(?:Created|Completed) At: [^\n]*\n)*\s*The command failed with exit code: -?[1-9]`)
+
+func antigravityEvents(entry transcriptLine) []Event {
+	switch {
+	case entry.Type == "PLANNER_RESPONSE":
+		if entry.Content == "" {
+			return nil
+		}
+		return []Event{{Text: entry.Content}}
+	case entry.Source != "MODEL":
+		return nil
+	default:
+		failed := entry.Status == "ERROR" ||
+			(entry.Type == "RUN_COMMAND" && antigravityFailure.MatchString(entry.Content))
+		return []Event{{ToolCall: strconv.Itoa(*entry.StepIndex), Failed: failed}}
+	}
+}
