@@ -476,6 +476,8 @@ func (s *SQLiteState) RecordAttempt(ctx context.Context, rec AttemptRecord) erro
 	return nil
 }
 
+var errCancelledInStore = fmt.Errorf("workflow: cancellation already recorded: %w", context.Canceled)
+
 // FinishRun marks the run terminal — sets state, finished_at, and the
 // optional error column. The runner calls this exactly once at the end of
 // a run, regardless of outcome.
@@ -483,11 +485,22 @@ func (s *SQLiteState) FinishRun(ctx context.Context, runID string, state RunStat
 	if runID == "" {
 		return fmt.Errorf("workflow: FinishRun: runID required")
 	}
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE runs SET state = ?, finished_at = ?, error = ? WHERE run_id = ?
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE runs SET state = ?, finished_at = ?, error = ? WHERE run_id = ? AND state <> 'cancelled'
 	`, string(state), nullableTime(finishedAt), errMsg, runID)
 	if err != nil {
 		return fmt.Errorf("workflow: FinishRun %s: %w", runID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		var current RunState
+		if err := s.db.QueryRowContext(ctx, "SELECT state FROM runs WHERE run_id=?", runID).Scan(&current); err != nil {
+			return err
+		}
+		if current == RunStateCancelled {
+			return errCancelledInStore
+		}
 	}
 	return nil
 }

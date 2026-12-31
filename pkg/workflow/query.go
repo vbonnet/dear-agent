@@ -209,12 +209,15 @@ func Cancel(ctx context.Context, db *sql.DB, runID, reason, actor string) error 
 	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now()
+	// Capture the actual prior state in the first write of the transaction.
 	res, err := tx.ExecContext(ctx, `
-		UPDATE runs SET state = 'cancelled', finished_at = ?, error = ?
-		 WHERE run_id = ? AND state IN ('pending','running','awaiting_hitl')
-	`, now, reason, runID)
+		INSERT INTO audit_events (
+		    event_id, run_id, from_state, to_state, reason, actor, occurred_at, payload_json
+		) SELECT ?, run_id, state, 'cancelled', ?, ?, ?, '' FROM runs
+		  WHERE run_id = ? AND state IN ('pending','running','awaiting_hitl')
+	`, uuid.NewString(), reason, actor, now, runID)
 	if err != nil {
-		return fmt.Errorf("workflow: Cancel: update run: %w", err)
+		return fmt.Errorf("workflow: Cancel: emit audit: %w", err)
 	}
 	rows, _ := res.RowsAffected()
 	if rows == 0 {
@@ -229,12 +232,9 @@ func Cancel(ctx context.Context, db *sql.DB, runID, reason, actor string) error 
 		return fmt.Errorf("workflow: Cancel: run %s already in terminal state %s", runID, existing)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO audit_events (
-		    event_id, run_id, node_id, attempt_no, from_state, to_state,
-		    reason, actor, occurred_at, payload_json
-		) VALUES (?, ?, NULL, NULL, 'running', 'cancelled', ?, ?, ?, '')
-	`, uuid.NewString(), runID, reason, actor, now); err != nil {
-		return fmt.Errorf("workflow: Cancel: emit audit: %w", err)
+		UPDATE runs SET state = 'cancelled', finished_at = ?, error = ? WHERE run_id = ?
+	`, now, reason, runID); err != nil {
+		return fmt.Errorf("workflow: Cancel: update run: %w", err)
 	}
 	return tx.Commit()
 }
