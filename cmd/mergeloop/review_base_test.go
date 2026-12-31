@@ -72,6 +72,7 @@ case "$*" in
   *repos/owner/repo/issues/7/comments*) printf '%s\n' "$COMMENTS" ;;
   *repos/owner/repo/issues/7/events*) echo '[[]]' ;;
   *repos/owner/repo/pulls/7/reviews*) printf '%s\n' "$REVIEWS" ;;
+  *repos/owner/repo/git/ref/*) git -C "$FIXTURE" rev-parse "$DEFAULT_BRANCH" ;;
   *repos/owner/repo/compare/*) git -C "$FIXTURE" diff "${last##*/compare/}" ;;
   *) exit 2 ;;
 esac`)
@@ -88,6 +89,42 @@ esac`)
 				t.Fatalf("reviewers missing %v, want covered=%v", missing, tc.covered)
 			}
 		})
+	}
+
+	// The head deletes main-only. Across a fast-forward the two
+	// branch-name queries each show only the added feature.
+	git("switch", "-q", "second")
+	git("rm", "main-only")
+	git("commit", "-qm", "remove")
+	head := git("rev-parse", "HEAD")
+	t.Setenv("OLD", release)
+	t.Setenv("TIP", main)
+	t.Setenv("HEAD_SHA", head)
+	installMergeLoopFakeGH(t, `
+for last; do :; done
+case "$last" in
+  */git/ref/heads%2Fmain) echo "$TIP" ;;
+  */compare/main..."$HEAD_SHA") git -C "$FIXTURE" diff "$OLD...$HEAD_SHA" ;;
+  */compare/*) git -C "$FIXTURE" diff "${last##*/compare/}" ;;
+  *) exit 2 ;;
+esac`)
+	s := sameChange{repo: "owner/repo", base: "main", head: head}
+	if ok, err := s.as(t.Context(), second); err != nil || ok {
+		t.Fatalf("unreviewed deletion: covered=%t, error %v", ok, err)
+	}
+}
+
+func TestIdenticalNonDiffs(t *testing.T) {
+	t.Setenv("TIP", movedSHA)
+	installMergeLoopFakeGH(t, `
+case "$*" in
+  *git/ref/*) echo "$TIP" ;;
+  *compare/*) echo '{}' ;;
+  *) exit 2 ;;
+esac`)
+	s := sameChange{repo: "owner/repo", base: "main", head: updatedSHA}
+	if ok, err := s.as(t.Context(), reviewedSHA); ok || err != nil {
+		t.Fatalf("two JSON replies: covered=%t, error %v", ok, err)
 	}
 }
 
