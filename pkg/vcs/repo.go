@@ -114,7 +114,23 @@ func (r *Repo) StageDeleted(paths ...string) error {
 // Commit creates a git commit with the given message.
 // Returns the commit hash or empty string if nothing to commit.
 func (r *Repo) Commit(message string) (string, error) {
-	cmd := r.command("commit", "-m", message)
+	return r.commit(message)
+}
+
+func (r *Repo) commit(message string, paths ...string) (string, error) {
+	args := []string{"commit", "-m", message}
+	if len(paths) != 0 {
+		// Git words "nothing to commit" differently when other files changed.
+		changed, err := r.command(append([]string{"status", "--porcelain", "--"}, paths...)...).Output()
+		if err != nil {
+			return "", fmt.Errorf("git status: %w", err)
+		}
+		if len(changed) == 0 {
+			return "", nil
+		}
+		args = append(append(args, "--only", "--"), paths...)
+	}
+	cmd := r.command(args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(output), "nothing to commit") {

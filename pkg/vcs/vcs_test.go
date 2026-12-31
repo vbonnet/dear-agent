@@ -186,6 +186,17 @@ func TestTrackDelete_CommitsDeletion(t *testing.T) {
 		t.Fatalf("EnsureRepo: %v", err)
 	}
 
+	if err := os.WriteFile(filepath.Join(dir, "draft.ai.md"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.StageFiles("draft.ai.md"); err != nil {
+		t.Fatal(err)
+	}
+	companion := filepath.Join(dir, "to-delete.why.md")
+	if err := os.WriteFile(companion, []byte("reason"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	// Create and commit a file first
 	testFile := filepath.Join(dir, "to-delete.ai.md")
 	if err := os.WriteFile(testFile, []byte("---\ntype: pattern\n---\n"), 0644); err != nil {
@@ -195,6 +206,34 @@ func TestTrackDelete_CommitsDeletion(t *testing.T) {
 		t.Fatalf("TrackChange: %v", err)
 	}
 
+	if hash, err := repo.TrackChange("to-delete.ai.md", "no change"); err != nil || hash != "" {
+		t.Errorf("an unchanged file made commit %q, %v", hash, err)
+	}
+	if entries, err := repo.Log("draft.ai.md", 1); err != nil || len(entries) != 0 {
+		t.Errorf("unrelated file committed: %v, %v", entries, err)
+	}
+	live := filepath.Join(dir, "live.why.md")
+	peer := filepath.Join(dir, "live.ai.md")
+	for _, file := range []string{live, peer} {
+		if err := os.WriteFile(file, []byte("pair"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.TrackChange(peer, "pair"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(live, []byte("unfinished"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(peer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.TrackDelete(peer, "keep companion"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(companion); err != nil {
+		t.Fatal(err)
+	}
 	// Delete the file
 	if err := os.Remove(testFile); err != nil {
 		t.Fatalf("remove: %v", err)
@@ -207,6 +246,9 @@ func TestTrackDelete_CommitsDeletion(t *testing.T) {
 
 	if hash == "" {
 		t.Error("expected non-empty commit hash")
+	}
+	if status, err := repo.Status(); err != nil || status != "A  draft.ai.md\n M live.why.md\n" {
+		t.Errorf("expected the staged draft and unstaged companion, got %q, %v", status, err)
 	}
 }
 

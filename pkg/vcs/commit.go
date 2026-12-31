@@ -69,7 +69,7 @@ func (r *Repo) TrackChange(path, message string) (string, error) {
 	}
 
 	// Commit
-	return r.Commit(message)
+	return r.commit(message, filesToStage...)
 }
 
 // TrackDelete stages and commits a file deletion.
@@ -84,18 +84,17 @@ func (r *Repo) TrackDelete(path, message string) (string, error) {
 		}
 	}
 
-	// Stage the deletion
-	if err := r.run("add", "--", relPath); err != nil {
-		return "", fmt.Errorf("stage deletion: %w", err)
-	}
-
-	// Also stage companion deletion if it was removed
-	comp := companionPath(filepath.Join(r.dir, relPath))
-	if comp != "" {
-		compRel, err := filepath.Rel(r.dir, comp)
-		if err == nil {
-			// Try to stage companion deletion (ignore errors if it still exists)
-			_ = r.run("add", "--", compRel)
+	// Commit only tracked deletions. A companion can still be in use.
+	paths := []string{relPath}
+	if comp := companionPath(relPath); comp != "" {
+		if _, err := os.Lstat(filepath.Join(r.dir, comp)); os.IsNotExist(err) {
+			tracked, err := r.command("ls-tree", "-z", "HEAD", "--", comp).Output()
+			if err != nil {
+				return "", fmt.Errorf("check deleted companion: %w", err)
+			}
+			if len(tracked) != 0 {
+				paths = append(paths, comp)
+			}
 		}
 	}
 
@@ -103,5 +102,5 @@ func (r *Repo) TrackDelete(path, message string) (string, error) {
 		message = fmt.Sprintf("memory: delete %s", filepath.Base(relPath))
 	}
 
-	return r.Commit(message)
+	return r.commit(message, paths...)
 }
