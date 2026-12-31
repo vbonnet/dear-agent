@@ -197,12 +197,22 @@ func repositories(repos, configPath string) (config, error) {
 			return config{}, errors.New("--config: it lists no repos")
 		}
 	}
+	// Repository names are case-insensitive. Keep the first spelling and
+	// order, and charge the account only once for each repository.
+	seen := make(map[string]bool, len(watch.Repos))
+	unique := watch.Repos[:0]
 	for _, n := range watch.Repos {
 		owner, name, ok := strings.Cut(n, "/")
 		if !ok || owner == "" || name == "" || owner == "." || owner == ".." || name == "." || name == ".." || strings.ContainsAny(n, " ?#%") || strings.Contains(name, "/") {
 			return config{}, fmt.Errorf("%q is not owner/name", n)
 		}
+		key := strings.ToLower(n)
+		if !seen[key] {
+			seen[key] = true
+			unique = append(unique, n)
+		}
 	}
+	watch.Repos = unique
 	return watch, nil
 }
 

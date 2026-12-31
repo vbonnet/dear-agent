@@ -391,6 +391,27 @@ func writeFile(t *testing.T, body string) string {
 	return file
 }
 
+func TestRepeatedPrivateRepositoryIsCountedOnce(t *testing.T) {
+	file := writeFile(t, `{"repos":["o/R","O/r"]}`)
+	for source, value := range map[string]string{"--repo": "o/R,o/R", "--config": file} {
+		t.Run(source, func(t *testing.T) {
+			g := newGitHub(t, 48, "success", "pull_request")
+			g.private = true
+			// Once is below a third of the allowance. Counting it twice
+			// would put the account on course to run out.
+			code, out, _ := call(t, g.get, source, value, "--as-of", asOf, "--included-minutes", "30000", "--json")
+			var got report
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if code != exitHealthy || len(got.Account) != 0 || len(got.Repos) != 1 ||
+				len(got.Usage) != 1 || got.Usage[0].Repo != "o/R" || got.Usage[0].Minutes == 0 {
+				t.Errorf("exit %d, reports %d, usage %+v, account %+v", code, len(got.Repos), got.Usage, got.Account)
+			}
+		})
+	}
+}
+
 func TestConfigNamesTheRepositories(t *testing.T) {
 	g := newGitHub(t, 48, "success", "pull_request")
 	g.private = true
