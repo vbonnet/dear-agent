@@ -67,6 +67,20 @@ func TestTracker_Resolve(t *testing.T) {
 		if err := tracker.Record(d); err != nil {
 			t.Fatal(err)
 		}
+		if id == "msg-001" {
+			path := tracker.filePath(d.From)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(path, info.Size()-1); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := tracker.Pending(d.From)
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("last task: %v, %v", pending, err)
+			}
+		}
 	}
 
 	// Resolve first
@@ -145,6 +159,15 @@ func TestTracker_FileCreated(t *testing.T) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		t.Error("expected delegation file to be created")
 	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.Record(d); err == nil {
+		t.Fatal("reported a failed append as saved")
+	}
 }
 
 func TestTracker_PendingNoFile(t *testing.T) {
@@ -181,6 +204,13 @@ func TestTracker_Cancel(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := tracker.Resolve("sess", "msg-001", "typo"); err == nil {
+		t.Error("accepted unknown resolution")
+	}
+	pendingBefore, err := tracker.Pending("sess")
+	if err != nil || len(pendingBefore) != 1 {
+		t.Fatalf("lost pending task: %v, %v", pendingBefore, err)
+	}
 	if err := tracker.Resolve("sess", "msg-001", StatusCancelled); err != nil {
 		t.Fatal(err)
 	}
@@ -191,5 +221,9 @@ func TestTracker_Cancel(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Errorf("expected 0 pending after cancel, got %d", len(pending))
+	}
+	saved, err := tracker.readEntries("sess")
+	if err != nil || len(saved) != 1 || saved[0].Status != StatusCancelled || saved[0].ResolvedAt == nil {
+		t.Fatalf("cancellation: %v, %v", saved, err)
 	}
 }

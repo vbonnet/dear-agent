@@ -28,12 +28,12 @@ const (
 
 // Delegation represents a tracked outbound task delegation.
 type Delegation struct {
-	MessageID   string    `json:"message_id"`
-	From        string    `json:"from"`
-	To          string    `json:"to"`
-	TaskSummary string    `json:"task_summary"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
+	MessageID   string     `json:"message_id"`
+	From        string     `json:"from"`
+	To          string     `json:"to"`
+	TaskSummary string     `json:"task_summary"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
 	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
 }
 
@@ -77,6 +77,9 @@ func (t *Tracker) Resolve(sessionName, messageID, status string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if status != StatusCompleted && status != StatusCancelled {
+		return fmt.Errorf("delegation: invalid resolution %q", status)
+	}
 	entries, err := t.readEntries(sessionName)
 	if err != nil {
 		return err
@@ -128,7 +131,7 @@ func (t *Tracker) filePath(sessionName string) string {
 
 // appendEntry appends a single delegation entry to the session's JSONL file.
 func (t *Tracker) appendEntry(sessionName string, d *Delegation) error {
-	f, err := os.OpenFile(t.filePath(sessionName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(t.filePath(sessionName), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return fmt.Errorf("delegation: open file: %w", err)
 	}
@@ -140,6 +143,20 @@ func (t *Tracker) appendEntry(sessionName string, d *Delegation) error {
 	}
 	data = append(data, '\n')
 
+	// Keep an unterminated last task separate from the new one.
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			data = append([]byte{'\n'}, data...)
+		}
+	}
 	_, err = f.Write(data)
 	return err
 }
