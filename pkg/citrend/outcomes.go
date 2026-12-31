@@ -150,7 +150,9 @@ func (w workflow) failing(runs []Run) (Finding, bool) {
 			jobs[name] = &tally{branches: map[string]bool{}, last: r}
 		}
 		jobs[name].runs++
-		jobs[name].branches[r.Branch] = true
+		if r.Branch != "" {
+			jobs[name].branches[r.Branch] = true
+		}
 	}
 	worst := ""
 	for name, t := range jobs {
@@ -203,7 +205,7 @@ func (w workflow) overdue() (Finding, bool) {
 		gaps = append(gaps, times[i-1].Sub(times[i]).Hours())
 	}
 	usual, silent := median(gaps), w.in.Now.Sub(times[0]).Hours()
-	if silent < 2*usual+24 {
+	if silent <= 2*usual+24 {
 		return Finding{}, false
 	}
 	return Finding{

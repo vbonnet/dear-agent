@@ -1,6 +1,7 @@
 package citrend
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -54,10 +55,7 @@ func Allowance(used []Usage, now time.Time, included float64) (Finding, bool) {
 		return Finding{}, false
 	}
 	used = slices.SortedFunc(slices.Values(used), func(a, b Usage) int {
-		if a.Minutes > b.Minutes {
-			return -1
-		}
-		return 1
+		return cmp.Or(cmp.Compare(b.Minutes, a.Minutes), cmp.Compare(a.Repo, b.Repo))
 	})
 	parts := make([]string, 0, len(used))
 	for _, u := range used {

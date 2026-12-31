@@ -200,7 +200,11 @@ func median(v []float64) float64 {
 	}
 	v = slices.Clone(v)
 	slices.Sort(v)
-	return v[len(v)/2]
+	mid := len(v) / 2
+	if len(v)%2 == 0 {
+		return (v[mid-1] + v[mid]) / 2
+	}
+	return v[mid]
 }
 
 func plural(n int, one string) string {

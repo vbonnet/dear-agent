@@ -165,6 +165,17 @@ func TestFailingCountsTheJobThatFailedFirst(t *testing.T) {
 	}
 }
 
+func TestFailingNeedsEightNamedBranches(t *testing.T) {
+	runs := history(40, steady(1))
+	for i := 1; i <= 8; i++ {
+		runs[i].Conclusion, runs[i].Jobs[0].Conclusion = "failure", "failure"
+	}
+	runs[8].Branch = ""
+	wantKinds(t, evaluate(runs...), "")
+	runs[8].Branch = "eighth"
+	wantKinds(t, evaluate(runs...), "failing")
+}
+
 func TestFailingIsNotHiddenByAnotherTrigger(t *testing.T) {
 	runs := history(100, steady(1)) // most runs are reviews, which only pass
 	for i := range runs {
@@ -229,6 +240,27 @@ func TestManySeparateFailuresAreNormal(t *testing.T) {
 	wantKinds(t, evaluate(runs...), "")
 }
 
+func TestScheduleDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hours [3]int
+		want  string
+	}{
+		{"exactly at deadline", [3]int{72, 96, 120}, ""},
+		{"past deadline", [3]int{73, 97, 121}, "overdue"},
+		{"12 and 36 hour gaps at deadline", [3]int{72, 84, 120}, ""},
+		{"12 and 36 hour gaps past deadline", [3]int{73, 85, 121}, "overdue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := outcome(3, "success", "schedule", on("main"))
+			for i, hours := range tc.hours {
+				runs[i].Created = now.Add(-time.Duration(hours) * time.Hour)
+			}
+			wantKinds(t, evaluate(runs...), tc.want)
+		})
+	}
+}
+
 func TestOverdue(t *testing.T) {
 	var runs []Run
 	for i := range 5 {
@@ -288,6 +320,8 @@ func TestAllowance(t *testing.T) {
 		{"too early to say", []Usage{{Repo: "a", Minutes: 600, LastDay: 600}}, 2, ""},
 		{"a burst after a quiet month", []Usage{{Repo: "a", Minutes: 400, LastDay: 250}, {Repo: "b", Minutes: 800, LastDay: 350}}, 26, "around December 29"},
 		{"used up", []Usage{{Repo: "a", Minutes: 2950}}, 28, "is used up"},
+		{"equal usage", []Usage{{Repo: "b", Minutes: 1500}, {Repo: "a", Minutes: 1500}}, 28, "a 50%, b 50%"},
+		{"equal usage reversed", []Usage{{Repo: "a", Minutes: 1500}, {Repo: "b", Minutes: 1500}}, 28, "a 50%, b 50%"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -305,8 +339,9 @@ func TestAllowance(t *testing.T) {
 func TestBilledRoundsEachJobUp(t *testing.T) {
 	r := build(1, time.Hour, 0.1, 1.2)
 	r.Jobs = append(r.Jobs, job("mac", Mac, r.Created, 0, 0.5))
+	r.Jobs = append(r.Jobs, job("windows", Windows, r.Created, 0, 0.5))
 	r.Jobs = append(r.Jobs, job("own", SelfHosted, r.Created, 0, 60)) // free
-	if got := r.Billed(); got != 1+2+10.3 {
-		t.Errorf("Billed() = %v, want 13.3", got)
+	if got := r.Billed(); got != 1+2+10.3+1.7 {
+		t.Errorf("Billed() = %v, want 15", got)
 	}
 }
