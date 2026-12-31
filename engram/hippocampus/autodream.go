@@ -367,7 +367,7 @@ func (a *Autodream) prune(_ context.Context, state *MemoryState, _ *consolidatio
 	}
 
 	// Enforce MaxTopicFiles: archive oldest when over limit
-	if a.config.MaxTopicFiles > 0 {
+	if !a.config.DryRun && a.config.MaxTopicFiles > 0 {
 		totalTopics := len(state.TopicFiles) + len(result.topicOverflow)
 		if totalTopics > a.config.MaxTopicFiles {
 			result.archived = a.archiveOldestTopics(state, totalTopics-a.config.MaxTopicFiles)

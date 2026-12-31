@@ -127,7 +127,12 @@ func TestAutodream_Run_DryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	initialContent := "# Memory\n\n## Notes\n- note one\n"
+	t.Setenv("HOME", tmpDir)
+	topic := filepath.Join(memDir, "old.md")
+	if err := os.WriteFile(topic, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initialContent := "# Memory\n## Notes\n" + strings.Repeat("- note\n", 10)
 	memPath := filepath.Join(memDir, "MEMORY.md")
 	if err := os.WriteFile(memPath, []byte(initialContent), 0o644); err != nil {
 		t.Fatal(err)
@@ -145,6 +150,8 @@ func TestAutodream_Run_DryRun(t *testing.T) {
 
 	config := DefaultConfig()
 	config.DryRun = true
+	config.MaxMemoryLines = 6
+	config.MaxTopicFiles = 1
 	config.StateFile = filepath.Join(tmpDir, "trigger-state.json")
 
 	dream := NewAutodream(memDir, harness, nil, config)
@@ -157,6 +164,17 @@ func TestAutodream_Run_DryRun(t *testing.T) {
 		t.Error("expected dry run mode")
 	}
 
+	if report.EntriesPruned == 0 || !strings.Contains(report.Diff, "notes.md") {
+		t.Fatalf("missing overflow preview: %+v", report)
+	}
+	if data, err := os.ReadFile(topic); err != nil || string(data) != "keep" {
+		t.Errorf("preview moved topic: %q, %v", data, err)
+	}
+	for _, path := range []string{config.StateFile, filepath.Join(memDir, "archive"), filepath.Join(memDir, "notes.md")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("preview created %s: %v", path, err)
+		}
+	}
 	// Verify MEMORY.md was NOT modified
 	content, err := os.ReadFile(memPath)
 	if err != nil {
@@ -385,7 +403,10 @@ func TestPrune_EnforcesMaxTopicFiles(t *testing.T) {
 	lines = append(lines, "# Memory")
 	lines = append(lines, "")
 	lines = append(lines, "## Section")
-	lines = append(lines, "### Big Subsection")
+	for range 5 {
+		lines = append(lines, "- keep inline")
+	}
+	lines = append(lines, "## Big Subsection")
 	for i := 0; i < 250; i++ {
 		lines = append(lines, fmt.Sprintf("- entry %d with some content", i))
 	}
@@ -397,7 +418,7 @@ func TestPrune_EnforcesMaxTopicFiles(t *testing.T) {
 	// Create existing topic files to push total over limit
 	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var topicFiles []TopicFile
-	for i := 0; i < 19; i++ {
+	for i := range 20 {
 		name := fmt.Sprintf("existing-%d.md", i)
 		path := filepath.Join(memDir, name)
 		if err := os.WriteFile(path, []byte("# existing\n"), 0o644); err != nil {
@@ -424,12 +445,10 @@ func TestPrune_EnforcesMaxTopicFiles(t *testing.T) {
 
 	result := dream.prune(context.Background(), state, nil)
 
-	// Should have archived some oldest topic files
-	if len(result.archived) == 0 && len(result.topicOverflow) > 0 {
-		totalAfter := len(topicFiles) + len(result.topicOverflow)
-		if totalAfter > config.MaxTopicFiles {
-			t.Errorf("topic files (%d) exceed MaxTopicFiles (%d) but nothing was archived",
-				totalAfter, config.MaxTopicFiles)
-		}
+	if len(result.topicOverflow) != 1 || !strings.Contains(result.topicOverflow["big-subsection.md"], "- entry 249 ") {
+		t.Fatalf("overflow: %v", result.topicOverflow)
+	}
+	if len(result.archived) != 1 || result.archived[0] != "existing-0.md" {
+		t.Fatalf("archived %v, want only existing-0.md", result.archived)
 	}
 }
