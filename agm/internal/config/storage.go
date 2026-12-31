@@ -226,21 +226,16 @@ func migrateToSymlink(dotfilePath, centralizedPath string) error {
 		return fmt.Errorf("failed to backup dotfile: %w", err)
 	}
 
-	// Ensure centralized directory exists; a rollback removes it only if it is new
-	var created []string
-	if _, err := os.Lstat(centralizedPath); os.IsNotExist(err) {
-		created = append(created, centralizedPath)
-	}
-	if err := os.MkdirAll(centralizedPath, 0o700); err != nil {
-		return errors.Join(fmt.Errorf("failed to create centralized directory: %w", err), os.Rename(backupPath, dotfilePath))
-	}
-
 	// A shared destination may already hold other sessions.
+	var created []string
 	rollback := func(cause error) error {
 		for _, path := range slices.Backward(created) {
 			cause = errors.Join(cause, os.Remove(path))
 		}
 		return errors.Join(cause, os.Rename(backupPath, dotfilePath))
+	}
+	if err := makeMigrationDir(centralizedPath, 0o700, &created); err != nil {
+		return rollback(fmt.Errorf("failed to create centralized directory: %w", err))
 	}
 	if err := copyDir(backupPath, centralizedPath, &created); err != nil {
 		return rollback(fmt.Errorf("failed to copy data to centralized location: %w", err))
@@ -254,6 +249,28 @@ func migrateToSymlink(dotfilePath, centralizedPath string) error {
 	// Success - keep backup for safety
 	fmt.Fprintf(os.Stderr, "Migrated AGM data from %s to %s (backup: %s)\n", dotfilePath, centralizedPath, backupPath)
 	return nil
+}
+
+// Record each successful mkdir in creation order, including missing parents.
+// A pre-existing or concurrently created directory belongs to someone else.
+func makeMigrationDir(path string, mode os.FileMode, created *[]string) error {
+	err := os.Mkdir(path, mode)
+	if parent := filepath.Dir(path); os.IsNotExist(err) && parent != path {
+		if err := makeMigrationDir(parent, 0o700, created); err != nil {
+			return err
+		}
+		err = os.Mkdir(path, mode)
+	}
+	if err == nil {
+		*created = append(*created, path)
+		return nil
+	}
+	if os.IsExist(err) {
+		if existing, statErr := os.Lstat(path); statErr == nil && existing.IsDir() {
+			return nil
+		}
+	}
+	return err
 }
 
 // copyDir recursively copies a directory
@@ -282,14 +299,7 @@ func copyDir(src, dst string, created *[]string) error {
 		dstPath := filepath.Join(dst, relPath)
 
 		if info.IsDir() {
-			if err := os.Mkdir(dstPath, info.Mode()); err != nil {
-				if existing, statErr := os.Lstat(dstPath); os.IsExist(err) && statErr == nil && existing.IsDir() {
-					return nil
-				}
-				return err
-			}
-			*created = append(*created, dstPath)
-			return nil
+			return makeMigrationDir(dstPath, info.Mode(), created)
 		}
 		input, err := root.ReadFile(relPath)
 		if err != nil {
