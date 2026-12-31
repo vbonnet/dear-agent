@@ -30,7 +30,12 @@ func cloudListOpenPRs(repo string) ([]openPR, error) {
 	var ready []openPR
 	for _, pr := range all {
 		if !pr.IsDraft {
-			ready = append(ready, openPR{Number: pr.Number, Title: pr.Title, HeadRefName: pr.HeadRefName})
+			listed := openPR{
+				Number: pr.Number, Title: pr.Title, HeadRefName: pr.HeadRefName,
+				IsCrossRepository: pr.IsCrossRepository,
+			}
+			listed.Author.Login = pr.Author
+			ready = append(ready, listed)
 		}
 	}
 	return ready, nil

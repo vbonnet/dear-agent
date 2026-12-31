@@ -34,10 +34,9 @@ GitHub refuses GraphQL calls from a Claude Code cloud session.
 - `mergeloop` cannot read the `MERGELOOP_PAUSED` variable there, so it stays
   paused until you pass `--pause-variable=`. It then relies on the label
   `mergeloop-paused` on any open issue or pull request, and on the pause file.
-- `mergeloop` keeps its daily merge count, rebase cooldowns and escalations in
-  files that end with the session. Use one session with `mergeloop run`, not a
-  new one per tick, and not beside a loop on another machine: each would count
-  to the daily cap by itself. It starts no repair agents without `agm`.
+- `mergeloop` keeps its rebase cooldowns and escalations in files that end with
+  the session. Use one session with `mergeloop run`, not a new one per tick. It
+  starts no repair agents without `agm`.
 
 ## Codex, Gemini, and others
 

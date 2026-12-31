@@ -66,8 +66,8 @@ func TestMergeLoopFlagDefaults(t *testing.T) {
 	if err := fs.Parse(nil); err != nil {
 		t.Fatal(err)
 	}
-	if opts.maxMergesPerTick != 1 || opts.maxMergesPerDay != 10 {
-		t.Errorf("caps = %d/tick %d/day, want 1 and 10", opts.maxMergesPerTick, opts.maxMergesPerDay)
+	if opts.maxMergesPerTick != 1 {
+		t.Errorf("cap = %d merges per tick, want 1", opts.maxMergesPerTick)
 	}
 	if opts.pauseLabel != DefaultPauseLabel || opts.pauseVariable != DefaultPauseVariable || !strings.HasSuffix(opts.pauseFile, "mergeloop.paused") {
 		t.Errorf("pause defaults = %q, %q, %q", opts.pauseLabel, opts.pauseVariable, opts.pauseFile)
@@ -78,18 +78,23 @@ func TestNewDriverWiresKillSwitchAndCaps(t *testing.T) {
 	t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
 	var opts options
 	fs := newMergeLoopFlagSet("tick", &opts)
-	if err := fs.Parse([]string{"--max-merges-per-day", "4", "--pause-variable", "", "--pause-label", ""}); err != nil {
+	if err := fs.Parse([]string{"--max-merges-per-tick", "4", "--pause-variable", "", "--pause-label", ""}); err != nil {
 		t.Fatal(err)
 	}
+	installCloudGH(t, healthyMainReplies("o/r"))
 	d, err := newDriver("o/r", opts)
 	if err != nil {
 		t.Fatalf("newDriver: %v", err)
 	}
-	if d.MaxMergesPerTick != 1 || d.MaxMergesPerDay != 4 || d.Budget == nil || d.Pause == nil {
-		t.Errorf("driver caps=%d/%d budget=%v pause=%v", d.MaxMergesPerTick, d.MaxMergesPerDay, d.Budget, d.Pause)
+	if d.MaxMergesPerTick != 4 || d.Pause == nil {
+		t.Errorf("driver cap=%d pause=%v", d.MaxMergesPerTick, d.Pause)
 	}
 	if paused, _, err := d.Pause.Paused(context.Background()); paused || err != nil {
 		t.Errorf("fresh state dir: paused=%v err=%v, want running", paused, err)
+	}
+	installCloudGH(t, nil)
+	if _, _, err := d.Pause.Paused(context.Background()); err == nil {
+		t.Error("the loop does not look at main's checks")
 	}
 }
 
@@ -101,7 +106,7 @@ func TestClassifyMergeError(t *testing.T) {
 	if got := classifyMergeError(upd); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("branch update: got %v, want ErrMergeNotStarted only", got)
 	}
-	// MLC-23: a failure safe-merge marks as not requested returns the allowance.
+	// MLC-23: a failure safe-merge marks as not requested leaves the tick to the next PR.
 	notRequested := fmt.Errorf("selecting merge transport: %w", safegit.ErrMergeNotRequested)
 	if got := classifyMergeError(notRequested); !errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("stopped before the merge request: got %v, want ErrMergeNotStarted only", got)
@@ -114,18 +119,18 @@ func TestClassifyMergeError(t *testing.T) {
 	}
 	// Without the mark, soft wording proves nothing about whether a merge was
 	// requested: a confirmation that timed out reads "merge is pending" after
-	// GitHub accepted the request, so it must keep the allowance spent.
+	// GitHub accepted the request, so it must use up the tick.
 	for _, unmarked := range []error{
 		errors.New("soak window not elapsed"),
 		fmt.Errorf("merge completion: watch timeout after 1ms: last error: %w", errors.New("merge is pending")),
 	} {
 		if got := classifyMergeError(unmarked); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
-			t.Errorf("unmarked %q must keep the allowance: got %v", unmarked, got)
+			t.Errorf("unmarked %q must use up the tick: got %v", unmarked, got)
 		}
 	}
 	other := errors.New("merge confirmation timed out")
 	if got := classifyMergeError(other); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
-		t.Errorf("ambiguous error must keep the allowance: got %v", got)
+		t.Errorf("ambiguous error must use up the tick: got %v", got)
 	}
 }
 
@@ -171,7 +176,9 @@ func TestRepoLabelPause(t *testing.T) {
 func TestCloudSessionCannotReadThePauseVariable(t *testing.T) {
 	const label = "api repos/o/r/issues?state=open&per_page=1&labels=mergeloop-paused"
 	t.Setenv("DEAR_AGENT_STATE_DIR", t.TempDir())
-	calls := installCloudGH(t, map[string]string{label: `[]`})
+	replies := healthyMainReplies("o/r")
+	replies[label] = `[]`
+	calls := installCloudGH(t, replies)
 	paused := func(args ...string) (bool, error) {
 		t.Helper()
 		var opts options

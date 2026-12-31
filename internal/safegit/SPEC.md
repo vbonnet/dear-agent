@@ -78,6 +78,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-31** When a pull request belongs to a stack and clears every merge gate, the system shall complete the merge at the exact gated head, since a pull request that satisfies every gate shall not be left unmergeable by the provider interface the system chose.
 
+**SAFEGIT-57** When the caller supplies an expected head commit or target branch, the system shall refuse before the provider merge command if the observed head or target differs from the corresponding expectation.
+
 **SAFEGIT-32** When the system cannot determine which merge interface a pull request requires, the system shall block the merge rather than assume one, since either assumption can merge through a path the provider refuses.
 
 **SAFEGIT-33** When the system merges a pull request, the base-freshness proof shall be the last provider observation the system makes before the merge, since any intervening round trip lets the target branch advance unobserved for that call's duration and voids the proof.
@@ -121,6 +123,12 @@ used by agents instead of raw git or raw GitHub merge commands.
 **SAFEGIT-52** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the system shall read every page of the provider's REST list, shall fail when a page or a pull request is incomplete or listed twice, and shall report a pull request as coming from another repository unless the provider names its head repository as this one.
 
 **SAFEGIT-53** While the session cannot use the provider's GraphQL interface, when a consumer asks for one pull request's author, labels, or origin, the system shall answer from the provider's REST interface in the form its GraphQL client prints, and shall fail when the reply has no list of labels, since a label can hold a merge.
+
+**SAFEGIT-54** When a pull request to merge has open pull requests below it in its stack, the system shall name them and refuse the merge unless the operator asked for the stack, since the provider merges them along with it.
+
+**SAFEGIT-55** When the operator asks for the stack, the system shall check every open pull request below the requested one against the same gates and base freshness before it asks for the merge, shall refuse the merge when one fails, was closed without merging or moved meanwhile, shall end those checks with the comparison of the lowest one with the target branch, and shall write an audit entry for each one merged.
+
+**SAFEGIT-56** When a pull request in a stack does not contain its live base, the system shall report how to rebase the stack and shall not request a branch update, since the merge commit of an update leaves a stack that the provider does not merge.
 
 ## BDD Traceability
 

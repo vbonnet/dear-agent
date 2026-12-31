@@ -40,6 +40,10 @@ excludes a relevant job must turn CI red, not silently absent.
 
 **CHANGED-PATHS-11** When the audit re-derives its expectations, the system shall expect the test shards (`ci`) to run whenever `go` is true and shall expect the job that reports the required "Build & Test" contexts (`build-and-test`) to run on every event.
 
+**CHANGED-PATHS-12** When invoked with `-tested-on-pr` on a push, the system shall name Linux as the only system to test if the pushed files are identical to the head of the merged pull request that made the commit, and at least one macOS test shard and the required macOS check passed on that head.
+
+**CHANGED-PATHS-13** If any part of that evidence is missing, unreadable, incomplete, from another app or not successful, the system shall name both systems.
+
 **CHANGED-PATHS-10** When the audit completes with no failures and no violations, the system shall exit zero and report that every job either ran or was legitimately out of scope.
 
 ## BDD Traceability
