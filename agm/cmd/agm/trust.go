@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -12,6 +13,7 @@ import (
 var (
 	trustEventType   string
 	trustEventDetail string
+	trustSubjectBy   string
 )
 
 var trustCmd = &cobra.Command{
@@ -55,7 +57,20 @@ var trustLeaderboardCmd = &cobra.Command{
 	RunE:  runTrustLeaderboard,
 }
 
+var trustSubjectsCmd = &cobra.Command{
+	Use:   "subjects",
+	Short: "Show trust evidence pooled by harness and model",
+	Long: `Show trust events pooled across sessions by the configuration that did
+the work. Sessions usually live for one task, so per-session scores rarely
+build up evidence; this view counts events per harness, model, or both.
+It reports counts, not a score. Events recorded before subjects were
+captured are grouped as "unknown".`,
+	Args: cobra.NoArgs,
+	RunE: runTrustSubjects,
+}
+
 func init() {
+	trustSubjectsCmd.Flags().StringVar(&trustSubjectBy, "by", string(ops.TrustGroupHarnessModel), "Group by: harness, model, harness-model")
 	trustRecordCmd.Flags().StringVar(&trustEventType, "event", "", "Event type (required): success, false_completion, stall, error_loop, permission_churn")
 	trustRecordCmd.Flags().StringVar(&trustEventDetail, "detail", "", "Optional detail message")
 	_ = trustRecordCmd.MarkFlagRequired("event")
@@ -64,6 +79,7 @@ func init() {
 	trustCmd.AddCommand(trustHistoryCmd)
 	trustCmd.AddCommand(trustRecordCmd)
 	trustCmd.AddCommand(trustLeaderboardCmd)
+	trustCmd.AddCommand(trustSubjectsCmd)
 	rootCmd.AddCommand(trustCmd)
 }
 
@@ -193,6 +209,39 @@ func printTrustLeaderboardText(r *ops.TrustLeaderboardResult) {
 	}
 }
 
+func runTrustSubjects(_ *cobra.Command, _ []string) error {
+	opCtx := newOpContext()
+
+	result, err := ops.TrustBySubject(opCtx, &ops.TrustBySubjectRequest{
+		By: ops.TrustSubjectGroup(trustSubjectBy),
+	})
+	if err != nil {
+		return handleError(err)
+	}
+
+	return printResult(result, func() {
+		printTrustSubjectsText(result)
+	})
+}
+
+func printTrustSubjectsText(r *ops.TrustBySubjectResult) {
+	defer printTrustReadFailures(r.Incomplete)
+	if len(r.Entries) == 0 {
+		fmt.Println("No sessions with trust data.")
+		return
+	}
+
+	fmt.Printf("%-40s  %8s  %6s  %s\n", strings.ToUpper(string(r.By)), "SESSIONS", "EVENTS", "COUNTS")
+	fmt.Println(strings.Repeat("-", 80))
+	for _, e := range r.Entries {
+		var parts []string
+		for _, et := range trustCountOrder(e.Counts) {
+			parts = append(parts, fmt.Sprintf("%s=%d", et, e.Counts[et]))
+		}
+		fmt.Printf("%-40s  %8d  %6d  %s\n", e.Subject, e.Sessions, e.TotalEvents, strings.Join(parts, " "))
+	}
+}
+
 // warnQualityGateTrust says on stderr when a quality-gate run's trust event
 // went unrecorded or was recorded with partial attribution; the same facts are
 // in the result's trust and trust_error fields for JSON readers.
@@ -219,5 +268,38 @@ func warnTrustAttribution(r *ops.TrustRecordResult) {
 	case ops.TrustAttributionResolved, ops.TrustAttributionNoStorage:
 		// Resolved needs no warning; a missing store is warned about where
 		// the store failed to open.
+	}
+}
+
+// trustCountOrder lists the event types present in counts: the current types
+// in their usual order, then any others (from older logs) sorted by name, so
+// historical evidence is shown rather than dropped.
+func trustCountOrder(counts map[ops.TrustEventType]int) []ops.TrustEventType {
+	var order []ops.TrustEventType
+	known := map[ops.TrustEventType]bool{}
+	for _, et := range ops.ValidTrustEventTypes() {
+		known[et] = true
+		if counts[et] > 0 {
+			order = append(order, et)
+		}
+	}
+	var rest []ops.TrustEventType
+	for et, n := range counts {
+		if !known[et] && n > 0 {
+			rest = append(rest, et)
+		}
+	}
+	slices.Sort(rest)
+	return append(order, rest...)
+}
+
+// printTrustReadFailures warns that the counts above are a lower bound.
+func printTrustReadFailures(failures []ops.TrustReadFailure) {
+	if len(failures) == 0 {
+		return
+	}
+	fmt.Printf("\nWarning: %d trust log(s) could not be read in full; counts are a lower bound.\n", len(failures))
+	for _, f := range failures {
+		fmt.Printf("  %s: %s\n", f.SessionName, f.Error)
 	}
 }

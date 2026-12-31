@@ -68,9 +68,19 @@ The score is shown to operators (`agm trust`, `agm session list --trust`, sessio
 
 **Output:** `TrustLeaderboardResult` — all sessions ranked by trust score (descending).
 
+### By Subject (`ops.TrustBySubject`)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `By` | `string` | no | `harness`, `model` or `harness-model` (default) |
+
+**Output:** `TrustBySubjectResult` — one entry per subject with the number of sessions, the total events and a count per event type, sorted by total events (descending). It reports counts, not a score. Sessions are counted by the session ID on each event; events from before IDs were recorded count as one session per log. Events without a harness or model are grouped as `unknown`. A session log that cannot be read in full is listed under `Incomplete` with its error; the events read before the failure still count, so the counts are a lower bound. CLI: `agm trust subjects --by <group>`.
+
+Each `TrustEvent` carries optional `harness` and `model` fields, stamped from the session manifest. `model` is the model ID the session's statusline file reports, when there is one, and the requested model otherwise, resolved to its full ID with `agent.ResolveModelFullName` so an alias and its full ID count as one model. Archive and GC stamp them directly; `ops.TrustRecord` resolves the session by `session_id` when the caller gives one (as `agm verify` and its quality gates do, since they hold the manifest), otherwise by ID, name or UUID, when an `OpContext` with storage is given, and records the event without them otherwise. Its result's `attribution` says which: `resolved`, `no_storage`, `not_found` (storage has no such session), `lookup_failed` (storage could not answer, with `attribution_error`) or `model_unverified` (the session's statusline file exists but could not be read, so the event has the harness but no model; also with `attribution_error`); the CLI warns on the last three, for `agm verify --quality-gate` too, whose result carries the recorded event and its attribution as `trust`, or why nothing was recorded as `trust_error`. Archive and GC log the same statusline failure as a warning. Events also carry the session's ID, because an archived session's name can be reused and one log can then hold two sessions; an ID the caller supplies is kept even when the lookup cannot confirm it. `agm trust record` and `agm verify` pass storage; if `agm trust record` cannot open it, it warns and records the event without a subject.
+
 ### Internal: `RecordTrustEventForSession`
 
-Low-level helper used by archive and GC to record events without requiring an `OpContext`. Called automatically:
+Low-level helper that records events without requiring an `OpContext`; `RecordTrustEventForManifest` does the same and stamps the subject. Archive and GC use the manifest form. Called automatically:
 - On archive: `success` (if commits exist) or `false_completion` (if no commits)
 - On GC collection: `gc_archived` (informational, score impact = 0)
 
@@ -109,7 +119,7 @@ A configuration or Git error can stop verification before it records an event. D
 - Session GC (`ops.GC`) — records `gc_archived` on collection
 - Ordinary `agm verify` records `success` or `false_completion`
 - Quality gates (`ops.RunQualityGates`, including `agm verify --quality-gate`) report `success` or `quality_gate_failure`
-- `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard)
+- `cmd/agm/trust.go` — CLI subcommands (score, history, record, leaderboard, subjects)
 - `agm session list --trust`, session summaries and session health — read the score for display and warnings
 
 ## Failure Modes
@@ -118,9 +128,10 @@ A configuration or Git error can stop verification before it records an event. D
 |----------|-------------------|
 | Trust directory doesn't exist | Auto-created on first write (`os.MkdirAll`) |
 | Session has no trust file | `TrustScore` returns base score (50), `TrustHistory` returns empty list |
-| Malformed JSONL line | Skipped during read (no error propagated) |
+| Malformed JSONL line or missing event type | Score, history and leaderboard skip the row silently. The subjects report counts valid events on both sides of a bad row, lists the log in `incomplete` in JSON and warns in text output that the counts are lower bounds. |
 | Concurrent writes to same file | Safe: append-only with per-write file open/close (no shared file handle) |
 | Trust recording fails during archive | Warning logged, archive continues (best-effort) |
+| Trust recording fails during a quality-gate run | Run result unchanged; `trust_error` says why and `agm verify --quality-gate` warns |
 | Invalid event type via CLI | Error with list of valid types |
 
 ## Invariants
@@ -135,5 +146,5 @@ A configuration or Git error can stop verification before it records an event. D
 
 ## Known Limitations
 
-- **Per-session subject.** Scores are keyed by session name. A previously unused session name starts at the base score even when another session ran the same model.
+- **Per-session subject.** Scores are keyed by session name. A previously unused session name starts at the base score even when another session ran the same model. `agm trust subjects` pools the same events by harness and model instead.
 - **Commits stand in for outcomes.** Archive and ordinary `agm verify` use branch commits as evidence. A `success` entry from either path cannot establish that the change held up after merge.

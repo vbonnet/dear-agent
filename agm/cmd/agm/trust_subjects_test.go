@@ -13,6 +13,24 @@ import (
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
+func TestTrustCountOrder_KeepsHistoricalTypes(t *testing.T) {
+	counts := map[ops.TrustEventType]int{
+		ops.TrustEventSuccess:   1,
+		"zz_retired":            2,
+		"aa_retired":            3,
+		ops.TrustEventStall:     0,
+		ops.TrustEventErrorLoop: 4,
+	}
+	var got []string
+	for _, et := range trustCountOrder(counts) {
+		got = append(got, string(et))
+	}
+	want := "success,error_loop,aa_retired,zz_retired"
+	if strings.Join(got, ",") != want {
+		t.Errorf("order = %v, want %s", got, want)
+	}
+}
+
 // TestCLITrustRecording_StampsSubjectFromStorage records through both CLI
 // paths against a real SQLite store, for a session whose name differs from
 // its ID, and checks the events carry its harness and model, not unknown.
@@ -218,5 +236,25 @@ func TestWarnTrustAttribution(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: stderr = %q, want %q", c.r.Attribution, got, c.want)
 		}
+	}
+}
+
+func TestPrintTrustSubjectsText_WarnsOnIncompleteLogs(t *testing.T) {
+	r := &ops.TrustBySubjectResult{
+		By:         ops.TrustGroupModel,
+		Entries:    []ops.TrustSubjectEntry{{Subject: "m", Sessions: 1, TotalEvents: 1, Counts: map[ops.TrustEventType]int{ops.TrustEventSuccess: 1}}},
+		Incomplete: []ops.TrustReadFailure{{SessionName: "s", Error: "token too long"}},
+	}
+	out := captureStdout(t, func() { printTrustSubjectsText(r) })
+	for _, want := range []string{"success=1", "Warning: 1 trust log(s) could not be read in full; counts are a lower bound.", "s: token too long"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("text output missing %q:\n%s", want, out)
+		}
+	}
+	empty := captureStdout(t, func() {
+		printTrustSubjectsText(&ops.TrustBySubjectResult{By: ops.TrustGroupModel, Incomplete: r.Incomplete})
+	})
+	if !strings.Contains(empty, "No sessions with trust data.") || !strings.Contains(empty, "could not be read in full") {
+		t.Errorf("empty-but-incomplete text output:\n%s", empty)
 	}
 }
