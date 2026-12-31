@@ -1,6 +1,7 @@
 package override
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -130,9 +131,10 @@ func persistAuditEntry(ctx context.Context, f *os.File, b []byte) (os.FileInfo, 
 	if err != nil {
 		return nil, err
 	}
-	record := make([]byte, 0, len(separator)+len(b))
-	record = append(record, separator...)
-	record = append(record, b...)
+	var buf bytes.Buffer
+	buf.Write(separator)
+	buf.Write(b)
+	record := buf.Bytes()
 	written, err := auditWrite(f, record)
 	if err == nil && written != len(record) {
 		err = io.ErrShortWrite
