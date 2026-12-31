@@ -221,13 +221,16 @@ func migrateToSymlink(dotfilePath, centralizedPath string) error {
 		return fmt.Errorf("failed to backup dotfile: %w", err)
 	}
 
-	// Ensure centralized directory exists
+	// Ensure centralized directory exists; a rollback removes it only if it is new
+	var created []string
+	if _, err := os.Lstat(centralizedPath); os.IsNotExist(err) {
+		created = append(created, centralizedPath)
+	}
 	if err := os.MkdirAll(centralizedPath, 0o700); err != nil {
 		return errors.Join(fmt.Errorf("failed to create centralized directory: %w", err), os.Rename(backupPath, dotfilePath))
 	}
 
 	// A shared destination may already hold other sessions.
-	var created []string
 	rollback := func(cause error) error {
 		for _, path := range slices.Backward(created) {
 			cause = errors.Join(cause, os.Remove(path))
