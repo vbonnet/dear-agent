@@ -28,12 +28,13 @@ const broken = `{"repo": "o/r", "default_branch": "main", "now": "2026-08-20T12:
 // github is a fake API whose runs, newest first, belong to every workflow but
 // quiet.yml.
 type github struct {
-	mu      sync.Mutex
-	private bool
-	runs    []apiRun
-	job     apiJob // every run's only job
-	fail    string // paths containing this return an error
-	asked   []string
+	mu        sync.Mutex
+	private   bool
+	workflows []apiWorkflow
+	runs      []apiRun
+	job       apiJob // every run's only job
+	fail      string // paths containing this return an error
+	asked     []string
 }
 
 func (g *github) get(_ context.Context, path string, out any) error {
@@ -56,11 +57,7 @@ func (g *github) get(_ context.Context, path string, out any) error {
 	case strings.HasSuffix(u.Path, "/runs"):
 		body = g.list(u.Query())
 	case strings.HasSuffix(u.Path, "/workflows"):
-		body = map[string]any{"workflows": []apiWorkflow{
-			{ID: 7, Path: ".github/workflows/ci.yml", State: "active"},
-			{ID: 8, Path: ".github/workflows/quiet.yml", State: "disabled_inactivity"},
-			{ID: 9, Path: ".github/workflows/off.yml", State: "disabled_manually"},
-		}}
+		body = map[string]any{"workflows": g.workflows}
 	default:
 		body = map[string]any{"default_branch": "main", "private": g.private}
 	}
@@ -106,6 +103,11 @@ func newGitHub(t *testing.T, n int, conclusion, event string) *github {
 		Name: "test", Labels: []string{"macos-latest"}, RunnerName: "r1", Conclusion: conclusion,
 		CreatedAt: now.Add(-10 * time.Minute), StartedAt: now.Add(-10 * time.Minute), CompletedAt: now,
 	}}
+	g.workflows = []apiWorkflow{
+		{ID: 7, Path: ".github/workflows/ci.yml", State: "active"},
+		{ID: 8, Path: ".github/workflows/quiet.yml", State: "disabled_inactivity"},
+		{ID: 9, Path: ".github/workflows/off.yml", State: "disabled_manually"},
+	}
 	for i := range n {
 		at := now.Add(-time.Duration(i+1) * time.Hour)
 		g.runs = append(g.runs, apiRun{

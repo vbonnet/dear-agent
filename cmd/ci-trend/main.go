@@ -180,11 +180,18 @@ func load(ctx context.Context, names []string, data string, f fetcher) ([]fetche
 		}
 		// With most runs unread, silence would mean nothing.
 		if withJobs(got.input.Runs) < got.missed {
-			return nil, fmt.Errorf("%s: could not read the jobs of %d runs", name, got.missed)
+			return nil, fmt.Errorf("%s: could not read the jobs of %s", name, runCount(got.missed))
 		}
 		out = append(out, got)
 	}
 	return out, nil
+}
+
+func runCount(n int) string {
+	if n == 1 {
+		return "1 run"
+	}
+	return fmt.Sprintf("%d runs", n)
 }
 
 func withJobs(runs []citrend.Run) int {
@@ -227,7 +234,7 @@ func text(r report) string {
 			fmt.Fprintf(&b, "\n      next: %s\n", f.Next)
 		}
 		if repo.MissedRuns > 0 {
-			fmt.Fprintf(&b, "  the jobs of %d runs could not be read\n", repo.MissedRuns)
+			fmt.Fprintf(&b, "  the jobs of %s could not be read\n", runCount(repo.MissedRuns))
 		}
 	}
 	return b.String()
