@@ -102,6 +102,11 @@ var carveOutSamplePaths = []string{
 	"deploy/manifest.yaml", "cmd/pretool-bash/main.go", "cmd/babysit-prs/main.go",
 	"agm/internal/permissionparity/SPEC.md", "agm/internal/ops/cross_check.go",
 	"cmd/pretoolx/main.go",
+	// Review machinery and hooks, as listed in REVIEW.md §3.
+	"REVIEW.md", "docs/REVIEW.md", "cmd/ai-review/main.go", ".codex/hooks.json",
+	"scripts/git-hooks/post-merge", "engram/hooks/builtin/cleanup.go",
+	"action.yml", "action.yaml", "tools/deploy/action.yml", "tools/deploy/action.yaml",
+	"agm/internal/rbac/profiles.go",
 }
 
 // carveOutClear is the condition MLP-20 requires of every green PR, computed
