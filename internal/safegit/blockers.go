@@ -115,7 +115,7 @@ func StateBlockers(st PRState, repo string) []Blocker {
 		out = append(out, Blocker{
 			Code:   BlockDraft,
 			Detail: "the PR is a draft; GitHub will not merge drafts",
-			Fix: fmt.Sprintf("gh pr ready %d --repo %s  (security/money/agent-governance changes: a human flips and merges per the autonomous-merge policy)",
+			Fix: fmt.Sprintf("once both reviews and the checks are clean and threads are resolved: gh pr ready %d --repo %s  (security/money/agent-governance changes: a human flips and merges per the autonomous-merge policy)",
 				st.Number, repo),
 		})
 	}
@@ -127,10 +127,14 @@ func StateBlockers(st PRState, repo string) []Blocker {
 		})
 	}
 	if strings.EqualFold(st.MergeStateStatus, "BEHIND") {
+		fix := fmt.Sprintf("gh pr update-branch %d --repo %s", st.Number, repo)
+		if st.IsDraft {
+			fix = "leave the draft alone until both reviews are clean, it conflicts or the author needs a newer base"
+		}
 		out = append(out, Blocker{
 			Code:   BlockBehind,
 			Detail: fmt.Sprintf("branch is out of date with %s (required: branches must be up to date before merging)", st.BaseRefName),
-			Fix:    fmt.Sprintf("gh pr update-branch %d --repo %s", st.Number, repo),
+			Fix:    fix,
 		})
 	}
 	return out

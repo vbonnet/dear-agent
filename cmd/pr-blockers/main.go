@@ -137,7 +137,7 @@ func printHuman(w *os.File, d safegit.Diagnosis) {
 		fmt.Fprintf(w, " %d. %s: %s\n    fix: %s\n", i+1, b.Code, b.Detail, b.Fix)
 	}
 	fmt.Fprintln(w, "\nVerdict: BLOCKED. This list is exhaustive over GitHub's merge state;")
-	fmt.Fprintln(w, "fix the blockers above in order and re-run. Do not investigate anything else.")
+	fmt.Fprintln(w, "act only when the conditions for each fix are met, then re-run. Do not investigate anything else.")
 }
 
 func orNone(s string) string {
@@ -167,7 +167,8 @@ Exit codes:
   2  query/usage error
 
 Blockers detected, with their fixes:
-  DRAFT                   gh pr ready <n>   (once the Codex and Gemini reviews are clean;
+  DRAFT                   gh pr ready <n>   (once both reviews and the checks are clean
+                          and threads are resolved;
                           human flips security/money/agent-governance PRs)
   CONFLICTS               safe-rebase onto base, resolve, safe-push
   FAILING_REQUIRED_CHECK  fix the named check (gh pr checks <n>)
@@ -179,5 +180,7 @@ Blockers detected, with their fixes:
                            no reply. Outdated threads count, and outdated is not obsolete!)
   CHANGES_REQUESTED       address the review, push, re-request
   REVIEW_REQUIRED         obtain an approving review
-  BEHIND                  gh pr update-branch <n>
+  BEHIND                  gh pr update-branch <n> near merge for non-drafts
+                          Leave drafts alone until both reviews are clean,
+                          a conflict arises or the author needs a newer base.
 `

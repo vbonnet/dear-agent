@@ -65,7 +65,7 @@ func TestPrintHuman_BlockedListsFixesAndForbidsGuessing(t *testing.T) {
 			{Code: safegit.BlockBehind, Detail: "out of date", Fix: "gh pr update-branch 7"},
 		},
 	})
-	for _, want := range []string{"BEHIND", "gh pr update-branch 7", "Do not investigate anything else"} {
+	for _, want := range []string{"BEHIND", "gh pr update-branch 7", "conditions", "Do not investigate anything else"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("blocked output missing %q, got:\n%s", want, out)
 		}
