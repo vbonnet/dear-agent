@@ -113,6 +113,7 @@ func TestCreatePublishesTheConfiguredHome(t *testing.T) {
 	tc := newWithRoot("configured", root)
 	tc.HomeDir = filepath.Join(tc.BaseDir, "isolated-home")
 	require.NoError(t, tc.createIn(root, AuthModeInherit))
+	require.Equal(t, host, tc.HostHome)
 	got, err := os.ReadFile(filepath.Join(tc.HomeDir, ".claude", "marker"))
 	require.NoError(t, err)
 	require.Equal(t, "fixture", string(got))

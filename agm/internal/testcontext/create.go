@@ -54,5 +54,6 @@ func (tc *TestContext) createIn(root string, mode AuthMode) (err error) {
 	if err := publishEnvironment(stage, tc.BaseDir); err != nil {
 		return &os.LinkError{Op: "publish", Old: stage, New: tc.BaseDir, Err: err}
 	}
+	tc.HostHome = tmp.HostHome
 	return nil
 }
