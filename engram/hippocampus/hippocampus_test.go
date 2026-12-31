@@ -3,6 +3,8 @@ package hippocampus
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -189,16 +191,43 @@ func TestConsolidationCollisions(t *testing.T) {
 	}
 	files, err := os.ReadDir(d)
 	if err != nil || len(files) != 2 {
-		t.Errorf("summaries: %v, %v", files, err)
+		t.Fatalf("summaries: %v, %v", files, err)
+	}
+	var blue, red int
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(d, file.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(string(data))
+		hasBlue, hasRed := slices.Contains(fields, "blue"), slices.Contains(fields, "red")
+		if hasBlue == hasRed {
+			t.Fatalf("expected one session in %s, got %q", file.Name(), data)
+		}
+		if hasBlue {
+			blue++
+		} else {
+			red++
+		}
+	}
+	if blue != 1 || red != 1 {
+		t.Errorf("want one summary per session, got blue=%d red=%d", blue, red)
 	}
 	first, err := h.archiveSession("blue", "original")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.archiveSession("blue", "later"); err != nil {
+	second, err := h.archiveSession("blue", "later")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if first == second || filepath.Ext(second) != ".jsonl" || filepath.Dir(first) != filepath.Dir(second) {
+		t.Fatalf("expected distinct sibling archives, got %q and %q", first, second)
 	}
 	if b, err := os.ReadFile(first); err != nil || string(b) != "original" {
 		t.Fatalf("first archive: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(second); err != nil || string(b) != "later" {
+		t.Fatalf("second archive: %q, %v", b, err)
 	}
 }
