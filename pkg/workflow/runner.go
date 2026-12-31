@@ -83,8 +83,6 @@ type Runner struct {
 	// Budget is the run-level budget meter. Wraps every AI call via
 	// MeteredAIExecutor. A node can also declare its own per-call budget.
 	Budget *Meter
-	// costTurn holds one token, which pairs each AI call with the cost it reports.
-	costTurn chan struct{}
 
 	// Permissions is the bounded-permissions enforcer. Nil falls back
 	// to DefaultPermissionEnforcer (permissive when no allowlist is
@@ -117,8 +115,9 @@ type Runner struct {
 	// persistence into an unbounded execution context.
 	terminalPersistenceTimeout time.Duration
 
-	mu      sync.Mutex
-	signals map[string]chan struct{}
+	mu       sync.Mutex
+	signals  map[string]chan struct{}
+	costTurn chan struct{}
 }
 
 // UseSQLiteState wires a SQLiteState as State, Recorder, and AuditSink in
@@ -172,13 +171,23 @@ func (r *Runner) permissions() PermissionEnforcer {
 // NewRunner returns a Runner with defaults applied. ai must be non-nil.
 func NewRunner(ai AIExecutor) *Runner {
 	return &Runner{
-		costTurn:                   make(chan struct{}, 1),
 		AI:                         ai,
 		Logger:                     slog.Default(),
 		DefaultBashShell:           "/bin/sh",
 		terminalPersistenceTimeout: defaultTerminalPersistenceTimeout,
 		signals:                    make(map[string]chan struct{}),
 	}
+}
+
+// costChannel pairs each AI call with its reported cost. Initialize it on
+// first use, including for Runner literals, and release mu before waiting.
+func (r *Runner) costChannel() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.costTurn == nil {
+		r.costTurn = make(chan struct{}, 1)
+	}
+	return r.costTurn
 }
 
 // Signal wakes any Gate node currently waiting on name. Calling Signal
@@ -832,9 +841,10 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 	// LastCost describes only the latest call. Even an unmetered call can
 	// replace the cost a parallel node is about to read.
 	if _, ok := mx.Inner.(CostReporter); ok {
+		turn := r.costChannel()
 		select {
-		case r.costTurn <- struct{}{}:
-			defer func() { <-r.costTurn }()
+		case turn <- struct{}{}:
+			defer func() { <-turn }()
 		case <-nc.ctx.Done():
 		}
 		if err := nc.ctx.Err(); err != nil {

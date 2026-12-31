@@ -164,6 +164,22 @@ func TestSlogChargeLoggerWritesLine(t *testing.T) {
 	}
 }
 
+func TestRunnerLiteralDispatchesCostReporter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		r := &Runner{AI: &budgetFakeAI{out: "answer"}}
+		wf := &Workflow{Name: "direct", Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "question"}}}}
+		rep, err := r.Run(ctx, wf, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Results) != 1 || rep.Results[0].Output != "answer" {
+			t.Fatalf("want the executor's answer, got %+v", rep.Results)
+		}
+	})
+}
+
 func TestRunnerChargesReportedCostOnce(t *testing.T) {
 	for _, mode := range []string{"plain", "shared", "executor limit", "run limit", "both limits", "node"} {
 		inner := &budgetFakeAI{cost: CostEstimate{Dollars: 2}}
