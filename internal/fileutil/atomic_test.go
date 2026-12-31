@@ -136,23 +136,33 @@ func TestSyncDir_RejectsMissingDirectory(t *testing.T) {
 	}
 }
 
-// assertWholeAncestrySynced checks that synced runs from the filesystem root
-// down to the parent of dir, one level at a time.
+// assertWholeAncestrySynced checks that every ancestor of dir, from the
+// filesystem root down, was synced, each after its own parent.
 func assertWholeAncestrySynced(t *testing.T, synced []string, dir string) {
 	t.Helper()
-	if len(synced) == 0 {
-		t.Fatal("no directory was synced")
-	}
-	if root := synced[0]; filepath.Dir(root) != root {
-		t.Fatalf("first synced directory = %q, want the filesystem root", root)
-	}
-	for i := 1; i < len(synced); i++ {
-		if filepath.Dir(synced[i]) != synced[i-1] {
-			t.Fatalf("synced %q after %q, want each directory right after its parent: %v", synced[i], synced[i-1], synced)
+	at := map[string]int{}
+	for i, path := range synced {
+		if _, dup := at[path]; !dup {
+			at[path] = i
 		}
 	}
-	if last := synced[len(synced)-1]; last != filepath.Dir(dir) {
-		t.Fatalf("last synced directory = %q, want %q", last, filepath.Dir(dir))
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for child := abs; ; {
+		parent := filepath.Dir(child)
+		if parent == child {
+			return
+		}
+		pi, ok := at[parent]
+		if !ok {
+			t.Fatalf("ancestor %q of %q was never synced: %v", parent, dir, synced)
+		}
+		if ci, ok := at[child]; ok && child != abs && ci < pi {
+			t.Fatalf("synced %q before its parent %q: %v", child, parent, synced)
+		}
+		child = parent
 	}
 }
 
@@ -230,6 +240,31 @@ func TestMkdirAllDurable_SkipsAncestorItCannotOpen(t *testing.T) {
 		t.Fatalf("mkdirAllDurable with an unreadable ancestor: %v", err)
 	}
 	assertWholeAncestrySynced(t, synced, nested)
+}
+
+// With /base/link pointing at /base/target/new, the entry that holds "new"
+// is in /base/target, which the lexical path never passes through.
+func TestMkdirAllDurable_SyncsAncestryOfSymlinkTarget(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "target", "new")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var synced []string
+
+	if err := mkdirAllDurable(filepath.Join(link, "sub"), 0o700, recordSyncs(&synced)); err != nil {
+		t.Fatalf("mkdirAllDurable through a symlink: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(link, "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWholeAncestrySynced(t, synced, filepath.Join(link, "sub"))
+	assertWholeAncestrySynced(t, synced, resolved)
 }
 
 func TestMkdirAllDurable_RejectsFileInPath(t *testing.T) {

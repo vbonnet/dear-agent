@@ -117,6 +117,9 @@ func tempPattern(base string) string {
 // attempt may have created it and then failed before syncing. Syncing a
 // directory with no pending changes is cheap.
 //
+// When the path runs through a symlink, the ancestry of the resolved target
+// is synced too, since that is where the real directories' entries live.
+//
 // An existing ancestor that the caller cannot open is skipped. The caller
 // cannot have created it, and its entry is its owner's to persist.
 func MkdirAllDurable(path string, perm os.FileMode) error {
@@ -131,14 +134,28 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 	if err := os.MkdirAll(clean, perm); err != nil {
 		return err
 	}
-	// Persist from the root downward, so each name is durable before the
-	// name beneath it.
-	for _, parent := range slices.Backward(ancestors(clean)) {
-		err := syncDir(parent)
-		if err == nil || errors.Is(err, fs.ErrPermission) {
-			continue
+	// A symlink on the way means the entries that reach the directory are
+	// split between the lexical path (which holds the links) and the resolved
+	// one (which holds the real directories). Both have to be durable.
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return fmt.Errorf("resolve directory %s: %w", clean, err)
+	}
+	seen := map[string]bool{}
+	for _, path := range []string{clean, resolved} {
+		// Persist from the root downward, so each name is durable before
+		// the name beneath it.
+		for _, parent := range slices.Backward(ancestors(path)) {
+			if seen[parent] {
+				continue
+			}
+			seen[parent] = true
+			err := syncDir(parent)
+			if err == nil || errors.Is(err, fs.ErrPermission) {
+				continue
+			}
+			return fmt.Errorf("persist directory entry in %s: %w", parent, err)
 		}
-		return fmt.Errorf("persist directory entry in %s: %w", parent, err)
 	}
 	return nil
 }
