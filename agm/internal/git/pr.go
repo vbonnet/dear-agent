@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,8 +41,9 @@ func PRMergedState(repoPath, branch string) (merged bool, known bool) {
 // `branch` — one of "MERGED", "OPEN", "CLOSED". `known` is false whenever
 // the answer cannot be positively established: gh not installed, not
 // authenticated, no PR for the branch, the resolved PR's head is some other
-// branch, a timeout, or any network/parse error. Callers MUST treat
-// (_, false) as "do not act on this".
+// branch, a merged PR without the local branch's newest commit, a timeout, or
+// any network/parse error. Callers MUST treat (_, false) as "do not act on
+// this".
 //
 // It shares PRMergedState's hard timeout, prompt-disabling and
 // exact-head-match guard, so it is equally safe on a hook path. The sweep
@@ -67,8 +69,8 @@ func PRState(repoPath, branch string) (state string, known bool) {
 	// never be misread as a flag. (Order matters — `--` before the flags
 	// would make --json/--jq positional and break the call.)
 	cmd := exec.CommandContext(ctx, "gh", "pr", "view",
-		"--json", "state,headRefName",
-		"--jq", `.state + "\t" + .headRefName`,
+		"--json", "state,headRefName,headRefOid,commits",
+		"--jq", `[.state, .headRefName, .headRefOid, .commits[].oid] | join("\t")`,
 		"--", branch)
 	cmd.Dir = gitRoot
 	cmd.Env = append(os.Environ(),
@@ -83,8 +85,8 @@ func PRState(repoPath, branch string) (state string, known bool) {
 		return "", false
 	}
 
-	parts := strings.SplitN(strings.TrimSpace(string(out)), "\t", 2)
-	if len(parts) != 2 {
+	parts := strings.Split(strings.TrimSpace(string(out)), "\t")
+	if len(parts) < 3 {
 		return "", false
 	}
 	st, head := parts[0], parts[1]
@@ -92,6 +94,15 @@ func PRState(repoPath, branch string) (state string, known bool) {
 		// gh resolved a PR whose head is not this exact branch — refuse to
 		// act on an ambiguous match.
 		return "", false
+	}
+	// A merged PR covers only the commits it had. The local branch can have
+	// newer work, or have been reused since the merge. It can also be behind
+	// the PR, when GitHub merged the base into it.
+	if st == "MERGED" {
+		tip, err := exec.CommandContext(ctx, "git", "-C", gitRoot, "rev-parse", "--verify", "refs/heads/"+branch).Output()
+		if err != nil || !slices.Contains(parts[2:], strings.TrimSpace(string(tip))) {
+			return "", false
+		}
 	}
 	return st, true
 }
