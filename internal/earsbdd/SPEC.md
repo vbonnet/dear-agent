@@ -40,6 +40,12 @@ by the developer in the same change per ADR-027.
 
 **EBD-06** When `ExtractFile()` is called with a non-existent or unreadable path, the system shall return a non-nil error wrapping the OS-level failure.
 
+**EBD-15** When `ExtractKeyword()` is called with a non-empty keyword, the system shall detect and split requirement lines on that keyword instead of "shall".
+
+**EBD-16** When a requirement keyword is wrapped in Markdown emphasis such as `_shall_`, the system shall detect the requirement as earslint does after `NormalizeRequirementLine()`.
+
+**EBD-17** When a bold identifier appears later in a requirement line than its start, after an optional list marker followed by optional heading markers, the system shall leave `Requirement.ID` empty rather than take that reference as the identifier.
+
 ### Generation
 
 **EBD-07** When `Generate()` is called with a non-empty requirement slice, the system shall emit a Gherkin Feature block with one Scenario per requirement tagged `@ears` and `@<ID>` where an ID is present.

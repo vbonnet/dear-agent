@@ -16,6 +16,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/internal/earslint"
 )
 
 // Requirement is a single EARS requirement extracted from a SPEC.md line.
@@ -36,8 +38,11 @@ type Requirement struct {
 }
 
 var (
-	// idPattern captures **ID** at the start of a requirement line.
-	idPattern = regexp.MustCompile(`\*\*([A-Z][A-Z0-9-]*\d+)\*\*`)
+	// idPattern captures **ID** at the start of a requirement line, after the
+	// structural prefixes earslint.NormalizeRequirementLine strips: an
+	// optional list marker, then optional heading hashes. A bold ID later in
+	// the sentence is a reference, not this requirement's identifier.
+	idPattern = regexp.MustCompile(`^(?:(?:[-*+]|\d+[.)])\s+)?(?:#+\s*)?\*\*([A-Z][A-Z0-9-]*\d+)\*\*`)
 	// shallDetect matches lines that contain "shall" as a whole word.
 	shallDetect = regexp.MustCompile(`(?i)\bshall\b`)
 	// condTail strips the trailing ", the <actor>" from a condition clause.
@@ -53,6 +58,21 @@ var (
 // Extract reads from r and returns every EARS requirement found.
 // name is used as the File field in each returned Requirement.
 func Extract(name string, r io.Reader) ([]Requirement, error) {
+	return extract(name, r, shallDetect)
+}
+
+// ExtractKeyword is Extract with a project's own requirement keyword (for
+// example "must", as set by requirement_keyword in .earslint.yml) in place of
+// "shall". An empty keyword means "shall".
+func ExtractKeyword(name string, r io.Reader, keyword string) ([]Requirement, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" || strings.EqualFold(keyword, "shall") {
+		return extract(name, r, shallDetect)
+	}
+	return extract(name, r, regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(keyword)+`\b`))
+}
+
+func extract(name string, r io.Reader, detect *regexp.Regexp) ([]Requirement, error) {
 	var reqs []Requirement
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -72,7 +92,9 @@ func Extract(name string, r io.Reader) ([]Requirement, error) {
 			continue
 		}
 
-		if !shallDetect.MatchString(trimmed) {
+		// Detect on the line as the SPEC gate normalizes it, so emphasis such
+		// as _shall_ cannot hide a requirement the gate accepted.
+		if !detect.MatchString(earslint.NormalizeRequirementLine(trimmed)) {
 			continue
 		}
 
@@ -81,7 +103,7 @@ func Extract(name string, r io.Reader) ([]Requirement, error) {
 			id = m[1]
 		}
 
-		clean := stripMarkdown(trimmed)
+		clean := earslint.NormalizeRequirementLine(stripMarkdown(trimmed))
 		if clean == "" {
 			continue
 		}
@@ -91,7 +113,7 @@ func Extract(name string, r io.Reader) ([]Requirement, error) {
 			clean = strings.TrimSpace(strings.TrimPrefix(clean, id))
 		}
 
-		condition, action := splitShall(clean)
+		condition, action := splitOn(clean, detect)
 		reqs = append(reqs, Requirement{
 			ID:        id,
 			FullText:  clean,
@@ -122,11 +144,16 @@ func ExtractFile(path string) ([]Requirement, error) {
 // (after). If no "shall" is found, condition is the full text and action
 // is empty.
 func splitShall(text string) (condition, action string) {
+	return splitOn(text, shallDetect)
+}
+
+// splitOn is splitShall for any requirement keyword detector.
+func splitOn(text string, detect *regexp.Regexp) (condition, action string) {
 	// Use shallDetect.FindStringIndex on the original text: it returns byte
 	// offsets directly into text, so slicing is UTF-8 safe. Indexing into a
 	// strings.ToLower copy would be unsafe because ToLower can change byte
 	// lengths of non-ASCII runes, shifting the offsets.
-	loc := shallDetect.FindStringIndex(text)
+	loc := detect.FindStringIndex(text)
 	if loc == nil {
 		return text, ""
 	}

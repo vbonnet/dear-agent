@@ -5,6 +5,17 @@
 **Status:** Active
 **Scope:** The canonical Wayfinder session lifecycle and its AI-facing contract.
 
+## Before BUILD
+
+For projects with `.bddcoverage.yml` that include SPEC, run the project's
+strict Godog suite from the project directory. Use absolute feature paths
+in `godog.Options.Paths` and set
+`Format: "pretty,events:.bddcoverage.ndjson"`. Add `.bddcoverage.ndjson`
+to the project's `.gitignore`. Rerun after changing features, step definitions
+or runner filters. For test-driven development, an assertion may fail before
+implementation. The runner must still discover each credited case and bind
+every step, as [RQC-19](../internal/reqcoverage/SPEC.md) requires.
+
 ## EARS requirements
 
 **WAY-01** When a session is created, the system shall persist schema version 2.0 and one of the nine named phases.
@@ -45,6 +56,8 @@
 
 **WAY-19** When a phase document contains canonical leading YAML frontmatter, the document quality gate shall review the Markdown body after the closing delimiter.
 
+**WAY-20** When BUILD is started in a project that has a `.bddcoverage.yml` and did not skip SPEC, the system shall require every SPEC requirement to carry an identifier and be covered by a tagged, non-empty scenario with runner evidence of discovery and step bindings as defined in [RQC-19](../internal/reqcoverage/SPEC.md).
+
 **WAY-21** When SPEC is completed, the system shall record a content hash of every `SPEC-*.md` deliverable in the history log.
 
 **WAY-22** When a phase after SPEC is completed, the system shall reject completion if a `SPEC-*.md` deliverable differs from the hashes recorded by the latest SPEC completion.
@@ -66,5 +79,9 @@
 - Commands and state: `wayfinder/cmd/wayfinder-session`
 - Gates: `wayfinder/cmd/wayfinder-session/internal/validator`
 - Stop behavior: `wayfinder/hooks/cmd/stop-wayfinder-guard`
-- Cross-surface contracts: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
-- Strict-spec linkage: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+
+## BDD Traceability
+
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- Feature: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+- Feature: `agm/test/bdd/features/requirement_coverage_gate.feature`

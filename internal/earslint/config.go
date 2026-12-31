@@ -87,9 +87,16 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("reading config %s: %w", path, err)
 	}
+	return ParseConfig(path, data)
+}
+
+// ParseConfig parses config bytes the way LoadConfig parses a file, for
+// callers that read the file themselves (for example under a size limit).
+// name is used only in error messages.
+func ParseConfig(name string, data []byte) (Config, error) {
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return Config{}, fmt.Errorf("parsing config %s: %w", path, err)
+		return Config{}, fmt.Errorf("parsing config %s: %w", name, err)
 	}
 	def := DefaultConfig()
 	if cfg.RequirementKeyword == "" {
