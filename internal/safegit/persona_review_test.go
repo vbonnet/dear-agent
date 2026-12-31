@@ -446,7 +446,9 @@ case "$*" in
   *vnd.github.diff*) printf 'diff --git a/x b/x\n+%s\n' "$head" ;;
   "api graphql "*reviewThreads*) printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[%s]}}}}}' "$(cat "$LIVE/THREADS")" ;;
   *compare/*)
-    base=${*##*compare/}; base=${base%%...*}
+    # macOS sh strips a prefix from each positional argument separately.
+    request="$*"
+    base=${request##*compare/}; base=${base%%...*}
     printf '{"status":"ahead","base_commit":{"sha":"%s"},"merge_base_commit":{"sha":"%s"}}' "$base" "$base" ;;
   "api repos/owner/repo/pulls/7") printf '{"number":7,"stack":null}' ;;
   *) printf '%s\n' "unexpected gh invocation: $*" >&2; exit 2 ;;
