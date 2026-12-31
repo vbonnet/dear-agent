@@ -83,6 +83,7 @@ type Runner struct {
 	// Budget is the run-level budget meter. Wraps every AI call via
 	// MeteredAIExecutor. A node can also declare its own per-call budget.
 	Budget *Meter
+	costMu sync.Mutex // pairs each AI call with the cost it reports
 
 	// Permissions is the bounded-permissions enforcer. Nil falls back
 	// to DefaultPermissionEnforcer (permissive when no allowlist is
@@ -828,6 +829,12 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 	}
 	if mx.Meter == nil && mx.Logger == nil {
 		return mx.Inner.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
+	}
+	// LastCost describes only the latest call, so calls to an executor that
+	// reports costs take turns, in parallel loops too.
+	if _, ok := mx.Inner.(CostReporter); ok {
+		r.costMu.Lock()
+		defer r.costMu.Unlock()
 	}
 	mx.CurrentNode = node
 	mx.CurrentNodeStarted = time.Now()

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -186,5 +187,49 @@ func TestRunnerChargesReportedCostOnce(t *testing.T) {
 		if !errors.Is(err, ErrBudgetExceeded) || inner.calls != 1 || rep.TotalDollars != want {
 			t.Errorf("%s: calls=%d dollars=%g err=%v", mode, inner.calls, rep.TotalDollars, err)
 		}
+	}
+}
+
+// overlapAI reports the number of the latest call as its cost. The first call
+// waits a moment for a second one to overtake it.
+type overlapAI struct {
+	mu     sync.Mutex
+	calls  int
+	second chan struct{}
+}
+
+func (o *overlapAI) Generate(context.Context, *AINode, map[string]string, map[string]string) (string, error) {
+	o.mu.Lock()
+	o.calls++
+	n := o.calls
+	o.mu.Unlock()
+	if n == 2 {
+		close(o.second)
+	}
+	select {
+	case <-o.second:
+	case <-time.After(50 * time.Millisecond):
+	}
+	return "", nil
+}
+
+func (o *overlapAI) LastCost() CostEstimate {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return CostEstimate{Dollars: float64(o.calls)}
+}
+
+func TestParallelCallsKeepTheirOwnCosts(t *testing.T) {
+	r := NewRunner(&overlapAI{second: make(chan struct{})})
+	r.Budget = NewMeter(0, 0, 0)
+	wf := &Workflow{Name: "parallel", Nodes: []Node{{ID: "loop", Kind: KindLoop, Loop: &LoopNode{
+		Parallel: true, MaxIters: 2, Concurrency: 2,
+		Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "cost"}}},
+	}}}}
+	if _, err := r.Run(t.Context(), wf, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, spent := r.Budget.Totals(); spent != 3 {
+		t.Errorf("spent $%g, want $1 + $2", spent)
 	}
 }

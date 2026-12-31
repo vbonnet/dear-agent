@@ -20,7 +20,8 @@ type CostEstimate struct {
 // CostReporter is the optional interface an AIExecutor can implement to
 // surface the cost of its last Generate call. The runner type-asserts on
 // it after each AI call; implementations that don't satisfy it are
-// treated as "cost unknown".
+// treated as "cost unknown". A runner makes its calls to such an executor
+// one at a time, so that each cost belongs to the call before it.
 //
 // Why optional: most existing executors don't track cost yet. Making
 // this a separate interface lets Phase 1 ship the budget surface
