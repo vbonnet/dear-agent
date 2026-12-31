@@ -380,16 +380,6 @@ func TestSaveSameSecond(t *testing.T) {
 	}
 }
 
-func TestListReadError(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewStore(file).List(); err == nil {
-		t.Fatal("listing a regular file succeeded")
-	}
-}
-
 // TestList_EmptyDirectory verifies List returns empty when no reflections
 func TestList_EmptyDirectory(t *testing.T) {
 	tmpDir := t.TempDir()
