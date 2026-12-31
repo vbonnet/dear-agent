@@ -336,6 +336,17 @@ func TestAllowance(t *testing.T) {
 	}
 }
 
+func TestBilledRequiresBothJobTimes(t *testing.T) {
+	r := build(1, time.Hour, 1.2)
+	r.Jobs = append(r.Jobs,
+		Job{OS: Linux, Conclusion: "cancelled", Ended: now},
+		Job{OS: Mac, Started: r.Created},
+	)
+	if got := r.Billed(); got != 2 {
+		t.Errorf("Billed() = %v, want 2 for the completed job alone", got)
+	}
+}
+
 func TestBilledRoundsEachJobUp(t *testing.T) {
 	r := build(1, time.Hour, 0.1, 1.2)
 	r.Jobs = append(r.Jobs, job("mac", Mac, r.Created, 0, 0.5))

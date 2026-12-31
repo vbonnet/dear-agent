@@ -43,7 +43,12 @@ type Job struct {
 	Conclusion string    `json:"conclusion"`
 }
 
-func (j Job) minutes() float64 { return max(0, j.Ended.Sub(j.Started).Minutes()) }
+func (j Job) minutes() float64 {
+	if j.Started.IsZero() || j.Ended.IsZero() {
+		return 0
+	}
+	return max(0, j.Ended.Sub(j.Started).Minutes())
+}
 
 // Run is one workflow run. Jobs is nil when they were not fetched, which is
 // different from a run that started no job.
