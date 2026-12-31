@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -236,6 +237,32 @@ func TestParallelCallsKeepTheirOwnCosts(t *testing.T) {
 	if _, spent := r.Budget.Totals(); spent != 3 {
 		t.Errorf("spent $%g, want $1 + $2", spent)
 	}
+}
+
+func TestUnmeteredCallCannotChangeParallelNodeBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ai := &overlapAI{second: make(chan struct{})}
+		r := NewRunner(ai) // Only the first iteration has a budget.
+		wf := &Workflow{Name: "mixed", Nodes: []Node{{ID: "loop", Kind: KindLoop, Loop: &LoopNode{
+			Parallel: true, MaxIters: 2, Concurrency: 2,
+			Nodes: []Node{
+				{ID: "limited", Kind: KindAI, When: "Outputs.Iter == 0", AI: &AINode{Prompt: "first"}, Budget: &Budget{MaxDollars: 1}},
+				{ID: "wait", Kind: KindGate, When: "Outputs.Iter == 1", Gate: &GateNode{Name: "continue"}},
+				{ID: "unlimited", Kind: KindAI, When: "Outputs.Iter == 1", Depends: []string{"wait"}, AI: &AINode{Prompt: "second"}},
+			},
+		}}}}
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.Run(t.Context(), wf, nil)
+			done <- err
+		}()
+		// Release the $2 call while the $1 call is still in flight.
+		synctest.Wait()
+		r.Signal("continue")
+		if err := <-done; err != nil || ai.calls != 2 {
+			t.Fatalf("got %d calls and %v, want both calls to succeed within the first node's $1 limit", ai.calls, err)
+		}
+	})
 }
 
 // stuckAI makes its first call wait until it is released.

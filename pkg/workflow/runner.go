@@ -829,12 +829,8 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 	if mx.Meter == nil && node.Budget != nil {
 		mx.Meter = NewMeter(0, 0, 0)
 	}
-	if mx.Meter == nil && mx.Logger == nil {
-		return mx.Inner.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
-	}
-	// LastCost describes only the latest call, so calls to an executor that
-	// reports costs take turns, in parallel loops too. A cancelled call stops
-	// waiting for its turn and is never made.
+	// LastCost describes only the latest call. Even an unmetered call can
+	// replace the cost a parallel node is about to read.
 	if _, ok := mx.Inner.(CostReporter); ok {
 		select {
 		case r.costTurn <- struct{}{}:
@@ -844,6 +840,9 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 		if err := nc.ctx.Err(); err != nil {
 			return "", err
 		}
+	}
+	if mx.Meter == nil && mx.Logger == nil {
+		return mx.Inner.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
 	}
 	mx.CurrentNode = node
 	mx.CurrentNodeStarted = time.Now()
