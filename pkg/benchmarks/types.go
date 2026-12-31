@@ -12,8 +12,8 @@ type Mode string
 
 // Recognized Mode values.
 const (
-	// ModeDearAgent runs each task with the full DEAR protocol — Define,
-	// Execute, Audit, Reflect — enforced by the dear-agent harness.
+	// ModeDearAgent runs each task with the full DEAR protocol — Definitions,
+	// Enforcement, Audit, Retro — enforced by the dear-agent harness.
 	ModeDearAgent Mode = "dear-agent"
 
 	// ModeRaw runs each task with the same model directly behind a thin

@@ -544,30 +544,7 @@ func promptWorkspaceRoot() (string, error) {
 		Description("Enter the root directory for this workspace (will be created if doesn't exist)").
 		Placeholder("~/src/my-project").
 		Value(&rootPath).
-		Validate(func(s string) error {
-			if s == "" {
-				return fmt.Errorf("root path cannot be empty")
-			}
-			expanded := workspace.ExpandHome(s)
-			if !filepath.IsAbs(expanded) {
-				return fmt.Errorf("path must be absolute: %s", expanded)
-			}
-			if _, err := os.Stat(expanded); !os.IsNotExist(err) {
-				return nil
-			}
-			parent := filepath.Dir(expanded)
-			if _, err := os.Stat(parent); os.IsNotExist(err) {
-				return fmt.Errorf("parent directory does not exist: %s", parent)
-			}
-			testFile := filepath.Join(parent, ".agm-test-"+filepath.Base(expanded))
-			f, err := os.Create(testFile)
-			if err != nil {
-				return fmt.Errorf("parent directory is not writable: %s", parent)
-			}
-			_ = f.Close()
-			_ = os.Remove(testFile)
-			return nil
-		}).
+		Validate(validateWorkspaceRoot).
 		Run()
 	if err != nil {
 		return "", err
@@ -605,6 +582,53 @@ func saveWorkspaceConfigAtomic(path string, config *workspace.Config) error {
 	}
 
 	return nil
+}
+
+func validateWorkspaceRoot(s string) error {
+	if s == "" {
+		return fmt.Errorf("root path cannot be empty")
+	}
+	expanded := workspace.ExpandHome(s)
+	if !filepath.IsAbs(expanded) {
+		return fmt.Errorf("path must be absolute: %s", expanded)
+	}
+	// A trailing separator names the requested root, not its parent.
+	// Preserve filesystem resolution of symlinks followed by "..".
+	rootLen := len(filepath.VolumeName(expanded)) + 1
+	for len(expanded) > rootLen && os.IsPathSeparator(expanded[len(expanded)-1]) {
+		expanded = expanded[:len(expanded)-1]
+	}
+	info, err := os.Stat(expanded)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("workspace root is not a directory: %s", expanded)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect workspace root: %w", err)
+	}
+	if _, err := os.Lstat(expanded); err == nil {
+		return fmt.Errorf("workspace root is a dangling link: %s", expanded)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect workspace root: %w", err)
+	}
+
+	// Probe only a new, exclusively created file. A predictable name can
+	// belong to the user or be a link to an unrelated file.
+	parent, leaf := filepath.Split(expanded)
+	if parent == "" || leaf == "" {
+		return fmt.Errorf("workspace volume root is unavailable: %s", expanded)
+	}
+	f, err := os.CreateTemp(parent, ".agm-test-*")
+	if err != nil {
+		return fmt.Errorf("cannot create workspace under %s: %w", parent, err)
+	}
+	closeErr := f.Close()
+	if err := os.Remove(f.Name()); err != nil {
+		return fmt.Errorf("clean up workspace probe: %w", err)
+	}
+	return closeErr
 }
 
 func init() {

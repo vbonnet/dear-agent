@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // ListSessionsWithInfoStrict lists sessions without collapsing a tmux exec
@@ -38,6 +40,76 @@ func ListSessionsWithInfoStrict() ([]SessionInfo, error) {
 		return nil, fmt.Errorf("failed to list tmux sessions: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return parseSessionInfoLines(string(output)), nil
+}
+
+// SessionMayRun reports whether AGM's tmux server could still hold the session.
+// Unlike HasSessionStrict it also takes the absence of a server as an answer: no
+// socket, or tmux's own word that nothing listens there. When tmux cannot tell,
+// it returns true with the reason, so that a caller about to delete what the
+// session uses errs on the side of keeping it.
+func SessionMayRun(ctx context.Context, name string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	socketPath := GetSocketPath()
+	if _, err := os.Lstat(socketPath); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	name = NormalizeTmuxSessionName(name)
+	output, err := askUntilAnswered(ctx, "tmux", "-S", socketPath, "has-session", "-t", FormatSessionTarget(name))
+	// A caller deadline can expire during a command as well as between
+	// attempts. Neither case is an observation that the server stopped.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return true, ctxErr
+	}
+	switch {
+	case err == nil:
+		return true, nil
+	case isMissingSessionOutput(output), isEmptyServerOutput(string(output)):
+		return false, nil
+	default:
+		return true, tmuxCommandError("check session", name, output, err)
+	}
+}
+
+const (
+	serverEndingRetries = 10
+	serverEndingPause   = 50 * time.Millisecond
+)
+
+// askUntilAnswered runs a tmux query, and runs it again when the server ended
+// while it was being asked. A server ends with its last session, so that is what
+// the first question after a session stopped can meet. Whether a server is left,
+// only the next answer tells.
+func askUntilAnswered(caller context.Context, name string, args ...string) ([]byte, error) {
+	// A replacement server has only the remainder of the first query's budget.
+	limit := GetTimeout()
+	ctx, cancel := context.WithTimeoutCause(caller, limit, &TimeoutError{
+		Problem:  fmt.Sprintf("tmux session check timed out after %v", limit),
+		Duration: limit,
+	})
+	defer cancel()
+	for retry := 0; ; retry++ {
+		output, err := RunWithTimeout(ctx, limit, name, args...)
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		if err == nil || retry == serverEndingRetries || !isServerEndingOutput(output) {
+			return output, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		case <-time.After(serverEndingPause):
+		}
+	}
+}
+
+// isServerEndingOutput recognizes the client's words for a connection that the
+// server accepted and then closed because it was ending.
+func isServerEndingOutput(output []byte) bool {
+	msg := strings.ToLower(string(output))
+	return strings.Contains(msg, "server exited") || strings.Contains(msg, "lost server")
 }
 
 // isEmptyServerOutput reports whether tmux's own message describes a server

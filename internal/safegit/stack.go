@@ -8,8 +8,8 @@
 // The synchronous REST merge endpoint refuses stacked PRs as well, so the
 // merge-async endpoint is the single transport that accepts them.
 //
-// The PR payload carries an authoritative `stack` object, non-null exactly when
-// the PR belongs to a stack, so the transport is selected from provider truth
+// The PR payload carries an authoritative `stack` object exactly when the PR
+// belongs to a stack, so the transport is selected from provider truth
 // rather than from matching an error string. The REST endpoint takes a `sha`
 // parameter that anchors the merge to an exact head, preserving the TOCTOU
 // protection that --match-head-commit provides on the GraphQL path.
@@ -35,47 +35,64 @@ const stackProbeTimeout = mergeConfirmationCommandTimeout
 const stackProbeWaitDelay = mergeConfirmationCommandWaitDelay
 
 // stackMembership is the subset of the PR payload that decides the transport.
-// Stack is a non-pointer RawMessage so an explicit null can be told apart from
-// a field the host never sent: absent leaves it nil while "stack": null leaves
-// the literal bytes. A *json.RawMessage cannot make that distinction, because
-// encoding/json nils the pointer for an explicit null too, which would conflate
-// "not stacked" with "this API version has no such concept". The second must
-// not silently pick a transport the provider may refuse.
+// Number ties the reply to the PR that was asked about, and Stack stays a raw
+// message so its JSON type can be checked: only an object, an explicit null
+// or an absent key are forms the provider sends.
 type stackMembership struct {
-	Stack json.RawMessage `json:"stack"`
+	Number *int            `json:"number"`
+	Stack  json.RawMessage `json:"stack"`
 }
 
-// errStackFieldAbsent reports a payload that carries no stack field at all, so
-// membership is undetermined rather than negative.
-var errStackFieldAbsent = errors.New("PR payload carries no stack field, so the merge transport is undetermined")
-
-// parseStackMembership reports whether a PR payload places the PR in a stack.
-// An explicit null means not stacked; an absent field is an error, because
-// guessing the ordinary route for a stacked PR recreates the failure this
-// routing exists to prevent.
-func parseStackMembership(payload []byte) (bool, error) {
+// parseStackMembership returns the number of the stack that a PR payload places
+// PR prNum in, or 0 for a PR outside a stack.
+//
+// GitHub sends the stack object only for a PR that belongs to one and
+// omits the field for every other PR (a stacked PR's payload carries it; an
+// ordinary PR's payload, read Dec 2026, has no such key). So on a PR object
+// whose number matches the request, an absent key or an explicit null means
+// not stacked and an object means stacked (SAFEGIT-44). Anything else (a
+// payload that is not a PR object, a reply for another PR, or a stack value
+// of any other JSON type) leaves the transport undetermined and blocks the
+// merge (SAFEGIT-32). If a stacked PR were ever sent without the key, GitHub
+// refuses the ordinary merge with "part of a stack", so nothing merges
+// through a path the provider rejects.
+func parseStackMembership(payload []byte, prNum int) (int, error) {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return 0, errors.New("parsing PR stack membership: payload is not a pull request object")
+	}
 	var m stackMembership
-	if err := json.Unmarshal(payload, &m); err != nil {
-		return false, fmt.Errorf("parsing PR stack membership: %w", err)
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return 0, fmt.Errorf("parsing PR stack membership: %w", err)
 	}
-	if m.Stack == nil {
-		return false, errStackFieldAbsent
+	if m.Number == nil || *m.Number != prNum {
+		return 0, fmt.Errorf("parsing PR stack membership: reply is not for PR #%d", prNum)
 	}
-	trimmed := bytes.TrimSpace(m.Stack)
-	if string(trimmed) == "null" {
-		return false, nil
+	stack := bytes.TrimSpace(m.Stack)
+	switch {
+	case len(stack) == 0, string(stack) == "null":
+		return 0, nil
+	case stack[0] == '{':
+		// The number is what the stack is read by, so an object without one
+		// leaves unknown what else the merge would land.
+		var id struct{ Number int }
+		if err := json.Unmarshal(stack, &id); err != nil || id.Number <= 0 {
+			return 0, errors.New("parsing PR stack membership: the stack has no number")
+		}
+		return id.Number, nil
+	default:
+		return 0, errors.New("parsing PR stack membership: expected an object or null for stack")
 	}
-	return true, nil
 }
 
-// resolveStackMembership asks GitHub whether the PR belongs to a stack. A
+// resolveStackMembership asks GitHub which stack the PR belongs to, if any. A
 // failure is reported rather than guessed: choosing the wrong transport either
 // fails loudly (GraphQL on a stacked PR) or surprises the caller, and neither
 // belongs behind a silent default.
-func resolveStackMembership(ctx context.Context, prNum int, repo string) (bool, error) {
+func resolveStackMembership(ctx context.Context, prNum int, repo string) (int, error) {
 	repoPath, err := escapedRepoPath(repo)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, stackProbeTimeout)
 	defer cancel()
@@ -94,12 +111,12 @@ func resolveStackMembership(ctx context.Context, prNum int, repo string) (bool, 
 		if providerAuthDenied(err) {
 			// Terminal like a denied completion read: watch mode must stop
 			// rather than rerun the gates into the same denial.
-			return false, fmt.Errorf("resolving stack membership for PR #%d: %w: %w",
+			return 0, fmt.Errorf("resolving stack membership for PR #%d: %w: %w",
 				prNum, errProviderAuthDenied, err)
 		}
-		return false, fmt.Errorf("resolving stack membership for PR #%d: %w", prNum, err)
+		return 0, fmt.Errorf("resolving stack membership for PR #%d: %w", prNum, err)
 	}
-	return parseStackMembership(out)
+	return parseStackMembership(out, prNum)
 }
 
 // BuildAsyncMergeArgs returns the argv for the asynchronous REST merge, the
@@ -132,22 +149,27 @@ func transportName(stacked bool) string {
 	if stacked {
 		return "asynchronous REST merge"
 	}
+	if RESTOnlySession() {
+		return "REST merge"
+	}
 	return "gh pr merge"
 }
 
-// resolveMergeTransport determines which provider interface the merge must use.
+// resolveMergeTransport determines which provider interface the merge must use:
+// the asynchronous one for a pull request in the stack it returns, or the
+// ordinary one when it returns 0.
 //
 // It runs before the base-freshness gate: GitHub refuses the GraphQL merge
 // mutation for stacked pull requests, so the interface has to be known, but the
 // probe is a provider round trip. Running it after the freshness proof would
 // let the target branch advance unchecked for the probe's whole timeout.
-func resolveMergeTransport(ctx context.Context, prNum int, repo string) (bool, error) {
-	stacked, err := resolveStackMembership(ctx, prNum, repo)
+func resolveMergeTransport(ctx context.Context, prNum int, repo string) (int, error) {
+	stackNumber, err := resolveStackMembership(ctx, prNum, repo)
 	if err != nil {
 		appendAuditEntry(repo, prNum, "error", "merge transport: "+err.Error())
-		return false, fmt.Errorf("selecting merge transport: %w", err)
+		return 0, fmt.Errorf("selecting merge transport: %w", err)
 	}
-	return stacked, nil
+	return stackNumber, nil
 }
 
 // mergeArgsForTransport builds the argv for an already-resolved transport.
@@ -158,6 +180,9 @@ func resolveMergeTransport(ctx context.Context, prNum int, repo string) (bool, e
 func mergeArgsForTransport(stacked bool, prNum int, repo, headSHA string) []string {
 	if stacked {
 		return BuildAsyncMergeArgs(prNum, repo, headSHA)
+	}
+	if RESTOnlySession() {
+		return BuildRESTMergeArgs(prNum, repo, headSHA)
 	}
 	return BuildMergeArgs(prNum, repo, headSHA)
 }

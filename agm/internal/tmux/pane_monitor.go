@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,6 +120,22 @@ func SendKeysToPane(sessionName string, keys string) error {
 	})
 }
 
+// ActivePanePID returns the active pane's process ID for an exact session on AGM's server.
+func ActivePanePID(ctx context.Context, sessionName string) (int, error) {
+	// display-message takes a pane, so an exact session target needs the colon.
+	sessionName = NormalizeTmuxSessionName(sessionName)
+	pane := FormatSessionTarget(sessionName) + ":"
+	out, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", GetSocketPath(), "display-message", "-t", pane, "-p", "#{pane_pid}")
+	if err != nil {
+		return 0, tmuxCommandError("read active pane PID", sessionName, out, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, fmt.Errorf("parse active pane PID for %q: %w", sessionName, err)
+	}
+	return pid, nil
+}
+
 // GetPanePID returns the PID of the process running in the first pane of the session.
 // Returns 0 if the pane doesn't exist or the PID cannot be determined.
 func GetPanePID(sessionName string) (int, error) {
@@ -162,13 +179,19 @@ func KillSessionWithError(sessionName string) error {
 	return nil
 }
 
-// KillSessionChecked kills a tmux session and reports backend failures. A
-// confirmed missing target is treated as idempotent success; socket, timeout,
-// permission, and other command failures remain observable.
+// KillSessionChecked kills a tmux session. A confirmed missing target is
+// already stopped. Socket, timeout, permission and other command failures
+// remain observable.
 func KillSessionChecked(sessionName string) error {
+	return KillSessionCheckedContext(context.Background(), sessionName)
+}
+
+// KillSessionCheckedContext behaves like KillSessionChecked, including success
+// for an absent target, and bounds the request by the caller's lifetime.
+func KillSessionCheckedContext(ctx context.Context, sessionName string) error {
 	socketPath := GetSocketPath()
 	normalizedName := NormalizeTmuxSessionName(sessionName)
-	output, err := RunWithTimeout(context.Background(), globalTimeout, "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
+	output, err := RunWithTimeout(ctx, GetTimeout(), "tmux", "-S", socketPath, "kill-session", "-t", FormatSessionTarget(normalizedName))
 	if err == nil || isMissingSessionOutput(output) {
 		return nil
 	}

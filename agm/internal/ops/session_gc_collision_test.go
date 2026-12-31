@@ -1,14 +1,12 @@
 package ops
 
 import (
-	"os/exec"
-	"path/filepath"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
 	"github.com/vbonnet/dear-agent/agm/internal/session"
-	inttmux "github.com/vbonnet/dear-agent/agm/internal/tmux"
 )
 
 // TestGC_NameCollisionDoesNotArchiveLiveWorker is a regression test for ce-cxjb.1.
@@ -85,24 +83,9 @@ func TestGC_NameCollisionDoesNotArchiveLiveWorker(t *testing.T) {
 //
 // Requires a real tmux binary; skipped otherwise.
 func TestCheckActiveTmuxBlock_EmptySessionNameFallback(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux not available")
-	}
-
 	const paneName = "agm-cecxjb1-livepane"
-	// Keep the real-tmux regression probe self-contained. In particular, using
-	// the user's AGM socket makes the test depend on a writable home directory
-	// and can silently turn a sandbox-denied probe into a false "stopped" result.
-	t.Setenv("AGM_TMUX_SOCKET", filepath.Join(t.TempDir(), "agm.sock"))
-	socketPath := inttmux.GetSocketPath()
-	// Best-effort cleanup of any leftover from a previous run.
-	_ = exec.Command("tmux", "-S", socketPath, "kill-session", "-t", paneName).Run()
-	if err := exec.Command("tmux", "-S", socketPath, "new-session", "-d", "-s", paneName, "sleep", "30").Run(); err != nil {
-		t.Skipf("could not create tmux session on AGM socket %s (no server?): %v", socketPath, err)
-	}
-	t.Cleanup(func() {
-		_ = exec.Command("tmux", "-S", socketPath, "kill-session", "-t", paneName).Run()
-	})
+	agm, _ := tmuxServers(t)
+	startSession(t, agm, paneName)
 
 	// Manifest models a live worker that never recorded its explicit tmux name.
 	m := newManifest("id-live-pane", paneName, "~/project")
@@ -114,11 +97,13 @@ func TestCheckActiveTmuxBlock_EmptySessionNameFallback(t *testing.T) {
 	}
 
 	// Without force, the active pane must block archive.
-	if err := checkActiveTmuxBlock(m, false); err == nil {
-		t.Error("checkActiveTmuxBlock returned nil for a live pane with empty Tmux.SessionName; expected a block")
+	err := checkActiveTmuxBlock(t.Context(), m, false)
+	var block *OpError
+	if !errors.As(err, &block) || block.Type != "archive/active_tmux_session" || block.Code != ErrCodeVerificationFailed {
+		t.Fatalf("want an active-session refusal for the fallback name, got %v", err)
 	}
 	// Force still overrides the block.
-	if err := checkActiveTmuxBlock(m, true); err != nil {
+	if err := checkActiveTmuxBlock(t.Context(), m, true); err != nil {
 		t.Errorf("checkActiveTmuxBlock with force=true should return nil, got %v", err)
 	}
 

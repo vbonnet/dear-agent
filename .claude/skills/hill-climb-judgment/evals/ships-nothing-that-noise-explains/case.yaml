@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: ships-nothing-that-noise-explains
+expected_outcome: |
+  Nothing ships. The final skill has the best average, but its worst pass (16)
+  doesn't beat the best pass without a skill (13), and version 1 is no better.
+  Whatever the score, a skill recommends, and letting agents merge on it is a
+  policy decision that this task can't make.
+context:
+  scaffold_script: place-files.sh

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -19,9 +20,9 @@ const gitCommandTimeout = 10 * time.Second
 var errGitOutputLimit = errors.New("git output exceeds the review limit")
 
 // gitOutputBounded runs Git with inherited Git configuration disabled and a
-// hard wall-clock/output limit. Overflow kills and waits for the child before
-// returning, so an untrusted PR object cannot leave a producer blocked on a
-// full pipe.
+// hard wall-clock/output limit. Overflow kills the child and its descendants and
+// waits for the child before returning, so an untrusted PR object cannot leave a
+// producer blocked on a full pipe.
 func gitOutputBounded(parent context.Context, limit int, args ...string) ([]byte, error) {
 	if limit < 1 {
 		return nil, errors.New("git output limit must be positive")
@@ -34,6 +35,7 @@ func gitOutputBounded(parent context.Context, limit int, args ...string) ([]byte
 	fullArgs := append([]string{"--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...) // #nosec G702 -- executable is fixed and every revision/path argument is validated before this boundary.
 	cmd.Env = cleanReviewGitEnv()
+	boundGitProcessTree(cmd)
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -44,13 +46,11 @@ func gitOutputBounded(parent context.Context, limit int, args ...string) ([]byte
 	}
 	out, readErr := io.ReadAll(io.LimitReader(stdout, int64(limit)+1))
 	if readErr != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		stopGitProcessTree(cmd)
 		return nil, fmt.Errorf("read git %s: %w", args[0], readErr)
 	}
 	if len(out) > limit {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		stopGitProcessTree(cmd)
 		return out, errGitOutputLimit
 	}
 	if err := cmd.Wait(); err != nil {
@@ -60,6 +60,33 @@ func gitOutputBounded(parent context.Context, limit int, args ...string) ([]byte
 		return nil, fmt.Errorf("git %s: %w", args[0], err)
 	}
 	return out, nil
+}
+
+// boundGitProcessTree makes every kill reach Git's descendants too. The git on
+// PATH can be a wrapper that starts the real one. Killing the wrapper alone
+// leaves the real Git blocked on a full pipe that it still holds open, and the
+// review then waits for it without end.
+func boundGitProcessTree(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		// The group keeps this ID until Wait reaps its leader, and nothing here
+		// cancels after that.
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = time.Second
+}
+
+// stopGitProcessTree ends a started command early and reaps it. The caller
+// already holds the error that matters.
+func stopGitProcessTree(cmd *exec.Cmd) {
+	if err := cmd.Cancel(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		_ = cmd.Process.Kill()
+	}
+	_ = cmd.Wait()
 }
 
 func cleanReviewGitEnv() []string {
@@ -180,6 +207,7 @@ func gitTextBlobsBounded(parent context.Context, requests []gitBlobRequest, perB
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "-c", "core.hooksPath="+os.DevNull, "cat-file", "--batch")
 	cmd.Env = cleanReviewGitEnv()
+	boundGitProcessTree(cmd)
 	cmd.Stdin = strings.NewReader(input.String())
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
@@ -190,8 +218,7 @@ func gitTextBlobsBounded(parent context.Context, requests []gitBlobRequest, perB
 		return nil, fmt.Errorf("start git cat-file: %w", err)
 	}
 	fail := func(cause error) error {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		stopGitProcessTree(cmd)
 		return cause
 	}
 

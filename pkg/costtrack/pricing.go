@@ -121,6 +121,27 @@ var (
 		CacheWrite: 0.00,  // OpenAI prices cached input only; no write-side charge
 		CacheRead:  1.00,  // $1 per 1M tokens (0.1x input)
 	}
+
+	// GPT-6.2 Sol, standard service tier, for requests of up to 272,000 input
+	// tokens. Codex gives it a 500,000-token window, and a request past the
+	// cutoff reprices whole to $4 in / $0.20 cache read / $15 out. CacheWrite is
+	// the 30-minute rate; keeping a cache for 12 hours costs $5.
+	// Source: developers.openai.com/api/docs/pricing (2026-12-26).
+	GPT62Sol = Pricing{
+		Input:      2.00,  // $2 per 1M tokens
+		Output:     10.00, // $10 per 1M tokens
+		CacheWrite: 2.50,  // $2.50 per 1M tokens (30-minute cache)
+		CacheRead:  0.10,  // $0.10 per 1M tokens (cached input)
+	}
+
+	// GPT-6 Luna, same tier, cutoff, and source as Sol. Past the cutoff it
+	// reprices to $0.20 in / $0.02 cache read / $0.75 out.
+	GPT6Luna = Pricing{
+		Input:      0.10,  // $0.10 per 1M tokens
+		Output:     0.50,  // $0.50 per 1M tokens
+		CacheWrite: 0.125, // $0.125 per 1M tokens (30-minute cache)
+		CacheRead:  0.01,  // $0.01 per 1M tokens (cached input)
+	}
 )
 
 // ModelAliases maps short aliases to canonical model IDs.
@@ -134,6 +155,8 @@ var ModelAliases = map[string]string{
 	// the failure registering the model was meant to prevent.
 	"astra":   "gpt-6-astra",
 	"6-astra": "gpt-6-astra",
+	"6.2-sol": "gpt-6.2-sol",
+	"6-luna":  "gpt-6-luna",
 }
 
 // PricingTable maps model IDs to pricing
@@ -149,6 +172,10 @@ var PricingTable = map[string]Pricing{
 	"claude-sonnet-4-5@20250929": Claude35Sonnet20241022, // Vertex AI naming
 	"gpt-6-astra":                GPT6Astra,
 	"openai/gpt-6-astra":         GPT6Astra, // OpenRouter and Pi provider-qualified naming
+	"gpt-6.2-sol":                GPT62Sol,
+	"openai/gpt-6.2-sol":         GPT62Sol,
+	"gpt-6-luna":                 GPT6Luna,
+	"openai/gpt-6-luna":          GPT6Luna,
 	"gemini-2.0-flash-exp":       Gemini20FlashExp,
 	"gemini-1.5-pro":             Gemini15Pro,
 	"gemini-3.5-flash":           Gemini35Flash,

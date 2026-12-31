@@ -3,6 +3,7 @@
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+- No BDD change, with reason: `TestReconcile_SilentExitStrikesThenBlocks` exercises VDD-19 deterministically across a legacy ledger upgrade, repeated ticks and a persisted redispatch.
 
 <!-- Last audited at: 2026-07-03 -->
 
@@ -54,7 +55,7 @@ dotted bead id can never brick a dispatch run (ce-b1zw).
 
 **VDD-18** If no open or merged pull request exists for a previously-dispatched, worker-less bead, the system shall read the bead's notes for the mandated terminal-outcome token: DONE shall close the bead as a no-op ("already satisfied"); DONE_WITH_CONCERNS shall move the bead to bd's `blocked` status for review, because that outcome promises a merged change (VDD-12) and closing would discard the concern; FAILED shall move the bead to bd's `blocked` status so it is excluded from `bd ready` until a human clears it.
 
-**VDD-19** If a previously-dispatched, worker-less bead has no open or merged pull request and no recognizable terminal-outcome token in its notes, the system shall record a no-progress strike, and once a bead accumulates a configured number of consecutive no-progress strikes with no open pull request in between, the system shall move it to bd's `blocked` status instead of leaving it eligible for further redispatch.
+**VDD-19** If a previously-dispatched, worker-less bead has no open or merged pull request and no recognizable terminal-outcome token in its notes, the system shall record one no-progress strike per dispatch, require evidence of a new dispatch before adding another strike even after a ledger upgrade, and move the bead to bd's `blocked` status once it reaches the configured limit of consecutive strikes with no open pull request in between.
 
 **VDD-20** When an open pull request exists for a bead with accumulated no-progress strikes, the system shall reset its strike count to zero, treating an open PR as evidence of real progress.
 
