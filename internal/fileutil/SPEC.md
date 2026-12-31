@@ -17,21 +17,17 @@ state, configuration, and plan files across dear-agent components.
 
 **FILEUTIL-02** When data is written atomically, the system shall create the temporary file in the destination directory.
 
-**FILEUTIL-03** When temporary data is complete, the system shall apply the requested permissions and synchronize the file before renaming it over the destination.
+**FILEUTIL-03** When temporary data is complete, the system shall synchronize it before renaming it over the destination.
 
 **FILEUTIL-04** When an atomic replacement succeeds, the system shall expose the complete new content with the requested file permissions.
 
 **FILEUTIL-05** When an atomic write fails before replacement, the system shall remove its temporary file and preserve the existing destination.
 
-**FILEUTIL-06** When an atomic replacement has renamed the file into place, the system shall synchronize the destination directory and report a failure of that sync.
+**FILEUTIL-06** When an atomic write returns success, the system shall have made the new content, its requested permissions and the path that reaches it survive a crash, including when the directories were created by an earlier failed attempt or by a concurrent writer; an existing directory the caller cannot open is its owner's to persist.
 
-**FILEUTIL-07** When a durable directory creation returns success, the system shall have synchronized every ancestor of the directory from the filesystem root down, whether or not this call created the directory, skipping only an existing ancestor the caller cannot open.
+**FILEUTIL-07** When an atomic write targets any destination name the filesystem accepts, the system shall not fail because of the length of its temporary name.
 
-**FILEUTIL-08** When synchronizing an ancestor fails, the system shall return the failure, and a retry shall synchronize the whole ancestry again.
-
-**FILEUTIL-10** When naming the temporary file, the system shall use at most 32 bytes of the destination name, cut on a character boundary, so that any destination name the filesystem accepts can be written.
-
-**FILEUTIL-09** The system shall be the only atomic-write implementation in the module; component packages, AGM included, shall call it rather than keep a copy.
+**FILEUTIL-08** The system shall be the only atomic-write implementation in the module; component packages, AGM included, shall call it rather than keep a copy.
 
 ## BDD Traceability
 
