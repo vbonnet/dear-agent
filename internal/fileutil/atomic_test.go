@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -263,8 +264,67 @@ func TestMkdirAllDurable_SyncsAncestryOfSymlinkTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertWholeAncestrySynced(t, synced, filepath.Join(link, "sub"))
+	// The link itself is not a directory to sync; the directory holding it
+	// is, and so is every real directory on the resolved path.
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(synced, realBase) {
+		t.Fatalf("synced = %v, want %s, which holds the link", synced, realBase)
+	}
 	assertWholeAncestrySynced(t, synced, resolved)
+}
+
+// With /base/link -> /base/b/hop and /base/b/hop -> /base/c/new, the entry
+// "hop" lives in /base/b, which neither the lexical nor the final resolved
+// path passes through.
+func TestMkdirAllDurable_SyncsDirectoriesHoldingIntermediateLinks(t *testing.T) {
+	base := t.TempDir()
+	final := filepath.Join(base, "c", "new")
+	if err := os.MkdirAll(final, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(base, "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hop := filepath.Join(base, "b", "hop")
+	if err := os.Symlink(final, hop); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(hop, link); err != nil {
+		t.Fatal(err)
+	}
+	var synced []string
+
+	if err := mkdirAllDurable(filepath.Join(link, "sub"), 0o700, recordSyncs(&synced)); err != nil {
+		t.Fatalf("mkdirAllDurable through two links: %v", err)
+	}
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{filepath.Join(realBase, "b"), filepath.Join(realBase, "c", "new")} {
+		if !slices.Contains(synced, want) {
+			t.Fatalf("synced = %v, want %s (it holds an entry on the way)", synced, want)
+		}
+	}
+	assertWholeAncestrySynced(t, synced, filepath.Join(realBase, "c", "new", "sub"))
+}
+
+func TestMkdirAllDurable_FailsOnSymlinkCycle(t *testing.T) {
+	base := t.TempDir()
+	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")
+	if err := os.Symlink(b, a); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := mkdirAllDurable(filepath.Join(a, "sub"), 0o700, func(string) error { return nil }); err == nil {
+		t.Fatal("mkdirAllDurable through a symlink cycle succeeded, want an error")
+	}
 }
 
 func TestMkdirAllDurable_RejectsFileInPath(t *testing.T) {

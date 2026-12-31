@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -117,8 +118,9 @@ func tempPattern(base string) string {
 // attempt may have created it and then failed before syncing. Syncing a
 // directory with no pending changes is cheap.
 //
-// When the path runs through a symlink, the ancestry of the resolved target
-// is synced too, since that is where the real directories' entries live.
+// When the path runs through symlinks, every directory that holds an entry
+// on the way is synced: the ones holding the links, and the ones holding
+// each intermediate and final target.
 //
 // An existing ancestor that the caller cannot open is skipped. The caller
 // cannot have created it, and its entry is its owner's to persist.
@@ -134,44 +136,96 @@ func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) 
 	if err := os.MkdirAll(clean, perm); err != nil {
 		return err
 	}
-	// A symlink on the way means the entries that reach the directory are
-	// split between the lexical path (which holds the links) and the resolved
-	// one (which holds the real directories). Both have to be durable.
-	resolved, err := filepath.EvalSymlinks(clean)
+	holders, err := entryHolders(clean)
 	if err != nil {
-		return fmt.Errorf("resolve directory %s: %w", clean, err)
+		return err
 	}
-	seen := map[string]bool{}
-	for _, path := range []string{clean, resolved} {
-		// Persist from the root downward, so each name is durable before
-		// the name beneath it.
-		for _, parent := range slices.Backward(ancestors(path)) {
-			if seen[parent] {
-				continue
-			}
-			seen[parent] = true
-			err := syncDir(parent)
-			if err == nil || errors.Is(err, fs.ErrPermission) {
-				continue
-			}
-			return fmt.Errorf("persist directory entry in %s: %w", parent, err)
+	// Persist from the root downward, so each name is durable before the
+	// name beneath it: a real directory always has fewer components than
+	// any directory inside it.
+	slices.SortStableFunc(holders, func(a, b string) int {
+		return strings.Count(a, string(filepath.Separator)) - strings.Count(b, string(filepath.Separator))
+	})
+	for _, dir := range holders {
+		err := syncDir(dir)
+		if err == nil || errors.Is(err, fs.ErrPermission) {
+			continue
 		}
+		return fmt.Errorf("persist directory entry in %s: %w", dir, err)
 	}
 	return nil
 }
 
-// ancestors lists every parent of an absolute path, nearest first, ending at
-// the root.
-func ancestors(clean string) []string {
-	var parents []string
-	for current := clean; ; {
-		parent := filepath.Dir(current)
-		if parent == current {
-			return parents
-		}
-		parents = append(parents, parent)
-		current = parent
+// maxSymlinkHops bounds symlink resolution, as the kernel's own ELOOP limit
+// does, so a cycle fails instead of recursing forever.
+const maxSymlinkHops = 40
+
+// entryHolders walks an absolute path one component at a time, following
+// every symlink, and returns each real directory that holds an entry the walk
+// went through: the lexical parents, the directories holding each symlink,
+// and those holding each intermediate and final link target. A crash that
+// drops any one of those entries makes the path unreachable.
+func entryHolders(abs string) ([]string, error) {
+	w := &holderWalk{seen: map[string]bool{}}
+	if _, err := w.resolve(abs); err != nil {
+		return nil, err
 	}
+	return w.order, nil
+}
+
+type holderWalk struct {
+	seen  map[string]bool
+	order []string
+	hops  int
+}
+
+func (w *holderWalk) record(dir string) {
+	if !w.seen[dir] {
+		w.seen[dir] = true
+		w.order = append(w.order, dir)
+	}
+}
+
+// resolve returns the real path of abs, recording every directory whose
+// entry it read on the way.
+func (w *holderWalk) resolve(abs string) (string, error) {
+	volume := filepath.VolumeName(abs)
+	cur := volume + string(filepath.Separator)
+	rest := strings.TrimPrefix(abs[len(volume):], string(filepath.Separator))
+	for _, name := range strings.Split(rest, string(filepath.Separator)) {
+		if name == "" || name == "." {
+			continue
+		}
+		if name == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		w.record(cur)
+		next := filepath.Join(cur, name)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", fmt.Errorf("inspect path component %s: %w", next, err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		w.hops++
+		if w.hops > maxSymlinkHops {
+			return "", fmt.Errorf("resolve %s: too many levels of symbolic links", abs)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", fmt.Errorf("read symlink %s: %w", next, err)
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(cur, target)
+		}
+		if cur, err = w.resolve(filepath.Clean(target)); err != nil {
+			return "", err
+		}
+	}
+	return cur, nil
 }
 
 // SyncDir persists directory-entry changes such as file creation, rename, and
