@@ -31,10 +31,13 @@ type CleanupAction struct {
 
 // CleanupResult summarises all post-archive cleanup work.
 type CleanupResult struct {
-	WorktreesRemoved    int  `json:"worktrees_removed"`
-	PrimaryWorktreeKept bool `json:"primary_worktree_kept"`
-	WorktreesPruned     bool `json:"worktrees_pruned"`
-	SandboxRemoved      bool `json:"sandbox_removed"`
+	// TmuxStopError says why the session's tmux session may still be running.
+	// When it is set, nothing else was cleaned up.
+	TmuxStopError       string `json:"tmux_stop_error,omitempty"`
+	WorktreesRemoved    int    `json:"worktrees_removed"`
+	PrimaryWorktreeKept bool   `json:"primary_worktree_kept"`
+	WorktreesPruned     bool   `json:"worktrees_pruned"`
+	SandboxRemoved      bool   `json:"sandbox_removed"`
 	// SandboxRemovalFailed is true when a sandbox directory was expected to
 	// exist and be removable but removal did not succeed (as opposed to
 	// there being no sandbox to remove at all, which is not a failure).

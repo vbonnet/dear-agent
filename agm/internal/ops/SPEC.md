@@ -199,9 +199,9 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-98** When `ArchiveSession` reloads sandbox ownership metadata, the system shall authorize sandbox cleanup only for a complete valid record whose ID matches the stable session ID and whose merged boundary is the current host sandbox base's identified `merged` child; a recorded boundary spelled differently from that child shall be authorized only when both spellings are proven to be one existing host directory, and shall then be addressed in the host cleanup base's spelling so every downstream allowlist gate and reaper validates the same path; incomplete, mismatched, unresolvable, legacy, or out-of-base metadata shall preserve every sandbox path.
 
-**OPS-107** When archive sandbox cleanup receives a live-process refusal for a specific process immediately after owned session shutdown, the system shall retry only before an absolute bounded process-grace deadline while re-running every path, process, unmount, and mount safety gate in that order without any caller-side pre-unmount; the system shall propagate the remaining shared budget into each in-flight process and mount scan and re-check it before removal, and persistent holders, expired or unreadable process state, bad paths, or surviving mounts shall preserve the sandbox.
+**OPS-156** When archive sandbox cleanup receives a live-process refusal for a specific process immediately after owned session shutdown, the system shall retry only before an absolute bounded process-grace deadline while re-running every path, process, unmount, and mount safety gate in that order without any caller-side pre-unmount; the system shall propagate the remaining shared budget into each in-flight process and mount scan and re-check it before removal, and persistent holders, expired or unreadable process state, bad paths, or surviving mounts shall preserve the sandbox.
 
-**OPS-108** When archive sandbox cleanup retries after a live holder, the system shall refresh the owned upper-layer settings snapshot before every safety attempt so permission rules written during shutdown survive a later successful removal.
+**OPS-157** When archive sandbox cleanup retries after a live holder, the system shall refresh the owned upper-layer settings snapshot before every safety attempt so permission rules written during shutdown survive a later successful removal.
 
 ### Shared Session Resume Lifecycle
 
@@ -258,6 +258,8 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 **OPS-73** When `KillSession` runs in dry-run mode, the system shall evaluate the active-session guard and report the resolved tmux target without invoking the kill mutation.
 
 **OPS-74** When `KillSession` resolves an identifier, the system shall lock the immutable session ID, reload mutable session and tmux identity under that lock, and honor caller cancellation before the irreversible tmux mutation.
+
+**OPS-150** When archiving a session, the system shall look for and stop its tmux session on AGM's own tmux server by exact name only, and shall leave every other tmux session running. If tmux cannot establish within its time limit whether the session runs, then the system shall refuse the archive unless it is forced. If tmux cannot establish that the session is stopped after the archive, then the system shall report that in the archive result and shall keep the session's worktree, branch and sandbox.
 
 **OPS-75** The system shall assign a unique code to every stable RFC 7807 error in the shared operations catalog so programmatic callers can distinguish lifecycle guards and failures without parsing human-readable text.
 

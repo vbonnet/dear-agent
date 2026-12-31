@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 )
 
-// PauseSource is one operator kill switch the loop consults before every
-// tick. A paused loop performs no rebase, merge, thread resolution, or agent
-// spawn: the switch is for stopping autonomous work entirely, quickly, and
-// without editing launchd or redeploying a binary.
+// PauseSource is one reason to stop, which the loop consults before every tick:
+// an operator's kill switch, or a broken default branch. A paused loop performs
+// no rebase, merge, thread resolution, or agent spawn. A kill switch is for
+// stopping autonomous work entirely, quickly, and without editing launchd or
+// redeploying a binary.
 type PauseSource interface {
 	// Paused reports whether this switch is engaged and, if so, why. An error
 	// means the switch could not be read; the driver treats that as paused.

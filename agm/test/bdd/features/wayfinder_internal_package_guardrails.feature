@@ -2,6 +2,7 @@
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/beads/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/git/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/history/SPEC.md
+# RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/lessons/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/telemetry/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/tracker/SPEC.md
 # RELATED-SPEC: wayfinder/lib/presets/SPEC.md
@@ -20,6 +21,7 @@ Feature: Wayfinder internal package guardrails
       | wayfinder/cmd/wayfinder-session/internal/beads           |
       | wayfinder/cmd/wayfinder-session/internal/git             |
       | wayfinder/cmd/wayfinder-session/internal/history         |
+      | wayfinder/cmd/wayfinder-session/internal/lessons         |
       | wayfinder/cmd/wayfinder-session/internal/telemetry       |
       | wayfinder/cmd/wayfinder-session/internal/tracker         |
       | wayfinder/lib/presets                                    |

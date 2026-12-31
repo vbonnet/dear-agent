@@ -5,6 +5,7 @@ package sandbox_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -174,9 +175,13 @@ func testLoadWithConcurrency(t *testing.T, provider sandbox.Provider, numSandbox
 		startTime:        time.Now(),
 	}
 
+	// The sandboxes outlive the phase that creates them, so their workspaces
+	// belong to the whole test.
+	workspaceRoot := t.TempDir()
+
 	// Record baseline resources
 	fdsBefore := countOpenFileDescriptors(t)
-	mountsBefore := countMounts(t)
+	mountsBefore := countMounts(t, workspaceRoot)
 	memBefore := getMemoryUsage()
 
 	t.Logf("Baseline: FDs=%d, Mounts=%d, Memory=%d MB",
@@ -201,7 +206,10 @@ func testLoadWithConcurrency(t *testing.T, provider sandbox.Provider, numSandbox
 			g.Go(func() error {
 				start := time.Now()
 
-				workspaceDir := t.TempDir()
+				workspaceDir := filepath.Join(workspaceRoot, fmt.Sprint(i))
+				if err := os.Mkdir(workspaceDir, 0o700); err != nil {
+					return err
+				}
 				sb, err := provider.Create(gctx, sandbox.SandboxRequest{
 					SessionID:    fmt.Sprintf("load-%d", i),
 					LowerDirs:    []string{lowerDir},
@@ -223,7 +231,7 @@ func testLoadWithConcurrency(t *testing.T, provider sandbox.Provider, numSandbox
 				// Sample resource usage every 10th sandbox
 				if i%10 == 0 {
 					fds := countOpenFileDescriptors(t)
-					mounts := countMounts(t)
+					mounts := countMounts(t, workspaceRoot)
 					mem := getMemoryUsage()
 					metrics.UpdatePeakResources(fds, mounts, mem)
 				}
@@ -345,7 +353,7 @@ func testLoadWithConcurrency(t *testing.T, provider sandbox.Provider, numSandbox
 
 	// Record peak resources after all operations
 	fdsAfterOps := countOpenFileDescriptors(t)
-	mountsAfterOps := countMounts(t)
+	mountsAfterOps := countMounts(t, workspaceRoot)
 	memAfterOps := getMemoryUsage()
 	metrics.UpdatePeakResources(fdsAfterOps, mountsAfterOps, memAfterOps)
 
@@ -383,7 +391,7 @@ func testLoadWithConcurrency(t *testing.T, provider sandbox.Provider, numSandbox
 		time.Sleep(1 * time.Second)
 
 		fdsAfter := countOpenFileDescriptors(t)
-		mountsAfter := countMounts(t)
+		mountsAfter := countMounts(t, workspaceRoot)
 		memAfter := getMemoryUsage()
 
 		fdDelta := fdsAfter - fdsBefore
@@ -434,6 +442,7 @@ func TestLoadTest_ConcurrentWorkload(t *testing.T) {
 	defer cancel()
 
 	lowerDir := t.TempDir()
+	workspaceRoot := t.TempDir()
 	testFile := filepath.Join(lowerDir, "test.txt")
 	err = os.WriteFile(testFile, []byte("test content"), 0644)
 	require.NoError(t, err)
@@ -458,10 +467,16 @@ func TestLoadTest_ConcurrentWorkload(t *testing.T) {
 		g.Go(func() error {
 			for j := 0; j < opsPerWorker; j++ {
 				// Alternate between create and destroy
-				if j%2 == 0 || len(activeSandboxes) == 0 {
+				mu.Lock()
+				noneActive := len(activeSandboxes) == 0
+				mu.Unlock()
+				if j%2 == 0 || noneActive {
 					// Create operation
 					start := time.Now()
-					workspaceDir := t.TempDir()
+					workspaceDir := filepath.Join(workspaceRoot, fmt.Sprintf("%d-%d", i, j))
+					if err := os.Mkdir(workspaceDir, 0o700); err != nil {
+						return err
+					}
 					sb, err := provider.Create(gctx, sandbox.SandboxRequest{
 						SessionID:    fmt.Sprintf("worker-%d-%d", i, j),
 						LowerDirs:    []string{lowerDir},
@@ -474,16 +489,18 @@ func TestLoadTest_ConcurrentWorkload(t *testing.T) {
 
 					metrics.RecordCreation(time.Since(start))
 
+					// Quick validation, before another worker can destroy it.
+					// Until then only this worker can clean it up.
+					start = time.Now()
+					if err := provider.Validate(gctx, sb.ID); err != nil {
+						destroyErr := provider.Destroy(ctx, sb.ID)
+						return fmt.Errorf("validate failed: %w", errors.Join(err, destroyErr))
+					}
+					metrics.RecordValidation(time.Since(start))
+
 					mu.Lock()
 					activeSandboxes[sb.ID] = sb
 					mu.Unlock()
-
-					// Quick validation
-					start = time.Now()
-					if err := provider.Validate(gctx, sb.ID); err != nil {
-						return fmt.Errorf("validate failed: %w", err)
-					}
-					metrics.RecordValidation(time.Since(start))
 
 				} else {
 					// Destroy operation - pick a random sandbox
@@ -519,7 +536,7 @@ func TestLoadTest_ConcurrentWorkload(t *testing.T) {
 				// Sample resources periodically
 				if j%5 == 0 {
 					fds := countOpenFileDescriptors(t)
-					mounts := countMounts(t)
+					mounts := countMounts(t, workspaceRoot)
 					mem := getMemoryUsage()
 					metrics.UpdatePeakResources(fds, mounts, mem)
 				}

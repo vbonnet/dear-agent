@@ -126,6 +126,17 @@ func TestEveryLintedSkillIsABuildInput(t *testing.T) {
 	}
 }
 
+func TestSkillEvaluationEditsRunBuildAndTest(t *testing.T) {
+	for _, f := range []string{
+		".claude/skills/example/evals/check/prompt.md",
+		".claude/skills/example/evals/check/graders/outcome.md",
+	} {
+		if !classify(t, nil, f).Values["go"] {
+			t.Errorf("%s must run the skill evaluation checks", f)
+		}
+	}
+}
+
 func TestAreaFlags(t *testing.T) {
 	sel := classify(t, nil, "agm/internal/db/db.go")
 	if !sel.Values["agm"] || sel.Values["engram"] {

@@ -104,7 +104,7 @@ Flags:
   --harness     - Harness to use (claude-code, codex-cli, agy, opencode-cli, pi-cli)
                   Deprecated compatibility: gemini-cli
                   If omitted, prompts interactively
-  --model       - Model to use (e.g., sonnet, 3.5-flash, 3.5-flash-low, 5.5)
+  --model       - Model to use (e.g., sonnet, 3.5-flash, 3.5-flash-low, 6.2-sol)
                   If omitted, uses default for harness
 
 Workspace Detection:
@@ -1041,7 +1041,7 @@ func init() {
 	newCmd.Flags().BoolVar(&testMode, "test", false, "Create test session with per-run sandbox isolation")
 	newCmd.Flags().BoolVar(&allowTestName, "allow-test-name", false, "Override test pattern warning (for legitimate production sessions with 'test' in name)")
 	newCmd.Flags().StringVar(&harnessName, "harness", "", "Harness to use (claude-code, codex-cli, agy, opencode-cli, pi-cli; deprecated: gemini-cli) (env: AGM_DEFAULT_HARNESS)")
-	newCmd.Flags().StringVar(&modelName, "model", "", "Model to use (e.g., sonnet, 3.5-flash, 3.5-flash-low, 5.5) (env: AGM_DEFAULT_MODEL)")
+	newCmd.Flags().StringVar(&modelName, "model", "", "Model to use (e.g., sonnet, 3.5-flash, 3.5-flash-low, 6.2-sol) (env: AGM_DEFAULT_MODEL)")
 	newCmd.Flags().StringVar(&modelTierFlag, "model-tier", "", "Cost tier for model routing: cheap (70%), mid (20%), expensive (10%)")
 	newCmd.Flags().StringVar(&codexHookTrustBypassReason, "dangerously-bypass-hook-trust", "",
 		"Request the audited Codex hook-trust override, stating why (requires `agm override approve codex-hook-trust --codex-hook-source <reviewed-repo>`)")

@@ -66,8 +66,9 @@ func testConcurrentCreate(t *testing.T, provider sandbox.Provider, numSandboxes 
 	defer cancel()
 
 	// Track resource usage before test
+	workspaceRoot := t.TempDir()
 	fdsBefore := countOpenFileDescriptors(t)
-	mountsBefore := countMounts(t)
+	mountsBefore := countMounts(t, workspaceRoot)
 
 	// Create shared lower directory for all sandboxes
 	lowerDir := t.TempDir()
@@ -84,7 +85,10 @@ func testConcurrentCreate(t *testing.T, provider sandbox.Provider, numSandboxes 
 	for i := 0; i < numSandboxes; i++ {
 		i := i // Capture loop variable
 		g.Go(func() error {
-			workspaceDir := t.TempDir()
+			workspaceDir := filepath.Join(workspaceRoot, fmt.Sprint(i))
+			if err := os.Mkdir(workspaceDir, 0o700); err != nil {
+				return err
+			}
 
 			sb, err := provider.Create(gctx, sandbox.SandboxRequest{
 				SessionID:    fmt.Sprintf("concurrent-%d", i),
@@ -189,7 +193,7 @@ func testConcurrentCreate(t *testing.T, provider sandbox.Provider, numSandboxes 
 		time.Sleep(500 * time.Millisecond)
 
 		fdsAfter := countOpenFileDescriptors(t)
-		mountsAfter := countMounts(t)
+		mountsAfter := countMounts(t, workspaceRoot)
 
 		// Allow some tolerance for file descriptors (kernel may hold some temporarily)
 		fdDelta := fdsAfter - fdsBefore
@@ -433,7 +437,7 @@ func TestConcurrentCleanup(t *testing.T) {
 
 	// Record initial state
 	fdsBefore := countOpenFileDescriptors(t)
-	mountsBefore := countMounts(t)
+	mountsBefore := countMounts(t, workspaceBase)
 
 	// Create sandboxes
 	g, gctx := errgroup.WithContext(ctx)
@@ -469,9 +473,11 @@ func TestConcurrentCleanup(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify sandboxes are active
-	mountsDuring := countMounts(t)
+	mountsDuring := countMounts(t, workspaceBase)
 	t.Logf("Mounts during test: before=%d, during=%d, delta=%d",
 		mountsBefore, mountsDuring, mountsDuring-mountsBefore)
+	assert.GreaterOrEqual(t, mountsDuring-mountsBefore, numSandboxes,
+		"Every active sandbox should be mounted")
 
 	// Destroy all sandboxes concurrently
 	g, gctx = errgroup.WithContext(ctx)
@@ -490,7 +496,7 @@ func TestConcurrentCleanup(t *testing.T) {
 	time.Sleep(500 * time.Millisecond) // Allow kernel cleanup time
 
 	fdsAfter := countOpenFileDescriptors(t)
-	mountsAfter := countMounts(t)
+	mountsAfter := countMounts(t, workspaceBase)
 
 	// Check for resource leaks
 	fdDelta := fdsAfter - fdsBefore
@@ -610,22 +616,45 @@ func countOpenFileDescriptors(t *testing.T) int {
 	return len(entries)
 }
 
-// countMounts returns the number of mounts in /proc/mounts.
-func countMounts(t *testing.T) int {
+// countMounts counts the mount points below root. Tests of other packages mount
+// sandboxes at the same time, so a count of all mounts would include theirs.
+// Workers call it too, so it must not end the test.
+func countMounts(t *testing.T, root string) int {
 	t.Helper()
 
+	root, err := filepath.EvalSymlinks(root)
+	if !assert.NoError(t, err) {
+		return 0
+	}
 	data, err := os.ReadFile("/proc/mounts")
 	if err != nil {
 		t.Logf("Warning: could not read /proc/mounts: %v", err)
 		return 0
 	}
 
+	return countMountsBelow(string(data), root)
+}
+
+// countMountsBelow counts the records of /proc/mounts whose mount point lies
+// below root. The kernel escapes these four characters in a path.
+func countMountsBelow(mounts, root string) int {
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	count := 0
-	for _, line := range string(data) {
-		if line == '\n' {
+	for mount := range strings.Lines(mounts) {
+		fields := strings.Fields(mount)
+		if len(fields) > 1 && strings.HasPrefix(unescape.Replace(fields[1]), root+"/") {
 			count++
 		}
 	}
 
 	return count
+}
+
+func TestCountMountsBelow(t *testing.T) {
+	mounts := `overlay /tmp/my\040tests/a\134b/1/merged overlay rw 0 0
+overlay /tmp/my\040tests/a\134b/2/merged overlay rw 0 0
+overlay /tmp/my\040tests/a\134b-sibling/1/merged overlay rw 0 0
+/tmp/my\040tests/a\134b/source /elsewhere ext4 rw 0 0
+`
+	assert.Equal(t, 2, countMountsBelow(mounts, `/tmp/my tests/a\b`))
 }

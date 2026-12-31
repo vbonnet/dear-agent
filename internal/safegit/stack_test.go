@@ -15,7 +15,7 @@ func TestParseStackMembership_NullStackIsNotStacked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stacked {
+	if stacked != 0 {
 		t.Fatal("a null stack must not be read as stack membership — it would " +
 			"route an ordinary PR to the async transport")
 	}
@@ -29,7 +29,7 @@ func TestParseStackMembership_AbsentStackIsNotStacked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("absent stack field: %v, want not stacked", err)
 	}
-	if stacked {
+	if stacked != 0 {
 		t.Fatal("an absent stack field must not claim stack membership")
 	}
 }
@@ -38,7 +38,7 @@ func TestResolveStackMembership_AbsentFieldUsesOrdinaryTransport(t *testing.T) {
 	fakeGHStackProbe(t, `{"number":1510}`)
 
 	stacked, err := resolveStackMembership(context.Background(), 1510, "o/r")
-	if err != nil || stacked {
+	if err != nil || stacked != 0 {
 		t.Fatalf("absent stack field: stacked=%v err=%v, want ordinary transport", stacked, err)
 	}
 }
@@ -64,6 +64,9 @@ func TestStackMembership_MalformedOrMismatchedReplyBlocks(t *testing.T) {
 		{"trailing text", `{"number":1510} extra`},
 		{"stack array", `{"number":1510,"stack":[]}`},
 		{"stack number", `{"number":1510,"stack":0}`},
+		{"stack without its number", `{"number":1510,"stack":{"id":7}}`},
+		{"stack numbered zero", `{"number":1510,"stack":{"number":0}}`},
+		{"stack with a text number", `{"number":1510,"stack":{"number":"7"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if stacked, err := parseStackMembership([]byte(tc.payload), 1510); err == nil {
@@ -97,7 +100,7 @@ func TestParseStackMembership_StackObjectIsStacked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !stacked {
+	if stacked != 1528 {
 		t.Fatal("a stack object must be read as stack membership — GraphQL merge " +
 			"is refused for these PRs and the merge would fail at the transport")
 	}
@@ -172,10 +175,10 @@ func TestResolveStackMembership_StackedPRUsesAsyncTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !stacked {
+	if stacked != 1528 {
 		t.Fatal("a PR with a stack object must be routed as stacked")
 	}
-	args := mergeArgsForTransport(stacked, 1411, "vbonnet/dear-agent", "abc123")
+	args := mergeArgsForTransport(stacked != 0, 1411, "vbonnet/dear-agent", "abc123")
 	if !containsArg(args, "PUT") || containsArg(args, "pr") {
 		t.Fatalf("stacked PR must merge through the async REST endpoint; got: %v", args)
 	}
@@ -188,10 +191,10 @@ func TestResolveStackMembership_OrdinaryPRKeepsGraphQLTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stacked {
+	if stacked != 0 {
 		t.Fatal("a PR with a null stack must not be routed as stacked")
 	}
-	args := mergeArgsForTransport(stacked, 1510, "vbonnet/dear-agent", "abc123")
+	args := mergeArgsForTransport(stacked != 0, 1510, "vbonnet/dear-agent", "abc123")
 	if !containsArg(args, "--match-head-commit") {
 		t.Fatalf("ordinary PRs must keep the GraphQL path and its TOCTOU anchor; got: %v", args)
 	}

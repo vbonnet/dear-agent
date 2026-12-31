@@ -72,7 +72,7 @@ var supervisors = []supervisor{
 	}),
 	supervisorForRole(vroomsupervisor.RoleOrchestrator, supervisor{
 		Harness:      "codex-cli",
-		Model:        "gpt-5.5",
+		Model:        "gpt-6.2-sol",
 		SkillFile:    "orchestrator.md",
 		TickInterval: 90 * time.Second,
 		TickPrompt: "Read ~/.agm/vroom/skills/protocol.md and ~/.agm/vroom/skills/orchestrator.md, " +

@@ -8,7 +8,7 @@
 #   - dry-run mode (no side effects)
 #   - per-plugin install vs. update flow
 #   - --uninstall, --github, --scope, --help
-#   - plugin enumeration matches what marketplace.json declares
+#   - bulk actions only manage the four default plugins
 
 setup() {
     load '../test_helper/bats-support/load'
@@ -137,27 +137,42 @@ teardown() {
 
 # ----- enumeration ---------------------------------------------------------
 
-@test "lists every plugin declared in marketplace.json" {
-    run "$INSTALL_SCRIPT" --dry-run
+@test "bulk actions ignore optional plugins and nested authors in a renamed marketplace" {
+    export DEAR_AGENT_REPO="$TEST_DIR"
+    mkdir -p "$TEST_DIR/.claude-plugin"
+    cat >"$TEST_DIR/.claude-plugin/marketplace.json" <<'JSON'
+{
+  "name": "fork",
+  "plugins": [
+    {"name":"agm"}, {"name":"wayfinder"}, {"name":"youtube"}, {"name":"research-pipeline"},
+    {
+      "name": "optional",
+      "author": {
+        "name": "writer"
+      }
+    }
+  ]
+}
+JSON
+    export CLAUDE_STUB_ADD_NAME=fork
+    printf 'optional@fork\nwriter@fork\n' >"$CLAUDE_PLUGINS"
+    run "$INSTALL_SCRIPT"
     assert_success
-    # Pluck the line that lists plugins.
-    assert_output --partial "plugins:"
-    # Every plugin name from the manifest must appear.
-    for p in $(awk '
-        /"plugins"[[:space:]]*:[[:space:]]*\[/ { in_plugins=1; next }
-        in_plugins && /\]/                     { in_plugins=0 }
-        in_plugins && /"name"[[:space:]]*:/ {
-            match($0, /"name"[[:space:]]*:[[:space:]]*"[^"]+"/)
-            if (RSTART) {
-                s = substr($0, RSTART, RLENGTH)
-                sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", s)
-                sub(/".*/, "", s)
-                print s
-            }
-        }
-    ' "$PROJECT_ROOT/.claude-plugin/marketplace.json"); do
-        assert_output --partial "$p"
+    run "$INSTALL_SCRIPT"
+    assert_success
+    run "$INSTALL_SCRIPT" --uninstall
+    assert_success
+    for action in install update uninstall; do
+        assert_equal "$(grep -c "^plugin $action .*@fork$" "$CLAUDE_LOG")" 4
     done
+    assert_equal "$(cat "$CLAUDE_PLUGINS")" $'optional@fork\nwriter@fork'
+}
+
+@test "marketplace override takes precedence in previews" {
+    MARKETPLACE_NAME=custom run "$INSTALL_SCRIPT" --dry-run
+    assert_success
+    assert_output --partial "plugins:     agm wayfinder youtube research-pipeline"
+    assert_output --partial "agm@custom"
 }
 
 @test "lists agm and wayfinder plugins specifically" {
@@ -206,12 +221,12 @@ teardown() {
 
 # ----- per-plugin install vs update ----------------------------------------
 
-@test "first install: calls 'plugin install' once per declared plugin" {
+@test "first install: calls 'plugin install' once per default plugin" {
     : >"$CLAUDE_PLUGINS"
     run "$INSTALL_SCRIPT"
     assert_success
     assert_equal "$(grep -c "^plugin install " "$CLAUDE_LOG")" "4"
-    # The declared inventory includes agm, wayfinder, youtube, and research-pipeline.
+    # The default set includes agm, wayfinder, youtube, and research-pipeline.
     run grep -F "plugin install agm@dear-agent" "$CLAUDE_LOG"
     assert_success
     run grep -F "plugin install wayfinder@dear-agent" "$CLAUDE_LOG"
@@ -238,7 +253,7 @@ teardown() {
     assert_success
 }
 
-@test "--uninstall removes every declared plugin" {
+@test "--uninstall removes every default plugin" {
     printf 'agm@dear-agent\nwayfinder@dear-agent\nyoutube@dear-agent\nresearch-pipeline@dear-agent\n' >"$CLAUDE_PLUGINS"
     run "$INSTALL_SCRIPT" --uninstall
     assert_success

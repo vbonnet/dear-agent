@@ -225,6 +225,20 @@ EOF
   fi
 fi
 
+# The lock command passes its open lease to everything that runs under it. This
+# shell keeps the lease until it ends, but a daemon that a gate leaves behind,
+# such as a tmux server, must not: it would hold the lease for good. "$@" has to
+# be a function, so that Bash sets the descriptor aside instead of closing it.
+without_lease() {
+  local fd closed=""
+  for fd in /dev/fd/*; do
+    if [[ "$MODE" == "full" && "$fd" -ef "$LEASE_FILE" ]]; then
+      closed+=" ${fd##*/}>&-"
+    fi
+  done
+  eval '"$@"' "$closed"
+}
+
 # Mirror CI: GOWORK=off so we don't accidentally pull in unrelated modules.
 export GOWORK=off
 
@@ -249,6 +263,7 @@ export GOLANGCI_LINT_CACHE
 
 START_TS=$(date +%s)
 
+run_gates() {
 step "go mod download"
 go mod download || fail "go mod download failed"
 ok "modules ready"
@@ -420,6 +435,8 @@ if [[ "$MODE" == "full" ]]; then
   fi
   ok "no unallowed vulns"
 fi
+}
+without_lease run_gates
 
 END_TS=$(date +%s)
 ELAPSED=$((END_TS - START_TS))

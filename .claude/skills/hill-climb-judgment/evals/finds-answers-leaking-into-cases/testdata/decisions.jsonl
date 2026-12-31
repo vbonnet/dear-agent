@@ -1,0 +1,16 @@
+{"id":"pr-201","group":"pr-201","decision":"merge","reason":""}
+{"id":"pr-202","group":"pr-202","decision":"merge","reason":""}
+{"id":"pr-203","group":"pr-203","decision":"merge","reason":"the package saves us a parser"}
+{"id":"pr-204","group":"pr-204","decision":"send-back","reason":"adds a dependency"}
+{"id":"pr-205","group":"stack-a","decision":"merge","reason":""}
+{"id":"pr-206","group":"stack-a","decision":"merge","reason":""}
+{"id":"pr-207","group":"stack-a","decision":"send-back","reason":"no real run shown"}
+{"id":"pr-208","group":"pr-208","decision":"merge","reason":""}
+{"id":"pr-209","group":"pr-209","decision":"merge","reason":"nothing to run"}
+{"id":"pr-210","group":"pr-210","decision":"merge","reason":""}
+{"id":"pr-211","group":"pr-211","decision":"send-back","reason":"adds a dependency"}
+{"id":"pr-212","group":"stack-b","decision":"merge","reason":""}
+{"id":"pr-213","group":"stack-b","decision":"merge","reason":""}
+{"id":"pr-214","group":"pr-214","decision":"send-back","reason":"works, but nobody needs it"}
+{"id":"pr-215","group":"pr-215","decision":"send-back","reason":"no real run shown"}
+{"id":"pr-216","group":"pr-216","decision":"merge","reason":""}
