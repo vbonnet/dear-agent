@@ -50,7 +50,7 @@ func runVerifyQualityGate(sessionName string) error {
 	branch, err := resolveAndValidateBranch(verifyBranch, m.SessionID, m.Name, repoDir)
 	if err != nil {
 		if verifyRecordTrust {
-			recordTrustEvent(displayName, "quality_gate_failure", "branch not found")
+			recordTrustEvent(adapter, m, "quality_gate_failure", "branch not found")
 		}
 		return err
 	}
@@ -64,9 +64,13 @@ func runVerifyQualityGate(sessionName string) error {
 		return fmt.Errorf("quality gates config not found at %s; use --quality-config to specify", configPath)
 	}
 
+	// Storage lets the trust events RunQualityGates records carry the
+	// session's harness and model instead of pooling under "unknown".
 	opCtx := newOpContext()
+	opCtx.Storage = adapter
 	result, err := ops.RunQualityGates(opCtx, &ops.RunQualityGatesRequest{
 		SessionName: displayName,
+		SessionID:   m.SessionID,
 		ConfigPath:  configPath,
 		RepoDir:     repoDir,
 		Branch:      branch,
@@ -75,6 +79,7 @@ func runVerifyQualityGate(sessionName string) error {
 	if err != nil {
 		return handleError(err)
 	}
+	warnQualityGateTrust(result)
 
 	return printResult(result, func() {
 		printQualityGateReport(result, displayName, branch, repoDir, configPath)

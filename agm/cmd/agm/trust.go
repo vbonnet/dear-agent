@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -97,7 +98,14 @@ func runTrustHistory(_ *cobra.Command, args []string) error {
 }
 
 func runTrustRecord(_ *cobra.Command, args []string) error {
-	opCtx := newOpContext()
+	// Storage lets TrustRecord stamp the session's harness and model. Without
+	// it the event is still worth keeping, but it pools under "unknown", so
+	// say so rather than drop the attribution silently.
+	opCtx, cleanup, storageErr := newOpContextWithStorage()
+	if storageErr != nil {
+		opCtx, cleanup = newOpContext(), func() {}
+	}
+	defer cleanup()
 
 	result, err := ops.TrustRecord(opCtx, &ops.TrustRecordRequest{
 		SessionName: args[0],
@@ -107,7 +115,13 @@ func runTrustRecord(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return handleError(err)
 	}
+	if storageErr != nil {
+		// Said only once the event is written, so a refused event is not
+		// reported as recorded.
+		fmt.Fprintf(os.Stderr, "Warning: session storage unavailable (%v); recorded without harness and model\n", storageErr)
+	}
 
+	warnTrustAttribution(result)
 	return printResult(result, func() {
 		fmt.Printf("Recorded %s event for %s\n", result.Event.EventType, result.Event.SessionName)
 		if result.Event.Detail != "" {
@@ -176,5 +190,34 @@ func printTrustLeaderboardText(r *ops.TrustLeaderboardResult) {
 	fmt.Println(strings.Repeat("-", 45))
 	for _, e := range r.Entries {
 		fmt.Printf("%-30s  %5d  %6d\n", e.SessionName, e.Score, e.TotalEvents)
+	}
+}
+
+// warnQualityGateTrust says on stderr when a quality-gate run's trust event
+// went unrecorded or was recorded with partial attribution; the same facts are
+// in the result's trust and trust_error fields for JSON readers.
+func warnQualityGateTrust(result *ops.RunQualityGatesResult) {
+	if result.TrustError != "" {
+		fmt.Fprintf(os.Stderr, "Warning: quality gate result not recorded as trust evidence: %s\n", result.TrustError)
+	}
+	if result.Trust != nil {
+		warnTrustAttribution(result.Trust)
+	}
+}
+
+// warnTrustAttribution tells the operator, on stderr, when an event was
+// recorded without a harness and model and why, so a failed lookup is not
+// mistaken for a session that has no subject.
+func warnTrustAttribution(r *ops.TrustRecordResult) {
+	switch r.Attribution {
+	case ops.TrustAttributionNotFound:
+		fmt.Fprintf(os.Stderr, "Warning: no session %q in storage; recorded without harness and model\n", r.Event.SessionName)
+	case ops.TrustAttributionLookupFailed:
+		fmt.Fprintf(os.Stderr, "Warning: could not look up session %q (%s); recorded without harness and model\n", r.Event.SessionName, r.AttributionError)
+	case ops.TrustAttributionModelUnverified:
+		fmt.Fprintf(os.Stderr, "Warning: could not read the reported model for session %q (%s); recorded without a model\n", r.Event.SessionName, r.AttributionError)
+	case ops.TrustAttributionResolved, ops.TrustAttributionNoStorage:
+		// Resolved needs no warning; a missing store is warned about where
+		// the store failed to open.
 	}
 }

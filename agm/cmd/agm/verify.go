@@ -135,7 +135,7 @@ func verifySingleWorker(adapter *dolt.Adapter, m *manifest.Manifest) error {
 	if err != nil {
 		// Branch not found = false completion
 		if verifyRecordTrust {
-			recordTrustEvent(sessionName, "false_completion", "branch not found")
+			recordTrustEvent(adapter, m, "false_completion", "branch not found")
 		}
 		return err
 	}
@@ -156,7 +156,7 @@ func verifySingleWorker(adapter *dolt.Adapter, m *manifest.Manifest) error {
 		fmt.Fprintf(os.Stderr, "No commits found on branch %q relative to main.\n", branch)
 
 		if verifyRecordTrust {
-			recordTrustEvent(sessionName, "false_completion", "0 commits on branch")
+			recordTrustEvent(adapter, m, "false_completion", "0 commits on branch")
 		}
 
 		return fmt.Errorf("false completion: no commits on branch %s", branch)
@@ -168,7 +168,7 @@ func verifySingleWorker(adapter *dolt.Adapter, m *manifest.Manifest) error {
 	}
 
 	if verifyRecordTrust {
-		recordTrustEvent(sessionName, "success", fmt.Sprintf("%d commits found", len(commits)))
+		recordTrustEvent(adapter, m, "success", fmt.Sprintf("%d commits found", len(commits)))
 	}
 
 	if verifyAutoArchive {
@@ -178,11 +178,17 @@ func verifySingleWorker(adapter *dolt.Adapter, m *manifest.Manifest) error {
 	return nil
 }
 
-// recordTrustEvent records a trust event, logging warnings on failure.
-func recordTrustEvent(sessionName, eventType, detail string) {
-	opCtx := newOpContext()
-	_, err := ops.TrustRecord(opCtx, &ops.TrustRecordRequest{
+// recordTrustEvent records a trust event for m, logging warnings on failure. The
+// adapter lets TrustRecord stamp the session's harness and model, so the
+// evidence is pooled under the subject that did the work, not "unknown".
+func recordTrustEvent(adapter *dolt.Adapter, m *manifest.Manifest, eventType, detail string) {
+	sessionName := sessionDisplayNameVerify(m)
+	opCtx := &ops.OpContext{Storage: adapter}
+	// The ID, not the name, picks the session: verify already holds the
+	// manifest, and a reused name could resolve to an archived namesake.
+	result, err := ops.TrustRecord(opCtx, &ops.TrustRecordRequest{
 		SessionName: sessionName,
+		SessionID:   m.SessionID,
 		EventType:   eventType,
 		Detail:      detail,
 	})
@@ -190,6 +196,7 @@ func recordTrustEvent(sessionName, eventType, detail string) {
 		fmt.Fprintf(os.Stderr, "Warning: failed to record trust event: %v\n", err)
 		return
 	}
+	warnTrustAttribution(result)
 	fmt.Fprintf(os.Stderr, "Trust: recorded %s event for %s\n", eventType, sessionName)
 }
 
@@ -323,7 +330,7 @@ func verifyOneForAll(adapter *dolt.Adapter, m *manifest.Manifest) VerifyResult {
 	branch, err := resolveAndValidateBranch("", m.SessionID, m.Name, repoDir)
 	if err != nil {
 		if verifyRecordTrust {
-			recordTrustEvent(name, "false_completion", "branch not found")
+			recordTrustEvent(adapter, m, "false_completion", "branch not found")
 		}
 		return VerifyResult{SessionName: name, Status: "FALSE_COMPLETION", Error: "branch not found"}
 	}
@@ -336,13 +343,13 @@ func verifyOneForAll(adapter *dolt.Adapter, m *manifest.Manifest) VerifyResult {
 
 	if len(commits) == 0 {
 		if verifyRecordTrust {
-			recordTrustEvent(name, "false_completion", "0 commits on branch")
+			recordTrustEvent(adapter, m, "false_completion", "0 commits on branch")
 		}
 		return VerifyResult{SessionName: name, Status: "FALSE_COMPLETION", CommitCount: 0}
 	}
 
 	if verifyRecordTrust {
-		recordTrustEvent(name, "success", fmt.Sprintf("%d commits found", len(commits)))
+		recordTrustEvent(adapter, m, "success", fmt.Sprintf("%d commits found", len(commits)))
 	}
 
 	if verifyAutoArchive {
