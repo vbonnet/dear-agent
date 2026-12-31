@@ -26,13 +26,18 @@ func checkStorageSeparation(local, central string) error {
 		// distinct from the central directory it points to.
 		left, leftErr := os.Lstat(a)
 		right, rightErr := os.Lstat(b)
-		if os.IsNotExist(leftErr) || os.IsNotExist(rightErr) {
+		switch {
+		case os.IsNotExist(leftErr) && os.IsNotExist(rightErr):
+			// On first use there are no directory entries to compare.
+			alias, err := missingStorageAlias(a, b)
+			if err != nil || !alias {
+				return err
+			}
+		case os.IsNotExist(leftErr) || os.IsNotExist(rightErr):
 			return nil
-		}
-		if err := errors.Join(leftErr, rightErr); err != nil {
-			return err
-		}
-		if !os.SameFile(left, right) {
+		case leftErr != nil || rightErr != nil:
+			return errors.Join(leftErr, rightErr)
+		case !os.SameFile(left, right):
 			return nil
 		}
 	}
