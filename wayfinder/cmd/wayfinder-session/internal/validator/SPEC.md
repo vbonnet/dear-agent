@@ -33,6 +33,8 @@
 
 **WFVALID-25** When a phase produces no code deliverables, the system shall not run the project build and test commands for that phase.
 
+**WFVALID-47** When the build, test, or code-verification gate runs a Go command, the system shall pass on to it only the `GOFLAGS` entries, whether set in the environment or with `go env -w`, that configure how modules are fetched or the commit's files are compiled, and shall drop every other entry, so that no inherited entry can choose which tests run, keep them from running, or replace what is built; the system shall split the value on any white space, newlines included, as the go command does, and the code-verification gate shall reuse a cached pass only when the entries passed on are the same as for the run that recorded it.
+
 **WFVALID-09** When unresolved clarification markers, required unchecked assumptions, or pending questions exist, the system shall reject completion.
 
 **WFVALID-10** When a skipped phase precedes the requested phase, the system shall gate on the nearest preceding non-skipped phase.
@@ -77,9 +79,10 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-34** When a fail-first test run ends, reaches its time limit, or is interrupted, the system shall stop the processes left in its process group on Unix systems, and remove the temporary copy when the proof ends.
 
-## Traceability
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
 - Bounded execution (WFVALID-21 to WFVALID-24): `wayfinder/cmd/wayfinder-session/internal/boundedexec/*_test.go`, which declares this SPEC as its owner through `SPEC.owner`
 - Fail-first proof (WFVALID-26 to WFVALID-34): `fail_first_gate_test.go` and `fail_first_isolation_test.go` run the real gate against temporary Git repositories, and `fail_first_interrupt_test.go` covers WFVALID-21 and WFVALID-24 for it. No BDD change, with reason: the gate adds no command or flag, and those tests already exercise each outcome through `git` and `go test`.
+- Inherited GOFLAGS (WFVALID-47): `go_env_test.go` runs the real build and test gates against temporary Go modules with `GOFLAGS` set in the environment, across lines, and in a go env file, and runs Gate 9 twice to show that a pass cached without a build tag is not reused once `GOFLAGS` adds it, runs Gate 9 while a go env file changes after each `go env` probe to show that the cached pass names the flags its build and tests used, and runs a child in another directory to show that the gates set `GOFLAGS` alone, so the child keeps its own `PWD` and every other inherited variable. No BDD change, with reason: the gates add no command or flag, and those tests run `go build` and `go test` themselves.

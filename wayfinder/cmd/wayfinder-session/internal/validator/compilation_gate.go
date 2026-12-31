@@ -189,6 +189,7 @@ func runBuild(projectDir, lang string) *CompilationResult {
 		Dir:     projectDir,
 		Label:   "BUILD compilation",
 		Timeout: compilationBuildTimeout,
+		Env:     goGateEnv(projectDir, lang),
 	}
 
 	switch lang {
@@ -262,6 +263,7 @@ func runTests(projectDir, lang string) (*CompilationResult, error) {
 		Dir:     projectDir,
 		Label:   "BUILD tests",
 		Timeout: compilationTestTimeout,
+		Env:     goGateEnv(projectDir, lang),
 	}
 
 	switch lang {
