@@ -83,7 +83,8 @@ type Runner struct {
 	// Budget is the run-level budget meter. Wraps every AI call via
 	// MeteredAIExecutor. A node can also declare its own per-call budget.
 	Budget *Meter
-	costMu sync.Mutex // pairs each AI call with the cost it reports
+	// costTurn holds one token, which pairs each AI call with the cost it reports.
+	costTurn chan struct{}
 
 	// Permissions is the bounded-permissions enforcer. Nil falls back
 	// to DefaultPermissionEnforcer (permissive when no allowlist is
@@ -171,6 +172,7 @@ func (r *Runner) permissions() PermissionEnforcer {
 // NewRunner returns a Runner with defaults applied. ai must be non-nil.
 func NewRunner(ai AIExecutor) *Runner {
 	return &Runner{
+		costTurn:                   make(chan struct{}, 1),
 		AI:                         ai,
 		Logger:                     slog.Default(),
 		DefaultBashShell:           "/bin/sh",
@@ -831,10 +833,17 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 		return mx.Inner.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
 	}
 	// LastCost describes only the latest call, so calls to an executor that
-	// reports costs take turns, in parallel loops too.
+	// reports costs take turns, in parallel loops too. A cancelled call stops
+	// waiting for its turn and is never made.
 	if _, ok := mx.Inner.(CostReporter); ok {
-		r.costMu.Lock()
-		defer r.costMu.Unlock()
+		select {
+		case r.costTurn <- struct{}{}:
+			defer func() { <-r.costTurn }()
+		case <-nc.ctx.Done():
+		}
+		if err := nc.ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 	mx.CurrentNode = node
 	mx.CurrentNodeStarted = time.Now()

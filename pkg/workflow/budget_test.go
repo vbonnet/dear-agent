@@ -237,3 +237,46 @@ func TestParallelCallsKeepTheirOwnCosts(t *testing.T) {
 		t.Errorf("spent $%g, want $1 + $2", spent)
 	}
 }
+
+// stuckAI makes its first call wait until it is released.
+type stuckAI struct {
+	budgetFakeAI
+	started, release chan struct{}
+}
+
+func (s *stuckAI) Generate(ctx context.Context, n *AINode, in, out map[string]string) (string, error) {
+	close(s.started)
+	<-s.release
+	return s.budgetFakeAI.Generate(ctx, n, in, out)
+}
+
+func TestCancelledCallStopsWaitingForItsTurn(t *testing.T) {
+	ai := &stuckAI{started: make(chan struct{}), release: make(chan struct{})}
+	r := NewRunner(ai)
+	r.Budget = NewMeter(0, 0, 0)
+	run := func(ctx context.Context) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.Run(ctx, &Workflow{Name: "turn", Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "p"}}}}, nil)
+			done <- err
+		}()
+		return done
+	}
+	first := run(t.Context())
+	<-ai.started
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	second := run(ctx)
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("waiting call: %v, want its own deadline", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting call ignored its deadline")
+	}
+	close(ai.release)
+	if err := <-first; err != nil || ai.calls != 1 {
+		t.Errorf("first call: %v after %d calls, want 1", err, ai.calls)
+	}
+}
