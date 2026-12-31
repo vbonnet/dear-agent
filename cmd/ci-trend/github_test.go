@@ -16,13 +16,20 @@ import (
 )
 
 func TestWorkflowJobReadsShareOneRequestLimit(t *testing.T) {
-	// Both ci.yml and off.yml have eight runs at this historical cutoff.
-	// Hold the job responses until every caller is waiting.
+	// Distinct workflows have distinct run IDs on GitHub. A shared ID would
+	// make the second read eligible for reuse instead of exercising the cap.
 	g := newGitHub(t, 8, "success", "push")
+	other := newGitHub(t, 8, "success", "push")
+	for i := range other.runs {
+		other.runs[i].ID += 1000
+	}
 	synctest.Test(t, func(t *testing.T) {
 		var started atomic.Int32
 		release := make(chan struct{})
 		get := func(ctx context.Context, path string, out any) error {
+			if strings.Contains(path, "/workflows/9/runs?") {
+				return other.get(ctx, path, out)
+			}
 			if strings.Contains(path, "/jobs?") {
 				started.Add(1)
 				<-release
@@ -84,7 +91,7 @@ func TestOpenJobIntervalsAtCollectionTime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g.job.StartedAt = tc.start
 			f := fetcher{get: g.get, now: cutoff, past: tc.past}
-			jobs, err := f.jobs(t.Context(), "o/r", g.runs[0].ID)
+			jobs, err := f.jobs(t.Context(), "o/r", g.runs[0].ID, "latest")
 			if err != nil || len(jobs) != 1 {
 				t.Fatalf("jobs = %+v, error = %v", jobs, err)
 			}
