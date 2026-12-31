@@ -110,8 +110,14 @@ func interrupt(t *testing.T, cmd *exec.Cmd, sig syscall.Signal) {
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
+		// The hook traps every signal but SIGKILL and exits with its number.
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || (sig != syscall.SIGKILL && exit.ExitCode() != 128+int(sig)) {
+		ended := errors.As(err, &exit) && exit.ExitCode() == 128+int(sig)
+		if sig == syscall.SIGKILL && exit != nil {
+			status, _ := exit.Sys().(syscall.WaitStatus)
+			ended = status.Signal() == sig
+		}
+		if !ended {
 			t.Fatalf("unexpected hook exit after %v: %v\n%s", sig, err, cmd.Stdout)
 		}
 	case <-time.After(limit):
