@@ -357,6 +357,28 @@ func TestEarlierAttemptsAreBilled(t *testing.T) {
 	}
 }
 
+func TestLastDayIncludesWorkBeforeTheNewMonth(t *testing.T) {
+	g := newGitHub(t, 1, "success", "pull_request")
+	g.private = true
+	start := time.Date(2026, 8, 31, 15, 0, 0, 0, time.UTC)
+	g.runs[0].CreatedAt, g.runs[0].StartedAt = start, start
+	g.runs[0].UpdatedAt = start.Add(10 * time.Minute)
+	get := g.withJobs(func(int) time.Duration { return 10 * time.Minute })
+	for cutoff, want := range map[string]float64{
+		"2026-09-01T01:00:00Z": 20, // one ten-minute Linux job in each of two workflows
+		"2026-09-01T16:00:00Z": 0,  // both jobs have left the rolling window
+	} {
+		code, out, _ := call(t, get, "--repo", "o/r", "--as-of", cutoff, "--json")
+		var got report
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatal(err)
+		}
+		if code != exitHealthy || len(got.Usage) != 1 || got.Usage[0].Minutes != 0 || got.Usage[0].LastDay != want {
+			t.Errorf("at %s: exit %d, usage %+v, want 0 this month and %g in the last day", cutoff, code, got.Usage, want)
+		}
+	}
+}
+
 func TestTheMonthIsCountedInUTC(t *testing.T) {
 	g := newGitHub(t, 1, "success", "pull_request")
 	g.private = true

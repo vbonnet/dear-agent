@@ -422,11 +422,14 @@ func (f fetcher) billed(ctx context.Context, res *fetched, workflows []apiWorkfl
 
 // usage estimates what a workflow used this month and in the last 24 hours.
 func (f fetcher) usage(ctx context.Context, repo string, workflow int64) (citrend.Usage, error) {
-	month, err := f.spent(ctx, repo, workflow, time.Date(f.now.Year(), f.now.Month(), 1, 0, 0, 0, 0, time.UTC))
-	if err != nil || month == 0 {
+	monthStart := time.Date(f.now.Year(), f.now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	dayStart := f.now.Add(-24 * time.Hour)
+	month, err := f.spent(ctx, repo, workflow, monthStart)
+	// On the first UTC day, yesterday's work can be the entire daily total.
+	if err != nil || (month == 0 && !dayStart.Before(monthStart)) {
 		return citrend.Usage{}, err
 	}
-	day, err := f.spent(ctx, repo, workflow, f.now.Add(-24*time.Hour))
+	day, err := f.spent(ctx, repo, workflow, dayStart)
 	return citrend.Usage{Minutes: month, LastDay: day}, err
 }
 
