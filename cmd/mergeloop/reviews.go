@@ -188,7 +188,8 @@ func codexResults(comments, reviews []ghPost, head string, moved time.Time) []re
 		return nil
 	}
 	for _, r := range reviews {
-		if r.User.Login != codexLogin || !submitted(r) || !codexResult.MatchString(r.Body) {
+		if r.User.Login != codexLogin || !submitted(r) ||
+			(r.State != stateChangesRequested && !codexResult.MatchString(r.Body)) {
 			continue
 		}
 		results = append(results, reviewResult{at: r.SubmittedAt})
@@ -222,11 +223,11 @@ func codexComments(comments []ghPost) ([]reviewResult, reviewResult, bool) {
 			}
 			continue
 		}
-		if !codexResult.MatchString(c.Body) {
+		if !codexResult.MatchString(c.Body) && !strings.HasPrefix(c.Body, "<!-- codex-review-receipt:") {
 			continue
 		}
 		result := reviewResult{at: c.CreatedAt}
-		if match := codexReceipt.FindStringSubmatch(c.Body); match != nil {
+		if match := codexReceipt.FindStringSubmatch(c.Body); match != nil && c.User.Type == "Bot" {
 			result.commit = match[1]
 		}
 		results = append(results, result)

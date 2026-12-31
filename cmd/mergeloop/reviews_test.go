@@ -95,6 +95,10 @@ func later(n int, p ghPost) ghPost {
 
 func TestMissingReviews(t *testing.T) {
 	codex := codexSays(reviewedSHA)
+	user := codex
+	user.User.Type = "User"
+	broken := post(codexLogin, "<!-- codex-review-receipt:v1 -->")
+	request := inState(stateChangesRequested, post(codexLogin, "Please revise."))
 	gemini := geminiSays("owner", reviewedSHA, geminiCleanLine)
 	ownerAsks := inState(stateChangesRequested, post("Owner", "Please wait."))
 	ownerApproves := inState(stateApproved, post("Owner", ""))
@@ -114,6 +118,9 @@ func TestMissingReviews(t *testing.T) {
 		"Dependabot has its own rule":           {nil, nil, "", true, nil},
 
 		"Codex only found problems":             {nil, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, holdsFor("Codex")},
+		"Codex login on a non-bot":              {[]ghPost{user}, []ghPost{gemini}, "", false, holdsFor("Codex")},
+		"Codex receipt cut short":               {[]ghPost{codex, later(1, broken)}, []ghPost{gemini}, "", false, holdsFor("Codex")},
+		"Codex requested changes in plain text": {[]ghPost{codex}, []ghPost{gemini, later(1, request)}, "", false, holdsFor("Codex")},
 		"Codex found problems later":            {[]ghPost{codex}, []ghPost{gemini, later(1, codexFinds(reviewedSHA))}, "", false, holdsFor("Codex")},
 		"Codex was clean later":                 {[]ghPost{later(1, codex)}, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, nil},
 		"Codex gave both answers in one second": {[]ghPost{codex}, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, holdsFor("Codex")},
