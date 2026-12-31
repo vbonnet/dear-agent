@@ -209,6 +209,22 @@ func TestStop_NamesBeadsWhereInstalled(t *testing.T) {
 	}
 }
 
+func TestStop_CodexUnderRemoteControl(t *testing.T) {
+	t.Setenv("DEAR_RETRO", "")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	t.Setenv("CLAUDE_CODE_BRIDGE_SESSION_ID", "s")
+	for _, source := range []string{"cli", "exec"} {
+		record := []string{
+			fmt.Sprintf(`{"type":"session_meta","payload":{"source":%q}}`, source),
+			`{"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"Exit code: 1\nOutput:\n"}}`,
+		}
+		got := stop(t, record, "All done.", nil)
+		if (got != "") != (source == "cli") {
+			t.Errorf("Codex source %q under Remote Control: got %q, want a prompt only for cli", source, got)
+		}
+	}
+}
+
 func TestStop_OneShotRuns(t *testing.T) {
 	tests := []struct {
 		name string

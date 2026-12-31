@@ -72,10 +72,9 @@ func wanted(input *stophook.Input) bool {
 // as "claude -p", an SDK or "codex exec". An added retro could break what that
 // program parses, or end up where it posts the answer.
 func oneShot(transcript string) bool {
-	// A session under Remote Control has a person reading it, however it was
-	// started.
-	if strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk-") {
-		return os.Getenv("CLAUDE_CODE_BRIDGE_SESSION_ID") == ""
+	// Remote Control is interactive, but a codex exec child can inherit its environment.
+	if strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk-") && os.Getenv("CLAUDE_CODE_BRIDGE_SESSION_ID") == "" {
+		return true
 	}
 	return stophook.CodexExec(transcript)
 }
