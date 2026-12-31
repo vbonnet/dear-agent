@@ -150,7 +150,7 @@ func TestReportsDisabledSchedule(t *testing.T) {
 		t.Errorf("nobody knows whether it was off then: exit %d\n%s", code, out)
 	}
 	code, out, _ := call(t, g.get, "--repo", "o/r")
-	if code != exitDegraded || !strings.Contains(out, "[off] quiet.yml") || strings.Contains(out, "off.yml") && !strings.Contains(out, "[off]") {
+	if code != exitDegraded || !strings.Contains(out, "[off] quiet.yml") || strings.Contains(out, "off.yml") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	if strings.Count(out, "next:") != 1 {
@@ -199,15 +199,22 @@ func TestActionsLogNeverShowsAPrivateRepository(t *testing.T) {
 	if code, _, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {
 		t.Errorf("public: exit %d, want %d", code, exitHealthy)
 	}
-	g.private = true
-	code, out, stderr := call(t, g.get, "--repo", "o/secret", "--as-of", asOf)
-	if code != exitUsage || out != "" || strings.Contains(stderr, "secret") {
-		t.Errorf("private: exit %d, printed %q and %q", code, out, stderr)
+	g.asked = nil
+	g.fail = "/runs?"
+	code, out, stderr := call(t, g.get, "--repo", "o/r")
+	if code != exitDown || !slices.ContainsFunc(g.asked, func(path string) bool { return strings.Contains(path, "/runs?") }) {
+		t.Errorf("public runs unavailable: exit %d, requests %v, printed %q and %q", code, g.asked, out, stderr)
 	}
-	for _, fail := range []string{"repos/o/secret", "/runs?"} {
-		g.fail = fail
-		if _, out, stderr := call(t, g.get, "--repo", "o/secret"); strings.Contains(out+stderr, "secret") {
-			t.Errorf("%s fails: printed %q and %q", fail, out, stderr)
+
+	g.private = true
+	for fail, want := range map[string]int{"": exitUsage, "repos/o/secret": exitDown} {
+		g.asked, g.fail = nil, fail
+		code, out, stderr := call(t, g.get, "--repo", "o/secret", "--as-of", asOf)
+		if code != want || strings.Contains(out+stderr, "secret") || (want == exitUsage && out != "") {
+			t.Errorf("private (failure %q): exit %d, printed %q and %q", fail, code, out, stderr)
+		}
+		if !slices.Equal(g.asked, []string{"repos/o/secret"}) {
+			t.Errorf("should stop after checking visibility: requests %v", g.asked)
 		}
 	}
 }
