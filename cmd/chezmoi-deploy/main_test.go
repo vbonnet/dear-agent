@@ -59,6 +59,14 @@ func TestRunRejectsBadFlags(t *testing.T) {
 }
 
 func TestRun_SourceCheckout(t *testing.T) {
+	// gittest isolates its own commands, but run inherits the test process
+	// environment. Git distinguishes an unset path from an empty one.
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		t.Setenv(key, "") // Restore the original value or absence at cleanup.
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
 	repo := gittest.InitRepo(t, filepath.Join(t.TempDir(), "source "))
 	caller := gittest.NewRepo(t)
 	t.Chdir(caller)
