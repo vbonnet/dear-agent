@@ -2,6 +2,7 @@ package hippocampus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -486,6 +487,61 @@ func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
 		NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, []Signal{signal})
 		if got := doc.FindSection("Preferences").Content; !slices.Contains(got, old) || !slices.Contains(got, entry) {
 			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+}
+
+func TestConsolidateSettlesOnlyUndisputedContradictions(t *testing.T) {
+	const old = "- Always use spaces for indentation"
+	signals := []Signal{
+		{Type: SignalPreference, Content: "Always use tabs for indentation"},
+		{Type: SignalPreference, Content: "Sunset"},
+		{Type: SignalPreference, Content: "Coffee"},
+	}
+	tabs, sunset, coffee := formatSignalEntry(signals[0]), formatSignalEntry(signals[1]), formatSignalEntry(signals[2])
+	newWins := Contradiction{Existing: old, New: tabs, Winner: "new"}
+	oldWins := Contradiction{Existing: strings.TrimPrefix(old, "- "), New: " " + tabs + " ", Winner: "existing"}
+	independent := Contradiction{Existing: "- Tea", New: coffee, Winner: "new"}
+	want := []string{old, "- Sunrise", tabs, sunset, coffee}
+	slices.Sort(want)
+
+	for _, tc := range []struct {
+		name   string
+		claims []Contradiction
+	}{
+		{"opposite winners", []Contradiction{newWins, oldWins}},
+		{"invalid winner", []Contradiction{newWins, {Existing: old, New: tabs, Winner: "both"}}},
+		{"missing incoming", []Contradiction{newWins, {Existing: old, New: "missing", Winner: "new"}}},
+		{"missing existing", []Contradiction{oldWins, {Existing: "missing", New: tabs, Winner: "existing"}}},
+		{"linked decisions", []Contradiction{newWins,
+			{Existing: "- Sunrise", New: tabs, Winner: "existing"},
+			{Existing: "- Sunrise", New: sunset, Winner: "existing"},
+		}},
+	} {
+		claims := append([]Contradiction{independent, independent}, tc.claims...)
+		for _, order := range []string{"forward", "reverse"} {
+			if order == "reverse" {
+				slices.Reverse(claims)
+			}
+			data, err := json.Marshal(map[string][]Contradiction{"contradictions": claims})
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+				return string(data), nil
+			})
+			doc, err := ParseMemoryMD("# Preferences\n" + old + "\n- Sunrise\n- Tea")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, signals)
+			got := slices.Sorted(slices.Values(doc.FindSection("Preferences").Content))
+			if !slices.Equal(got, want) {
+				t.Errorf("%s %s: notes = %q, want %q", tc.name, order, got, want)
+			}
+			if !slices.Equal(result.contradictions, []Contradiction{independent}) {
+				t.Errorf("%s %s: resolved %v, want only %v", tc.name, order, result.contradictions, independent)
+			}
 		}
 	}
 }
