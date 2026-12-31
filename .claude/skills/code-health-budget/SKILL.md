@@ -107,6 +107,33 @@ in-process:
 `agm/cmd/agm-bus` went 0.0% to 75.3% this way, with the entry point's
 complexity dropping from 46 to 4 and no behavior change.
 
+## Put state checks where they can prove something
+
+Start with the invalid call or state combination and name the package that
+owns the rule. If the package controls the order, prefer a transition that
+returns a different type over a flag the caller must remember to check. For
+example, a function that requires a `VerifiedResult` should not accept an
+`Attempt`. Keep the representation private and account for the zero value;
+Go allows callers to create a zero value of an exported type. Verify a small
+valid example compiles and that substituting the wrong-stage value fails to
+compile. Do not add stage types when the caller has no ordering decision to
+make.
+
+A named string or number distinguishes domains, not valid values. Parse CLI,
+provider, and persisted data at the seam using the owning package's parser.
+[Session outcomes](../../../agm/internal/manifest/lifecycle.go) reject
+unknown nonempty values but preserve the legacy empty value.
+[Workflow run states](../../../pkg/workflow/run_state.go) reject empty
+persisted states while allowing an empty query filter. Test both a rejected
+value and any supported legacy or transport-specific value.
+
+A typed snapshot does not make the world stop changing.
+[Sandbox path resolution](../../../agm/cmd/agm/new_sandbox.go) requires a
+[runtime authority](../../../agm/internal/config/runtime_authority.go), not
+a raw config or path. The zero authority is unusable, and projecting a
+retained path still revalidates it. Test that runtime check separately from
+what the compiler can prove.
+
 ## Verify before you open the PR
 
 1. Run the lens from a checkout at your head commit:
