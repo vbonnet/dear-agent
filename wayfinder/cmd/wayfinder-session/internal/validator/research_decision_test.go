@@ -25,7 +25,7 @@ func writeResearch(t *testing.T, extra string) string {
 }
 
 func TestResearchCompletion_RequiresDecision(t *testing.T) {
-	err := validateResearchCompletion(writeResearch(t, ""))
+	err := validateResearchCompletion(writeResearch(t, ""), nil)
 	if err == nil || !strings.Contains(err.Error(), "no routing decision") {
 		t.Fatalf("want missing-decision error, got %v", err)
 	}
@@ -44,7 +44,7 @@ func TestResearchCompletion_AcceptsEachDecision(t *testing.T) {
 	}
 	for want, line := range forms {
 		dir := writeResearch(t, line)
-		if err := validateResearchCompletion(dir); err != nil {
+		if err := validateResearchCompletion(dir, nil); err != nil {
 			t.Errorf("%q rejected: %v", line, err)
 		}
 		if got, found, _ := readResearchDecision(dir); !found || got != want {
@@ -54,7 +54,7 @@ func TestResearchCompletion_AcceptsEachDecision(t *testing.T) {
 }
 
 func TestResearchCompletion_RejectsUnknownDecision(t *testing.T) {
-	err := validateResearchCompletion(writeResearch(t, "Decision: maybe"))
+	err := validateResearchCompletion(writeResearch(t, "Decision: maybe"), nil)
 	if err == nil || !strings.Contains(err.Error(), `unknown RESEARCH decision "maybe"`) {
 		t.Fatalf("want unknown-decision error, got %v", err)
 	}
@@ -68,7 +68,7 @@ func TestResearchCompletion_RunsContentChecks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, researchDeliverable), []byte("# RESEARCH\n\nDecision: build\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := validateResearchCompletion(dir)
+	err := validateResearchCompletion(dir, nil)
 	if err == nil || !strings.Contains(err.Error(), "overlap") {
 		t.Fatalf("want overlap error on a thin RESEARCH file, got %v", err)
 	}
@@ -164,7 +164,7 @@ func TestResearchDecision_QuotedAndConflictingLines(t *testing.T) {
 	}
 
 	conflicting := writeResearch(t, "Decision: build\n\nDecision: delay")
-	if err := validateResearchCompletion(conflicting); err == nil || !strings.Contains(err.Error(), "conflicting decisions") {
+	if err := validateResearchCompletion(conflicting, nil); err == nil || !strings.Contains(err.Error(), "conflicting decisions") {
 		t.Errorf("want conflicting decisions rejected at completion, got %v", err)
 	}
 	if err := validateResearchRoute(conflicting, status.PhaseV2Setup); err == nil {

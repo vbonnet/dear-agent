@@ -205,7 +205,7 @@ phase_engram_path: "` + relativeEngramPath + `"
 		t.Fatalf("write deliverable: %v", err)
 	}
 
-	if err := validateMethodologyFreshness(projectDir, "PROBLEM", ""); err != nil {
+	if err := validateMethodologyFreshness(projectDir, "PROBLEM", "", nil); err != nil {
 		t.Fatalf("validateMethodologyFreshness() error = %v", err)
 	}
 }
@@ -406,7 +406,7 @@ Content
 			}
 
 			// Validate
-			err := validateMethodologyFreshness(projectDir, "PROBLEM", tt.hashMismatchReason)
+			err := validateMethodologyFreshness(projectDir, "PROBLEM", tt.hashMismatchReason, nil)
 
 			if tt.wantErr {
 				if err == nil {
@@ -429,7 +429,7 @@ func TestValidateMethodologyFreshness_NoDeliverable(t *testing.T) {
 	// No deliverable file created
 
 	// Should not error (validateDeliverableExists catches this case)
-	err := validateMethodologyFreshness(tmpDir, "PROBLEM", "")
+	err := validateMethodologyFreshness(tmpDir, "PROBLEM", "", nil)
 	if err != nil {
 		t.Errorf("validateMethodologyFreshness() with no deliverable should return nil, got %v", err)
 	}
@@ -462,7 +462,7 @@ Some content here.
 		t.Fatalf("failed to write deliverable: %v", err)
 	}
 
-	err := validateMethodologyFreshness(tmpDir, "CHARTER", "")
+	err := validateMethodologyFreshness(tmpDir, "CHARTER", "", nil)
 	if err != nil {
 		t.Errorf("validateMethodologyFreshness() with empty phase_engram_path should return nil (ce-11fi regression), got: %v", err)
 	}

@@ -97,7 +97,9 @@ func ValidateGate(projectDir, phaseName string, st *status.StatusV2, ledger *Gat
 
 	// Check if Lateral Thinking required
 	if config.LateralThinkingRequired {
-		if err := gate.validateLateralThinking(phaseName); err != nil {
+		if err := ledger.run(gateApproaches, func() error {
+			return gate.validateLateralThinking(phaseName)
+		}); err != nil {
 			return err
 		}
 	}
