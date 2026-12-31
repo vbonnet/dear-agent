@@ -131,7 +131,14 @@ func (t *Tracker) filePath(sessionName string) string {
 
 // appendEntry appends a single delegation entry to the session's JSONL file.
 func (t *Tracker) appendEntry(sessionName string, d *Delegation) error {
-	f, err := os.OpenFile(t.filePath(sessionName), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
+	path := t.filePath(sessionName)
+	// Writing through a link would change some other file and its mode.
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("delegation: %s is not a regular file", path)
+	} else if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("delegation: inspect file: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return fmt.Errorf("delegation: open file: %w", err)
 	}

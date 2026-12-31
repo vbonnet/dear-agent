@@ -77,6 +77,38 @@ func TestTracker_RecordRestrictsExistingFile(t *testing.T) {
 	}
 }
 
+func TestTracker_RecordRefusesLinkedFile(t *testing.T) {
+	tracker, err := NewTracker(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, tracker.filePath("research")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := tracker.Record(&Delegation{MessageID: "msg-001", From: "research", To: "worker"}); err == nil {
+		t.Error("wrote through a link")
+	}
+	data, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "keep" || after.Mode() != before.Mode() {
+		t.Errorf("other file = %q with mode %v, want %q with %v", data, after.Mode(), "keep", before.Mode())
+	}
+}
+
 func TestTracker_Resolve(t *testing.T) {
 	dir := t.TempDir()
 	tracker, err := NewTracker(dir)
