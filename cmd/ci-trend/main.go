@@ -219,7 +219,7 @@ func repositories(repos, configPath string) (config, error) {
 	unique := watch.Repos[:0]
 	for _, n := range watch.Repos {
 		owner, name, ok := strings.Cut(n, "/")
-		if !ok || owner == "" || name == "" || owner == "." || owner == ".." || name == "." || name == ".." || strings.ContainsAny(n, " ?#%") || strings.Contains(name, "/") {
+		if !ok || !literalRepositoryPart(owner) || !literalRepositoryPart(name) {
 			return config{}, fmt.Errorf("%q is not owner/name", n)
 		}
 		key := strings.ToLower(n)
@@ -230,6 +230,10 @@ func repositories(repos, configPath string) (config, error) {
 	}
 	watch.Repos = unique
 	return watch, nil
+}
+
+func literalRepositoryPart(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, " /?#%")
 }
 
 func load(ctx context.Context, names []string, data string, f fetcher) ([]fetched, error) {
