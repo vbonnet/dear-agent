@@ -137,6 +137,21 @@ func TestSyncDir_RejectsMissingDirectory(t *testing.T) {
 	}
 }
 
+// The sync callback receives real directories, even when the test's own
+// temporary directory is reached through a symlink.
+func resolvedDir(t *testing.T, dir string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
 // assertWholeAncestrySynced checks that every ancestor of dir, from the
 // filesystem root down, was synced, each after its own parent.
 func assertWholeAncestrySynced(t *testing.T, synced []string, dir string) {
@@ -147,10 +162,7 @@ func assertWholeAncestrySynced(t *testing.T, synced []string, dir string) {
 			at[path] = i
 		}
 	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	abs := resolvedDir(t, dir)
 	for child := abs; ; {
 		parent := filepath.Dir(child)
 		if parent == child {
@@ -204,8 +216,8 @@ func TestMkdirAllDurable_ResyncsAncestryOfExistingDirectory(t *testing.T) {
 
 func TestMkdirAllDurable_RetryAfterFailedSyncResyncsAncestry(t *testing.T) {
 	base := t.TempDir()
-	first := filepath.Join(base, "first")
-	nested := filepath.Join(first, "nested")
+	first := filepath.Join(resolvedDir(t, base), "first")
+	nested := filepath.Join(base, "first", "nested")
 	wantErr := errors.New("directory sync failed")
 
 	err := mkdirAllDurable(nested, 0o700, func(path string) error {
@@ -228,17 +240,23 @@ func TestMkdirAllDurable_RetryAfterFailedSyncResyncsAncestry(t *testing.T) {
 func TestMkdirAllDurable_SkipsAncestorItCannotOpen(t *testing.T) {
 	base := t.TempDir()
 	nested := filepath.Join(base, "first", "nested")
+	parent := filepath.Dir(resolvedDir(t, base))
+	denied := false
 	var synced []string
 
 	err := mkdirAllDurable(nested, 0o700, func(path string) error {
 		synced = append(synced, path)
-		if path == filepath.Dir(base) {
+		if path == parent {
+			denied = true
 			return fmt.Errorf("open directory for sync: %w", fs.ErrPermission)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("mkdirAllDurable with an unreadable ancestor: %v", err)
+	}
+	if !denied {
+		t.Fatalf("never exercised the permission error at %s", parent)
 	}
 	assertWholeAncestrySynced(t, synced, nested)
 }
@@ -257,23 +275,17 @@ func TestMkdirAllDurable_SyncsAncestryOfSymlinkTarget(t *testing.T) {
 	}
 	var synced []string
 
-	if err := mkdirAllDurable(filepath.Join(link, "sub"), 0o700, recordSyncs(&synced)); err != nil {
+	nested := filepath.Join(link, "sub")
+	if err := mkdirAllDurable(nested, 0o700, recordSyncs(&synced)); err != nil {
 		t.Fatalf("mkdirAllDurable through a symlink: %v", err)
-	}
-	resolved, err := filepath.EvalSymlinks(filepath.Join(link, "sub"))
-	if err != nil {
-		t.Fatal(err)
 	}
 	// The link itself is not a directory to sync; the directory holding it
 	// is, and so is every real directory on the resolved path.
-	realBase, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		t.Fatal(err)
-	}
+	realBase := resolvedDir(t, base)
 	if !slices.Contains(synced, realBase) {
 		t.Fatalf("synced = %v, want %s, which holds the link", synced, realBase)
 	}
-	assertWholeAncestrySynced(t, synced, resolved)
+	assertWholeAncestrySynced(t, synced, nested)
 }
 
 // With /base/link -> /base/b/hop and /base/b/hop -> /base/c/new, the entry
@@ -301,10 +313,7 @@ func TestMkdirAllDurable_SyncsDirectoriesHoldingIntermediateLinks(t *testing.T) 
 	if err := mkdirAllDurable(filepath.Join(link, "sub"), 0o700, recordSyncs(&synced)); err != nil {
 		t.Fatalf("mkdirAllDurable through two links: %v", err)
 	}
-	realBase, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		t.Fatal(err)
-	}
+	realBase := resolvedDir(t, base)
 	for _, want := range []string{filepath.Join(realBase, "b"), filepath.Join(realBase, "c", "new")} {
 		if !slices.Contains(synced, want) {
 			t.Fatalf("synced = %v, want %s (it holds an entry on the way)", synced, want)
@@ -317,10 +326,7 @@ func TestMkdirAllDurable_SyncsDirectoriesHoldingIntermediateLinks(t *testing.T) 
 // kernel reaches /base/b/leaf: ".." applies after mid is followed. A lexical
 // clean would wrongly look for /base/a/leaf.
 func TestMkdirAllDurable_FollowsLinkBeforeDotDotInTarget(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := resolvedDir(t, t.TempDir())
 	deep := filepath.Join(base, "b", "deep")
 	leaf := filepath.Join(base, "b", "leaf")
 	for _, dir := range []string{deep, leaf, filepath.Join(base, "a")} {
