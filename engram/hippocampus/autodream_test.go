@@ -35,6 +35,23 @@ func (m *mockHarness) GetMemoryDir(_ string) (string, error) {
 	return m.memoryDir, nil
 }
 
+func TestDreamProject(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	blue, red := t.TempDir(), t.TempDir()
+	dir, err := canonicalMemoryDir(blue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &mockHarness{
+		sessions:    []SessionInfo{{ID: "1", Project: blue}, {ID: "2", Project: red}},
+		transcripts: map[string]string{"1": "user: I prefer cobalt", "2": "user: We decided on red"},
+	}
+	r, err := NewAutodream(dir, h, nil, DefaultConfig()).Run(t.Context())
+	if err != nil || r.SessionsScanned != 1 || r.SignalsFound != 1 || !strings.Contains(r.Diff, "cobalt") || strings.Contains(r.Diff, "on red") {
+		t.Fatal(r, err)
+	}
+}
+
 func TestAutodream_Run_EmptySessions(t *testing.T) {
 	tmpDir := t.TempDir()
 	memDir := filepath.Join(tmpDir, "memory")

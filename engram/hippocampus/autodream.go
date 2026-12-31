@@ -46,6 +46,10 @@ func NewAutodream(memoryDir string, harness HarnessAdapter, llm LLMProvider, con
 	if llm == nil {
 		llm = &NoopLLM{}
 	}
+	memoryDir = filepath.Clean(memoryDir)
+	if isProjectDir(memoryDir) && config.StateFile == DefaultConfig().StateFile {
+		config.StateFile = filepath.Join(memoryDir, "trigger-state.json")
+	}
 	return &Autodream{
 		memoryDir: memoryDir,
 		harness:   harness,
@@ -98,7 +102,7 @@ func (a *Autodream) Run(ctx context.Context) (*ConsolidationReport, error) {
 	}
 
 	// Phase 2: Gather
-	signals, err := a.gather(ctx, state)
+	signals, err := a.gather(ctx, state, report)
 	if err != nil {
 		return nil, fmt.Errorf("gather: %w", err)
 	}
@@ -181,8 +185,24 @@ func (a *Autodream) orient(ctx context.Context) (*MemoryState, error) {
 	}, nil
 }
 
+func isProjectDir(dir string) bool {
+	return filepath.Dir(dir) == defaultHomeSubdir(".engram", "memory", "projects")
+}
+
+func (a *Autodream) acceptsProject(project string) bool {
+	if !isProjectDir(a.memoryDir) {
+		return true
+	}
+	// Claude discovery with no filter already uses the working directory.
+	if project == "" && a.harness.Name() != "claude-code" {
+		return false
+	}
+	dir, err := canonicalMemoryDir(project)
+	return err == nil && dir == a.memoryDir
+}
+
 // gather scans session transcripts for consolidation signals (Phase 2).
-func (a *Autodream) gather(ctx context.Context, state *MemoryState) ([]Signal, error) {
+func (a *Autodream) gather(ctx context.Context, state *MemoryState, report *ConsolidationReport) ([]Signal, error) {
 	// Discover sessions since last consolidation
 	sessions, err := a.harness.DiscoverSessions(ctx, "", state.LastConsolidation)
 	if err != nil {
@@ -196,11 +216,15 @@ func (a *Autodream) gather(ctx context.Context, state *MemoryState) ([]Signal, e
 			return nil, err
 		}
 
+		if !a.acceptsProject(session.Project) {
+			continue
+		}
 		transcript, err := a.harness.ReadTranscript(ctx, session)
 		if err != nil {
 			continue // skip sessions we can't read
 		}
 
+		report.SessionsScanned++
 		// V1: Pattern-based signal extraction
 		signals := extractSignalsV1(transcript, session.ID)
 		allSignals = append(allSignals, signals...)
@@ -210,6 +234,11 @@ func (a *Autodream) gather(ctx context.Context, state *MemoryState) ([]Signal, e
 		if err == nil && len(llmSignals) > 0 {
 			allSignals = append(allSignals, llmSignals...)
 		}
+	}
+
+	// Daily logs carry no project identity.
+	if isProjectDir(a.memoryDir) {
+		return deduplicateSignals(allSignals), nil
 	}
 
 	// V3: Extract signals from daily logs (KAIROS-lite)
