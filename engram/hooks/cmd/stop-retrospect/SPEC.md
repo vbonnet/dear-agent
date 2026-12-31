@@ -28,7 +28,7 @@ nowhere else. The full form is in `docs/policies/dear-retro.ai.md`.
 
 **ESRH-08** When hook execution exceeds 10 seconds, the shared stop-hook runner shall terminate the operation according to its timeout contract.
 
-**ESRH-09** If the last message has a retro that does not state how many steps failed when some did, then the hook shall keep the agent going once, with the right count.
+**ESRH-09** If any steps failed and the final retro omits or misstates the number of failed steps or the total number of finished steps, then the hook shall keep the agent going once with both correct counts.
 
 **ESRH-10** While a stop hook has already kept the agent going in the same turn, the hook shall let the agent stop.
 

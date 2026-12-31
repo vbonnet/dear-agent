@@ -135,7 +135,7 @@ func withoutSpace(message string) string { return strings.Join(strings.Fields(me
 
 var (
 	retroLine   = regexp.MustCompile(`(?im)^\W*(?:dear )?retro(?:spective)?(?:\W*:|\W*$|\W+\d)`)
-	statedCount = regexp.MustCompile(`(?i)(\d+) of (?:the )?\d+ steps? failed`)
+	statedCount = regexp.MustCompile(`(?i)(\d+) of (?:the )?(\d+) steps? failed`)
 )
 
 // retroIn returns the retro in a message, from its heading on, or nothing.
@@ -177,7 +177,7 @@ func (w work) ask() string {
 	count := fmt.Sprintf("%d of %d steps failed", w.failed, w.steps)
 	if retro := retroIn(w.last); retro != "" {
 		stated := statedCount.FindStringSubmatch(retro)
-		if w.failed == 0 || (stated != nil && stated[1] == strconv.Itoa(w.failed)) {
+		if w.failed == 0 || (stated != nil && stated[1] == strconv.Itoa(w.failed) && stated[2] == strconv.Itoa(w.steps)) {
 			return ""
 		}
 		return fmt.Sprintf(recountRequest, count)

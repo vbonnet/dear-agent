@@ -89,6 +89,8 @@ func TestStop(t *testing.T) {
 		{name: "a short look", record: steps("a", 4, 0), last: "It's on line 12."},
 		{name: "only talk", last: "Good question."},
 		{name: "a retro with the right count", record: steps("a", 8, 2), last: retro},
+		{name: "wrong total", record: steps("a", 8, 2), last: "Retro: 2 of 1 steps failed.", want: "2 of 8 steps failed"},
+		{name: "right total with article", record: steps("a", 8, 2), last: "Retro: 2 of the 8 steps failed."},
 		{name: "a retro on a single step", record: steps("a", 1, 1), last: "I couldn't.\n\n**Retro:** 1 of 1 step failed."},
 		{name: "a retro that is in the record already", record: append(steps("a", 8, 2), says(retro)), last: retro},
 		{name: "a retro that hides failures", record: steps("a", 8, 3), last: retro, want: "3 of 8 steps failed"},
