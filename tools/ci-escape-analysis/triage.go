@@ -57,12 +57,15 @@ type issueComment struct {
 	Body      string    `json:"body"`
 }
 
-// commentsSince reads an incident's comments from one point in time on. The
-// second return value is false when they could not be read, which callers must
-// not treat as "there are none".
+// commentsSince reads an incident's comments from one point in time on, or
+// all of them when since is zero. The second return value is false when they
+// could not be read, which callers must not treat as "there are none".
 func commentsSince(repo string, number int, since time.Time, stderr io.Writer) ([]issueComment, bool) {
-	out, ok := gh(stderr, "api", "--paginate",
-		fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100&since=%s", repo, number, since.UTC().Format(time.RFC3339)),
+	endpoint := fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", repo, number)
+	if !since.IsZero() {
+		endpoint += "&since=" + since.UTC().Format(time.RFC3339)
+	}
+	out, ok := gh(stderr, "api", "--paginate", endpoint,
 		"--jq", ".[] | {login: .user.login, created_at, body}")
 	if !ok {
 		return nil, false
@@ -127,6 +130,43 @@ func runReported(comments []issueComment, runURL string) bool {
 	return false
 }
 
+// attributionPending reports whether the current episode's opening brief was
+// about runURL and carried no ci-escape marker, and nothing the sweep posted
+// in the episode since carries one. Only then may an update attribute the
+// escape. A later run's head merely inherited the failure, and an opener the
+// sweep cannot read is not proof that attribution is missing. It reads the
+// whole comment history, not the diagnosis window: an incident can stay red
+// longer than that, and a marker or reopening comment that aged out of the
+// window would otherwise be missed.
+func attributionPending(repo string, number int, runURL string, stderr io.Writer) bool {
+	if runURL == "" {
+		return false
+	}
+	comments, ok := commentsSince(repo, number, time.Time{}, stderr)
+	if !ok {
+		return false
+	}
+	for _, c := range currentEpisode(comments) {
+		if c.Login == sweepLogin && cihealth.HasEscapeMarker(c.Body) {
+			return false
+		}
+	}
+	opener, ok := episodeOpener(repo, number, comments, stderr)
+	return ok && strings.Contains(opener, "("+runURL+")") && !cihealth.HasEscapeMarker(opener)
+}
+
+// episodeOpener returns the brief that opened the current episode: the
+// sweep's last reopening comment, or else the issue's own body.
+func episodeOpener(repo string, number int, comments []issueComment, stderr io.Writer) (string, bool) {
+	for _, c := range slices.Backward(comments) {
+		if c.Login == sweepLogin && strings.HasPrefix(c.Body, reopenedMarker) {
+			return c.Body, true
+		}
+	}
+	out, ok := gh(stderr, "api", fmt.Sprintf("repos/%s/issues/%d", repo, number), "--jq", ".body")
+	return string(out), ok
+}
+
 // undiagnosedDispatches counts dispatches since a point in time that ended
 // without a diagnosis.
 func undiagnosedDispatches(comments []issueComment, since time.Time) int {
@@ -159,13 +199,29 @@ func updateOpenIncident(repo string, number int, retro cihealth.Retro, run mainR
 			return err
 		}
 	}
+	// The brief that opened this episode may have gone out without a marker
+	// because finding the pull request or proving the onset failed that time.
+	// Once a later sweep proves it for that same run, the attribution is
+	// posted, once, even though the run was already reported.
+	attribute := known && retro.EscapeMarker() != "" && attributionPending(repo, number, run.URL, stderr)
 	// Unreadable comments are not proof that this run was reported, and a
 	// repeated comment costs less than a lost one.
-	if known && runReported(comments, run.URL) {
+	if known && !attribute && runReported(comments, run.URL) {
 		return nil
 	}
-	body := fmt.Sprintf("Still red at [`%s`](%s). Classification: `%s`.\n\n<details>\n<summary>Brief for this run</summary>\n\n%s\n\n</details>",
-		shortSHA(run.HeadSHA), run.URL, retro.Finding.Class, retro.Body())
+	lead := "Still red at"
+	if attribute {
+		lead = "Onset now established for the run that opened this incident, red at"
+	} else {
+		// Otherwise a check that stays red is attributed once, by the brief
+		// that opened (or reopened) the incident. This run's head is just the
+		// latest merge to inherit the failure, so the update carries no
+		// ci-escape marker: otherwise every later pull request would be
+		// blamed for it.
+		retro.PRNumber = 0
+	}
+	body := fmt.Sprintf("%s [`%s`](%s). Classification: `%s`.\n\n<details>\n<summary>Brief for this run</summary>\n\n%s\n\n</details>",
+		lead, shortSHA(run.HeadSHA), run.URL, retro.Finding.Class, retro.Body())
 	return runGH("commenting on incident", stderr, "issue", "comment", fmt.Sprint(number), "--repo", repo, "--body", body)
 }
 

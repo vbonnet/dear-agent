@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -34,9 +35,10 @@ func commentJSON(login, body string, ago time.Duration) string {
 }
 
 // fakeGH puts a gh on PATH that answers comment reads with comments, answers
-// issue lists with list, and logs every call. A comments value of "FAIL" makes
-// the read fail.
-func fakeGH(t *testing.T, comments, list string) (calls func() string) {
+// issue lists with list, answers a read of the issue itself with issueBody
+// (empty when not given), and logs every call. A comments value of "FAIL"
+// makes the read fail.
+func fakeGH(t *testing.T, comments, list string, issueBody ...string) (calls func() string) {
 	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls.log")
@@ -47,12 +49,15 @@ func fakeGH(t *testing.T, comments, list string) (calls func() string) {
 	}
 	write("comments", comments, 0o600)
 	write("list", list, 0o600)
+	write("issue", strings.Join(issueBody, ""), 0o600)
 	write("gh", `#!/bin/sh
 dir=$(dirname "$0")
 echo "$*" | tr '\n' ' ' >> "$dir/calls.log"; echo >> "$dir/calls.log"
 case "$1 $2" in
-  "api --paginate") grep -q '^FAIL' "$dir/comments" && exit 1; cat "$dir/comments" ;;
+  "api --paginate") grep -q '^FAIL' "$dir/comments" && exit 1
+    case "$3" in *since=*) cat "$dir/comments" ;; *) if [ -f "$dir/history" ]; then cat "$dir/history"; else cat "$dir/comments"; fi ;; esac ;;
   "issue list") cat "$dir/list" ;;
+  "api repos/"*) cat "$dir/issue" ;;
 esac
 `, 0o700)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -260,5 +265,152 @@ func TestAcknowledgeNeedsADispatchTime(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run([]string{"-repo", testRepo, "-acknowledge", "7"}, io.Discard, &stderr); code != 2 {
 		t.Fatalf("exit = %d, want 2; stderr %q", code, stderr.String())
+	}
+}
+
+// TestUpdateOpenIncident_DoesNotReattribute: a check that stays red across
+// merges was attributed when the incident opened. A "Still red" update for a
+// later merge must not carry a ci-escape marker, or `agm trust escapes` would
+// blame every pull request that merely inherited the failure.
+func TestUpdateOpenIncident_DoesNotReattribute(t *testing.T) {
+	calls := fakeGH(t, "", "")
+	run := mainRun{HeadSHA: "0123456789", URL: testRunURL}
+	retro := cihealth.Retro{FailingCheck: "Build", MainSHA: "0123456789", PRNumber: 42, Finding: cihealth.Finding{Class: cihealth.ClassSelectionGap}}
+	if retro.EscapeMarker() == "" {
+		t.Fatal("precondition: this retro would carry a marker in a new brief")
+	}
+	if err := updateOpenIncident(testRepo, 7, retro, run, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(calls(), "issue comment 7") {
+		t.Fatalf("expected a Still red comment:\n%s", calls())
+	}
+	if strings.Contains(calls(), "ci-escape:") {
+		t.Errorf("Still red comment carries an attribution marker:\n%s", calls())
+	}
+}
+
+// TestRunCarriesThePRNumberIntoTheMarker checks the standalone analysis path
+// end to end: a pull request given with -pr reaches the brief's marker.
+func TestRunCarriesThePRNumberIntoTheMarker(t *testing.T) {
+	fakeGH(t, "", "")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-repo", testRepo, "-check", "Build", "-sha", "abc123", "-pr", "42",
+		"-escapes", "1", "-prevention-minutes", "5"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run exited %d\nstderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "<!-- ci-escape: pr=42 sha=abc123 class=") {
+		t.Errorf("brief has no marker for PR 42:\n%s", stdout.String())
+	}
+}
+
+// TestRunLookedUpPRIsNotCreditedWithTheOnset: without -pr, standalone mode
+// finds the pull request that merged the SHA, which proves nothing about
+// where the failure started, so the brief names it without a marker.
+func TestRunLookedUpPRIsNotCreditedWithTheOnset(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+  "api repos/` + testRepo + `/commits/abc123/pulls") echo 42 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-repo", testRepo, "-check", "Build", "-sha", "abc123",
+		"-escapes", "1", "-prevention-minutes", "5"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run exited %d\nstderr: %s", code, stderr.String())
+	}
+	body := stdout.String()
+	if strings.Contains(body, "ci-escape:") || strings.Contains(body, "Introduced by") {
+		t.Errorf("a looked-up pull request was credited with the failure:\n%s", body)
+	}
+	if !strings.Contains(body, "Head of `main` was #42") {
+		t.Errorf("brief does not name the looked-up pull request as the head of main:\n%s", body)
+	}
+}
+
+// TestUpdateOpenIncident_AttributesOnceTheOnsetIsProven: when the brief that
+// opened the episode named this run but carried no marker (its onset could
+// not be proven then), a later sweep that proves it posts the marker once,
+// even though the run was already reported. Anything else stays unattributed.
+func TestUpdateOpenIncident_AttributesOnceTheOnsetIsProven(t *testing.T) {
+	run := mainRun{HeadSHA: "0123456789", URL: testRunURL}
+	retro := cihealth.Retro{FailingCheck: "Build", MainSHA: "0123456789", PRNumber: 42, Finding: cihealth.Finding{Class: cihealth.ClassSelectionGap}}
+	marker := retro.EscapeMarker()
+	reported := commentJSON(sweepLogin, "Still red at [`0123456`]("+testRunURL+").", time.Hour)
+	openerForRun := "`Build` is failing on `main` at [`0123456`](" + testRunURL + ")."
+	otherRun := "`Build` is failing on `main` at [`fedcba9`](https://github.com/o/r/actions/runs/41)."
+
+	tests := []struct {
+		name, comments, issue string
+		wantMarker            bool
+	}{
+		{"opener named this run without a marker", reported, openerForRun, true},
+		{"opener already carried the marker", reported, openerForRun + "\n" + marker, false},
+		{"an earlier update already attributed it", reported + commentJSON(sweepLogin, marker, 30*time.Minute), openerForRun, false},
+		{"opener was about another run", reported, otherRun, false},
+		{"a reopening comment for this run opens the episode", commentJSON(sweepLogin, reopenedMarker+" ("+testRunURL+")", 2*time.Hour), otherRun, true},
+		{"unreadable comments never attribute", "FAIL", openerForRun, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeGH(t, tt.comments, "", tt.issue)
+			if err := updateOpenIncident(testRepo, 7, retro, run, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(calls(), "ci-escape: pr=42"); got != tt.wantMarker {
+				t.Errorf("posted the marker = %v, want %v\n%s", got, tt.wantMarker, calls())
+			}
+		})
+	}
+}
+
+// withHistory makes the fake gh answer a read of every comment (no since) with
+// history, while reads within the diagnosis window keep their own answer.
+func withHistory(t *testing.T, history string) {
+	t.Helper()
+	ghPath, err := exec.LookPath("gh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ghPath), "history"), []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestUpdateOpenIncident_AttributionReadsTheWholeEpisode: an incident can stay
+// red past the diagnosis window, so a marker or a reopening comment older than
+// the window still decides whether attribution is pending.
+func TestUpdateOpenIncident_AttributionReadsTheWholeEpisode(t *testing.T) {
+	run := mainRun{HeadSHA: "0123456789", URL: testRunURL}
+	retro := cihealth.Retro{FailingCheck: "Build", MainSHA: "0123456789", PRNumber: 42, Finding: cihealth.Finding{Class: cihealth.ClassSelectionGap}}
+	old := diagnosisShelfLife + 10*24*time.Hour
+	reported := commentJSON(sweepLogin, "Still red at [`0123456`]("+testRunURL+").", time.Hour)
+	openerForRun := "`Build` is failing on `main` at [`0123456`](" + testRunURL + ")."
+	otherRun := "`Build` is failing on `main` at [`fedcba9`](https://github.com/o/r/actions/runs/41)."
+
+	tests := []struct {
+		name, history, issue string
+		wantMarker           bool
+	}{
+		{"a marker older than the window still counts", commentJSON(sweepLogin, retro.EscapeMarker(), old) + reported, openerForRun, false},
+		{"a reopening older than the window still opens the episode", commentJSON(sweepLogin, reopenedMarker+" ("+testRunURL+")", old) + reported, otherRun, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeGH(t, reported, "", tt.issue)
+			withHistory(t, tt.history)
+			if err := updateOpenIncident(testRepo, 7, retro, run, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(calls(), "ci-escape: pr=42"); got != tt.wantMarker {
+				t.Errorf("posted the marker = %v, want %v\n%s", got, tt.wantMarker, calls())
+			}
+		})
 	}
 }

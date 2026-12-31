@@ -30,7 +30,38 @@ type Retro struct {
 	RequiredKnown bool
 	// WindowDays is the lookback the escape count was measured over.
 	WindowDays int
+	// PRNumber is the pull request that introduced MainSHA, or zero when none
+	// was found. It is rendered as a marker AGM reads to attribute the escape
+	// to the session that opened the pull request (see EscapeMarker).
+	PRNumber int
+	// OnsetUnknown says main is not shown to have passed the failing check
+	// on MainSHA's first parent just before it, so
+	// MainSHA's pull request is the head of main when the failure was seen,
+	// not established as the change that introduced it. Such a brief names
+	// the pull request but carries no ci-escape marker.
+	OnsetUnknown bool
 }
+
+// escapeMarkerPrefix opens the machine-readable line a brief carries when the
+// introducing pull request is known. `agm trust escapes` parses it.
+const escapeMarkerPrefix = "<!-- ci-escape:"
+
+// EscapeMarker is the hidden line that ties a red main commit to the pull
+// request that introduced it, e.g.
+// `<!-- ci-escape: pr=1234 sha=abc123 class=gating-gap -->`. It is empty when
+// no pull request is known, and for post-merge-only detections, which say
+// nothing about the change at the head of main. It is also empty without a
+// main commit or a class, since the reader drops a marker missing either.
+func (r Retro) EscapeMarker() string {
+	if r.PRNumber <= 0 || r.OnsetUnknown || r.Finding.Class == ClassPostMergeOnly || r.MainSHA == "" || r.Finding.Class == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s pr=%d sha=%s class=%s -->", escapeMarkerPrefix, r.PRNumber, r.MainSHA, r.Finding.Class)
+}
+
+// HasEscapeMarker reports whether text carries a ci-escape marker, so a
+// caller can tell whether an incident's escape was already attributed.
+func HasEscapeMarker(text string) bool { return strings.Contains(text, escapeMarkerPrefix) }
 
 // Title is stable per failing check so repeat escapes update one issue instead
 // of scattering duplicates — the policy wants repeat incidents to read as a
@@ -61,6 +92,11 @@ func (r Retro) Body() string {
 	fmt.Fprintf(&b, "`%s` is failing on `main` at [`%s`](%s).\n\n", r.FailingCheck, shortSHA(r.MainSHA), r.RunURL)
 	if r.WorkflowName != "" {
 		fmt.Fprintf(&b, "Workflow: **%s**\n\n", r.WorkflowName)
+	}
+	if marker := r.EscapeMarker(); marker != "" {
+		fmt.Fprintf(&b, "Introduced by #%d.\n\n%s\n\n", r.PRNumber, marker)
+	} else if r.PRNumber > 0 && r.OnsetUnknown {
+		fmt.Fprintf(&b, "Head of `main` was #%d when this was seen, but the check is not shown to have passed on its parent just before it, so the change that introduced the failure is not established.\n\n", r.PRNumber)
 	}
 
 	fmt.Fprintf(&b, "### How it got past pre-merge\n\n")

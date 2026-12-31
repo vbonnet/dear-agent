@@ -86,6 +86,13 @@ type mainRun struct {
 	URL          string `json:"url"`
 	CreatedAt    string `json:"createdAt"`
 	Event        string `json:"event"`
+
+	// previous is the run of this workflow on main just before this one,
+	// whatever its conclusion, so a cancelled or skipped push in between is
+	// not stepped over; nil when gh's page had none. Only a
+	// successful run on the first parent of this run's head shows that this
+	// head is where the failure started: see onsetProven.
+	previous *mainRun
 }
 
 // postMergeDetectionEvents are the run events that produce a detection rather
@@ -399,25 +406,7 @@ func latestRunOnMain(repo, workflow string, stderr io.Writer) (mainRun, observat
 		return mainRun{}, lookupFailed
 	}
 
-	// gh returns newest first, so the first concluded sighting is the latest.
-	for index, run := range all {
-		if inconclusiveRunConclusions[run.Conclusion] || run.WorkflowName == "" {
-			continue
-		}
-		// A cancelled run with anything newer behind it — in flight or not —
-		// is concurrency supersession, which says nothing about health. A
-		// cancelled run that is the newest of all was stopped by a human or by
-		// its own timeout, and that commit has no successful build.
-		if run.Conclusion == "cancelled" && index > 0 {
-			continue
-		}
-		// Only events that actually evaluate main count. `Claude Code` runs on
-		// the default branch for issue and review events, so a failed @claude
-		// invocation would otherwise be filed as main being broken and hand a
-		// repair agent an incident that never existed.
-		if !mainEvaluatingEvents[run.Event] {
-			continue
-		}
+	if run, ok := selectMainRun(all); ok {
 		return run, observedRun
 	}
 	// Nothing qualifying in this page. If the page was full, the answer may
@@ -427,6 +416,80 @@ func latestRunOnMain(repo, workflow string, stderr io.Writer) (mainRun, observat
 		return mainRun{}, lookupFailed
 	}
 	return mainRun{}, observedNoRun
+}
+
+// selectMainRun picks the latest run that evaluated main from gh's list
+// (newest first), and records the run of a main-evaluating event just before
+// it. That predecessor is taken as it is, cancelled or inconclusive included:
+// skipping a superseded push to reach an older green run would credit this
+// head with a failure the skipped commit may have introduced. The skip rules
+// that pick the current run say whether main is healthy now, which is a
+// different question from where a failure started.
+func selectMainRun(all []mainRun) (mainRun, bool) {
+	for index, run := range all {
+		if !evaluatesMain(run, index) {
+			continue
+		}
+		for j := index + 1; j < len(all); j++ {
+			if all[j].WorkflowName != "" && mainEvaluatingEvents[all[j].Event] {
+				prev := all[j]
+				run.previous = &prev
+				break
+			}
+		}
+		return run, true
+	}
+	return mainRun{}, false
+}
+
+// onsetProven reports whether this run's head is shown to be where the failing
+// check broke: the run just before it on main succeeded, ran on the head's
+// first parent, and passed that same check rather than skipping it. Anything
+// short of that, including a lookup that fails, leaves the onset unknown.
+func onsetProven(repo string, run mainRun, failing string, stderr io.Writer) bool {
+	prev := run.previous
+	if prev == nil || prev.Conclusion != "success" || prev.HeadSHA == "" || prev.DatabaseID == 0 || failing == "" {
+		return false
+	}
+	out, ok := gh(stderr, "api", fmt.Sprintf("repos/%s/commits/%s", repo, run.HeadSHA), "--jq", ".parents[0].sha // \"\"")
+	if !ok || strings.TrimSpace(string(out)) != prev.HeadSHA {
+		return false
+	}
+	out, ok = gh(stderr, "run", "view", fmt.Sprint(prev.DatabaseID), "--repo", repo,
+		"--json", "jobs", "--jq", jobConclusionsFilter(failing))
+	if !ok {
+		return false
+	}
+	conclusions := strings.Fields(string(out))
+	if len(conclusions) == 0 {
+		return false
+	}
+	for _, c := range conclusions {
+		if c != "success" {
+			return false
+		}
+	}
+	return true
+}
+
+// evaluatesMain reports whether a run, at index in gh's newest-first list,
+// is a concluded evaluation of main.
+func evaluatesMain(run mainRun, index int) bool {
+	if inconclusiveRunConclusions[run.Conclusion] || run.WorkflowName == "" {
+		return false
+	}
+	// A cancelled run with anything newer behind it — in flight or not —
+	// is concurrency supersession, which says nothing about health. A
+	// cancelled run that is the newest of all was stopped by a human or by
+	// its own timeout, and that commit has no successful build.
+	if run.Conclusion == "cancelled" && index > 0 {
+		return false
+	}
+	// Only events that actually evaluate main count. `Claude Code` runs on
+	// the default branch for issue and review events, so a failed @claude
+	// invocation would otherwise be filed as main being broken and hand a
+	// repair agent an incident that never existed.
+	return mainEvaluatingEvents[run.Event]
 }
 
 func buildRetro(opts sweepOptions, run mainRun, required []cihealth.RequiredContext, requiredKnown bool, stderr io.Writer) (cihealth.Retro, bool) {
@@ -445,6 +508,8 @@ func buildRetro(opts sweepOptions, run mainRun, required []cihealth.RequiredCont
 	// workflow-level failure would send the fixer after workflow syntax when
 	// the failing job is merely unknown.
 	workflowLevel := jobs == noJobs
+	// Proven on the job's own name; a workflow-level failure has none.
+	onsetUnknown := run.scheduledDetection() || !onsetProven(opts.Repo, run, failing, stderr)
 	if failing == "" {
 		failing = run.WorkflowName
 	}
@@ -513,6 +578,12 @@ func buildRetro(opts sweepOptions, run mainRun, required []cihealth.RequiredCont
 		Required:      required,
 		RequiredKnown: requiredKnown,
 		WindowDays:    opts.WindowDays,
+		PRNumber:      escape.PRNumber,
+		// The head of main only introduced the failure if the check passed
+		// on its first parent just before it. Otherwise the watchdog missed
+		// the onset (two red merges before it looked, a superseded push in
+		// between, a skipped check) and the head PR may be innocent.
+		OnsetUnknown: onsetUnknown,
 	}, true
 }
 
@@ -568,6 +639,13 @@ func failingCheckForRun(repo string, run mainRun, stderr io.Writer) (string, job
 		}
 	}
 	return "", noJobs
+}
+
+// jq reads JSON string literals. Go's %q can emit escapes such as \x7f
+// that jq rejects, leaving a previously successful job unverified.
+func jobConclusionsFilter(name string) string {
+	literal, _ := json.Marshal(name) // A string is always JSON-encodable.
+	return fmt.Sprintf(`.jobs[] | select(.name == %s) | .conclusion`, literal)
 }
 
 // jqInSet builds a jq membership predicate from the same map the Go side
@@ -767,7 +845,7 @@ func checkRecovered(repo, workflow, check string, stderr io.Writer) bool {
 		// ran this job decides: a success closes the incident, a failure means
 		// the newest evidence is still red and the scan stops.
 		jobs, ok := gh(stderr, "run", "view", id, "--repo", repo, "--json", "jobs",
-			"--jq", fmt.Sprintf(`.jobs[] | select(.name == %q) | .conclusion`, check))
+			"--jq", jobConclusionsFilter(check))
 		if !ok {
 			return false
 		}

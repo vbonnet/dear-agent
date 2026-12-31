@@ -26,6 +26,11 @@ Feature: Trust Protocol
     When I record a "gc_archived" event for "test-gc"
     Then the trust score for "test-gc" should be 50
 
+  Scenario: escaped_failure has zero score impact
+    Given a session "test-escape" with no trust history
+    When I record a "escaped_failure" event for "test-escape"
+    Then the trust score for "test-escape" should be 50
+
   Scenario: false_completion is the heaviest penalty
     Given a session "test-penalty" with no trust history
     When I record a "false_completion" event for "test-penalty"
