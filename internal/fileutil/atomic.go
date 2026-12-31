@@ -8,11 +8,18 @@ package fileutil
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"unicode/utf8"
 )
+
+// tempNameHintBytes bounds how much of the destination name the temp file
+// carries. The full name would make a destination that fits a 255-byte
+// filename limit fail only because its temp name does not.
+const tempNameHintBytes = 32
 
 // AtomicWrite writes data to path atomically and durably: it writes to a temp
 // file in the same directory, applies the requested permissions, fsyncs it,
@@ -40,7 +47,7 @@ func atomicWrite(path string, data []byte, perm os.FileMode, syncDir func(string
 	// Create the temp file in the SAME directory as the destination so the
 	// final rename stays within one filesystem (cross-device rename is not
 	// atomic and fails with EXDEV).
-	tmp, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*")
+	tmp, err := os.CreateTemp(dir, tempPattern(filepath.Base(path)))
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}
@@ -87,83 +94,67 @@ func atomicWrite(path string, data []byte, perm os.FileMode, syncDir func(string
 	return nil
 }
 
-// MkdirAllDurable creates every missing directory component of path and
-// persists each new directory entry in its parent before returning. Syncing
-// only the deepest directory is not enough: after a power loss its parent can
-// forget the name even though files inside it were synced.
+// tempPattern names the temp file after the first bytes of the destination,
+// cut on a rune boundary, so a stray temp file still says what it was for.
+func tempPattern(base string) string {
+	if len(base) > tempNameHintBytes {
+		cut := tempNameHintBytes
+		for cut > 0 && !utf8.RuneStart(base[cut]) {
+			cut--
+		}
+		base = base[:cut]
+	}
+	return ".tmp-" + base + "-*"
+}
+
+// MkdirAllDurable creates every missing directory component of path and then
+// persists the directory entry of every component, from the root down, before
+// returning.
 //
-// If a parent sync fails, the directories this call created are removed again
-// (deepest first, and only while empty), so a retry recreates and re-syncs
-// them instead of finding them present and returning success over an
-// ancestry that was never made durable.
+// The whole ancestry is synced on every call, not only the components this
+// call created. A directory's presence does not prove it is durable: another
+// writer may have created it and not yet synced its parent, or an earlier
+// attempt may have created it and then failed before syncing. Syncing a
+// directory with no pending changes is cheap.
+//
+// An existing ancestor that the caller cannot open is skipped. The caller
+// cannot have created it, and its entry is its owner's to persist.
 func MkdirAllDurable(path string, perm os.FileMode) error {
 	return mkdirAllDurable(path, perm, SyncDir)
 }
 
 func mkdirAllDurable(path string, perm os.FileMode, syncDir func(string) error) error {
-	clean := filepath.Clean(path)
-	missing, err := missingComponents(clean)
+	clean, err := filepath.Abs(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("resolve directory %s: %w", path, err)
 	}
-	if len(missing) == 0 {
-		return nil
-	}
-
 	if err := os.MkdirAll(clean, perm); err != nil {
 		return err
 	}
-	// Persist from the highest newly created component downward, so each
-	// child is synced only after the name that reaches its parent is durable.
-	for _, created := range slices.Backward(missing) {
-		if err := syncDir(filepath.Dir(created)); err != nil {
-			syncErr := fmt.Errorf("sync parent of created directory %s: %w", created, err)
-			return errors.Join(syncErr, removeCreated(missing))
+	// Persist from the root downward, so each name is durable before the
+	// name beneath it.
+	for _, parent := range slices.Backward(ancestors(clean)) {
+		err := syncDir(parent)
+		if err == nil || errors.Is(err, fs.ErrPermission) {
+			continue
 		}
+		return fmt.Errorf("persist directory entry in %s: %w", parent, err)
 	}
 	return nil
 }
 
-// missingComponents lists the components of clean that do not exist yet,
-// deepest first.
-func missingComponents(clean string) ([]string, error) {
-	var missing []string
-	for current := clean; ; current = filepath.Dir(current) {
-		info, err := os.Stat(current)
-		if err == nil {
-			if !info.IsDir() {
-				return nil, fmt.Errorf("path component %s is not a directory", current)
-			}
-			return missing, nil
+// ancestors lists every parent of an absolute path, nearest first, ending at
+// the root.
+func ancestors(clean string) []string {
+	var parents []string
+	for current := clean; ; {
+		parent := filepath.Dir(current)
+		if parent == current {
+			return parents
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("inspect directory %s: %w", current, err)
-		}
-		missing = append(missing, current)
-		if parent := filepath.Dir(current); parent == current {
-			return nil, fmt.Errorf("no existing parent for directory %s", clean)
-		}
+		parents = append(parents, parent)
+		current = parent
 	}
-}
-
-// removeCreated undoes a partial MkdirAllDurable, deepest first. A directory
-// that something else filled in the meantime is left alone: os.Remove refuses
-// a non-empty directory, and that refusal is not a cleanup failure.
-func removeCreated(created []string) error {
-	var errs []error
-	for _, dir := range created {
-		err := os.Remove(dir)
-		if err == nil || errors.Is(err, os.ErrNotExist) || hasEntries(dir) {
-			continue
-		}
-		errs = append(errs, fmt.Errorf("remove partially created directory %s: %w", dir, err))
-	}
-	return errors.Join(errs...)
-}
-
-func hasEntries(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	return err == nil && len(entries) > 0
 }
 
 // SyncDir persists directory-entry changes such as file creation, rename, and

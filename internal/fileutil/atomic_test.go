@@ -2,12 +2,14 @@ package fileutil
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestAtomicWrite_CreatesFileWithContentAndPerm(t *testing.T) {
@@ -99,10 +101,10 @@ func TestAtomicWrite_PublishesFinalModeBeforeDirectorySync(t *testing.T) {
 	called := false
 
 	err := atomicWrite(path, want, 0o640, func(synced string) error {
-		called = true
 		if synced != dir {
-			t.Fatalf("synced directory = %q, want %q", synced, dir)
+			return nil // the parent ancestry, synced before the write
 		}
+		called = true
 		got, readErr := os.ReadFile(path)
 		if readErr != nil {
 			t.Fatalf("file was not published before the directory sync: %v", readErr)
@@ -134,38 +136,104 @@ func TestSyncDir_RejectsMissingDirectory(t *testing.T) {
 	}
 }
 
-func TestMkdirAllDurable_SyncsEveryCreatedParentTopDown(t *testing.T) {
-	base := t.TempDir()
-	first := filepath.Join(base, "first")
-	nested := filepath.Join(first, "nested")
-	var synced []string
-	record := func(path string) error {
-		synced = append(synced, path)
-		return nil
+// assertWholeAncestrySynced checks that synced runs from the filesystem root
+// down to the parent of dir, one level at a time.
+func assertWholeAncestrySynced(t *testing.T, synced []string, dir string) {
+	t.Helper()
+	if len(synced) == 0 {
+		t.Fatal("no directory was synced")
 	}
-
-	if err := mkdirAllDurable(nested, 0o700, record); err != nil {
-		t.Fatalf("mkdirAllDurable: %v", err)
+	if root := synced[0]; filepath.Dir(root) != root {
+		t.Fatalf("first synced directory = %q, want the filesystem root", root)
 	}
-	if !slices.Equal(synced, []string{base, first}) {
-		t.Fatalf("synced parents = %v, want [%s %s]", synced, base, first)
+	for i := 1; i < len(synced); i++ {
+		if filepath.Dir(synced[i]) != synced[i-1] {
+			t.Fatalf("synced %q after %q, want each directory right after its parent: %v", synced[i], synced[i-1], synced)
+		}
 	}
-	if info, err := os.Stat(nested); err != nil || !info.IsDir() {
-		t.Fatalf("stat created directory = (%v, %v), want a directory", info, err)
-	}
-
-	synced = nil
-	if err := mkdirAllDurable(nested, 0o700, record); err != nil {
-		t.Fatalf("mkdirAllDurable on an existing directory: %v", err)
-	}
-	if len(synced) != 0 {
-		t.Fatalf("existing directory synced parents %v, want none", synced)
+	if last := synced[len(synced)-1]; last != filepath.Dir(dir) {
+		t.Fatalf("last synced directory = %q, want %q", last, filepath.Dir(dir))
 	}
 }
 
-func TestMkdirAllDurable_RejectsFileInPath(t *testing.T) {
+func recordSyncs(synced *[]string) func(string) error {
+	return func(path string) error {
+		*synced = append(*synced, path)
+		return nil
+	}
+}
+
+func TestMkdirAllDurable_SyncsWholeAncestryTopDown(t *testing.T) {
+	nested := filepath.Join(t.TempDir(), "first", "nested")
+	var synced []string
+
+	if err := mkdirAllDurable(nested, 0o700, recordSyncs(&synced)); err != nil {
+		t.Fatalf("mkdirAllDurable: %v", err)
+	}
+	assertWholeAncestrySynced(t, synced, nested)
+	if info, err := os.Stat(nested); err != nil || !info.IsDir() {
+		t.Fatalf("stat created directory = (%v, %v), want a directory", info, err)
+	}
+}
+
+// A directory that already exists may have been made by a concurrent writer
+// that has not synced its parent yet, so its presence must not skip the sync.
+func TestMkdirAllDurable_ResyncsAncestryOfExistingDirectory(t *testing.T) {
+	nested := filepath.Join(t.TempDir(), "first", "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var synced []string
+
+	if err := mkdirAllDurable(nested, 0o700, recordSyncs(&synced)); err != nil {
+		t.Fatalf("mkdirAllDurable: %v", err)
+	}
+	assertWholeAncestrySynced(t, synced, nested)
+}
+
+func TestMkdirAllDurable_RetryAfterFailedSyncResyncsAncestry(t *testing.T) {
 	base := t.TempDir()
-	file := filepath.Join(base, "file")
+	first := filepath.Join(base, "first")
+	nested := filepath.Join(first, "nested")
+	wantErr := errors.New("directory sync failed")
+
+	err := mkdirAllDurable(nested, 0o700, func(path string) error {
+		if path == first {
+			return wantErr
+		}
+		return nil
+	})
+	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "persist directory entry in "+first) {
+		t.Fatalf("mkdirAllDurable error = %v, want the failed sync of %s", err, first)
+	}
+
+	var synced []string
+	if err := mkdirAllDurable(nested, 0o700, recordSyncs(&synced)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	assertWholeAncestrySynced(t, synced, nested)
+}
+
+func TestMkdirAllDurable_SkipsAncestorItCannotOpen(t *testing.T) {
+	base := t.TempDir()
+	nested := filepath.Join(base, "first", "nested")
+	var synced []string
+
+	err := mkdirAllDurable(nested, 0o700, func(path string) error {
+		synced = append(synced, path)
+		if path == filepath.Dir(base) {
+			return fmt.Errorf("open directory for sync: %w", fs.ErrPermission)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("mkdirAllDurable with an unreadable ancestor: %v", err)
+	}
+	assertWholeAncestrySynced(t, synced, nested)
+}
+
+func TestMkdirAllDurable_RejectsFileInPath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -175,68 +243,26 @@ func TestMkdirAllDurable_RejectsFileInPath(t *testing.T) {
 	}
 }
 
-// A failed parent sync must not leave behind directories that a retry would
-// find present and skip: the retry has to sync the whole new ancestry again.
-func TestMkdirAllDurable_RetryAfterFailedSyncResyncsAncestry(t *testing.T) {
-	base := t.TempDir()
-	first := filepath.Join(base, "first")
-	nested := filepath.Join(first, "nested")
-	wantErr := errors.New("directory sync failed")
-
-	failSecond := func(path string) error {
-		if path == first {
-			return wantErr
-		}
-		return nil
+// A destination name near the filesystem's 255-byte limit must still be
+// writable: the temp file may not carry the whole name.
+func TestAtomicWrite_AcceptsNameNearFilenameLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), strings.Repeat("n", 250))
+	if err := AtomicWrite(path, []byte("x"), 0o600); err != nil {
+		t.Fatalf("AtomicWrite with a 250-byte name: %v", err)
 	}
-	err := mkdirAllDurable(nested, 0o700, failSecond)
-	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "sync parent of created directory") {
-		t.Fatalf("mkdirAllDurable error = %v, want the parent-sync failure", err)
-	}
-	if _, statErr := os.Stat(first); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("stat %s after failed sync = %v, want it removed so a retry recreates it", first, statErr)
-	}
-
-	var synced []string
-	if err := mkdirAllDurable(nested, 0o700, func(path string) error {
-		synced = append(synced, path)
-		return nil
-	}); err != nil {
-		t.Fatalf("retry: %v", err)
-	}
-	if !slices.Equal(synced, []string{base, first}) {
-		t.Fatalf("retry synced parents = %v, want [%s %s]", synced, base, first)
+	if got, err := os.ReadFile(path); err != nil || string(got) != "x" {
+		t.Fatalf("read back = (%q, %v), want x", got, err)
 	}
 }
 
-// Cleanup after a failed sync must not delete what another writer has put in
-// a directory meanwhile.
-func TestMkdirAllDurable_FailedSyncKeepsDirectoriesOthersFilled(t *testing.T) {
-	base := t.TempDir()
-	first := filepath.Join(base, "first")
-	nested := filepath.Join(first, "nested")
-	other := filepath.Join(first, "other-writer")
-	wantErr := errors.New("directory sync failed")
-
-	err := mkdirAllDurable(nested, 0o700, func(path string) error {
-		if path == first {
-			if mkErr := os.Mkdir(other, 0o700); mkErr != nil {
-				t.Fatal(mkErr)
-			}
-			return wantErr
-		}
-		return nil
-	})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("mkdirAllDurable error = %v, want the parent-sync failure", err)
+func TestTempPattern_CutsOnRuneBoundary(t *testing.T) {
+	base := strings.Repeat("a", tempNameHintBytes-1) + "é-and-more"
+	got := tempPattern(base)
+	hint := strings.TrimSuffix(strings.TrimPrefix(got, ".tmp-"), "-*")
+	if !utf8.ValidString(hint) || len(hint) > tempNameHintBytes {
+		t.Fatalf("tempPattern(%q) = %q, want at most %d bytes of valid UTF-8", base, got, tempNameHintBytes)
 	}
-	if strings.Contains(err.Error(), "remove partially created directory") {
-		t.Fatalf("cleanup reported a failure for a directory another writer filled: %v", err)
-	}
-	if _, statErr := os.Stat(other); statErr != nil {
-		t.Fatalf("other writer's directory was removed: %v", statErr)
-	}
-	if _, statErr := os.Stat(nested); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("stat %s = %v, want the empty directory this call made removed", nested, statErr)
+	if short := tempPattern("state.yaml"); short != ".tmp-state.yaml-*" {
+		t.Fatalf("tempPattern(state.yaml) = %q, want the whole short name", short)
 	}
 }
