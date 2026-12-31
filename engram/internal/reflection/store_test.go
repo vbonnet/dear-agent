@@ -366,6 +366,9 @@ func TestSaveSameSecond(t *testing.T) {
 	}
 	var text strings.Builder
 	for _, file := range files {
+		if !strings.HasSuffix(file.Name(), ".ai.md") {
+			t.Errorf("saved as %s, which isn't an engram file name", file.Name())
+		}
 		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
 		if err != nil {
 			t.Fatal(err)

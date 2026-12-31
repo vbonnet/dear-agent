@@ -1,6 +1,7 @@
 package reflection
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,14 +99,14 @@ func (s *Store) Save(r *Reflection) error {
 		f, err = os.CreateTemp(s.reflectionPath, stem+"-*.ai.md")
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create reflection: %w", err)
 	}
 	_, err = f.WriteString(contentBuilder)
-	closeErr := f.Close()
-	if err != nil {
-		return err
+	if err = errors.Join(err, f.Close()); err != nil {
+		// Don't leave part of a lesson behind. This save created the file.
+		return fmt.Errorf("failed to write reflection: %w", errors.Join(err, os.Remove(f.Name())))
 	}
-	return closeErr
+	return nil
 }
 
 func safeReflectionSessionID(sessionID string) bool {
