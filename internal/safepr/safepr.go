@@ -158,6 +158,9 @@ func (r *Request) Validate() error {
 	}
 	for i := 0; i < len(r.GhArgs); i++ {
 		a := r.GhArgs[i]
+		if a == "--" && r.Verb == "close" {
+			break // gh reads everything after this as text. A -- that is an option's value never gets here.
+		}
 		flag := a
 		if i := strings.IndexByte(a, '='); i > 0 {
 			flag = a[:i]
