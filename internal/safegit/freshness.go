@@ -279,6 +279,17 @@ func updatePRBranch(ctx context.Context, prNum int, repo, expectedHeadSHA string
 	return err
 }
 
+// staleHeadError says that a head was compared with its live base and does not
+// contain it. Every other freshness error means that nothing was proven.
+type staleHeadError string
+
+func (e staleHeadError) Error() string { return string(e) }
+
+func isStaleHead(err error) bool {
+	var stale staleHeadError
+	return errors.As(err, &stale)
+}
+
 // checkBranchFreshness returns the exact stable live-base snapshot contained
 // by the head. A DIRTY branch is never touched: conflict resolution changes
 // content, which is a decision the gates cannot make. A stale branch is
@@ -322,29 +333,29 @@ func checkBranchFreshness(
 		return before, nil
 	}
 
-	stale := fmt.Sprintf("PR #%d head %s does not contain live base %s@%s (compare status %s)",
-		prNum, headSHA, before.Branch, before.OID, status)
+	stale := staleHeadError(fmt.Sprintf("PR #%d head %s does not contain live base %s@%s (compare status %s)",
+		prNum, headSHA, before.Branch, before.OID, status))
 	mergeState, err := prMergeStateStatus(ctx, prNum, repo)
 	if err != nil {
-		return liveBaseSnapshot{}, fmt.Errorf("%s; cannot read provider merge state needed to choose a safe remediation: %w", stale, err)
+		return liveBaseSnapshot{}, fmt.Errorf("%w; cannot read provider merge state needed to choose a safe remediation: %w", stale, err)
 	}
 	if mergeState == mergeStateDirty {
-		return liveBaseSnapshot{}, fmt.Errorf("%s and conflicts with its base branch; resolve the conflict and push — "+
+		return liveBaseSnapshot{}, fmt.Errorf("%w and conflicts with its base branch; resolve the conflict and push — "+
 			"safe-merge will not rewrite branch content", stale)
 	}
 	if dryRun {
 		if allowsAutomaticUpdate(mergeState) {
-			return liveBaseSnapshot{}, fmt.Errorf("%s; a real run would request an update to the live base tip and wait for the re-run", stale)
+			return liveBaseSnapshot{}, fmt.Errorf("%w; a real run would request an update to the live base tip and wait for the re-run", stale)
 		}
-		return liveBaseSnapshot{}, fmt.Errorf("%s; provider merge state %s does not authorize an automatic update — update or rebase the branch and retry",
+		return liveBaseSnapshot{}, fmt.Errorf("%w; provider merge state %s does not authorize an automatic update — update or rebase the branch and retry",
 			stale, mergeState)
 	}
 	if !allowsAutomaticUpdate(mergeState) {
-		return liveBaseSnapshot{}, fmt.Errorf("%s; provider merge state %s does not authorize an automatic update — update or rebase the branch and retry",
+		return liveBaseSnapshot{}, fmt.Errorf("%w; provider merge state %s does not authorize an automatic update — update or rebase the branch and retry",
 			stale, mergeState)
 	}
 	if err := updatePRBranch(ctx, prNum, repo, headSHA); err != nil {
-		return liveBaseSnapshot{}, fmt.Errorf("%s and the branch update failed (head or base may have moved since the gates ran): %w",
+		return liveBaseSnapshot{}, fmt.Errorf("%w and the branch update failed (head or base may have moved since the gates ran): %w",
 			stale, err)
 	}
 	return liveBaseSnapshot{}, ErrBranchUpdateRequested

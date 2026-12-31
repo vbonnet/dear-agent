@@ -55,19 +55,6 @@ type ghPR struct {
 	unread string
 }
 
-// trustedPRAuthor reports whether mergeloop may act on a PR. The repo is
-// public, so a PR from anyone else could carry text that steers a fix agent or
-// code that merges once CI is green. Only the repo owner's own branches and
-// Dependabot qualify; a missing author fails closed.
-func trustedPRAuthor(r ghPR, repo string) bool {
-	if r.IsCrossRepository {
-		return false
-	}
-	owner, _, _ := strings.Cut(repo, "/")
-	login := r.Author.Login
-	return login != "" && (strings.EqualFold(login, owner) || login == "app/dependabot")
-}
-
 // restChangedFileCap is the most files GitHub's REST pull-request files
 // endpoint returns, however it is paginated. A list of this size may be
 // incomplete.
@@ -115,7 +102,7 @@ func (g *ghLister) ListOpen(ctx context.Context, repo string, maxOpen int) ([]me
 	}
 	raw := make([]ghPR, 0, len(listed))
 	for _, r := range listed {
-		if trustedPRAuthor(r, repo) {
+		if safegit.TrustedPRAuthor(repo, r.Author.Login, r.IsCrossRepository) {
 			raw = append(raw, r)
 		}
 	}
@@ -326,7 +313,7 @@ func (s *safeMerger) Merge(_ context.Context, repo string, pr int) error {
 // ErrMergeNotRequested and ErrBranchUpdateRequested both establish that
 // no merge command ran. A soft gate among those becomes ErrNotReady.
 // Other failures carrying either marker become ErrMergeNotStarted. An
-// unmarked failure keeps the allowance spent whatever its wording, since a
+// unmarked failure uses up the tick's merge whatever its wording, since a
 // confirmation that times out with "merge is pending" follows a request
 // GitHub may still carry out (MLC-23).
 func classifyMergeError(err error) error {

@@ -107,6 +107,41 @@ func TestCloudRun_LeavesBranchAlone(t *testing.T) {
 	}
 }
 
+// BPR-11: a cloud session keeps to the same authors and branches.
+func TestCloudRun_LeavesOthersAlone(t *testing.T) {
+	const user, headRepo = `"user":{"login":"o","type":"User"}`, `"repo":{"full_name":"o/r"}},"base"`
+	for _, tc := range []struct {
+		name, from, to string
+		wantMerge      bool
+	}{
+		{"owner", user, user, true},
+		{"Dependabot", user, `"user":{"login":"dependabot[bot]","type":"Bot"}`, true},
+		{"account named dependabot", user, `"user":{"login":"dependabot","type":"User"}`, false},
+		{"stranger", user, `"user":{"login":"someone","type":"User"}`, false},
+		{"no author", user, `"user":null`, false},
+		{"fork", headRepo, `"repo":{"full_name":"x/r"}},"base"`, false},
+		{"head repository gone", headRepo, `"repo":null},"base"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := listedPR(7, false)
+			if !strings.Contains(pr, tc.from) {
+				t.Fatalf("%s is not in %s", tc.from, pr)
+			}
+			log, err := cloudRun(t, cloudGH("[["+strings.Replace(pr, tc.from, tc.to, 1)+"]]", oldBase))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantMerge {
+				if !strings.Contains(log, "/update-branch") || !strings.Contains(log, "safe-merge --pr 7 ") {
+					t.Errorf("made these calls:\n%s", log)
+				}
+			} else if strings.Count(log, "\n") != 1 {
+				t.Errorf("made these calls:\n%s", log)
+			}
+		})
+	}
+}
+
 // BPR-02: the cap counts ready pull requests from every page.
 func TestCloudRun_CapStops(t *testing.T) {
 	list := "[[" + listedPR(9, false) + "],[" + listedPR(8, true) + "," + listedPR(7, false) + "]]"

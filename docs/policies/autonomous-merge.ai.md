@@ -35,8 +35,9 @@ These categories are enforced in code by `internal/mergeloop.DefaultSensitiveGlo
 (`Classify` returns `blocked-policy`). A category added here without a matching
 glob is not enforced — the PR still classifies green and reaches `safe-merge`.
 
-`mergeloop` also merges at most one PR per tick and ten per rolling 24 hours,
-and does nothing at all while its kill switch is on: the label
+`mergeloop` also merges at most one PR per tick. It does nothing at all while a
+check of `main` fails, until that check passes there again; merge the fix with
+`safe-merge`. It also does nothing while its kill switch is on: the label
 `mergeloop-paused` on any open issue or PR, the file
 `$DEAR_AGENT_STATE_DIR/mergeloop.paused`, or the repo Actions variable
 `MERGELOOP_PAUSED=true` (`gh variable set MERGELOOP_PAUSED --body true`).

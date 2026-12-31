@@ -107,7 +107,7 @@ var ErrNotReady = fmt.Errorf("merge not ready yet")
 
 // ErrMergeNotStarted marks a merge error that is known to have happened before
 // the provider was asked to merge, such as a requested branch update. It keeps
-// its normal handling; it only lets the driver return the reserved allowance.
+// its normal handling; it only lets another PR merge in the same tick.
 var ErrMergeNotStarted = fmt.Errorf("merge not started")
 
 // ErrSpawnUnavailable signals the agent substrate is unavailable (e.g. auth).
@@ -149,6 +149,10 @@ const DefaultRebaseCooldown = 30 * time.Minute
 const DefaultRebaseFailureBackoff = 5 * time.Minute
 
 const maxRebaseFailureBackoffFactor = 8
+
+// DefaultMaxMergesPerTick keeps each merge observable on main before the next
+// one lands. Under strict up-to-date checks the other PRs go behind anyway.
+const DefaultMaxMergesPerTick = 1
 
 // Driver drives one repo's open PRs toward MERGED.
 type Driver struct {
@@ -203,12 +207,9 @@ type Driver struct {
 	// pauses.
 	Pause PauseSource
 
-	// MaxMergesPerTick and MaxMergesPerDay cap how many merges the loop may
-	// start per tick and per rolling 24 hours. Zero means no cap. A daily cap
-	// counts against Budget, which persists across ticks.
+	// MaxMergesPerTick caps how many merges the loop may start per tick. Zero
+	// means no cap.
 	MaxMergesPerTick int
-	MaxMergesPerDay  int
-	Budget           *MergeBudget
 }
 
 // TickResult summarizes one pass.
@@ -319,7 +320,6 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	if err := d.Tracker.Save(); err != nil {
 		d.audit(AuditEvent{Action: "state_save_error", Detail: err.Error()})
 	}
-	d.saveMergeBudget(d.now())
 	return res, ctx.Err()
 }
 
@@ -466,12 +466,13 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 		return cls.State, false
 
 	case StateGreen:
-		// A capped PR is held, not escalated: the allowance frees up on a
-		// later tick. Reporting the hold as an active refusal keeps the stall
-		// detector from paging anyone about a deliberate wait.
-		if held, why := d.mergeCapHeld(now, res); held {
+		// A capped PR is held, not escalated: a later tick merges it.
+		// Reporting the hold as an active refusal keeps the stall detector
+		// from paging anyone about a deliberate wait.
+		if d.MaxMergesPerTick > 0 && res.MergeAttempts >= d.MaxMergesPerTick {
 			res.Skipped++
-			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
+			d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held",
+				Detail: fmt.Sprintf("per-tick merge cap %d reached", d.MaxMergesPerTick)})
 			return cls.State, true
 		}
 		d.resolveBotThreads(ctx, pr)
@@ -725,25 +726,15 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 		}
 		return true
 	}
-	// Spend the allowance BEFORE the merge and persist it, so neither a
-	// cancelled pass nor a merge whose confirmation is lost can hand the
-	// same allowance to a later tick. If it cannot be persisted, hold.
-	reserved, ok, why := d.reserveMerge(now)
-	if !ok {
-		res.Skipped++
-		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_cap_held", Detail: why})
-		return true
-	}
 	res.MergeAttempts++
 	err := d.Deps.Merger.Merge(ctx, d.Repo, pr.Number)
 	if err != nil {
 		// "Not ready" (soak/bot/threads) is a wait, not a failure.
 		if isNotReady(err) {
 			// safe-merge refused before asking GitHub to merge, so nothing
-			// was started: give the allowance back. Any other error may
-			// follow an accepted merge, so it keeps the allowance spent.
+			// was started and another PR may merge in this tick. Any other
+			// error may follow an accepted merge, so it uses up the tick.
 			res.MergeAttempts--
-			d.releaseMerge(reserved, now)
 			// Deliberately NOT RecordAction. A deferral is the ABSENCE of
 			// progress: safe-merge's own gates still hold the merge, and the
 			// loop changed nothing. Recording it as an action refreshed
@@ -762,7 +753,6 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 		}
 		if errors.Is(err, ErrMergeNotStarted) {
 			res.MergeAttempts--
-			d.releaseMerge(reserved, now)
 		}
 		d.Tracker.RecordAction(pr.Number, StateGreen, now)
 		d.audit(AuditEvent{PR: pr.Number, State: StateGreen, Action: "merge_error", Detail: err.Error()})

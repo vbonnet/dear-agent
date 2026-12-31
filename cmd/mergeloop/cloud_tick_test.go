@@ -16,6 +16,7 @@ func TestCloudTick(t *testing.T) {
 	head := "repos/owner/repo/commits/" + cloudHead
 	behind := strings.Replace(cloudPullJSON(41, "dependabot[bot]", "Bot"), `"clean"`, `"behind"`, 1)
 	replies := cloudListReplies(map[int]string{42: cloudPullJSON(42, "owner", "User"), 41: behind})
+	maps.Copy(replies, healthyMainReplies("owner/repo"))
 	maps.Copy(replies, map[string]string{
 		"api repos/owner/repo/issues?state=open&per_page=1&labels=mergeloop-paused": `[]`,
 		"api --paginate --slurp " + head + "/check-runs?filter=latest&per_page=100": `[{"total_count":1,"check_runs":[
@@ -57,7 +58,7 @@ func TestCloudTick(t *testing.T) {
 	if got := fmt.Sprintf("open=%d merged=%d rebased=%d escalated=%d", res.OpenPRs, res.Merged, res.Rebased, res.Escalated); got != "open=2 merged=1 rebased=1 escalated=0" {
 		t.Errorf("%s, want the green one merged and the other rebased; calls:\n%s", got, calls())
 	}
-	for _, refused := range []string{"-X ", "graphql", "pr list", "pr view", "actions/variables"} {
+	for _, refused := range []string{"-X P", "-X DELETE", "graphql", "pr list", "pr view", "actions/variables"} {
 		if strings.Contains(calls(), refused) {
 			t.Errorf("a dry run in a cloud session asked for %q:\n%s", refused, calls())
 		}

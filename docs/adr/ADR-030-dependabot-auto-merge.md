@@ -20,6 +20,17 @@ workflow change alters what CI and the merge path run, so it gets the same
 treatment as a major bump. The workflow reads the PR's actual file list and
 fails closed: if the list can't be read, the PR is left for a human.
 
+Amended 2026-12-29: Dependabot opens one PR for all minor and patch bumps of Go
+modules, instead of one PR per bump. `main` requires up-to-date branches, so
+eight single bumps on 2026-12-28 merged one after the other over five and a half
+hours. Majors stay out of the group, because `fetch-metadata` reports a grouped
+PR by its highest update type and one major would hold back every other bump.
+The cost: a bump that breaks the build holds back its whole group until it is
+fixed or excluded with an `@dependabot ignore` comment. GitHub Actions bumps are
+not grouped. While a group's PR is open, Dependabot opens no PR for a major bump
+of the same dependencies (dependabot-core#14202), and Actions PRs stay open
+until a human merges them.
+
 It stays safe because auto-merge inherits branch protection verbatim: `--auto`
 holds the merge until required checks pass, `--squash` preserves the required
 linear history, the job is gated on `github.actor == 'dependabot[bot]'`, and
