@@ -478,9 +478,9 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 				Detail: fmt.Sprintf("per-tick merge cap %d reached", d.MaxMergesPerTick)})
 			return cls.State, true
 		}
-		if d.reviewsHeld(ctx, pr) {
+		if d.reviewsHeld(ctx, pr) || ctx.Err() != nil {
 			res.Skipped++
-			return cls.State, false
+			return cls.State, ctx.Err() != nil // don't report a stall on cancellation
 		}
 		d.resolveBotThreads(ctx, pr)
 		return cls.State, d.doMerge(ctx, pr, now, res)

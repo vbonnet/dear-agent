@@ -59,3 +59,26 @@ func TestMergeWaitsForReviews(t *testing.T) {
 		})
 	}
 }
+
+type stopDuringReview struct{ cancel context.CancelFunc }
+
+func (s stopDuringReview) MissingReviews(context.Context, string, PR) ([]string, error) {
+	s.cancel()
+	return nil, nil
+}
+
+func TestStopDuringCleanReview(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m, threads := &fakeMerger{}, &fakeThreadResolver{}
+	d, _ := newTestDriver(t, []PR{greenPR(7)}, &Deps{
+		Reviews: stopDuringReview{cancel}, Merger: m, Threads: threads,
+	})
+	res, err := d.Tick(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if res.Skipped != 1 || res.MergeAttempts != 0 || len(threads.calls)+len(threads.gateCalls)+len(m.calls) != 0 {
+		t.Fatalf("canceled during review: %+v, threads %+v, merges %v", res, threads, m.calls)
+	}
+}
