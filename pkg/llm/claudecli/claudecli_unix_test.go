@@ -171,6 +171,13 @@ func TestAvailableProbesRequiredOptions(t *testing.T) {
 			t.Fatalf("Available: %v", err)
 		}
 	})
+	t.Run("wrapped option with CRLF", func(t *testing.T) {
+		help := strings.Replace(fullHelp, "--tools <tools...>", "--tools\n      <tools...>", 1)
+		installFakeClaude(t, "cat <<'EOF'\n"+strings.ReplaceAll(help, "\n", "\r\n")+"EOF")
+		if err := New(Config{}).Available(); err != nil {
+			t.Fatalf("Available: %v", err)
+		}
+	})
 	t.Run("old CLI", func(t *testing.T) {
 		old := strings.ReplaceAll(fullHelp, "  --safe-mode ", "  --verbose ")
 		old = strings.ReplaceAll(old, "--json-schema <schema>", "--debug <filter>      ")

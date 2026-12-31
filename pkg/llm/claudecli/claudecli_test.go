@@ -467,6 +467,8 @@ func TestHelpListsOnlyOptionLines(t *testing.T) {
 		{"after a short alias", "  -t, --tools <tools>   Built-in tools\n", true},
 		{"after a long alias", "  --allowedTools, --tools <tools...>\n", true},
 		{"at the end of the line", "  --tools\n      Built-in tools\n", true},
+		{"at the end of a CRLF line", "  --tools\r\n      Built-in tools\r\n", true},
+		{"carriage return inside a line", "  --tools\r-extra\r\n", false},
 		{"wrapped description line", "  --restricted          Restricted mode: add\n" +
 			"                        --tools to name them\n", false},
 		{"wrapped long-option description", "  --exclude-dynamic-system-prompt-sections\n" +

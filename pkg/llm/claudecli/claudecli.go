@@ -251,7 +251,7 @@ func (c *Client) Available() error {
 // column (six or more spaces), so a flag that only starts one of them does
 // not count.
 func helpLists(help []byte, flag string) bool {
-	re := regexp.MustCompile(`(?m)^ {0,4}(?:-{1,2}[A-Za-z][\w-]*, )*` + regexp.QuoteMeta(flag) + `(?:[ =<\[,]|$)`)
+	re := regexp.MustCompile(`(?m)^ {0,4}(?:-{1,2}[A-Za-z][\w-]*, )*` + regexp.QuoteMeta(flag) + `(?:[ =<\[,]|\r\n|$)`)
 	return re.Match(help)
 }
 
