@@ -150,6 +150,36 @@ type captureCharges struct{ lines []string }
 
 func (c *captureCharges) WriteCharge(line string) { c.lines = append(c.lines, line) }
 
+func TestRunLimitStopsPaidRetries(t *testing.T) {
+	for _, mode := range []string{"fail", "truncate"} {
+		inner := &budgetFakeAI{cost: CostEstimate{Dollars: 2}}
+		m := NewMeter(0, 1, 0)
+		r := NewRunner(&MeteredAIExecutor{Inner: inner, Meter: m})
+		wf := &Workflow{Name: "stop", Nodes: []Node{{
+			ID: "n", Kind: KindAI, AI: &AINode{Prompt: "paid"},
+			Budget: &Budget{MaxDollars: 1, OnOverrun: mode},
+			Retry:  &RetryPolicy{MaxAttempts: 3, Backoff: time.Nanosecond},
+		}}}
+		_, err := r.Run(t.Context(), wf, nil)
+		_, spent := m.Totals()
+		if !errors.Is(err, ErrBudgetExceeded) || inner.calls != 1 || spent != 2 {
+			t.Errorf("%s: calls=%d dollars=%g err=%v", mode, inner.calls, spent, err)
+		}
+	}
+}
+
+func TestFailedCallsStillSpendUpToLimit(t *testing.T) {
+	inner := &budgetFakeAI{err: errors.New("stream broke"), cost: CostEstimate{Dollars: 1}}
+	m := NewMeter(0, 2, 0)
+	mx := MeteredAIExecutor{Inner: inner, Meter: m, CurrentNode: &Node{Budget: &Budget{MaxDollars: 1}}}
+	for i := 1; i <= 2; i++ {
+		_, err := mx.Generate(t.Context(), &AINode{}, nil, nil)
+		if _, spent := m.Totals(); !errors.Is(err, inner.err) || spent != float64(i) {
+			t.Fatalf("call %d: spent %g err=%v", i, spent, err)
+		}
+	}
+}
+
 func TestSlogChargeLoggerWritesLine(t *testing.T) {
 	c := &captureCharges{}
 	logger := &SlogChargeLogger{Writer: c}
