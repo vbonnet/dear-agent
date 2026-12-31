@@ -491,6 +491,10 @@ func (f fetcher) sample(ctx context.Context, repo string, runs []apiRun, total i
 func between(jobs []citrend.Job, from, to time.Time) []citrend.Job {
 	var out []citrend.Job
 	for _, j := range jobs {
+		// Clipping a missing start to the window would invent billed time.
+		if j.Started.IsZero() || j.Ended.IsZero() {
+			continue
+		}
 		if j.Started.Before(from) {
 			j.Started = from
 		}

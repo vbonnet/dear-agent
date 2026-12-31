@@ -394,6 +394,8 @@ func TestBetweenCutsJobTime(t *testing.T) {
 	at := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
 	from := at.Add(-2 * time.Hour)
 	jobs := between([]citrend.Job{
+		{Ended: at},
+		{Started: from},
 		{Started: from.Add(-time.Hour), Ended: from},
 		{Started: from.Add(-time.Hour), Ended: from.Add(time.Minute)},
 		{Started: at.Add(-time.Minute), Ended: at.Add(time.Hour)},
@@ -401,6 +403,20 @@ func TestBetweenCutsJobTime(t *testing.T) {
 	}, from, at)
 	if len(jobs) != 2 || !jobs[0].Started.Equal(from) || !jobs[1].Ended.Equal(at) {
 		t.Errorf("jobs = %+v", jobs)
+	}
+}
+
+func TestMissingJobStartDoesNotBillTheWholeWindow(t *testing.T) {
+	g := newGitHub(t, 1, "success", "pull_request")
+	g.private = true
+	g.job.StartedAt = time.Time{}
+	code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitHealthy || len(got.Usage) != 1 || got.Usage[0].Minutes != 0 || got.Usage[0].LastDay != 0 {
+		t.Errorf("exit %d, usage %+v, want zero minutes in both windows", code, got.Usage)
 	}
 }
 
