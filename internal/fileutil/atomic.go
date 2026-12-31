@@ -202,6 +202,9 @@ func (w *holderWalk) record(dir string) {
 // resolve returns the real path of abs, recording every directory whose
 // entry it read on the way.
 func (w *holderWalk) resolve(abs string) (string, error) {
+	// Normalize Windows separators on every walk, including link targets.
+	// Cleaning the path here would resolve ".." before following symlinks.
+	abs = filepath.FromSlash(abs)
 	volume := filepath.VolumeName(abs)
 	cur := volume + string(filepath.Separator)
 	rest := strings.TrimPrefix(abs[len(volume):], string(filepath.Separator))

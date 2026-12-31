@@ -199,6 +199,17 @@ func TestMkdirAllDurable_SyncsWholeAncestryTopDown(t *testing.T) {
 	}
 }
 
+// Windows also accepts forward slashes. Each directory in that spelling
+// still needs its own entry persisted.
+func TestMkdirAllDurable_SyncsSlashSeparatedAncestors(t *testing.T) {
+	nested := filepath.Join(t.TempDir(), "first", "second", "nested")
+	var synced []string
+	if err := mkdirAllDurable(filepath.ToSlash(nested), 0o700, recordSyncs(&synced)); err != nil {
+		t.Fatal(err)
+	}
+	assertWholeAncestrySynced(t, synced, nested)
+}
+
 // A directory that already exists may have been made by a concurrent writer
 // that has not synced its parent yet, so its presence must not skip the sync.
 func TestMkdirAllDurable_ResyncsAncestryOfExistingDirectory(t *testing.T) {
@@ -370,6 +381,10 @@ func TestMkdirAllDurable_FailsOnSymlinkCycle(t *testing.T) {
 	}
 	if err := mkdirAllDurable(filepath.Join(a, "sub"), 0o700, func(string) error { return nil }); err == nil {
 		t.Fatal("mkdirAllDurable through a symlink cycle succeeded, want an error")
+	}
+	// The kernel can reject the cycle in MkdirAll before the walk starts.
+	if _, err := entryHolders(a); err == nil {
+		t.Fatal("entryHolders followed a symlink cycle without reporting an error")
 	}
 }
 
