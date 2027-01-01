@@ -1,6 +1,7 @@
 package reflection
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,10 +38,10 @@ func (s *Store) Save(r *Reflection) error {
 	}
 
 	// Generate filename from timestamp and session ID
-	filename := fmt.Sprintf("%s-%s.ai.md",
+	stem := fmt.Sprintf("%s-%s",
 		r.Timestamp.Format("2006-01-02-15-04-05"),
 		r.SessionID[:8])
-	path := filepath.Join(s.reflectionPath, filename)
+	path := filepath.Join(s.reflectionPath, stem+".ai.md")
 
 	// Build frontmatter
 	frontmatter := map[string]interface{}{
@@ -92,13 +93,19 @@ func (s *Store) Save(r *Reflection) error {
 		r.Metrics.CommandsExecuted,
 		r.Metrics.ErrorsEncountered)
 
-	content := contentBuilder
-
-	// Write file
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return fmt.Errorf("failed to write reflection: %w", err)
+	// Multiple lessons can share a timestamp and session prefix.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if os.IsExist(err) {
+		f, err = os.CreateTemp(s.reflectionPath, stem+"-*.ai.md")
 	}
-
+	if err != nil {
+		return fmt.Errorf("failed to create reflection: %w", err)
+	}
+	_, err = f.WriteString(contentBuilder)
+	if err = errors.Join(err, f.Close()); err != nil {
+		// Don't leave part of a lesson behind. This save created the file.
+		return fmt.Errorf("failed to write reflection: %w", errors.Join(err, os.Remove(f.Name())))
+	}
 	return nil
 }
 
