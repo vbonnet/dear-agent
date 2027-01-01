@@ -73,6 +73,9 @@ func TestSweep_SlimsWhatItKeeps(t *testing.T) {
 		{"a lock that asks to keep it", func(f *fakeSweepDeps, _ *SweepOptions) {
 			f.discovered[0].Locked, f.discovered[0].LockReason = true, "keep: review"
 		}, false},
+		{"locked with a note", func(f *fakeSweepDeps, _ *SweepOptions) {
+			f.discovered[0].Locked, f.discovered[0].LockReason = true, "active review of the rollout"
+		}, false},
 		{"slim already, or a deletion in the way", func(f *fakeSweepDeps, _ *SweepOptions) {
 			f.cannotSlim = map[string]bool{wt: true}
 		}, false},
