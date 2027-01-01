@@ -8,9 +8,10 @@ import (
 	"path/filepath"
 )
 
-// PauseSource is one reason to stop, which the loop consults before every tick:
-// an operator's kill switch, or a broken default branch. A paused loop performs
-// no rebase, merge, thread resolution, or agent spawn. A kill switch is for
+// PauseSource is one reason to stop, which the loop consults before every tick
+// and again right before each merge: an operator's kill switch, or a broken
+// default branch. A loop that finds itself paused starts no further rebase,
+// merge, thread resolution, or agent spawn in that tick. A kill switch is for
 // stopping autonomous work entirely, quickly, and without editing launchd or
 // redeploying a binary.
 type PauseSource interface {
@@ -74,4 +75,17 @@ func (d *Driver) pauseEngaged(ctx context.Context) (bool, string) {
 		return true, "cannot read kill switch, failing closed: " + err.Error()
 	}
 	return paused, reason
+}
+
+// stopIfPaused reports whether a kill switch is engaged and, if so, records that
+// on res and audits it as ev, which names the pull request it held, if any.
+func (d *Driver) stopIfPaused(ctx context.Context, ev AuditEvent, res *TickResult) bool {
+	paused, reason := d.pauseEngaged(ctx)
+	if !paused {
+		return false
+	}
+	res.Paused, res.PauseReason = true, reason
+	ev.Action, ev.Detail = "paused", reason
+	d.audit(ev)
+	return true
 }

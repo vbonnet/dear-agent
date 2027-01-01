@@ -10,6 +10,7 @@ name: Cross-Platform Clean Install
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, develop]
     paths:
       - 'engram/**'
@@ -42,6 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # A draft doesn't use a Mac; marking it ready starts this again.
+        exclude: ${{ fromJSON(github.event.pull_request.draft && '[{"os":"macos-latest"}]' || '[]') }}
 
     steps:
       - name: Checkout (clean)

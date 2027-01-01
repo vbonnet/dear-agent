@@ -848,6 +848,7 @@ func prepareResumeLaunch(store dolt.Storage, m *manifest.Manifest, harnessName s
 		// conversation route, so retain the workspace as an explicitly
 		// authorized add-dir just as session creation does.
 		spec.ExtraAddDirs = []string{health.WorktreePath}
+		spec.PermissionAllow = m.PermissionPolicy.AllowList()
 		if m.Agy != nil && m.Agy.ConversationID != "" {
 			if isAmbiguousLegacyAgyModel(spec.Model) {
 				spec.Model = ""
@@ -949,11 +950,7 @@ func buildPiResumeLaunch(m *manifest.Manifest, health ResumeSessionHealth, launc
 	if err != nil {
 		return HarnessLaunchCommand{}, fmt.Errorf("install Pi authorization extension: %w", err)
 	}
-	allow := []string(nil)
-	if m.PermissionPolicy != nil {
-		allow = m.PermissionPolicy.Allow
-	}
-	policyJSON, err := piadapter.MarshalPolicy(allow)
+	policyJSON, err := piadapter.MarshalPolicy(m.PermissionPolicy.AllowList())
 	if err != nil {
 		return HarnessLaunchCommand{}, err
 	}

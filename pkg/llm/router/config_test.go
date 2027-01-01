@@ -3,7 +3,12 @@ package router
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestRoleSpec_Candidates(t *testing.T) {
@@ -46,6 +51,102 @@ roles:
 	}
 	if cfg.Roles["research"].Primary != "claude-opus-4-7" {
 		t.Errorf("research.primary = %q", cfg.Roles["research"].Primary)
+	}
+}
+
+func TestParseConfig_AcceptsBareIDsAndTierObjects(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`version: 1
+roles:
+  reviewer:
+    description: "independent critic"
+    capabilities: [reasoning]
+    primary:
+      model: gpt-6.3-astra
+      effort: max
+      cost_per_mtok: {input: 8, output: 40}
+    secondary: claude-opus-5-6
+`))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	want := []string{"gpt-6.3-astra", "claude-opus-5-6"}
+	if got := cfg.Roles["reviewer"].Candidates(); !slices.Equal(got, want) {
+		t.Errorf("candidates = %v, want %v", got, want)
+	}
+}
+
+// A tier that is written down but names no model is a mistake, not an empty
+// rung: skipping it would quietly shorten the fallback chain.
+func TestParseConfig_RejectsTierWithoutModel(t *testing.T) {
+	for name, tier := range map[string]string{
+		"object without a model": "{effort: max}",
+		"empty model id":         `""`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseConfig([]byte("roles:\n  reviewer:\n    primary: gpt-6.3-astra\n    secondary: " + tier + "\n"))
+			if err == nil {
+				t.Fatal("expected an error for a tier without a model")
+			}
+			for _, want := range []string{"reviewer", "secondary"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// A key with nothing after it leaves the rung unset.
+func TestParseConfig_SkipsNullTier(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`roles:
+  reviewer:
+    primary: gpt-6.3-astra
+    secondary:
+    tertiary: claude-opus-5-6
+`))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	want := []string{"gpt-6.3-astra", "claude-opus-5-6"}
+	if got := cfg.Roles["reviewer"].Candidates(); !slices.Equal(got, want) {
+		t.Errorf("candidates = %v, want %v", got, want)
+	}
+}
+
+func TestConfig_MarshalsToAFileItCanRead(t *testing.T) {
+	want := &Config{
+		Version:     1,
+		DefaultRole: "reviewer",
+		Roles: map[string]RoleSpec{
+			"reviewer": {Primary: "gpt-6.3-astra", Tertiary: "claude-opus-5-6"},
+		},
+	}
+	data, err := yaml.Marshal(want)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	got, err := ParseConfig(data)
+	if err != nil {
+		t.Fatalf("ParseConfig of\n%s: %v", data, err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("round trip = %+v, want %+v", got, want)
+	}
+}
+
+// A Config built in code may leave Version unset, and the file it writes must
+// not then claim version 0.
+func TestConfig_MarshalsUnsetVersionAsMissing(t *testing.T) {
+	data, err := yaml.Marshal(&Config{Roles: map[string]RoleSpec{"reader": {Primary: "m"}}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	cfg, err := ParseConfig(data)
+	if err != nil {
+		t.Fatalf("ParseConfig of\n%s: %v", data, err)
+	}
+	if cfg.Version != 1 {
+		t.Errorf("version = %d, want 1", cfg.Version)
 	}
 }
 

@@ -97,6 +97,10 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-44** When a multi-persona gate requires lateral thinking, the system shall enforce it only after a review has run or failed, so a login that turns out to be missing skips the review instead of blocking on lateral thinking.
 
+**WFVALID-45** When RESEARCH is completed, the system shall require a `Prior lessons` heading in `RESEARCH-existing-solutions.md` with a `Searched:` and a `Found:` field and an answer after each one, repeats included, shall accept `none` as what was found, and shall reject empty answers, fenced examples and unfilled `<placeholder>` fields.
+
+**WFVALID-46** When a phase after RESEARCH is started, the system shall not re-check the Prior lessons section, so a session that completed RESEARCH before the requirement existed continues.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`

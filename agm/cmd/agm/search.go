@@ -101,7 +101,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Searching %d sessions from history...\n", len(sessions))
 
 	// Get list of archived sessions to filter results
-	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", nil)
+	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", adapter)
 	if err != nil {
 		ui.PrintError(err,
 			"Failed to list archived sessions",
@@ -185,32 +185,28 @@ func runSearch(cmd *cobra.Command, args []string) error {
 // buildSearchMetadata cross-references conversation history sessions against
 // the archived-sessions list, producing per-session metadata blobs for the LLM
 // search backend. Only conversation entries with a matching archived session
-// are included.
+// are included. History knows a session by its Claude conversation, and the
+// results go by AGM's own session ID.
 func buildSearchMetadata(sessions []*history.SessionHistory, archivedSessions []*session.ArchivedSession) []llm.SessionMetadata {
-	archivedIDs := make(map[string]bool)
-	for _, s := range archivedSessions {
-		archivedIDs[s.SessionID] = true
-	}
-	var sessionMetadata []llm.SessionMetadata
-	for _, s := range sessions {
-		if !archivedIDs[s.SessionID] {
-			continue
-		}
-		var archivedSession *session.ArchivedSession
-		for _, a := range archivedSessions {
-			if a.SessionID == s.SessionID {
-				archivedSession = a
-				break
+	byConversation := make(map[string]*session.ArchivedSession)
+	for _, archived := range archivedSessions {
+		for _, id := range []string{archived.SessionID, archived.ClaudeUUID} {
+			if _, known := byConversation[id]; id != "" && !known {
+				byConversation[id] = archived
 			}
 		}
-		if archivedSession == nil {
+	}
+	var sessionMetadata []llm.SessionMetadata
+	for _, conversation := range sessions {
+		archived, ok := byConversation[conversation.SessionID]
+		if !ok {
 			continue
 		}
 		sessionMetadata = append(sessionMetadata, llm.SessionMetadata{
-			SessionID: s.SessionID,
-			Name:      archivedSession.Name,
-			Tags:      archivedSession.Tags,
-			Project:   s.Project,
+			SessionID: archived.SessionID,
+			Name:      archived.Name,
+			Tags:      archived.Tags,
+			Project:   conversation.Project,
 		})
 	}
 	return sessionMetadata
@@ -230,7 +226,7 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 	case 1:
 		// Single result - show details and confirm
 		result := results[0]
-		archivedSession, err := findArchivedByID(result.SessionID)
+		archivedSession, err := findArchivedByID(adapter, result.SessionID)
 		if err != nil {
 			return err
 		}
@@ -269,7 +265,7 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 		// Load archived session details
 		var sessionInfos []ui.ArchivedSessionInfo
 		for _, result := range results {
-			archivedSession, err := findArchivedByID(result.SessionID)
+			archivedSession, err := findArchivedByID(adapter, result.SessionID)
 			if err != nil {
 				continue // Skip if not found
 			}
@@ -295,7 +291,7 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 		}
 
 		// Find and restore selected session
-		archivedSession, err := findArchivedByID(selectedID)
+		archivedSession, err := findArchivedByID(adapter, selectedID)
 		if err != nil {
 			return err
 		}
@@ -305,9 +301,9 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 }
 
 // findArchivedByID finds an archived session by session ID
-func findArchivedByID(sessionID string) (*session.ArchivedSession, error) {
+func findArchivedByID(adapter *dolt.Adapter, sessionID string) (*session.ArchivedSession, error) {
 	// Search both locations
-	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", nil)
+	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", adapter)
 	if err != nil {
 		return nil, err
 	}
