@@ -36,11 +36,14 @@
 
 **DOLTR-18** If a stored worker result cannot be decoded, then the storage adapter shall load the session without a result instead of failing the read.
 
+**DOLTR-19** When AGM stores a session with a resolved permission policy, the storage adapter shall round-trip the whole policy through the session metadata document, keeping a missing policy distinct from a policy without entries, and shall fail the read when the stored policy is null or cannot be decoded, because resume rebuilds the harness permission gate from it.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/legacy_spec_strictness_guardrails.feature`
 - Feature: `agm/test/bdd/features/harness_parity.feature`
 - No BDD change for DOLTR-16 to DOLTR-18, with reason: these are storage write rules with no session behavior of their own; `agm/internal/dolt/worker_result_store_test.go` checks them on SQLite and the in-memory store, and `agm/internal/dolt/worker_result_live_dolt_test.go` on a live Dolt server.
+- No BDD change for DOLTR-19, with reason: it is a storage rule; `agm/internal/dolt/sessions_sqlite_test.go` checks the round trip and `agm/internal/ops/agy_gate_resume_test.go` checks that a resumed session gets the gate it was created with.
 
 <!-- Last audited at: 2026-07-21 -->
 

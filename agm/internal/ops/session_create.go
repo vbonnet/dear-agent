@@ -617,7 +617,7 @@ func preparePiCreateRequest(req *CreateSessionRequest, sessionID string) (*Creat
 	if err != nil {
 		return nil, ErrStorageError("pi.authorization-extension", err)
 	}
-	policyJSON, err := piadapter.MarshalPolicy(req.Metadata.permissionPolicyAllow())
+	policyJSON, err := piadapter.MarshalPolicy(req.Metadata.PermissionPolicy.AllowList())
 	if err != nil {
 		return nil, ErrStorageError("pi.permission-policy", err)
 	}
@@ -634,13 +634,6 @@ func preparePiCreateRequest(req *CreateSessionRequest, sessionID string) (*Creat
 		return nil, ErrStorageError("pi.permission-policy-file", err)
 	}
 	return &prepared, nil
-}
-
-func (metadata CreateSessionMetadata) permissionPolicyAllow() []string {
-	if metadata.PermissionPolicy == nil {
-		return nil
-	}
-	return metadata.PermissionPolicy.Allow
 }
 
 func applyAgyCreateIdentity(m *manifest.Manifest, metadata *agysession.Metadata) {
@@ -777,6 +770,7 @@ func buildHarnessLaunchSpec(req *CreateSessionRequest, params *createSessionPara
 		MaxBudgetUSD:     req.MaxBudgetUSD,
 		ExtraAddDirs:     append([]string{}, req.ExtraAddDirs...),
 		ForwardTelemetry: req.ForwardTelemetry,
+		PermissionAllow:  req.Metadata.PermissionPolicy.AllowList(),
 
 		BypassCodexHookTrust: bypassCodexHookTrust,
 		CodexHookRoot:        codexHookRoot,

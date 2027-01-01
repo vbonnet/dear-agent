@@ -36,14 +36,9 @@ Three changes landed together to form a new merge pipeline:
    here; Git history holds them, and this is a living document an agent may
    read as a recipe.
 
-**Supervisor contract (what changed for burndown workers):**
-
-- **Do not rebase a branch just because it is behind `main`.** A squash merge puts the
-  flattened commit on top of current `main` regardless of how many commits `main` has
-  accumulated — drift is absorbed at merge time, not before. Rebasing "behind" branches
-  wastes CI cycles and is actively wrong.
-- **Only run `safe-rebase` when there are actual merge conflicts.** The conflict check
-  is sufficient; staleness is not.
+**Historical supervisor contract.** The conflict-only rebase rule assumed
+loose checks. For current strict checks and draft timing see
+[branch protection](../branch-protection.md#out-of-date-churn-and-the-merge-queue-question).
 
 **Merge-velocity health** (manual thresholds until ce-kf6j.3 adds automated telemetry):
 

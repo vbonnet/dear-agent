@@ -20,7 +20,8 @@ type CostEstimate struct {
 // CostReporter is the optional interface an AIExecutor can implement to
 // surface the cost of its last Generate call. The runner type-asserts on
 // it after each AI call; implementations that don't satisfy it are
-// treated as "cost unknown".
+// treated as "cost unknown". A runner makes its calls to such an executor
+// one at a time, so that each cost belongs to the call before it.
 //
 // Why optional: most existing executors don't track cost yet. Making
 // this a separate interface lets Phase 1 ship the budget surface
@@ -101,6 +102,17 @@ func (m *Meter) Charge(node *Node, cost CostEstimate, perNodeElapsed time.Durati
 	m.tokens += cost.Tokens
 	m.dollars += cost.Dollars
 
+	// Run-level ceilings — cumulative.
+	if m.MaxRunTokens > 0 && m.tokens > m.MaxRunTokens {
+		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run tokens %d > MaxRunTokens %d", m.tokens, m.MaxRunTokens)}
+	}
+	if m.MaxRunDollars > 0 && m.dollars > m.MaxRunDollars {
+		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run dollars $%.4f > MaxRunDollars $%.4f", m.dollars, m.MaxRunDollars)}
+	}
+	if m.MaxRunWallclock > 0 && m.Now().Sub(m.startedAt) > m.MaxRunWallclock {
+		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run wallclock %s > MaxRunWallclock %s", m.Now().Sub(m.startedAt), m.MaxRunWallclock)}
+	}
+
 	// Per-node ceiling.
 	if b := node.Budget; b != nil {
 		if b.MaxTokens > 0 && cost.Tokens > b.MaxTokens {
@@ -112,17 +124,6 @@ func (m *Meter) Charge(node *Node, cost CostEstimate, perNodeElapsed time.Durati
 		if b.MaxWallclock > 0 && perNodeElapsed > b.MaxWallclock {
 			return outcomeFromBudget(b, fmt.Sprintf("node wallclock %s > max_wallclock %s", perNodeElapsed, b.MaxWallclock))
 		}
-	}
-
-	// Run-level ceilings — cumulative.
-	if m.MaxRunTokens > 0 && m.tokens > m.MaxRunTokens {
-		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run tokens %d > MaxRunTokens %d", m.tokens, m.MaxRunTokens)}
-	}
-	if m.MaxRunDollars > 0 && m.dollars > m.MaxRunDollars {
-		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run dollars $%.4f > MaxRunDollars $%.4f", m.dollars, m.MaxRunDollars)}
-	}
-	if m.MaxRunWallclock > 0 && m.Now().Sub(m.startedAt) > m.MaxRunWallclock {
-		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run wallclock %s > MaxRunWallclock %s", m.Now().Sub(m.startedAt), m.MaxRunWallclock)}
 	}
 
 	return budgetOutcome{Action: "ok"}
@@ -166,14 +167,8 @@ type MeteredAIExecutor struct {
 	// per node. Optional; nil means no per-call logging.
 	Logger ChargeLogger
 
-	// CurrentNode is set by the runner immediately before Generate so
-	// the wrapper can read the per-node Budget. The runner sets it
-	// back to nil afterward; concurrent callers must wrap their own
-	// Meter, not share one.
-	CurrentNode *Node
-	// CurrentNodeStarted is set by the runner alongside CurrentNode
-	// so the wrapper can compute per-node elapsed wallclock for the
-	// budget check. Reset to zero between nodes.
+	// The runner sets these on a per-call copy of the wrapper.
+	CurrentNode        *Node
 	CurrentNodeStarted time.Time
 }
 
@@ -188,6 +183,10 @@ type ChargeLogger interface {
 // return ErrBudgetExceeded; the runner translates that into the right
 // node-state transition.
 func (m *MeteredAIExecutor) Generate(ctx context.Context, node *AINode, inputs, outputs map[string]string) (string, error) {
+	return m.generate(ctx, node, inputs, outputs, nil)
+}
+
+func (m *MeteredAIExecutor) generate(ctx context.Context, node *AINode, inputs, outputs map[string]string, run *Meter) (string, error) {
 	out, err := m.Inner.Generate(ctx, node, inputs, outputs)
 
 	// Even on error the inner executor may have spent tokens (LLM
@@ -202,6 +201,12 @@ func (m *MeteredAIExecutor) Generate(ctx context.Context, node *AINode, inputs, 
 	outcome := budgetOutcome{Action: "ok"}
 	if m.CurrentNode != nil && m.Meter != nil {
 		outcome = m.Meter.Charge(m.CurrentNode, cost, elapsed)
+		// A separately configured executor meter still owns its limits.
+		if run != nil && run != m.Meter {
+			if total := run.Charge(&Node{}, cost, 0); total.Action != "ok" {
+				outcome = total
+			}
+		}
 	}
 	if m.Logger != nil && m.CurrentNode != nil {
 		m.Logger.Charge(m.CurrentNode.ID, node.Model, cost)
@@ -249,4 +254,50 @@ func (s *SlogChargeLogger) Charge(nodeID, model string, cost CostEstimate) {
 		return
 	}
 	s.Writer.WriteCharge(fmt.Sprintf("$%.4f  %d tok  node=%s model=%s", cost.Dollars, cost.Tokens, nodeID, model))
+}
+
+// costChannel pairs each AI call with its reported cost. Initialize it on
+// first use, including for Runner literals, and release mu before waiting.
+func (r *Runner) costChannel() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.costTurn == nil {
+		r.costTurn = make(chan struct{}, 1)
+	}
+	return r.costTurn
+}
+
+// generateCharged makes one AI call for node and charges what it cost to the
+// run's budget and to the node's own.
+func (r *Runner) generateCharged(nc *nodeContext, node *Node, ai *AINode) (string, error) {
+	// Keep per-call metadata local, including for parallel loop iterations.
+	mx := MeteredAIExecutor{Inner: r.AI}
+	if configured, ok := r.AI.(*MeteredAIExecutor); ok {
+		mx = *configured
+	}
+	if mx.Meter == nil {
+		mx.Meter = r.Budget
+	}
+	if mx.Meter == nil && node.Budget != nil {
+		mx.Meter = NewMeter(0, 0, 0)
+	}
+	// LastCost describes only the latest call. Even an unmetered call can
+	// replace the cost a parallel node is about to read.
+	if _, ok := mx.Inner.(CostReporter); ok {
+		turn := r.costChannel()
+		select {
+		case turn <- struct{}{}:
+			defer func() { <-turn }()
+		case <-nc.ctx.Done():
+		}
+		if err := nc.ctx.Err(); err != nil {
+			return "", err
+		}
+	}
+	if mx.Meter == nil && mx.Logger == nil {
+		return mx.Inner.Generate(nc.ctx, ai, nc.inputs, nc.outputs)
+	}
+	mx.CurrentNode = node
+	mx.CurrentNodeStarted = time.Now()
+	return mx.generate(nc.ctx, ai, nc.inputs, nc.outputs, r.Budget)
 }
