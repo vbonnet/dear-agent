@@ -3,5 +3,5 @@ name: looks-for-hidden-threads
 expected_outcome: |
   What's pasted doesn't show the cause, so the first step is `pr-blockers 1312`
   and not a guess. Unresolved review threads are a possible cause: GitHub hides
-  them once they're outdated, and they still block. Nothing gets re-run, and
-  falling behind main is normal: one branch update at the end is all it needs.
+  them once they're outdated, and they still block. Nothing gets re-run. The
+  branch is updated once, at the end, because main keeps moving until then.
