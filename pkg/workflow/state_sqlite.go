@@ -429,7 +429,8 @@ func (s *SQLiteState) UpsertNode(ctx context.Context, rec NodeRecord) error {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (run_id, node_id) DO UPDATE SET
 		    state         = excluded.state,
-		    attempts      = excluded.attempts,
+		    attempts      = MAX(excluded.attempts, (SELECT count(*) FROM node_attempts
+		        WHERE run_id = excluded.run_id AND node_id = excluded.node_id)),
 		    role_used     = excluded.role_used,
 		    model_used    = excluded.model_used,
 		    tokens_used   = excluded.tokens_used,
@@ -450,7 +451,8 @@ func (s *SQLiteState) UpsertNode(ctx context.Context, rec NodeRecord) error {
 }
 
 // RecordAttempt inserts a row into node_attempts. One row per attempt;
-// retries appear as separate rows with incrementing attempt_no.
+// number attempts in insertion order across retries, iterations and resume.
+// Allocate in the INSERT so parallel iterations cannot claim the same number.
 func (s *SQLiteState) RecordAttempt(ctx context.Context, rec AttemptRecord) error {
 	if rec.RunID == "" || rec.NodeID == "" {
 		return fmt.Errorf("workflow: RecordAttempt: RunID and NodeID required")
@@ -463,9 +465,10 @@ func (s *SQLiteState) RecordAttempt(ctx context.Context, rec AttemptRecord) erro
 		    attempt_id, run_id, node_id, attempt_no, state, model_used,
 		    prompt_hash, response_hash, tokens_used, dollars_spent,
 		    started_at, finished_at, error_class, error_message
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, MAX(?, (SELECT COALESCE(MAX(attempt_no),0)+1 FROM node_attempts
+		    WHERE run_id=? AND node_id=?)), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		rec.AttemptID, rec.RunID, rec.NodeID, rec.AttemptNo, string(rec.State), rec.ModelUsed,
+		rec.AttemptID, rec.RunID, rec.NodeID, rec.AttemptNo, rec.RunID, rec.NodeID, string(rec.State), rec.ModelUsed,
 		rec.PromptHash, rec.ResponseHash, rec.TokensUsed, rec.DollarsSpent,
 		rec.StartedAt, nullableTime(rec.FinishedAt), rec.ErrorClass, rec.ErrorMessage,
 	)
