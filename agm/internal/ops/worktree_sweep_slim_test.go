@@ -118,6 +118,20 @@ func TestSweep_SlimsWhatItKeeps(t *testing.T) {
 	}
 }
 
+// A sweep runs after every pull, and reading the state of a large worktree takes
+// a while. One that is slim already must not cost that every time.
+func TestSweep_DoesNotReadTheFilesOfASlimWorktree(t *testing.T) {
+	const wt = "/wt/repo/unfinished"
+	f := unfinishedWorktree(wt)
+	f.cannotSlim = map[string]bool{wt: true}
+	if _, err := Sweep(slimOpts(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.editsRead) != 0 {
+		t.Errorf("looked for edits in %v", f.editsRead)
+	}
+}
+
 func TestSweep_ReportsAWorktreeThatCouldNotBeSlimmed(t *testing.T) {
 	const wt = "/wt/repo/unfinished"
 	f := unfinishedWorktree(wt)

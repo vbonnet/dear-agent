@@ -346,7 +346,12 @@ func slim(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse,
 	if opts.SlimAfter <= 0 || !unused(opts, deps, st, use) {
 		return
 	}
+	// Ordered by cost: reading every file's state is the slow part, and it is not
+	// needed for a worktree that an earlier sweep has slimmed.
 	if can, err := deps.CanSlim(st.Path); err != nil || !can {
+		return
+	}
+	if edited, err := deps.LastEdit(st.Path); err != nil || opts.now().Sub(edited) < opts.SlimAfter {
 		return
 	}
 	if opts.Execute {
@@ -360,9 +365,9 @@ func slim(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse,
 	res.Slimmed = append(res.Slimmed, st.Path)
 }
 
-// unused reports whether a kept worktree has been idle for opts.SlimAfter. Its
-// class does not settle that: a detached checkout gets its class before anyone
-// looked at who works in it.
+// unused reports whether nothing but an uncommitted edit can show use of a kept
+// worktree within opts.SlimAfter. Its class does not settle that: a detached
+// checkout gets its class before anyone looked at who works in it.
 func unused(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse) bool {
 	if st.Class == ClassActive || st.Class == ClassAwaitingInput ||
 		st.Locked && gitpkg.IsExplicitPreserve(st.LockReason) {
@@ -371,18 +376,11 @@ func unused(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUs
 	if _, _, known := use.verdict(opts, st.Path); known {
 		return false
 	}
-	if awaiting, _ := deps.AwaitingInput(st.Path); awaiting {
+	if opts.now().Sub(use.lastActivity[st.Path]) < opts.SlimAfter {
 		return false
 	}
-	edited, err := deps.LastEdit(st.Path)
-	if err != nil {
-		return false
-	}
-	last := use.lastActivity[st.Path]
-	if edited.After(last) {
-		last = edited
-	}
-	return opts.now().Sub(last) >= opts.SlimAfter
+	awaiting, _ := deps.AwaitingInput(st.Path)
+	return !awaiting
 }
 
 // worktreeUse is the evidence that something still uses a worktree, gathered

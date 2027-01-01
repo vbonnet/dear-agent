@@ -71,9 +71,11 @@ type fakeSweepDeps struct {
 	canSlimErr  map[string]error
 	slimErr     map[string]error
 	slimmed     []string
+	editsRead   []string
 }
 
 func (f *fakeSweepDeps) LastEdit(p string) (time.Time, error) {
+	f.editsRead = append(f.editsRead, p)
 	return f.lastEdit[p], f.lastEditErr[p]
 }
 func (f *fakeSweepDeps) CanSlim(p string) (bool, error) { return !f.cannotSlim[p], f.canSlimErr[p] }
