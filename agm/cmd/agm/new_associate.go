@@ -41,10 +41,8 @@ import (
 //     directly in its payload, backfills the UUID once Claude emits it. We never
 //     block readiness on UUID detection.
 //
-//  2. Write the readiness ready-file UNCONDITIONALLY. This is the signal the
-//     post-create flow blocks on; writing it from the spawner is what makes
-//     readiness deterministic — it no longer depends on an in-session subprocess
-//     ever running.
+//  2. Attempt to write the ready file even when UUID discovery fails. The
+//     spawner produces the signal directly and does not wait for it.
 //
 // All failures are non-fatal: the session is usable regardless, and downstream
 // tooling (the SessionStart hook, `agm sync`) reconciles the UUID later. The
@@ -123,9 +121,8 @@ func shortID(id string) string {
 	return id[:8]
 }
 
-// writeAssociationReadyFile writes the readiness ready-file that the post-create
-// flow waits on. This is the deterministic readiness signal — it depends on
-// nothing inside the spawned Claude session.
+// writeAssociationReadyFile publishes the spawner’s readiness signal. A failed
+// write warns the user and leaves the session running.
 func writeAssociationReadyFile(sessionName, manifestPath string) {
 	if err := readiness.CreateReadyFile(sessionName, manifestPath); err != nil {
 		debug.Log("Deterministic association: failed to write ready-file: %v", err)
