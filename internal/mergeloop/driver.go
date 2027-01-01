@@ -617,7 +617,7 @@ func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickRe
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_error", Detail: err.Error()})
 		return false
 	}
-	d.Tracker.RecordAction(pr.Number, StateBehind, now)
+	d.Tracker.RecordAction(pr.Number, StateBehind, d.now())
 	res.Rebased++
 	res.updatesInFlight++
 	d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebased"})
