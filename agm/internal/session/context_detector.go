@@ -86,6 +86,16 @@ var modelContextWindows = map[string]int{
 // Override in tests with t.TempDir().
 var statusLineDir = "/tmp/agm-context"
 
+// UseStatusLineDir points the statusline reader at dir and returns a function
+// that restores the previous directory. It exists for tests in other packages,
+// which must not read or write the shared /tmp/agm-context that live sessions
+// use; it is not safe to call from parallel tests.
+func UseStatusLineDir(dir string) (restore func()) {
+	previous := statusLineDir
+	statusLineDir = dir
+	return func() { statusLineDir = previous }
+}
+
 // statusLineStaleTTL is the maximum age of a statusline file before it is
 // skipped so the conversation-log fallback can provide fresher data.
 const statusLineStaleTTL = 30 * time.Second

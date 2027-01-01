@@ -1,6 +1,7 @@
 package dolt
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -59,8 +60,8 @@ func TestMockAdapter_GetSession_NotFound(t *testing.T) {
 	defer adapter.Close()
 
 	_, err := adapter.GetSession("nonexistent")
-	if err == nil {
-		t.Error("expected error for nonexistent session")
+	if !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("missing session error = %v, want ErrSessionNotFound", err)
 	}
 }
 
