@@ -6,6 +6,7 @@
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/taskmanager/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/retrospective/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/internal/validator/SPEC.md
+# RELATED-SPEC: pkg/reviewpersona/SPEC.md
 # RELATED-SPEC: wayfinder/cmd/wayfinder-session/statusread/SPEC.md
 # RELATED-SPEC: wayfinder/hooks/cmd/stop-wayfinder-guard/SPEC.md
 # RELATED-SPEC: wayfinder/coordinator/SPEC.md
@@ -48,3 +49,6 @@ Feature: Canonical Wayfinder command guardrails
     And active command guidance should use the canonical entrypoint
     And Wayfinder phase enumeration should expose the nine named phases
     And Wayfinder plugin should expose one root skill
+
+  Scenario: Require prior lessons at RESEARCH completion without reopening finished research
+    Then Wayfinder should reject missing or placeholder lessons, accept "Found: none" and let older sessions start DESIGN

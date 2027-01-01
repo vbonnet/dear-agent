@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/internal/mergeloop"
 )
 
 func writeStatus(t *testing.T, dir, content string) {
@@ -53,6 +55,9 @@ func TestLoadSession_InProgress(t *testing.T) {
 	}
 	if s.ID != "safepr-test" {
 		t.Errorf("session id = %q", s.ID)
+	}
+	if s.RiskLevel != "S" {
+		t.Errorf("risk level = %q, want the level the session was planned at", s.RiskLevel)
 	}
 	if s.ProjectPath == "" || !filepath.IsAbs(s.ProjectPath) {
 		t.Errorf("project path not absolute: %q", s.ProjectPath)
@@ -124,6 +129,28 @@ func TestValidate(t *testing.T) {
 			GhArgs: []string{"123"}}, "--comment"},
 		{"close delete-branch refused", Request{Verb: "close", Session: sess(),
 			GhArgs: []string{"123", "--comment", "done", "--delete-branch"}}, "irreversible"},
+		{"close explicit deletion refused", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "--comment=done", "--delete-branch=true"}}, "irreversible"},
+		{"close short deletion refused", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "-c", "done", "-d"}}, "irreversible"},
+		{"close clustered deletion refused", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "-dR", "o/r", "--comment=done"}}, "irreversible"},
+		{"close comment is text", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "-c", "-draft superseded"}}, ""},
+		{"close long comment is text", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "--comment", "-draft superseded"}}, ""},
+		{"close repo is text", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "-R", "-dev/repo", "-c", "done"}}, ""},
+		{"close long repo is text", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "--repo", "-dev/repo", "-c", "done"}}, ""},
+		{"close branch name after separator", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"-c", "done", "--", "-dev"}}, ""},
+		{"close separator as comment hides nothing", Request{Verb: "close", Session: sess(),
+			GhArgs: []string{"123", "-c", "--", "-d"}}, "irreversible"},
+		{"create separator as title hides nothing", Request{Verb: "create", Session: sess(),
+			GhArgs: []string{"--title", "--", "--web"}}, "browser"},
+		{"create draft allowed", Request{Verb: "create", Session: sess(),
+			GhArgs: []string{"-d", "--title", "work in progress"}}, ""},
 		{"reopen ok", Request{Verb: "reopen", Session: sess(),
 			GhArgs: []string{"123", "--comment", "CI event delivery recovery"}}, ""},
 		{"close with an inline comment", Request{Verb: "close", Session: sess(),
@@ -180,6 +207,36 @@ func TestTrailer(t *testing.T) {
 	if !strings.Contains(tr, "Wayfinder-Session: abc-123") ||
 		!strings.Contains(tr, "Wayfinder-Project: proj") {
 		t.Errorf("trailer = %q", tr)
+	}
+}
+
+func TestTrailerStatesRiskTierAndPlannedLevel(t *testing.T) {
+	const belowCritical = "critical work is planned at L or XL"
+	cases := []struct {
+		tier   mergeloop.RiskTier
+		reason string
+		level  string
+		want   string
+	}{
+		{mergeloop.TierRoutine, "", "S", "\nRisk-Tier: routine\nWayfinder-Risk-Level: S"},
+		{mergeloop.TierCritical, "touches x", "L", "\nRisk-Tier: critical (touches x)\nWayfinder-Risk-Level: L"},
+		{mergeloop.TierCritical, "touches x", "M", "\nRisk-Tier: critical (touches x)\nWayfinder-Risk-Level: M (" + belowCritical + ")"},
+		{mergeloop.TierCritical, "touches x", "", "\nRisk-Tier: critical (touches x)"},
+	}
+	for _, tc := range cases {
+		s := sess()
+		s.RiskLevel = tc.level
+		if got, want := s.PlannedBelowCritical(), tc.level == "S" || tc.level == "M"; got != want {
+			t.Errorf("PlannedBelowCritical() at %q = %v, want %v", tc.level, got, want)
+		}
+		r := Request{Verb: "create", Session: s, RiskTier: tc.tier, RiskReason: tc.reason}
+		if got := r.Trailer(); !strings.HasSuffix(got, tc.want) {
+			t.Errorf("%s at %q: trailer = %q, want it to end %q", tc.tier, tc.level, got, tc.want)
+		}
+		r.Verb = "close"
+		if got := r.Trailer(); strings.Contains(got, "Risk") {
+			t.Errorf("close trailer carries risk: %q", got)
+		}
 	}
 }
 

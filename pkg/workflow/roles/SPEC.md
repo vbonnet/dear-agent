@@ -16,11 +16,17 @@ satisfies override, capability, capacity, and budget constraints.
 
 **WORKFLOW-ROLES-PKG-03** When no explicit or local role file exists, the system shall prefer the user-level role file before built-in roles.
 
-**WORKFLOW-ROLES-PKG-04** When no role files are found, the system shall return the built-in registry and source marker `<builtin>`.
+**WORKFLOW-ROLES-PKG-04** When no role files are found, the system shall return the shipped `config/roles.yaml` as the built-in registry, with source marker `<builtin>`.
 
 **WORKFLOW-ROLES-PKG-05** When a registry role has no primary, secondary, or tertiary tier, the system shall reject the registry.
 
 **WORKFLOW-ROLES-PKG-06** When a registry tier lacks a model id, the system shall reject the registry.
+
+**WORKFLOW-ROLES-PKG-15** When a tier is written as a bare model id, the system shall load it as a tier with that model and no other settings.
+
+**WORKFLOW-ROLES-PKG-16** When a roles file is read, the system shall default a missing, empty or null version to 1 and reject every other value except the YAML integer 1, including zero, floats and strings.
+
+**WORKFLOW-ROLES-PKG-17** When a registry names a default role, the system shall reject the registry unless that role is defined in it.
 
 **WORKFLOW-ROLES-PKG-07** When role names are listed, the system shall return them in deterministic alphabetical order.
 
@@ -40,4 +46,6 @@ satisfies override, capability, capacity, and budget constraints.
 
 ## BDD Traceability
 
-- `agm/test/bdd/features/workflow_package_guardrails.feature` enforces that this package keeps co-located SPEC coverage.
+- Feature: `agm/test/bdd/features/workflow_package_guardrails.feature`
+- Package tests: `pkg/workflow/roles/registry_test.go`
+- Test consequence: Deterministic unit test `TestCmdValidateAgreesWithRouter` in `cmd/workflow-roles/main_test.go` fails when `workflow-roles validate` and the router disagree on a schema version or a default role.

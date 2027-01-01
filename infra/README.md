@@ -265,12 +265,12 @@ be reported as reconciled.
 set -euo pipefail
 ruleset_address='module.managed_repos["dear-agent"].github_repository_ruleset.branch_protection'
 state="$(tofu state show -no-color "$ruleset_address")"
-printf '%s\n' "$state" | grep -Eq '^[[:space:]]*repository[[:space:]]*=[[:space:]]*"dear-agent"$'
+grep -Eq '^[[:space:]]*repository[[:space:]]*=[[:space:]]*"dear-agent"$' <<<"$state"
 # Assert both identifiers. `ruleset_id` is the provider's GitHub ID attribute
 # and `id` is the resource address the module output reads, so asserting only
 # one would let a rename or rebind of the other pass unnoticed.
-printf '%s\n' "$state" | grep -Eq '^[[:space:]]*ruleset_id[[:space:]]*=[[:space:]]*18061003$'
-printf '%s\n' "$state" | grep -Eq '^[[:space:]]*id[[:space:]]*=[[:space:]]*"18061003"$'
+grep -Eq '^[[:space:]]*ruleset_id[[:space:]]*=[[:space:]]*18061003$' <<<"$state"
+grep -Eq '^[[:space:]]*id[[:space:]]*=[[:space:]]*"18061003"$' <<<"$state"
 
 # Exit 0 means state, configuration, and refreshed provider state agree.
 tofu plan -detailed-exitcode -no-color

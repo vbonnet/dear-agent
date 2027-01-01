@@ -17,6 +17,7 @@ import (
 
 	"github.com/vbonnet/dear-agent/agm/internal/circuitbreaker"
 	"github.com/vbonnet/dear-agent/agm/internal/codexhooks"
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 	"github.com/vbonnet/dear-agent/agm/internal/shellquote"
 	"github.com/vbonnet/dear-agent/agm/internal/tmux"
 	"github.com/vbonnet/dear-agent/pkg/override"
@@ -298,7 +299,7 @@ func TestMain(m *testing.M) {
 		delete(testCapabilityStore, capability.ID)
 		return nil
 	}
-	code := m.Run()
+	code := agygate.RunIsolated(m.Run)
 	scheduleHandoffExpiry = original
 	currentLaunchAdmission = originalAdmission
 	issueLaunchCapability = originalIssueCapability
