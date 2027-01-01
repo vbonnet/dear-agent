@@ -498,6 +498,19 @@ func isLockActive(activeSessions map[string]bool, reason string) bool {
 	return false
 }
 
+// asksToPreserve reports whether somebody locked a worktree to keep it, by a word
+// for that or in a sentence of their own. Tools leave locks too, and never take
+// them off: git's default reason, a session ID, a process ID.
+func asksToPreserve(reason string) bool {
+	reason = strings.TrimSpace(reason)
+	if gitpkg.IsExplicitPreserve(reason) {
+		return true
+	}
+	byTool := reason == "added with --lock" ||
+		strings.HasPrefix(reason, "session:") || strings.HasPrefix(reason, "safe-pr-owned:")
+	return !byTool && strings.ContainsAny(reason, " \t")
+}
+
 // processExists reports whether a process with the given pid is alive.
 func processExists(pid int) bool {
 	if pid <= 0 {
@@ -526,7 +539,7 @@ func ownershipClass(opts SweepOptions, dw DiscoveredWorktree, selfPath string) (
 		return ClassActive, "live-session", true
 	case dw.Locked && isLockActive(opts.ActiveSessions, dw.LockReason):
 		return ClassActive, "locked-active-session", true
-	case dw.Locked && gitpkg.IsExplicitPreserve(dw.LockReason):
+	case dw.Locked && asksToPreserve(dw.LockReason):
 		return ClassUnknown, "locked-preserved:" + dw.LockReason, true
 	case dw.Branch == "":
 		return ClassUnknown, "detached-head", true
