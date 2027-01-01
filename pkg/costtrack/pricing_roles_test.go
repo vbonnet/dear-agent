@@ -1,7 +1,6 @@
 package costtrack
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,18 +33,20 @@ func TestRoleModelsChargeCachedTokens(t *testing.T) {
 	}
 }
 
-// Pi and OpenRouter put the vendor in front of a model's name.
+// Pi and OpenRouter put the vendor in front of a model's name. They spell
+// Claude's version differently: Pi writes 5-6, OpenRouter 5.6.
 func TestRoleModelsCostTheSameWithTheirVendorNamed(t *testing.T) {
-	for _, qualified := range []string{
-		"anthropic/claude-opus-5-6",
-		"anthropic/claude-sonnet-5-6",
-		"openai/gpt-6.3-astra",
-		"openai/gpt-6-luna",
-		"google/gemini-4-carbon",
-		"google/gemini-4-neon",
-		"google/gemini-4-hydrogen",
+	for qualified, bare := range map[string]string{
+		"anthropic/claude-opus-5-6":   "claude-opus-5-6",
+		"anthropic/claude-opus-5.6":   "claude-opus-5-6",
+		"anthropic/claude-sonnet-5-6": "claude-sonnet-5-6",
+		"anthropic/claude-sonnet-5.6": "claude-sonnet-5-6",
+		"openai/gpt-6.3-astra":        "gpt-6.3-astra",
+		"openai/gpt-6-luna":           "gpt-6-luna",
+		"google/gemini-4-carbon":      "gemini-4-carbon",
+		"google/gemini-4-neon":        "gemini-4-neon",
+		"google/gemini-4-hydrogen":    "gemini-4-hydrogen",
 	} {
-		_, bare, _ := strings.Cut(qualified, "/")
 		want, ok := GetPricing(bare)
 		assert.True(t, ok, bare)
 		got, ok := GetPricing(qualified)

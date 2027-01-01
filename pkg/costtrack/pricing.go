@@ -162,12 +162,14 @@ var ModelAliases = map[string]string{
 // PricingTable maps model IDs to pricing
 var PricingTable = map[string]Pricing{
 	// Models config/roles.yaml names; prices in pricing_roles.go, except
-	// gpt-6-luna, which is below. The names with a vendor in front are the
-	// OpenRouter and Pi spellings.
+	// gpt-6-luna, which is below. Pi and OpenRouter put the vendor in front;
+	// for Claude, Pi writes 5-6 and OpenRouter 5.6.
 	"claude-opus-5-6":             ClaudeOpus56,
 	"anthropic/claude-opus-5-6":   ClaudeOpus56,
+	"anthropic/claude-opus-5.6":   ClaudeOpus56,
 	"claude-sonnet-5-6":           ClaudeSonnet56,
 	"anthropic/claude-sonnet-5-6": ClaudeSonnet56,
+	"anthropic/claude-sonnet-5.6": ClaudeSonnet56,
 	"gpt-6.3-astra":               GPT63Astra,
 	"openai/gpt-6.3-astra":        GPT63Astra,
 	"gemini-4-carbon":             Gemini4Carbon,
