@@ -13,8 +13,6 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const macOS = "macos-latest"
-
 // Drafts must not take a Mac, and marking one ready must start the macOS tests.
 // The required macOS check has to be missing on a draft: GitHub counts a skipped
 // check as passed, so a skipped job would let a pull request merge untested.
@@ -67,9 +65,15 @@ func TestMacCheckReadsEveryKindOfWorkflow(t *testing.T) {
 		"pull_request_target":           {"on: pull_request_target\n" + always, false},
 		"Mac added by include":          {ready + strings.Replace(matrix, "ubuntu-latest, macos-latest]%s", "ubuntu-latest], include: [{os: macos-latest}]", 1), false},
 		"self-hosted Mac":               {ready + "jobs: {j: {runs-on: [self-hosted, macOS]}}", false},
+		"Mac with a version":            {ready + strings.ReplaceAll(always, "macos-latest", "macos-15"), false},
+		"only one shard left out":       {ready + strings.Replace(strings.Replace(waits, "{os: [", "{shard: [1, 2], os: [", 1), `\"}]`, `\", \"shard\": 1}]`, 1), false},
+		"runner from elsewhere":         {ready + "jobs: {j: {runs-on: '${{ needs.pick.outputs.runner }}'}}", false},
+		"runner from an anchor":         {ready + "env: {RUNNER: &mac macos-latest}\njobs: {j: {runs-on: *mac}}", false},
 		"Mac for a reusable workflow":   {ready + "jobs: {j: {uses: ./.github/workflows/go-ci-reusable.yml, with: {os: macos-latest}}}", false},
 		"no events":                     {plain, false},
 		"draft left out":                {ready + waits, true},
+		"draft left out, version":       {ready + strings.ReplaceAll(waits, "macos-latest", "macos-15"), true},
+		"draft keeps Windows":           {ready + strings.Replace(waits, "[ubuntu-latest,", "[ubuntu-latest, windows-latest,", 1), true},
 		"no pull request":               {"on: [push, schedule]\n" + plain, true},
 		"no Mac":                        {"on: pull_request\njobs: {j: {runs-on: ubuntu-latest}}", true},
 	} {
@@ -82,12 +86,12 @@ func TestMacCheckReadsEveryKindOfWorkflow(t *testing.T) {
 }
 
 type macJob struct {
-	RunsOn   yaml.Node `yaml:"runs-on"`
-	With     yaml.Node
+	RunsOn   any `yaml:"runs-on"`
+	With     any
 	Strategy struct {
 		Matrix struct {
 			OS, Exclude yaml.Node
-			Other       map[string]yaml.Node `yaml:",inline"`
+			Other       map[string]any `yaml:",inline"`
 		}
 	}
 }
@@ -114,17 +118,18 @@ func checkMacJobs(t *testing.T, raw []byte) (jobs, problems []string) {
 		}
 		for name, job := range wf.Jobs {
 			matrix := job.Strategy.Matrix
-			if mentionsMac(t, job.RunsOn, job.With, matrix.Other) {
-				problems = append(problems, name+" gets a Mac without matrix.os, so drafts do too")
+			if isMac(job.RunsOn) || isMac(job.With) || isMac(matrix.Other) || isUnreadable(job.RunsOn) || isUnreadable(matrix.Other) {
+				problems = append(problems, name+" can get a Mac without matrix.os, so drafts can too")
 				continue
 			}
 			ready := matrixSystems(t, matrix.OS, matrix.Exclude, "false")
-			if !slices.Contains(ready, macOS) {
+			others := slices.DeleteFunc(slices.Clone(ready), func(system string) bool { return isMac(system) })
+			if slices.Equal(others, ready) {
 				continue
 			}
 			jobs = append(jobs, name)
-			if got := matrixSystems(t, matrix.OS, matrix.Exclude, "true"); !slices.Equal(got, []string{"ubuntu-latest"}) {
-				problems = append(problems, fmt.Sprintf("%s covers %v on a draft, want only Linux", name, got))
+			if got := matrixSystems(t, matrix.OS, matrix.Exclude, "true"); !slices.Equal(got, others) {
+				problems = append(problems, fmt.Sprintf("%s covers %v on a draft, want %v", name, got, others))
 			}
 			// Pushes, schedules and manual runs have no pull request.
 			if got := matrixSystems(t, matrix.OS, matrix.Exclude, ""); !slices.Equal(got, ready) {
@@ -179,21 +184,15 @@ func eventFilters(on yaml.Node) (map[string]eventFilter, error) {
 	return filters, nil
 }
 
-func mentionsMac(t *testing.T, values ...any) bool {
-	t.Helper()
-	for _, value := range values {
-		if node, ok := value.(yaml.Node); ok && node.Kind == 0 {
-			continue
-		}
-		text, err := yaml.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(strings.ToLower(string(text)), "macos") {
-			return true
-		}
-	}
-	return false
+// isMac reports whether a runner label, or any label in a setting, is a Mac's.
+func isMac(value any) bool {
+	return strings.Contains(strings.ToLower(fmt.Sprint(value)), "macos")
+}
+
+// isUnreadable reports whether a setting takes its value from outside the matrix.
+func isUnreadable(value any) bool {
+	text := fmt.Sprint(value)
+	return strings.Contains(text, "${{") && !strings.Contains(text, "matrix.")
 }
 
 // matrixSystems returns the systems that GitHub makes jobs for when
@@ -203,10 +202,11 @@ func matrixSystems(t *testing.T, axis, exclude yaml.Node, draft string) []string
 	t.Helper()
 	var systems []string
 	decodeMatrix(t, axis, draft, &systems)
-	var excluded []struct{ OS string }
+	var excluded []map[string]any
 	decodeMatrix(t, exclude, draft, &excluded)
 	return slices.DeleteFunc(systems, func(system string) bool {
-		return slices.ContainsFunc(excluded, func(entry struct{ OS string }) bool { return entry.OS == system })
+		// An entry that also names a shard leaves the other shards in.
+		return slices.ContainsFunc(excluded, func(entry map[string]any) bool { return len(entry) == 1 && entry["os"] == system })
 	})
 }
 
