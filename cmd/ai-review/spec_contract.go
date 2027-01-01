@@ -82,8 +82,8 @@ const (
 	maxSemanticCandidates      = 1024
 	maxSemanticShardCandidates = 128
 	maxSemanticShards          = 8
-	maxSemanticShardBytes      = 256 * 1024
-	maxSemanticIndexBytes      = 2 * 1024 * 1024
+	maxSemanticShardBytes      = 288 * 1024
+	maxSemanticIndexBytes      = maxSemanticShards * maxSemanticShardBytes
 	maxSemanticVerdictBytes    = 64 * 1024
 	maxSemanticRationaleBytes  = 64
 	maxConcurrentSemanticCalls = 4

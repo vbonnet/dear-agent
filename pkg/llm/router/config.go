@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 
-	"gopkg.in/yaml.v3"
+	"github.com/vbonnet/dear-agent/pkg/workflow/roles"
 )
 
 // RoleSpec is the chain of models the router will try for one role.
@@ -34,10 +34,12 @@ func (s RoleSpec) Candidates() []string {
 	return out
 }
 
-// Config is the on-disk shape of config/roles.yaml. Version lets us
-// evolve the schema without silently misreading an older file.
+// Config is what the router needs from a roles file: each role's models in
+// order. Effort, context and cost stay with pkg/workflow/roles. Marshaled, it
+// is a valid roles file of bare model ids; read one with ParseConfig, which
+// also takes tier objects.
 type Config struct {
-	Version     int                 `yaml:"version"`
+	Version     int                 `yaml:"version,omitempty"`
 	DefaultRole string              `yaml:"default_role,omitempty"`
 	Roles       map[string]RoleSpec `yaml:"roles"`
 }
@@ -61,34 +63,33 @@ func LoadConfig(path string) (*Config, error) {
 // ParseConfig parses roles config YAML from a byte slice. Useful for
 // tests and for callers that have already loaded the file themselves
 // (e.g. an embedded fs).
+//
+// The file format and its checks belong to pkg/workflow/roles. Loading through
+// it keeps this package from refusing a file that `workflow-roles validate`
+// accepts, or the reverse.
 func ParseConfig(data []byte) (*Config, error) {
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	reg, err := roles.LoadBytes(data)
+	if err != nil {
 		return nil, err
 	}
-	if cfg.Version == 0 {
-		// Treat missing version as v1; bump only when an incompatible
-		// change ships.
-		cfg.Version = 1
+	cfg := &Config{
+		Version:     reg.Version,
+		DefaultRole: reg.DefaultRole,
+		Roles:       make(map[string]RoleSpec, len(reg.Roles)),
 	}
-	if cfg.Version != 1 {
-		return nil, fmt.Errorf("unsupported roles config version: %d (this binary supports 1)", cfg.Version)
-	}
-	if cfg.Roles == nil {
-		cfg.Roles = map[string]RoleSpec{}
-	}
-	if cfg.DefaultRole != "" {
-		if _, ok := cfg.Roles[cfg.DefaultRole]; !ok {
-			return nil, fmt.Errorf("default_role %q is not defined in roles", cfg.DefaultRole)
+	for name, role := range reg.Roles {
+		cfg.Roles[name] = RoleSpec{
+			Primary:   modelOf(role.Primary),
+			Secondary: modelOf(role.Secondary),
+			Tertiary:  modelOf(role.Tertiary),
 		}
 	}
-	for name, spec := range cfg.Roles {
-		if name == "" {
-			return nil, fmt.Errorf("empty role name")
-		}
-		if len(spec.Candidates()) == 0 {
-			return nil, fmt.Errorf("role %q: no model candidates configured", name)
-		}
+	return cfg, nil
+}
+
+func modelOf(tier *roles.Tier) string {
+	if tier == nil {
+		return ""
 	}
-	return &cfg, nil
+	return tier.Model
 }
