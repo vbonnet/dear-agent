@@ -40,6 +40,9 @@
          projection first. -->
     <string>--cap</string>
     <string>150</string>
+    <!-- Two clean reviews of the current code stand in for a person here
+         (docs/policies/autonomous-merge.ai.md). -->
+    <string>--require-reviews</string>
   </array>
 
   <key>EnvironmentVariables</key>

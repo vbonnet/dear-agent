@@ -66,7 +66,7 @@
 //	emergency → pause new worker spawns + escalate to the Meta-Orchestrator
 //
 // Critical+ incidents emit a DEAR retro (ResourceIncidentRetro) so the
-// Define→Execute→Audit→Retro narrative of each incident lands in the trail.
+// Definitions→Enforcement→Audit→Retro narrative of each incident lands in the trail.
 // The reaper's seams (ResourceReclaimer, SessionArchiver, SpawnGate,
 // PressureEscalator) are each optional and back onto AGM adapters in
 // production.

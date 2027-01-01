@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vbonnet/dear-agent/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -561,6 +562,7 @@ func TestStageDoesNotWriteThroughAStagingRootReplacement(t *testing.T) {
 }
 
 func TestAllocatorFailureLeavesAnUnverifiedReplacementUntouched(t *testing.T) {
+	testutil.EnforceFilePermissions(t)
 	fixture := newFixtureInputs(t)
 	replacementRan := false
 	var mutationError error

@@ -1,6 +1,6 @@
 # Skill Lint Package Specification
 
-<!-- Last audited at: 2026-07-18 -->
+<!-- Last audited at: 2026-12-26 -->
 
 ## Overview
 
@@ -14,7 +14,9 @@ prompts retain Claude model/effort and tool-declaration policy.
 Optional `content-hash` metadata is accepted as opaque input; this package does
 not attest it or use it to distinguish separately authored skill owners.
 Content defects are `Violation` values, while Git and file failures are Go
-errors.
+errors. The package's tests also run the shell commands that this repository's
+own skills give an agent, and check that a skill's eval cases can be loaded.
+The linter looks at neither, and no test calls a model.
 
 ## EARS Requirements
 
@@ -56,6 +58,21 @@ errors.
 
 **SKILLLINT-PKG-19** When a contained tracked skill symlink is checked, the system shall allow it as a discovery alias only when its resolved target is the one tracked regular-file canonical `SKILL.md` owner for that skill name; an untracked target, a tracked non-`SKILL.md` target, or a different owner shall produce an alias-target violation.
 
+**SKILLLINT-PKG-20** When the tests run a command from a skill, the tests shall take its text from `SKILL.md`, so that what an agent copies is what is tested.
+
+**SKILLLINT-PKG-21** When the scoring command in `hill-climb-judgment` gets predictions that don't cover each case exactly once, or a wrong answer without a cost, the command shall stop with an error.
+
+**SKILLLINT-PKG-22** When the holdout command in `hill-climb-judgment` splits a set of cases, the command shall put each group whole on one side, on the same side every time, with two to four in ten groups in the holdout.
+
+**SKILLLINT-PKG-23** When a skill in `.claude/skills` has no eval case and is not on the list of skills that had none when this check was added, the tests shall fail.
+
+**SKILLLINT-PKG-24** When a skill on that list gets an eval case, the tests shall fail until the skill is taken off the list, so that the list can only get shorter.
+
+**SKILLLINT-PKG-25** When an eval case lacks a non-empty prompt, an expected outcome or a grader, or carries another name than its folder, the tests shall fail.
+
+**SKILLLINT-PKG-26** When an eval prompt names an input file that the setup script does not place or an input directory that the script leaves empty, the tests shall fail.
+
 ## BDD Traceability
 
-- `agm/test/bdd/features/plugin_skill_package_guardrails.feature` enforces that this package keeps co-located SPEC coverage.
+- Feature: `agm/test/bdd/features/skill_contract_guardrails.feature`
+- Feature: `agm/test/bdd/features/plugin_skill_package_guardrails.feature`

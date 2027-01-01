@@ -354,7 +354,7 @@ func (a *AutoResourceReaper) recordReaction(ctx context.Context, snap ResourceSn
 }
 
 // ResourceIncident captures a memory-pressure event for a DEAR retro
-// (Define → Execute → Audit → Retro, per CONTEXT.md). Before/After bracket the
+// (Definitions → Enforcement → Audit → Retro, per CONTEXT.md). Before/After bracket the
 // remediation so the Audit phase can report whether pressure actually dropped.
 type ResourceIncident struct {
 	Level   PressureLevel
@@ -375,10 +375,13 @@ func (inc ResourceIncident) pressureDropped() bool {
 // record. The four phases map to payload keys so an Auditor (or a human
 // reading the trail) gets a self-contained narrative of one incident:
 //
-//	Define  — what tripped the level and the metric values
-//	Execute — which graduated actions the reaper ran
-//	Audit   — did the remediation move the metrics
-//	Retro   — the lesson / recommended follow-up
+//	define  — what tripped the level and the metric values
+//	execute — which graduated actions the reaper ran
+//	audit   — did the remediation move the metrics
+//	retro   — the lesson / recommended follow-up
+//
+// The define and execute keys predate the Definitions/Enforcement names and
+// stay as they are so stored trails remain readable (ADR-035).
 //
 // Findings flow back to the roadmap via the Meta-Orchestrator (CONTEXT.md
 // §DEAR), so the record kind is stable and greppable.

@@ -9,8 +9,8 @@ name: Main Health Watchdog
 # workflow. This one fires on the FIRST red, covers every workflow that gates
 # main, and files an incident brief with an escape classification and a
 # prevention-vs-cure calculation. The brief becomes a DEAR retro once whoever
-# fixes the failure appends the Execute and Audit sections — at detection time
-# only Define is knowable, so claiming a completed retrospective would be a
+# fixes the failure appends the Enforcement and Audit sections — at detection time
+# only Definitions is knowable, so claiming a completed retrospective would be a
 # claim the policy can check. They overlap on "main is red" and are
 # deliberately left separate for now — consolidating them is ce-xulg.13.
 #
@@ -249,9 +249,10 @@ jobs:
 
             3. Post one comment on the brief holding: the diagnosis, the exact
                change that fixes the failure, the prevention from step 2, and what
-               you could not establish. Do not fill in `Execute` or `Audit` — those
-               record work that landed, and nothing has landed until a human
-               delivers it. Say explicitly that delivery is outstanding.
+               you could not establish. Do not fill in `Enforcement` (`Execute` on
+               older briefs) or `Audit` — those record work that landed, and
+               nothing has landed until a human delivers it. Say explicitly that
+               delivery is outstanding.
                Begin the comment with this exact line, on its own, if and only if
                you established what broke:
 

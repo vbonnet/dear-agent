@@ -509,6 +509,10 @@ func (s *SQLiteStore) ListProposals(ctx context.Context, filter ProposalFilter) 
 		patch, state, proposed_at, decided_at, decided_by, decision_note
 		FROM audit_proposals WHERE 1=1 `)
 	args := []any{}
+	if filter.Repo != "" {
+		q.WriteString(` AND audit_run_id IN (SELECT audit_run_id FROM audit_runs WHERE repo = ?)`)
+		args = append(args, filter.Repo)
+	}
 	if filter.AuditRunID != "" {
 		q.WriteString(` AND audit_run_id = ?`)
 		args = append(args, filter.AuditRunID)

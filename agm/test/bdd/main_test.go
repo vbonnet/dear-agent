@@ -115,6 +115,7 @@ func RegisterScenarioDefinitions(ctx *godog.ScenarioContext) {
 	steps.RegisterLocalDevelopmentGuardrailSteps(ctx)
 	steps.RegisterCIHealthEscapeAnalysisSteps(ctx)
 	steps.RegisterDocRefLintSteps(ctx)
+	steps.RegisterVulnerabilityPolicySteps(ctx)
 	steps.RegisterModelFamilyParitySteps(ctx)
 	steps.RegisterMCPCommandGuardrailSteps(ctx)
 	steps.RegisterObservabilityPackageGuardrailSteps(ctx)

@@ -40,10 +40,21 @@ hash-verified inside Build & Test is a build input too. See
 
 Required-status workflow. Core test jobs:
 
-- **Build & Test** — runs `go test -race -count=1 ./...` on Ubuntu and
-  macOS. The job always runs so both required contexts are reported; its
-  *steps* run on every PR that touches a build input, and skip on a pure
-  documentation PR, which cannot change what it produces.
+- **Tests (os, n of 2)** — runs every package with `go test -count=1`, with
+  `-race` on Ubuntu, split over two machines on Ubuntu and two on macOS.
+  [`cmd/test-shard`](../../cmd/test-shard) decides the split, and each package
+  is in exactly one shard. The second shard also builds, vets and lints. Each
+  shard restores a Go cache of its own, which only runs outside pull requests
+  save: daily, from scratch, and when `go.sum` changes. A pure documentation PR
+  skips these jobs, because it cannot change what they produce. A push to `main`
+  skips the macOS shards when exactly the same files passed them on the merged
+  PR; the daily run always covers both systems. A draft runs on Linux only.
+  Marking it ready starts CI again with macOS, and so does every push after
+  that. To test a draft on macOS, start the workflow by hand on its branch.
+- **Build & Test** — the two required contexts. It always runs and passes only
+  when every shard passed or nothing that builds had changed. On a draft,
+  `Build & Test (macos-latest)` is missing, not skipped: a missing required
+  check blocks the merge, and a skipped one doesn't.
 - **CI Gateway** — aggregate summary of the path-scoped jobs, and a **required
   status check** (`.github/rulesets/main.json`). Fails if any upstream job
   failed or was cancelled, and *also* fails if a job was skipped when the
@@ -53,7 +64,8 @@ Required-status workflow. Core test jobs:
 - **Integration Tests (affected)** — PR-only. Uses
   [`cmd/test-affected`](../../cmd/test-affected) to compute which
   `-tags=integration` test packages are reachable from the PR's diff and
-  runs only those. Empty result = clean pass. See
+  runs only those. Empty result = clean pass. It restores the Go cache of the
+  first Linux test shard and saves none. See
   [ADR-028](../../docs/adr/ADR-028-smart-integration-test-selection.md)
   for the algorithm and trust boundaries; `make test-affected-print`
   shows the live decision locally.

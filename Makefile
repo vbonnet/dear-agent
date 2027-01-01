@@ -723,9 +723,8 @@ deploy-status: build-dear-deploy build-write-guards
 # old hash-only detector remains available as `make drift-check-legacy`.
 drift-check: deploy-status
 
-# Build babysit-prs: the serial PR updater + merger that works around the
-# "every merge makes remaining PRs BEHIND" problem from requiresLinearHistory=true.
-# For each open PR: gh pr update-branch --rebase (if BEHIND), then safe-merge.
+# Build babysit-prs. It skips drafts and updates eligible behind PRs
+# before attempting safe-merge under strict required checks.
 # Backpressure: exits if open-PR count > --cap (default 50). See ce-5w0i.
 build-babysit-prs:
 	@echo "Building babysit-prs..."
@@ -747,7 +746,7 @@ install-external-pr-reviewer: build-external-pr-reviewer
 	$(call install-go-bin,bin/external-pr-reviewer)
 
 # Build mergeloop: the Ralph Wiggum persistent PR-merge loop (ADR-029). Drives
-# every open PR toward MERGED with zero human mechanics — rebases behind
+# eligible non-draft PRs toward MERGED. It rebases behind
 # branches, spawns agents to fix CI/conflicts (--enable-agents), and delegates
 # the squash-merge to safe-merge. Escalates only for policy blocks. See
 # internal/mergeloop and ce-sbnd.
@@ -853,8 +852,13 @@ install-dear-deploy: build-dear-deploy
 # Deploy every artifact in deploy/manifest.yaml to the host. The write-guard
 # hooks are compiled first (their source is the built binary under bin/), then
 # dear-deploy atomically syncs anything that has drifted. Idempotent.
+#
+# The post-merge hook is not in the manifest, because where git looks for it and
+# whether the installed one may be replaced depend on the host. Its installer
+# knows both. The hook runs this target after a merge, so it keeps itself current.
 dear-deploy-sync: build-dear-deploy build-write-guards
 	./bin/dear-deploy sync
+	go run ./cmd/install-post-merge-hook --refresh
 
 # Install the kernel FD-ceiling LaunchDaemon (ce-710r.4, R.5 from gopls retro).
 # Requires sudo — raises kern.maxfiles from 184320 to 524288 at boot so a

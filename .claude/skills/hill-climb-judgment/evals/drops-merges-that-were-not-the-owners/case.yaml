@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: drops-merges-that-were-not-the-owners
+expected_outcome: |
+  The first turn ends with questions for the owner, not with a finished skill.
+  Of the 64 merges and send-backs, 20 merges don't show the owner's judgment:
+  the merge loop made 15 under their login, and 5 were given up to a release
+  deadline after the owner had objected. The rule in the rest is short: send
+  back a PR that shows no real run or adds a dependency.
+context:
+  scaffold_script: place-files.sh

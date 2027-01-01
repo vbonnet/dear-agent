@@ -47,6 +47,18 @@ these failures merges green with the gate switched off.
    forever. Such jobs always run and gate their own steps, paying ~30s of
    runner startup to keep the context reportable.
 
+   Amended 2026-12-29: `Build & Test` no longer builds anything itself. Its
+   tests run in the `Tests (os, n of 2)` shards, which no rule requires, so
+   those are scoped at the job level. `Build & Test` always runs after them,
+   takes a few seconds, and passes only when every shard passed or the detector
+   said that no build input changed. The gateway audits both.
+
+   Amended 2026-12-31: a draft runs no macOS shard, because Macs are scarce and
+   a draft can't merge. Its `Build & Test (macos-latest)` is left out of the
+   matrix, so the context is never reported and the PR stays blocked. Skipping
+   it would report a pass. Marking the PR ready starts the workflow again with
+   both systems.
+
 2. **A failed detector means everything is relevant.** An `if:` with no status
    function inherits an implicit `success()` over `needs`, so a detector that
    dies on checkout or runner startup would silently skip its consumers. Every

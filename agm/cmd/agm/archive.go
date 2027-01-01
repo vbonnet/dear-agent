@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -434,6 +435,11 @@ func reportPostCleanup(pc *ops.CleanupResult) {
 	}
 	if pc.SandboxRemoved {
 		fmt.Printf("Removed sandbox directory\n")
+	}
+	if pc.TmuxStopError != "" {
+		ui.PrintError(errors.New(pc.TmuxStopError),
+			"The session's tmux session may still be running, so its worktree, branch and sandbox were kept",
+			"  • See what still runs: agm session list")
 	}
 	// A sandbox that existed but could not be removed must never be a silent
 	// count omission — surface it as a visible, impossible-to-miss warning

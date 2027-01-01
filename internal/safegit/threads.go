@@ -87,6 +87,9 @@ func ListReviewThreads(ctx context.Context, prNum int, repo string) ([]ReviewThr
 	if len(parts) != 2 {
 		return nil, fmt.Errorf("invalid repo %q", repo)
 	}
+	if RESTOnlySession() {
+		return restReviewThreads(ctx, prNum, repo)
+	}
 	owner, name := parts[0], parts[1]
 
 	var threads []ReviewThread

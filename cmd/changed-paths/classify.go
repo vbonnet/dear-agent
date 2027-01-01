@@ -64,12 +64,14 @@ var documentExts = map[string]bool{
 //
 //   - agm/agm-plugin/commands — content-hashed by `make plugin-verify-hashes`
 //   - skills                  — validated by `go run ./tools/skill-lint`
+//   - .claude/skills          — eval cases loaded by the tests in pkg/skilllint
 //
 // //go:embed ownership is discovered from the tree (see embed.go) rather than
 // listed here, so a new embedded asset cannot drift out of the taxonomy.
 var verifiedRoots = []string{
 	"agm/agm-plugin/commands",
 	"skills",
+	".claude/skills",
 }
 
 // Classifier turns a change set into a Selection.

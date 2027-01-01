@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -95,11 +94,8 @@ type Diagnosis struct {
 
 // FetchPRState reads the PR's deterministic merge state via gh.
 func FetchPRState(ctx context.Context, prNum int, repo string) (PRState, error) {
-	out, err := runCommand(exec.CommandContext(ctx, "gh", "pr", "view",
-		fmt.Sprintf("%d", prNum),
-		"--repo", repo,
-		"--json", "number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner",
-	))
+	out, err := prViewJSON(ctx, prNum, repo,
+		"number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
 	if err != nil {
 		return PRState{}, fmt.Errorf("gh pr view failed: %w", err)
 	}
@@ -110,6 +106,9 @@ func FetchPRState(ctx context.Context, prNum int, repo string) (PRState, error) 
 	return st, nil
 }
 
+// DraftApprovalPolicy keeps the CLI help and each draft diagnosis aligned.
+const DraftApprovalPolicy = "Respect needs-human and owner holds. Only a human may mark ready and merge security, money or billing, agent governance or agent control surface changes. See docs/policies/autonomous-merge.ai.md."
+
 // StateBlockers classifies only the blockers visible from PRState alone (no
 // thread or check queries). safe-merge runs this as its fast fail gate; the
 // full classifier layers threads and checks on top.
@@ -119,8 +118,8 @@ func StateBlockers(st PRState, repo string) []Blocker {
 		out = append(out, Blocker{
 			Code:   BlockDraft,
 			Detail: "the PR is a draft; GitHub will not merge drafts",
-			Fix: fmt.Sprintf("gh pr ready %d --repo %s  (security/product-behavior/money changes: a human flips and merges per the autonomous-merge policy)",
-				st.Number, repo),
+			Fix: fmt.Sprintf("%s For eligible PRs, once both reviews and checks are clean and threads are resolved, run gh pr ready %d --repo %s",
+				DraftApprovalPolicy, st.Number, repo),
 		})
 	}
 	if strings.EqualFold(st.Mergeable, "CONFLICTING") || strings.EqualFold(st.MergeStateStatus, "DIRTY") {
@@ -131,10 +130,14 @@ func StateBlockers(st PRState, repo string) []Blocker {
 		})
 	}
 	if strings.EqualFold(st.MergeStateStatus, "BEHIND") {
+		fix := fmt.Sprintf("gh pr update-branch %d --repo %s", st.Number, repo)
+		if st.IsDraft {
+			fix = "leave the draft alone until both reviews are clean, it conflicts or the author needs a newer base"
+		}
 		out = append(out, Blocker{
 			Code:   BlockBehind,
 			Detail: fmt.Sprintf("branch is out of date with %s (required: branches must be up to date before merging)", st.BaseRefName),
-			Fix:    fmt.Sprintf("gh pr update-branch %d --repo %s", st.Number, repo),
+			Fix:    fix,
 		})
 	}
 	return out

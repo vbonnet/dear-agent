@@ -265,3 +265,15 @@ func TestAdvertisedAstraAliasesPrice(t *testing.T) {
 		})
 	}
 }
+
+// AGM's Codex defaults, under the aliases and the provider-qualified ids that
+// callers keep.
+func TestCodexDefaultsPrice(t *testing.T) {
+	for model, want := range map[string]Pricing{"gpt-6.2-sol": GPT62Sol, "gpt-6-luna": GPT6Luna} {
+		for _, name := range []string{model, "openai/" + model, model[len("gpt-"):]} {
+			got, ok := GetPricing(name)
+			assert.True(t, ok, "%q must have a rate", name)
+			assert.Equal(t, want.ConvertToPerToken(), got, name)
+		}
+	}
+}

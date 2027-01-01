@@ -45,19 +45,27 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
 
+**MLP-27** Where an update limit above zero is set, while that many pull requests were updated within the rebase cooldown or a merge has already been handed to the merger in the pass, the driver shall hold further updates of behind pull requests for a later pass, audit `update_slot_held`, and shall neither escalate the held pull requests nor count them as stalled, since a merge puts every other updated pull request behind again and wastes its CI run.
+
+**MLP-28** The driver shall drive pull requests that are current with the base before those behind it, and shall update the behind ones least recently updated first and lowest number first among equals, so a pull request that keeps falling behind cannot keep the others waiting.
+
 **MLP-19** When a pull request has waited in CI_PENDING for longer than the configured CI-pending threshold in one uninterrupted wait, the driver shall record one durable escalation for that wait, and shall clear it when the pull request leaves CI_PENDING.
 
 **MLP-20** If a pull request carries a block label, has a truncated or unreadable changed-file list, touches a path matching a sensitive glob on either side of a rename or copy, or has a changes-requested review, then the classifier shall not classify it green.
 
 **MLP-21** When the changed-file list of a pull request cannot be read, the classifier shall keep that pull request pending without preventing later independent pull requests from being driven.
 
-**MLP-22** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
+**MLP-22** When a pass starts while the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
 
 **MLP-23** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
 
 **MLP-24** When a pass has already handed the configured maximum number of merges to the merger, confirmed or not, the driver shall hold further green pull requests for a later pass, audit `merge_cap_held`, and shall neither escalate them nor count them as stalled.
 
-**MLP-25** When a daily merge cap is configured, the driver shall count merges in a rolling 24-hour window persisted across passes and shared by every process driving the same repository, shall persist each merge's allowance before the merge starts, shall hold the merge when that allowance cannot be persisted or no merge history is available, shall hold green pull requests once the cap is reached, shall return the allowance only when the merge was refused before it started, and shall not spend the cap in a dry run.
+**MLP-29** When a review gate is configured, the driver shall hold a green pull request whose current code a required review does not cover, or whose reviews cannot be read, before it resolves a thread, spends merge allowance or merges; it shall audit the hold and shall leave the stall clock running, so a ready pull request that nobody reviews is reported.
+
+**MLP-30** When the driver hands a pull request to the merger, it shall supply the head commit and target branch it classified so the merger can refuse any observed mismatch before requesting the merge.
+
+**MLP-31** When the driver is about to hand a pull request to the merger, it shall read the kill switch again; when the switch is engaged or unreadable by then, it shall not request that merge, shall start no action on later pull requests in that pass, shall audit a `paused` event naming the held pull request, shall save what the pass already did, and shall neither escalate the held pull request nor count it as stalled.
 
 ## Verification
 

@@ -13,7 +13,7 @@ From a local clone of this repo:
 ./scripts/install-claude-plugins.sh
 ```
 
-This registers the marketplace and installs every plugin it declares (`agm`,
+This registers the marketplace and installs only the default plugins (`agm`,
 `wayfinder`, `youtube`, `research-pipeline`). It is idempotent — re-running
 just refreshes the marketplace and updates each plugin to the version declared in
 `marketplace.json`. Restart Claude Code afterward to pick up the new commands.
@@ -23,12 +23,16 @@ Common flags:
 ```bash
 ./scripts/install-claude-plugins.sh --github     # install from github.com/vbonnet/dear-agent
 ./scripts/install-claude-plugins.sh --dry-run    # preview without changes
-./scripts/install-claude-plugins.sh --uninstall  # remove every dear-agent plugin
+./scripts/install-claude-plugins.sh --uninstall  # remove the four default plugins
 ./scripts/install-claude-plugins.sh --scope user # forward --scope to claude plugin install
 ./scripts/install-claude-plugins.sh --help       # full help
 ```
 
-## Manual install (equivalent commands)
+## Manual install
+
+The bulk installer leaves optional plugins alone, including during updates
+and removal. To install one after registering its marketplace, run
+`claude plugin install <plugin>@<marketplace>` with the names from that catalog.
 
 If you prefer to run the underlying `claude` CLI yourself:
 
@@ -45,7 +49,7 @@ claude plugin marketplace add vbonnet/dear-agent
 claude plugin install agm@dear-agent wayfinder@dear-agent youtube@dear-agent research-pipeline@dear-agent
 ```
 
-## Available plugins
+## Default plugins
 
 After install, the following are exposed:
 

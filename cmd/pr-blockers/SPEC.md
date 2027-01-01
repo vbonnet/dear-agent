@@ -28,7 +28,7 @@ required-check projection shared with safe-merge.
 
 **PR-BLOCKERS-05** When classifying an open pull request, the system shall report failing and pending provider-effective required checks by name as distinct blockers.
 
-**PR-BLOCKERS-06** When the merge state is BEHIND, the system shall emit a blocker whose remediation is `gh pr update-branch`, ordered after all content blockers.
+**PR-BLOCKERS-06** When the merge state is BEHIND, the system shall emit a blocker after all content blockers and recommend `gh pr update-branch` for non-drafts or waiting on drafts until both reviews are clean, a conflict arises or the author needs a newer base.
 
 **PR-BLOCKERS-07** When the merge state is BLOCKED and no blocker is detected, the system shall emit an explicit unknown-block result that instructs re-query and branch-protection comparison and forbids speculative code investigation.
 
