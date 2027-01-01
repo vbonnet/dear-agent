@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -163,9 +164,10 @@ func next(ctx context.Context, c client, now time.Time, o options, out io.Writer
 	if err != nil {
 		return err
 	}
-	// In a fixed order, one pull request whose review keeps failing would be
+	// From a fixed start, one pull request whose review keeps failing would be
 	// picked by every run, and the others never.
-	rand.Shuffle(len(pulls), func(i, j int) { pulls[i], pulls[j] = pulls[j], pulls[i] }) //nolint:gosec // G404: fairness, not security
+	start := rand.IntN(len(pulls) + 1) //nolint:gosec // G404: fairness, not security
+	pulls = slices.Concat(pulls[start:], pulls[:start])
 	for _, p := range pulls {
 		if !eligible(p, o) {
 			continue
