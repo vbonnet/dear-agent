@@ -48,5 +48,6 @@ func exercisePortableSpecGovernanceCommandBoundary(ctx context.Context) error {
 		"TestPortableSpecGovernancePackageRejectsUnapprovedExecutableReferencesAndRetainsPrivateRoot",
 		"TestReproductionRepositoryArgumentCannotChangeCommandShape",
 		"TestInventoryRejectsUnquotableRepositoryLabelsBeforeGit",
+		"TestReportCommandsMatchInventory",
 	)
 }

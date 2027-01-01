@@ -114,6 +114,18 @@ func TestValidateRejectsTreeContentModeAndManifestTampering(t *testing.T) {
 			wantError: "approved content digest",
 		},
 		{
+			// Markdown edits now stop at the approved content digest, so an
+			// executable with changed bytes and its original mode is what
+			// still reaches the comparison against the manifest.
+			name: "executable content changed with unchanged mode",
+			mutate: func(t *testing.T, fixture *testFixture) {
+				path := filepath.Join(fixture.staged.Root, "bin", "specaudit")
+				content := mustReadFile(t, path)
+				replaceReadOnlyFile(t, path, append(content, []byte("changed")...), 0o555)
+			},
+			wantError: "exact canonical package manifest",
+		},
+		{
 			name: "payload mode changed",
 			mutate: func(t *testing.T, fixture *testFixture) {
 				mustChmod(t, filepath.Join(fixture.staged.Root, "skills", "audit-specs", "references", "audit-verdicts.md"), 0o644)
