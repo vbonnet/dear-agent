@@ -370,3 +370,16 @@ func TestSafeRebaseArgsContract(t *testing.T) {
 		t.Fatalf("safeRebaseArgs = %q", got)
 	}
 }
+
+func TestCanceledMerge(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
+	installMergeLoopFakeGH(t, "echo unexpected provider call >&2; exit 2")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pr := mergeloop.PR{Number: 7, BaseRefName: "main", HeadSHA: reviewedSHA}
+	err := (&safeMerger{dryRun: true}).Merge(ctx, "owner/repo", pr)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, mergeloop.ErrMergeNotStarted) {
+		t.Fatalf("want cancellation before any request, got %v", err)
+	}
+}

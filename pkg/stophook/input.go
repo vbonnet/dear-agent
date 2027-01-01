@@ -17,6 +17,12 @@ type Input struct {
 	TranscriptPath string `json:"transcript_path"`
 	StopReason     string `json:"stop_reason"`
 	Cwd            string `json:"cwd"`
+	// Event is the hook event, such as Stop or SubagentStop.
+	Event string `json:"hook_event_name,omitempty"`
+	// LastMessage is the agent's final message, when the harness sends it.
+	LastMessage string `json:"last_assistant_message,omitempty"`
+	// Continued says that a stop hook already kept the agent going this turn.
+	Continued bool `json:"stop_hook_active,omitempty"`
 }
 
 type wireInput struct {
@@ -31,6 +37,9 @@ type wireInput struct {
 	Cwd            string `json:"cwd"`
 	WorkspaceDir   string `json:"workspace_dir"`
 	ProjectDir     string `json:"project_dir"`
+	Event          string `json:"hook_event_name"`
+	LastMessage    string `json:"last_assistant_message"`
+	Continued      bool   `json:"stop_hook_active"`
 }
 
 // ReadInput reads and parses the Stop hook JSON input from stdin.
@@ -49,7 +58,19 @@ func ReadInput(r io.Reader) (*Input, error) {
 		TranscriptPath: firstHookValue(wire.TranscriptPath, wire.Transcript),
 		StopReason:     firstHookValue(wire.StopReason, wire.Reason),
 		Cwd:            firstHookValue(wire.Cwd, wire.WorkspaceDir, wire.ProjectDir),
+		Event:          wire.Event,
+		LastMessage:    wire.LastMessage,
+		Continued:      wire.Continued,
 	}, nil
+}
+
+// KeepGoing writes the answer that makes Claude Code or Codex continue the turn
+// with reason as the next instruction, instead of stopping.
+func KeepGoing(w io.Writer, reason string) error {
+	return json.NewEncoder(w).Encode(struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}{"block", reason})
 }
 
 func firstHookValue(values ...string) string {

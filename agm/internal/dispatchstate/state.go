@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
+	"github.com/vbonnet/dear-agent/internal/fileutil"
 )
 
 const (
