@@ -72,6 +72,15 @@ func RegisterWayfinderV2CommandGuardrailSteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^active command guidance should use the canonical entrypoint$`, activeCommandGuidanceUsesCanonicalEntrypoint)
 	ctx.Step(`^Wayfinder phase enumeration should expose the nine named phases$`, unversionedPhasesDefaultToV2)
 	ctx.Step(`^Wayfinder plugin should expose one root skill$`, wayfinderPluginExposesOneRootSkill)
+	ctx.Step(`^Wayfinder should reject missing or placeholder lessons, accept "Found: none" and let older sessions start DESIGN$`, wayfinderChecksPriorLessons)
+}
+
+func wayfinderChecksPriorLessons(ctx context.Context) error {
+	out, err := runLocalGuardrailNamedGoTests(ctx, "./wayfinder/cmd/wayfinder-session/commands", "TestPriorLessonsCLI")
+	if err != nil {
+		return fmt.Errorf("prior lessons CLI checks failed: %w\n%s", err, out)
+	}
+	return nil
 }
 
 func retiredExternalWayfinderValidatorsAreAbsent(ctx context.Context) error {

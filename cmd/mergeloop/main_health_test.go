@@ -174,6 +174,7 @@ func TestBrokenMainPause(t *testing.T) {
 		"workflow file repaired":                {[]fakeRun{green, once(2, "startup_failure", ""), once(3, "success", docs)}, ""},
 		"workflow file still broken":            {[]fakeRun{green, once(2, "startup_failure", ""), once(3, "cancelled", "")}, "CI failed on c2-0000 (before any job)"},
 		"two jobs share a name":                 {[]fakeRun{green, once(2, "failure", "test=failure test=success")}, "(test)"},
+		"second job with same name failed":      {[]fakeRun{green, once(2, "failure", "test=success test=failure")}, "(test)"},
 		"running again":                         {[]fakeRun{green, {number: 2, results: []string{"failure", ""}, jobs: []string{fail, ""}}}, "CI failed on c2-0000 (gate, test)"},
 		"passed when it ran again":              {[]fakeRun{green, {number: 2, results: []string{"failure", "success"}, jobs: []string{fail, pass}}}, ""},
 		"repeat cancelled":                      {[]fakeRun{green, {number: 2, results: []string{"failure", "cancelled"}, jobs: []string{fail, "test=cancelled"}}}, "CI failed on c2-0000 (gate, test)"},
@@ -184,6 +185,7 @@ func TestBrokenMainPause(t *testing.T) {
 		"passed, then a repeat stopped":         {[]fakeRun{green, {number: 2, results: []string{"failure", "success", "cancelled"}, jobs: []string{fail, pass, ""}}}, ""},
 		"a daily run passed since":              {[]fakeRun{green, red, once(3, "success", "renamed=success").on("schedule"), once(4, "success", docs)}, ""},
 		"a person's run passed since":           {[]fakeRun{green, red, once(3, "success", pass).on("workflow_dispatch")}, ""},
+		"a person's run passed with new jobs":   {[]fakeRun{green, red, once(3, "success", "renamed=success").on("workflow_dispatch")}, ""},
 		"a daily run failed too":                {[]fakeRun{green, red, once(3, "failure", fail).on("schedule")}, "CI failed on c2-0000 (gate, test)"},
 		"a daily run passed before":             {[]fakeRun{green, once(2, "success", pass).on("schedule"), once(3, "failure", fail)}, "CI failed on c3-0000"},
 		"broken again after a daily run":        {[]fakeRun{green, red, once(3, "success", pass).on("schedule"), once(4, "failure", fail)}, "CI failed on c4-0000"},
@@ -261,11 +263,11 @@ func TestBrokenMainPauseNeedsAWholeAnswer(t *testing.T) {
 			}
 		})
 	}
-	t.Run("workflow state unreadable", func(t *testing.T) {
-		if paused, _, _ := pauseOn(replace("/workflows/1$", "")).Paused(context.Background()); !paused {
-			t.Error("an unreadable state cleared the failure")
+	for _, reply := range []string{"", `{}`, `{"state":"unknown"}`} {
+		if paused, _, err := pauseOn(replace("/workflows/1$", reply)).Paused(context.Background()); !paused || err != nil {
+			t.Errorf("workflow reply %q: paused=%v err=%v, want failure to stand", reply, paused, err)
 		}
-	})
+	}
 }
 
 // healthyMainReplies has what a loop asks about the checks of main when all of
