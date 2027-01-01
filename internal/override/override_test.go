@@ -191,6 +191,42 @@ func TestRequireAuditedKeepsDenialGuidanceWhenAuditFails(t *testing.T) {
 	}
 }
 
+func TestRequireAuditedReturnsDenialAfterRecordingRefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		judge       Judge
+		wantVerdict string
+	}{
+		"rejected reason": {judge: DefaultJudge{}},
+		"judge error":     {judge: failingJudge{}, wantVerdict: "judge error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var persisted []auditEntry
+			g := Guard{
+				Tool: "agm send-compact", Flag: "--force", Gate: "anti-loop guard", Risk: RiskP0,
+				Judge: tc.judge,
+				durableAuditSink: func(e auditEntry) error {
+					persisted = append(persisted, e)
+					return nil
+				},
+			}
+			err := RequireAudited(context.Background(), g, "x")
+			denied, ok := errors.AsType[*DeniedError](err)
+			if !ok {
+				t.Fatalf("RequireAudited() error = %v, want the denial after a recorded refusal", err)
+			}
+			if !strings.Contains(denied.Error(), "--reason") {
+				t.Fatalf("denial = %q, want corrective --reason guidance", denied)
+			}
+			if len(persisted) != 1 || persisted[0].Allowed || persisted[0].Reason != "x" {
+				t.Fatalf("persisted audit = %+v, want one refused record for the given reason", persisted)
+			}
+			if !strings.Contains(persisted[0].Verdict, tc.wantVerdict) {
+				t.Fatalf("persisted verdict = %q, want it to contain %q", persisted[0].Verdict, tc.wantVerdict)
+			}
+		})
+	}
+}
+
 func TestAppendAudit_WritesJSONL(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("OVERRIDE_AUDIT_DIR", dir)

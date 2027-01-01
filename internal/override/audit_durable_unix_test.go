@@ -106,6 +106,110 @@ func TestAppendAuditDurableStartsAfterIncompleteTail(t *testing.T) {
 	}
 }
 
+func TestRequireAuditedRefusesNonregularAuditFile(t *testing.T) {
+	for name, plant := range map[string]func(t *testing.T, path string){
+		"symlink": func(t *testing.T, path string) {
+			target := filepath.Join(t.TempDir(), "elsewhere.jsonl")
+			if err := os.WriteFile(target, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				info, err := os.Stat(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Size() != 0 || info.Mode().Perm() != 0o644 {
+					t.Fatalf("symlink target changed: size %d, mode %o", info.Size(), info.Mode().Perm())
+				}
+			})
+		},
+		"directory": func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"fifo": func(t *testing.T, path string) {
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Skipf("mkfifo unavailable: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "audit")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("OVERRIDE_AUDIT_DIR", dir)
+			plant(t, filepath.Join(dir, "override-audit.jsonl"))
+
+			g := Guard{
+				Tool: "agm send-compact", Flag: "--force", Gate: "anti-loop guard", Risk: RiskP0,
+				Judge: allowAllJudge{},
+			}
+			err := RequireAudited(context.Background(), g, "host recovery requires one governed compaction")
+			if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+				t.Fatalf("RequireAudited() error = %v, want refusal of a nonregular audit file", err)
+			}
+		})
+	}
+}
+
+func TestRequireAuditedDeniesWhenPersistenceCannotBeConfirmed(t *testing.T) {
+	g := Guard{
+		Tool: "agm send-compact", Flag: "--force", Gate: "anti-loop guard", Risk: RiskP0,
+		Judge: allowAllJudge{},
+	}
+	const reason = "host recovery requires one governed compaction"
+
+	t.Run("directory sync after the write fails", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "audit")
+		t.Setenv("OVERRIDE_AUDIT_DIR", dir)
+		path := filepath.Join(dir, "override-audit.jsonl")
+		syncErr := errors.New("injected directory sync failure")
+		original := auditDirSync
+		// Fail only the sync that follows the record's write, so the failure
+		// exercises the confirmation step rather than directory creation.
+		auditDirSync = func(d string) error {
+			if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+				return syncErr
+			}
+			return original(d)
+		}
+		defer func() { auditDirSync = original }()
+
+		if err := RequireAudited(context.Background(), g, reason); !errors.Is(err, syncErr) {
+			t.Fatalf("RequireAudited() error = %v, want the directory sync failure", err)
+		}
+	})
+
+	t.Run("file replaced after the write", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "audit")
+		t.Setenv("OVERRIDE_AUDIT_DIR", dir)
+		path := filepath.Join(dir, "override-audit.jsonl")
+		original := auditWrite
+		auditWrite = func(f *os.File, b []byte) (int, error) {
+			n, err := f.Write(b)
+			if err != nil {
+				return n, err
+			}
+			replacement := filepath.Join(dir, "replacement.jsonl")
+			if err := os.WriteFile(replacement, nil, 0o600); err != nil {
+				return n, err
+			}
+			return n, os.Rename(replacement, path)
+		}
+		defer func() { auditWrite = original }()
+
+		err := RequireAudited(context.Background(), g, reason)
+		if err == nil || !strings.Contains(err.Error(), "changed while the entry was persisted") {
+			t.Fatalf("RequireAudited() error = %v, want refusal after the audit file was replaced", err)
+		}
+	})
+}
+
 func TestAppendAuditDurableLockWaitHonorsContext(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "audit")
 	t.Setenv("OVERRIDE_AUDIT_DIR", dir)
