@@ -147,7 +147,8 @@ func runWith(t *testing.T, f *fakeGitHub, dir string, args ...string) (string, e
 }
 
 func geminiReview(login, head string) review {
-	r := review{CommitID: head, Body: "Reviewed head: " + head + "\n\nGemini review\nBase SHA: " + sha("b") + "\n\nGemini verdict: clean"}
+	r := review{State: "COMMENTED", CommitID: head, Body: "Reviewed head: " + head + "\n\nGemini review\nReviewer: Gemini Pro via Antigravity cloud\n" +
+		"Input: complete exact diff\nBase SHA: " + sha("b") + "\n\nNo findings.\n\nGemini verdict: clean"}
 	r.User.Login = login
 	return r
 }
@@ -207,11 +208,16 @@ func TestNextLeavesAPullRequestAlone(t *testing.T) {
 	head := sha("1")
 	for name, change := range map[string]func(*fakeGitHub){
 		"reviewed already": func(f *fakeGitHub) { f.reviews[1] = []review{geminiReview(owner, head)} },
-		"from a fork":      func(f *fakeGitHub) { f.pulls[0].Head.Repo.FullName = "stranger/repo" },
-		"by someone else":  func(f *fakeGitHub) { f.pulls[0].User.Login = "stranger" },
-		"pushed just now":  func(f *fakeGitHub) { f.pushed[head] = now.Add(-5 * time.Minute) },
-		"diff too large":   func(f *fakeGitHub) { f.diffs[1] = "" },
-		"diff over limit":  func(f *fakeGitHub) { f.diffs[1] = strings.Repeat("x", maxDiff+1) },
+		"reviewed on the web": func(f *fakeGitHub) {
+			web := geminiReview(owner, head)
+			web.Body = strings.ReplaceAll(web.Body, "\n", "\r\n")
+			f.reviews[1] = []review{web}
+		},
+		"from a fork":     func(f *fakeGitHub) { f.pulls[0].Head.Repo.FullName = "stranger/repo" },
+		"by someone else": func(f *fakeGitHub) { f.pulls[0].User.Login = "stranger" },
+		"pushed just now": func(f *fakeGitHub) { f.pushed[head] = now.Add(-5 * time.Minute) },
+		"diff too large":  func(f *fakeGitHub) { f.diffs[1] = "" },
+		"diff over limit": func(f *fakeGitHub) { f.diffs[1] = strings.Repeat("x", maxDiff+1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(openPull(1, head))
@@ -279,13 +285,17 @@ func TestNextReviewsAgain(t *testing.T) {
 	moved := geminiReview(owner, head)
 	moved.CommitID = sha("0")
 	retargeted := geminiReview(owner, head)
-	retargeted.Body = strings.Replace(retargeted.Body, sha("b"), sha("c"), 1)
+	retargeted.Body = strings.Replace(retargeted.Body, sha("b"), sha("c"), 1) + "\nBase SHA: " + sha("b")
+	dismissed, pending := geminiReview(owner, head), geminiReview(owner, head)
+	dismissed.State, pending.State = "DISMISSED", "PENDING"
 	for name, existing := range map[string]review{
 		"an older commit was reviewed": geminiReview(owner, sha("0")),
 		"a stranger claims a review":   geminiReview("stranger", head),
 		"a review only quotes one":     quoted,
 		"it sits on an older commit":   moved,
 		"it was for another base":      retargeted,
+		"it was dismissed":             dismissed,
+		"it isn't submitted":           pending,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(openPull(1, head))
@@ -356,6 +366,18 @@ func TestPostRefusesAReviewWithoutOneVerdict(t *testing.T) {
 				t.Errorf("posted %+v", f.posted)
 			}
 		})
+	}
+}
+
+// GitHub's limit is in characters, and a review may hold others than ASCII.
+func TestPostCountsCharacters(t *testing.T) {
+	verdict := "\nGemini verdict: clean"
+	for length, accepted := range map[int]bool{maxReview: true, maxReview + 1: false} {
+		f := newFake(openPull(1, sha("1")))
+		dir := prepared(t, f, strings.Repeat("é", length-len(verdict))+verdict)
+		if _, err := runWith(t, f, dir, "post", "-model", "Gemini Pro"); (err == nil) != accepted {
+			t.Errorf("%d characters: %v, want accepted = %v", length, err, accepted)
+		}
 	}
 }
 

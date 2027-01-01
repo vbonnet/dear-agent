@@ -27,9 +27,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -82,6 +82,7 @@ type pull struct {
 }
 
 type review struct {
+	State    string `json:"state"`
 	CommitID string `json:"commit_id"`
 	Body     string `json:"body"`
 	User     struct {
@@ -168,12 +169,7 @@ func next(ctx context.Context, c client, now time.Time, o options, out io.Writer
 	if err != nil {
 		return err
 	}
-	// From a fixed start, one pull request whose review keeps failing would be
-	// picked by every run, and the others never.
-	if len(pulls) > 0 {
-		start := rand.IntN(len(pulls)) //nolint:gosec // G404: fairness, not security
-		pulls = slices.Concat(pulls[start:], pulls[:start])
-	}
+	shuffle(pulls)
 	for _, p := range pulls {
 		if !eligible(p, o) {
 			continue
@@ -199,6 +195,15 @@ func next(ctx context.Context, c client, now time.Time, o options, out io.Writer
 	return nil
 }
 
+// shuffle puts the pull requests in random order. In a fixed one, a pull request
+// whose review keeps failing would be picked by every run, and the others never.
+func shuffle(pulls []pull) {
+	for i := range pulls {
+		j := rand.IntN(i + 1) //nolint:gosec // G404: fairness, not security
+		pulls[i], pulls[j] = pulls[j], pulls[i]
+	}
+}
+
 // eligible keeps strangers' text away from the model: only the owner's pull
 // requests from branches of the repository itself are reviewed.
 func eligible(p pull, o options) bool {
@@ -219,8 +224,8 @@ func waits(ctx context.Context, c client, now time.Time, o options, p pull) (boo
 	return now.Sub(head.Commit.Committer.Date) >= o.wait, nil
 }
 
-// reviewed looks for a review of this commit against this base. A pull request
-// that was pointed at another branch has a new diff with the same commit.
+// reviewed looks for a submitted review of this commit against this base. A
+// dismissed one no longer counts.
 func reviewed(ctx context.Context, c client, repo, owner string, p pull) (bool, error) {
 	for page := 1; ; page++ {
 		var batch []review
@@ -228,8 +233,7 @@ func reviewed(ctx context.Context, c client, repo, owner string, p pull) (bool, 
 			return false, err
 		}
 		for _, r := range batch {
-			if r.User.Login == owner && r.CommitID == p.Head.SHA &&
-				strings.HasPrefix(r.Body, "Reviewed head: "+p.Head.SHA) && strings.Contains(r.Body, "\nBase SHA: "+p.Base.SHA) {
+			if r.State == "COMMENTED" && r.User.Login == owner && r.CommitID == p.Head.SHA && covers(r.Body, p) {
 				return true, nil
 			}
 		}
@@ -237,6 +241,15 @@ func reviewed(ctx context.Context, c client, repo, owner string, p pull) (bool, 
 			return false, nil
 		}
 	}
+}
+
+// covers reads the lines that gemini-review.yml reads too: the first and the
+// sixth. The text below them may quote any commit. A pull request that was
+// pointed at another branch has a new diff with the same commit, so its old
+// review doesn't cover it.
+func covers(body string, p pull) bool {
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	return len(lines) > 5 && lines[0] == "Reviewed head: "+p.Head.SHA && lines[5] == "Base SHA: "+p.Base.SHA
 }
 
 const instructions = `You are a principal engineer doing a security-conscious review of one pull request.
@@ -362,8 +375,8 @@ func compose(p pull, model, text string) (string, error) {
 	switch {
 	case strings.TrimSpace(model) == "" || strings.ContainsAny(model, "\r\n"):
 		return "", errors.New("-model needs the model's name")
-	case len(text) > maxReview:
-		return "", fmt.Errorf("the review has %d characters, more than %d", len(text), maxReview)
+	case utf8.RuneCountInString(text) > maxReview:
+		return "", fmt.Errorf("the review has %d characters, more than %d", utf8.RuneCountInString(text), maxReview)
 	case headLine.MatchString(text):
 		return "", errors.New(`the review has a "Reviewed head:" line: take it out`)
 	case len(verdicts) != 1 || (verdicts[0] != "Gemini verdict: clean" && verdicts[0] != "Gemini verdict: findings"):
