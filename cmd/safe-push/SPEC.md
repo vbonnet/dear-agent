@@ -24,11 +24,12 @@ rejects malformed timeout arguments before invoking git.
 
 **SAFE-PUSH-05** When arguments are valid, the system shall call the safe push policy with the selected repository, push arguments, and timeout.
 
-**SAFE-PUSH-06** When forwarded push arguments contain a force flag in any spelling git accepts — including a bundled short-option cluster such as `-uf` — the system shall reject the invocation before running git, per SAFEGIT-01 and SAFEGIT-25.
+**SAFE-PUSH-06** When forwarded push arguments contain a force flag in any spelling git accepts — including a bundled short-option cluster such as `-uf` — the system shall classify it as a force-push and apply SAFEGIT-01 before starting `git push`, per SAFEGIT-25.
 
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
+- Feature: `agm/test/bdd/features/safe_push_force_policy.feature`
 
 ## Test Traceability
 

@@ -113,6 +113,7 @@ func RegisterScenarioDefinitions(ctx *godog.ScenarioContext) {
 	steps.RegisterLegacyNFREARSGuardrailSteps(ctx)
 	steps.RegisterLegacySpecBDDLinkageGuardrailSteps(ctx)
 	steps.RegisterLocalDevelopmentGuardrailSteps(ctx)
+	steps.RegisterSafePushForcePolicySteps(ctx)
 	steps.RegisterCIHealthEscapeAnalysisSteps(ctx)
 	steps.RegisterDocRefLintSteps(ctx)
 	steps.RegisterVulnerabilityPolicySteps(ctx)
