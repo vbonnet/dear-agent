@@ -28,12 +28,12 @@ const (
 
 // Delegation represents a tracked outbound task delegation.
 type Delegation struct {
-	MessageID   string    `json:"message_id"`
-	From        string    `json:"from"`
-	To          string    `json:"to"`
-	TaskSummary string    `json:"task_summary"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
+	MessageID   string     `json:"message_id"`
+	From        string     `json:"from"`
+	To          string     `json:"to"`
+	TaskSummary string     `json:"task_summary"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
 	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
 }
 
@@ -77,6 +77,9 @@ func (t *Tracker) Resolve(sessionName, messageID, status string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if status != StatusCompleted && status != StatusCancelled {
+		return fmt.Errorf("delegation: invalid resolution %q", status)
+	}
 	entries, err := t.readEntries(sessionName)
 	if err != nil {
 		return err
@@ -128,11 +131,22 @@ func (t *Tracker) filePath(sessionName string) string {
 
 // appendEntry appends a single delegation entry to the session's JSONL file.
 func (t *Tracker) appendEntry(sessionName string, d *Delegation) error {
-	f, err := os.OpenFile(t.filePath(sessionName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	path := t.filePath(sessionName)
+	// Writing through a link would change some other file and its mode.
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("delegation: %s is not a regular file", path)
+	} else if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("delegation: inspect file: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return fmt.Errorf("delegation: open file: %w", err)
 	}
 	defer f.Close()
+	// The mode above applies only to a new file.
+	if err := f.Chmod(0600); err != nil {
+		return fmt.Errorf("delegation: restrict file: %w", err)
+	}
 
 	data, err := json.Marshal(d)
 	if err != nil {
@@ -140,6 +154,20 @@ func (t *Tracker) appendEntry(sessionName string, d *Delegation) error {
 	}
 	data = append(data, '\n')
 
+	// Keep an unterminated last task separate from the new one.
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			data = append([]byte{'\n'}, data...)
+		}
+	}
 	_, err = f.Write(data)
 	return err
 }

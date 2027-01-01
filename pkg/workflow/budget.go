@@ -102,7 +102,7 @@ func (m *Meter) Charge(node *Node, cost CostEstimate, perNodeElapsed time.Durati
 	m.tokens += cost.Tokens
 	m.dollars += cost.Dollars
 
-	// Run-level ceilings — cumulative.
+	// A node policy such as truncate cannot waive a run ceiling.
 	if m.MaxRunTokens > 0 && m.tokens > m.MaxRunTokens {
 		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run tokens %d > MaxRunTokens %d", m.tokens, m.MaxRunTokens)}
 	}

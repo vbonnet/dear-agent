@@ -17,41 +17,57 @@ func TestReadmePostApplyRulesetIDAssertion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var assertions []string
-	for line := range strings.SplitSeq(string(readme), "\n") {
-		if strings.Contains(line, `printf '%s\n' "$state"`) && strings.Contains(line, "18061003") {
-			assertions = append(assertions, line)
-		}
+	// Exercise the runbook between the state read and the live plan. The
+	// assertions may change shell syntax without changing their contract.
+	_, block, ok := strings.Cut(string(readme), "## Post-apply verification\n")
+	if !ok {
+		t.Fatal("missing post-apply verification")
 	}
-	// Both the provider's ruleset_id attribute and the resource id the module
-	// output reads must be asserted, so neither can drift unnoticed.
-	if len(assertions) != 2 {
-		t.Fatalf("found %d documented ruleset ID assertions, want 2", len(assertions))
+	_, rest, ok := strings.Cut(block, "tofu state show ")
+	if !ok {
+		t.Fatal("missing ruleset state read")
 	}
-
-	fixture := filepath.Join(infraDir, "testdata", "github_repository_ruleset_state.txt")
-	script := `set -euo pipefail
-state="$(<"$1")"
-` + strings.Join(assertions, "\n")
-	cmd := exec.CommandContext(t.Context(), "bash", "-c", script, "post-apply-verification", fixture)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("documented ruleset ID assertions rejected pinned-provider state: %v: %s", err, output)
+	_, rest, _ = strings.Cut(rest, "\n")
+	assertions, _, ok := strings.Cut(rest, "\ntofu plan ")
+	if !ok || strings.Contains(assertions, "```") {
+		t.Fatal("expected assertions before the plan in the same code block")
 	}
 
-	// The assertions must actually discriminate: a state bound to a different
-	// ruleset has to fail, or the documented procedure proves nothing.
-	wrongFixture := filepath.Join(t.TempDir(), "wrong_ruleset_state.txt")
-	pinned, err := os.ReadFile(fixture)
+	pinned, err := os.ReadFile(filepath.Join(infraDir, "testdata", "github_repository_ruleset_state.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrong := strings.ReplaceAll(string(pinned), "18061003", "99")
-	if err := os.WriteFile(wrongFixture, []byte(wrong), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd = exec.Command("bash", "-c", script, "post-apply-verification", wrongFixture)
-	if output, err := cmd.CombinedOutput(); err == nil {
-		t.Fatalf("documented ruleset ID assertions accepted a foreign ruleset binding: %s", output)
+	// Early matches with a large tail used to kill the writer under pipefail.
+	script := `set -euo pipefail
+state="$(<"$1")"
+` + assertions
+	for _, tc := range []struct{ name, from, to string }{
+		{"pinned state", "", ""},
+		{"wrong repository", `"dear-agent"`, `"foreign"`},
+		{"wrong resource id", `"18061003"`, `"99"`},
+		{"wrong provider id", "= 18061003", "= 99"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := strings.Replace(string(pinned), tc.from, tc.to, 1)
+			if tc.from != "" && state == string(pinned) {
+				t.Fatalf("fixture missing %q", tc.from)
+			}
+			dir := t.TempDir()
+			fixture := filepath.Join(dir, "state.txt")
+			if err := os.WriteFile(fixture, []byte(state+strings.Repeat("# padding\n", 128*1024)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", script, "post-apply-verification", fixture)
+			cmd.Dir = dir
+			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "TMPDIR=" + dir}
+			output, err := cmd.CombinedOutput()
+			if tc.from == "" && err != nil {
+				t.Fatalf("rejected pinned state: %v: %s", err, output)
+			}
+			if tc.from != "" && (cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1) {
+				t.Fatalf("expected a mismatch, got %v: %s", err, output)
+			}
+		})
 	}
 }
 
