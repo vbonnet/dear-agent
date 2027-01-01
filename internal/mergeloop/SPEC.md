@@ -55,7 +55,7 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-21** When the changed-file list of a pull request cannot be read, the classifier shall keep that pull request pending without preventing later independent pull requests from being driven.
 
-**MLP-22** While the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
+**MLP-22** When a pass starts while the kill switch is engaged, the driver shall perform no listing, rebase, repair, thread-resolution or merge action for that pass, and shall audit a `paused` event with the switch's reason.
 
 **MLP-23** When the kill switch state cannot be read, the driver shall treat the switch as engaged and shall never treat an unreadable switch as released.
 
@@ -64,6 +64,8 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 **MLP-29** When a review gate is configured, the driver shall hold a green pull request whose current code a required review does not cover, or whose reviews cannot be read, before it resolves a thread, spends merge allowance or merges; it shall audit the hold and shall leave the stall clock running, so a ready pull request that nobody reviews is reported.
 
 **MLP-30** When the driver hands a pull request to the merger, it shall supply the head commit and target branch it classified so the merger can refuse any observed mismatch before requesting the merge.
+
+**MLP-31** When the driver is about to hand a pull request to the merger, it shall read the kill switch again; when the switch is engaged or unreadable by then, it shall not request that merge, shall start no action on later pull requests in that pass, shall audit a `paused` event naming the held pull request, shall save what the pass already did, and shall neither escalate the held pull request nor count it as stalled.
 
 ## Verification
 
