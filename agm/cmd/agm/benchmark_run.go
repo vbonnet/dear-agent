@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -23,18 +25,25 @@ var (
 
 var benchmarkRunCmd = &cobra.Command{
 	Use:   "run",
-	Short: "Run a coding benchmark suite (SWE-Bench Lite/Verified, SWE Atlas, Vibe Bench)",
+	Short: "Run a coding benchmark suite (own jobs, SWE-Bench Lite/Verified, SWE Atlas, Vibe Bench)",
 	Long: `Run a registered coding benchmark suite end-to-end.
 
 Suites are discovered from pkg/benchmarks.DefaultRegistry. The mode flag
 selects "dear-agent" (DEAR protocol enforced) or "raw" (model+harness only)
 so the same suite can be A/B compared.
 
-Without a real TaskExecutor wired in, the scaffold runs against built-in
-fixture tasks and reports them as errored — by design, so dry runs cannot
-silently report misleading scores.
+own-jobs replays jobs this repository has already done against a real coding
+tool, cut off from the network, and grades the result with tests the model
+never sees. See evals/own-jobs/README.md; it asks a real model, so it needs
+--model and --budget.
+
+The other suites have no executor yet: they run against built-in fixture tasks
+and report them as errored — by design, so dry runs cannot silently report
+misleading scores.
 
 Examples:
+  agm benchmark run --suite own-jobs --harness reference
+  agm benchmark run --suite own-jobs --model claude-opus-5-6 --effort medium --samples 3 --budget 40
   agm benchmark run --suite swe-bench-lite --mode dear-agent
   agm benchmark run --suite swe-bench-lite --mode raw --model claude-opus-4-7
   agm benchmark run --suite vibe-bench --limit 5 --results-dir .dear-agent/benchmarks/
@@ -55,9 +64,10 @@ func init() {
 	benchmarkRunCmd.Flags().StringVar(&benchRunResultsDirFlag, "results-dir", "",
 		"Directory to write the JSON results file (e.g. .dear-agent/benchmarks/)")
 	benchmarkRunCmd.Flags().StringVar(&benchRunTasksFileFlag, "tasks-file", "",
-		"Path to a JSON or NDJSON file of TaskSpecs (overrides the suite's built-in fixture loader)")
+		"Path to a JSON or NDJSON file of TaskSpecs (overrides the suite's built-in fixture loader; not for own-jobs)")
 	benchmarkRunCmd.Flags().BoolVar(&benchRunFilterBySuiteFlag, "filter-by-suite", false,
 		"With --tasks-file: only run tasks whose suite field matches --suite")
+	registerOwnJobsFlags(benchmarkRunCmd)
 	_ = benchmarkRunCmd.MarkFlagRequired("suite")
 }
 
@@ -87,9 +97,20 @@ func runBenchmarkRun(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
+	if suite == benchmarks.SuiteOwnJobs {
+		if bench, err = ownJobsBenchmark(cmd, &cfg); err != nil {
+			return err
+		}
+	}
+
 	results, err := bench.Run(cmd.Context(), cfg)
 	if err != nil {
-		return fmt.Errorf("run %s: %w", suite, err)
+		err = fmt.Errorf("run %s: %w", suite, err)
+		if results == nil || len(results.Tasks) == 0 {
+			return err
+		}
+		// These attempts were paid for, and this may be the only account of them.
+		return errors.Join(err, printResult(results, func() { printBenchmarkResults(results) }))
 	}
 
 	if benchRunResultsDirFlag != "" {
@@ -114,7 +135,11 @@ func suiteList() string {
 }
 
 func printBenchmarkResults(r *benchmarks.Results) {
-	fmt.Printf("Benchmark: %s  (mode=%s model=%s)\n", r.Suite, r.Mode, r.Model)
+	fmt.Printf("Benchmark: %s  (mode=%s model=%s", r.Suite, r.Mode, r.Model)
+	if r.Harness != "" {
+		fmt.Printf(" harness=%s effort=%s", r.Harness, cmp.Or(r.Effort, "default"))
+	}
+	fmt.Println(")")
 	fmt.Printf("Run ID: %s\n", r.RunID)
 	fmt.Printf("Started: %s    Finished: %s\n", r.StartedAt.Format("15:04:05"), r.FinishedAt.Format("15:04:05"))
 	fmt.Println()
@@ -127,18 +152,39 @@ func printBenchmarkResults(r *benchmarks.Results) {
 		if t.Error != "" {
 			status = "ERR "
 		}
+		if t.NotStarted {
+			status = "SKIP"
+		}
 		errMsg := t.Error
+		if errMsg == "" && !t.Solved {
+			errMsg, _ = t.Metadata["evaluator_note"].(string)
+		}
+		errMsg = strings.Join(strings.Fields(errMsg), " ")
 		if len(errMsg) > 60 {
 			errMsg = errMsg[:60] + "..."
 		}
-		fmt.Printf("  %-40s  %s  $%.4f  %dt/%dt  %s\n",
-			t.TaskID, status, t.CostUSD, t.TokensIn, t.TokensOut, errMsg)
+		more := ""
+		if t.CostUnknown {
+			more = "+"
+		}
+		fmt.Printf("  %-40s  %s  $%.4f%s  %dt/%dt  %s\n",
+			t.TaskID, status, t.CostUSD, more, t.TokensIn, t.TokensOut, errMsg)
 	}
 
 	s := r.Summary
-	fmt.Printf("\nSummary: %d/%d solved (%.1f%%) | failed=%d errored=%d\n",
-		s.Solved, s.Total, s.SolveRate*100, s.Failed, s.Errored)
-	fmt.Printf("Cost: $%.4f total | $%.4f per solved | %d/%d tokens (in/out)\n",
-		s.TotalCostUSD, s.CostPerSolved, s.TotalTokensIn, s.TotalTokensOut)
+	fmt.Printf("\nSummary: %d/%d solved (%.1f%%) | failed=%d errored=%d skipped=%d\n",
+		s.Solved, s.Total, s.SolveRate*100, s.Failed, s.Errored, s.NotStarted)
+	fmt.Printf("Cost: %s | %d/%d tokens (in/out)\n", describeCost(s), s.TotalTokensIn, s.TotalTokensOut)
 	fmt.Printf("Wall: %s avg per task\n", s.AvgDuration)
+}
+
+// describeCost names a price per solved task only where there is one.
+func describeCost(s benchmarks.Summary) string {
+	switch {
+	case s.CostUnknown > 0:
+		return fmt.Sprintf("$%.4f recorded, and more that is unknown for %d of %d attempts", s.TotalCostUSD, s.CostUnknown, s.Total)
+	case s.Solved == 0:
+		return fmt.Sprintf("$%.4f total", s.TotalCostUSD)
+	}
+	return fmt.Sprintf("$%.4f total, $%.4f per solved", s.TotalCostUSD, s.CostPerSolved)
 }

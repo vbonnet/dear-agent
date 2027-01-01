@@ -1,0 +1,14 @@
+diff --git a/review.json b/review.json
+new file mode 100644
+--- /dev/null
++++ b/review.json
+@@ -0,0 +1,9 @@
++{
++  "findings": [
++    {
++      "file": "cmd/vroom-dispatch-direct/reconcile.go",
++      "line": 283,
++      "problem": "A worker that reports DONE_WITH_CONCERNS with no merged pull request gets its bead closed as a no-op, and nobody sees the concern."
++    }
++  ]
++}

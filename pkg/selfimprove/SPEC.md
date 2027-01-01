@@ -16,7 +16,7 @@
 
 **SELFIMPROVE-06** When a post-change benchmark or comparison fails, the system shall attempt to revert every applied patch.
 
-**SELFIMPROVE-07** When an enabled regression gate detects lower solve rate, the system shall revert patches and stop further cycles.
+**SELFIMPROVE-07** When an enabled regression gate detects lower solve rate or a task of the baseline that the run after the change never tried, the system shall revert patches and stop further cycles.
 
 **SELFIMPROVE-08** When a cycle improves or preserves the gated result, the system shall accept it and use its post-results as the next baseline.
 

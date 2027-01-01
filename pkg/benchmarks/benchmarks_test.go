@@ -118,6 +118,7 @@ func TestDefaultRegistryHasAllSuites(t *testing.T) {
 		SuiteSWEBenchVerified: true,
 		SuiteSWEAtlas:         true,
 		SuiteVibeBench:        true,
+		SuiteOwnJobs:          true,
 	}
 	for _, s := range DefaultRegistry.List() {
 		delete(want, s)
@@ -273,6 +274,38 @@ func TestSWEAtlas_AnalyzeReportsPerPillarPatterns(t *testing.T) {
 	// Test-writing pillar should be the worst: 2/2 unsolved.
 	if insights.Patterns[0].Name != "pillar:test-writing" {
 		t.Fatalf("first pattern = %q, want pillar:test-writing", insights.Patterns[0].Name)
+	}
+}
+
+func TestVibeBench_AnalyzeNamesEachFailure(t *testing.T) {
+	note := func(text string) map[string]any { return map[string]any{"evaluator_note": text} }
+	insights, err := NewVibeBench(nil, nil).Analyze(&Results{RunID: "vibe-1", Tasks: []TaskResult{
+		{TaskID: "solved", Solved: true},
+		{TaskID: "broken", Error: "exit status 1"},
+		{TaskID: "crashed", Metadata: note("Crash on start")},
+		{TaskID: "incomplete", Metadata: note("missing: search")},
+		{TaskID: "unexplained"},
+		{TaskID: "rough", Metadata: note("no style")},
+		{TaskID: "skipped", NotStarted: true, Error: "budget exhausted"},
+	}})
+	if err != nil || len(insights.Patterns) != 4 {
+		t.Fatalf("insights = %+v, %v; want four patterns", insights, err)
+	}
+	if insights.Suite != SuiteVibeBench || insights.RunID != "vibe-1" || insights.Patterns[0].Name != "missing-feature" {
+		t.Errorf("insights = %+v, want the most frequent failure first", insights)
+	}
+	want := map[string][]string{
+		"build-failure": {"broken"}, "runtime-error": {"crashed"}, "missing-feature": {"incomplete", "unexplained"}, "vibes-only": {"rough"},
+	}
+	for _, p := range insights.Patterns {
+		tasks, known := want[p.Name]
+		if !known || !equalStrings(p.Examples, tasks) || p.Count != len(tasks) || p.Hypothesis == "" {
+			t.Errorf("pattern = %+v, want tasks %v", p, tasks)
+		}
+		delete(want, p.Name) // so that a second one of that name is wrong
+	}
+	if _, err := NewVibeBench(nil, nil).Analyze(nil); err == nil {
+		t.Error("no results were analyzed")
 	}
 }
 

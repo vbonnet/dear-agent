@@ -1,0 +1,37 @@
+id: retro-prior-incidents
+role: implementer
+outcome: finished
+source: PR 1655. It took three rounds of review before headings, wrapped lines and lists all counted.
+base_commit: 8628bb389717c35ff052174bf8303ad9d339ea5c
+reference_commit: 0efab46d450515992ffb149eaf0e73a5a76d1748
+prompt: |
+  `AnalyzeRetro` in agm/internal/ops scores how often the problem in a
+  retrospective has happened before. It takes every bead id in the document,
+  such as `ce-ab12`, for an earlier incident. A retrospective also names its own
+  bead and the beads filed to follow up, so a first incident with one follow-up
+  is scored as recurring.
+
+  Make the recurrence lens list a bead in `PriorInstances` only where the text
+  presents it as an earlier occurrence of the problem, with words like prior,
+  previous, previously or earlier. That is the case for a bead
+
+  - in a paragraph or a list item that says so, also when the sentence wraps
+    onto the next line,
+  - in a section whose heading says so, including the heading itself and its
+    subsections,
+  - in a list introduced by a line that says so and ends in a colon, up to the
+    next paragraph or heading.
+
+  A list item that says so does not speak for the items next to it. Keep the
+  rest of the scoring as it is.
+tests:
+  packages: [./agm/internal/ops]
+  names:
+    - TestJobFollowUpsAreNotPriorIncidents
+    - TestJobCitedInAParagraph
+    - TestJobCitationWrapsOntoTheNextLine
+    - TestJobSectionWithSubsections
+    - TestJobBeadInTheHeading
+    - TestJobListAfterALeadIn
+    - TestJobNeighbouringListItem
+    - TestJobOtherLensesAreUnchanged

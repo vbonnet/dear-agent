@@ -167,9 +167,12 @@ func (l *Loop) runCycle(
 	}
 	out.Delta = delta
 
-	if cfg.RegressionGate && delta.IsRegression {
+	if cfg.RegressionGate && (delta.IsRegression || len(delta.OnlyBaseline) > 0) {
 		l.revertAll(ctx, patches)
 		out.Reason = fmt.Sprintf("regression gate: solve rate dropped by %.4f", -delta.SolveRateDelta)
+		if !delta.IsRegression {
+			out.Reason = fmt.Sprintf("regression gate: the run stopped before it tried %d of the baseline's tasks", len(delta.OnlyBaseline))
+		}
 		l.Notifier.Phase("cycle.rejected", map[string]any{"cycle": cycle, "reason": out.Reason})
 		return out
 	}
@@ -200,9 +203,9 @@ func anyChange(patches []Patch) bool {
 }
 
 // measuredImprovement is a higher solve rate, or the same solve rate at a
-// lower cost per solved task.
+// lower cost per solved task, on every task of the baseline.
 func measuredImprovement(d *benchmarks.Delta) bool {
-	if d == nil {
+	if d == nil || len(d.OnlyBaseline) > 0 {
 		return false
 	}
 	return d.SolveRateDelta > 0 || (d.SolveRateDelta == 0 && d.CostPerSolvedDelta < 0)

@@ -42,16 +42,7 @@ func (s *SWEAtlas) Suite() Suite { return SuiteSWEAtlas }
 
 // Run executes the suite end-to-end.
 func (s *SWEAtlas) Run(ctx context.Context, cfg RunConfig) (*Results, error) {
-	return runTasks(ctx, runOptions{
-		suite:    SuiteSWEAtlas,
-		model:    cfg.Model,
-		mode:     cfg.Mode,
-		loader:   pickLoader(cfg.Loader, s.Loader),
-		executor: s.Executor,
-		limit:    cfg.Limit,
-		budget:   cfg.BudgetUSD,
-		tags:     cfg.Tags,
-	})
+	return runTasks(ctx, SuiteSWEAtlas, pickLoader(cfg.Loader, s.Loader), s.Executor, cfg)
 }
 
 // Analyze partitions tasks by pillar and reports per-pillar solve counts as
@@ -72,14 +63,14 @@ func (s *SWEAtlas) Analyze(results *Results) (*Insights, error) {
 		string(PillarRefactoring): {},
 	}
 
-	for _, t := range results.Tasks {
+	for _, t := range attempts(results.Tasks) {
 		pillar := pillarOf(t)
 		ps, ok := stats[pillar]
 		if !ok {
 			continue
 		}
 		ps.total++
-		if t.Solved {
+		if t.solved() {
 			ps.solved++
 		} else if len(ps.examples) < 5 {
 			ps.examples = append(ps.examples, t.TaskID)

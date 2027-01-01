@@ -14,8 +14,10 @@ type summaryJSON struct {
 	Solved         int           `json:"solved"`
 	Failed         int           `json:"failed"`
 	Errored        int           `json:"errored"`
+	NotStarted     int           `json:"not_started,omitempty"`
 	SolveRate      float64       `json:"solve_rate"`
 	TotalCostUSD   float64       `json:"total_cost_usd"`
+	CostUnknown    int           `json:"cost_unknown,omitempty"`
 	CostPerSolved  *float64      `json:"cost_per_solved_usd"`
 	TotalTokensIn  int           `json:"total_tokens_in"`
 	TotalTokensOut int           `json:"total_tokens_out"`
@@ -29,8 +31,10 @@ func (s Summary) MarshalJSON() ([]byte, error) {
 		Solved:         s.Solved,
 		Failed:         s.Failed,
 		Errored:        s.Errored,
+		NotStarted:     s.NotStarted,
 		SolveRate:      s.SolveRate,
 		TotalCostUSD:   s.TotalCostUSD,
+		CostUnknown:    s.CostUnknown,
 		TotalTokensIn:  s.TotalTokensIn,
 		TotalTokensOut: s.TotalTokensOut,
 		AvgDuration:    s.AvgDuration,
@@ -43,7 +47,7 @@ func (s Summary) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON is the inverse of MarshalJSON: a null cost_per_solved_usd
-// becomes +Inf so the in-memory invariant ("no solved => Inf") is preserved
+// becomes +Inf so the in-memory invariant ("no known cost per solved => Inf") is preserved
 // through a write-then-read round trip.
 func (s *Summary) UnmarshalJSON(data []byte) error {
 	var view summaryJSON
@@ -54,8 +58,10 @@ func (s *Summary) UnmarshalJSON(data []byte) error {
 	s.Solved = view.Solved
 	s.Failed = view.Failed
 	s.Errored = view.Errored
+	s.NotStarted = view.NotStarted
 	s.SolveRate = view.SolveRate
 	s.TotalCostUSD = view.TotalCostUSD
+	s.CostUnknown = view.CostUnknown
 	s.TotalTokensIn = view.TotalTokensIn
 	s.TotalTokensOut = view.TotalTokensOut
 	s.AvgDuration = view.AvgDuration

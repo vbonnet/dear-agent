@@ -119,6 +119,33 @@ func TestLoop_AcceptsImprovement(t *testing.T) {
 	}
 }
 
+// A run that ends at its budget says nothing about the tasks it never got to,
+// so the gate must not let the change through on the others alone.
+func TestLoop_RegressionGateWantsEveryTaskTried(t *testing.T) {
+	suite := benchmarks.SuiteSWEBenchLite
+	baseline := resultsWith(suite, "baseline", []string{"a", "b"}, []bool{false, true})
+	failed := resultsWith(suite, "baseline", []string{"a", "b"}, []bool{false, false})
+	short := resultsWith(suite, "post", []string{"a", "b"}, []bool{true, false})
+	short.Tasks[1].NotStarted, short.Tasks[1].Error = true, "budget exhausted"
+	empty := resultsWith(suite, "post", nil, nil)
+	for _, tt := range []struct {
+		gate          bool
+		baseline, run *benchmarks.Results
+	}{{true, baseline, short}, {false, baseline, short}, {true, failed, empty}, {false, failed, empty}} {
+		gate := tt.gate
+		bench := &fakeBench{suite: suite, scripted: []*benchmarks.Results{tt.baseline, tt.run}, analyze: &benchmarks.Insights{Suite: suite}}
+		applier := &fakeApplier{}
+		loop := New(bench, &fakeProposer{hypotheses: []Hypothesis{{ID: "h", Description: "slower"}}}, applier, nil)
+		results, err := loop.Run(t.Context(), LoopConfig{Suite: suite, Mode: benchmarks.ModeDearAgent, Model: "m", MaxCycles: 1, RegressionGate: gate})
+		if err != nil || len(results) != 1 {
+			t.Fatalf("results = %+v, %v", results, err)
+		}
+		if got := results[0]; got.Accepted == gate || got.Improved || (len(applier.reverted) == 1) != gate {
+			t.Errorf("gate %v: accepted = %v, improved = %v, %d reverted: %s", gate, got.Accepted, got.Improved, len(applier.reverted), got.Reason)
+		}
+	}
+}
+
 func TestLoop_RegressionGateRevertsAndStops(t *testing.T) {
 	suite := benchmarks.SuiteSWEBenchLite
 	baseline := resultsWith(suite, "baseline", []string{"a", "b"}, []bool{true, true})
