@@ -66,6 +66,7 @@ func TestClassify_PolicyCarveOutsAreEnforced(t *testing.T) {
 		{"control surface — review protocol", "REVIEW.md"},
 		{"control surface — review gate", "cmd/ai-review/escalation.go"},
 		{"control surface — review gate test", "cmd/ai-review/escalation_test.go"},
+		{"control surface — review that the cloud posts", "cmd/cloud-gemini-review/main.go"},
 		{"control surface — local action", ".github/actions/setup/run.sh"},
 		{"control surface — local action at the root, .yml", "action.yml"},
 		{"control surface — local action at the root, .yaml", "action.yaml"},

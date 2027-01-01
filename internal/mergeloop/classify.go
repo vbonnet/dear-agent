@@ -147,6 +147,9 @@ var DefaultSensitiveGlobs = []string{
 	".safe-merge.yml",
 	"REVIEW.md",
 	"cmd/ai-review/**",
+	// It posts the Gemini verdicts that the merge loop trusts, and a scheduled
+	// run in Google's cloud builds it from main and hands it a GitHub token.
+	"cmd/cloud-gemini-review/**",
 
 	// Guard, credential and merge-tooling commands not covered by the
 	// segment globs above.
