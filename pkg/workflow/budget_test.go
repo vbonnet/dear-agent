@@ -3,7 +3,9 @@ package workflow
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -221,5 +223,165 @@ func TestSlogChargeLoggerWritesLine(t *testing.T) {
 	}
 	if got := c.lines[0]; got == "" {
 		t.Errorf("empty line")
+	}
+}
+
+func TestRunnerLiteralDispatchesCostReporter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		r := &Runner{AI: &budgetFakeAI{out: "answer"}}
+		wf := &Workflow{Name: "direct", Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "question"}}}}
+		rep, err := r.Run(ctx, wf, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Results) != 1 || rep.Results[0].Output != "answer" {
+			t.Fatalf("want the executor's answer, got %+v", rep.Results)
+		}
+	})
+}
+
+func TestRunnerChargesReportedCostOnce(t *testing.T) {
+	for _, mode := range []string{"plain", "shared", "executor limit", "run limit", "both limits", "node"} {
+		inner := &budgetFakeAI{cost: CostEstimate{Dollars: 2}}
+		r := NewRunner(inner)
+		r.Budget = NewMeter(0, 1, 0)
+		switch mode {
+		case "shared":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: r.Budget}
+		case "executor limit":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: NewMeter(0, 1, 0)}
+			r.Budget = NewMeter(0, 9, 0)
+		case "run limit":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: NewMeter(0, 9, 0)}
+		case "both limits":
+			r.AI = &MeteredAIExecutor{Inner: inner, Meter: NewMeter(0, 1, 0)}
+		case "node":
+			r.Budget = nil
+		}
+		wf := &Workflow{Name: "cost", Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "cost"}}}}
+		want := 2.0
+		if mode == "node" {
+			wf.Nodes[0].Budget = &Budget{MaxDollars: 1}
+			want = 0 // no run meter
+		}
+		rep, err := r.Run(t.Context(), wf, nil)
+		if !errors.Is(err, ErrBudgetExceeded) || inner.calls != 1 || rep.TotalDollars != want {
+			t.Errorf("%s: calls=%d dollars=%g err=%v", mode, inner.calls, rep.TotalDollars, err)
+		}
+	}
+}
+
+// overlapAI reports the number of the latest call as its cost. The first call
+// waits a moment for a second one to overtake it.
+type overlapAI struct {
+	mu     sync.Mutex
+	calls  int
+	second chan struct{}
+}
+
+func (o *overlapAI) Generate(context.Context, *AINode, map[string]string, map[string]string) (string, error) {
+	o.mu.Lock()
+	o.calls++
+	n := o.calls
+	o.mu.Unlock()
+	if n == 2 {
+		close(o.second)
+	}
+	select {
+	case <-o.second:
+	case <-time.After(50 * time.Millisecond):
+	}
+	return "", nil
+}
+
+func (o *overlapAI) LastCost() CostEstimate {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return CostEstimate{Dollars: float64(o.calls)}
+}
+
+func TestParallelCallsKeepTheirOwnCosts(t *testing.T) {
+	r := NewRunner(&overlapAI{second: make(chan struct{})})
+	r.Budget = NewMeter(0, 0, 0)
+	wf := &Workflow{Name: "parallel", Nodes: []Node{{ID: "loop", Kind: KindLoop, Loop: &LoopNode{
+		Parallel: true, MaxIters: 2, Concurrency: 2,
+		Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "cost"}}},
+	}}}}
+	if _, err := r.Run(t.Context(), wf, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, spent := r.Budget.Totals(); spent != 3 {
+		t.Errorf("spent $%g, want $1 + $2", spent)
+	}
+}
+
+func TestUnmeteredCallCannotChangeParallelNodeBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ai := &overlapAI{second: make(chan struct{})}
+		r := NewRunner(ai) // Only the first iteration has a budget.
+		wf := &Workflow{Name: "mixed", Nodes: []Node{{ID: "loop", Kind: KindLoop, Loop: &LoopNode{
+			Parallel: true, MaxIters: 2, Concurrency: 2,
+			Nodes: []Node{
+				{ID: "limited", Kind: KindAI, When: "Outputs.Iter == 0", AI: &AINode{Prompt: "first"}, Budget: &Budget{MaxDollars: 1}},
+				{ID: "wait", Kind: KindGate, When: "Outputs.Iter == 1", Gate: &GateNode{Name: "continue"}},
+				{ID: "unlimited", Kind: KindAI, When: "Outputs.Iter == 1", Depends: []string{"wait"}, AI: &AINode{Prompt: "second"}},
+			},
+		}}}}
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.Run(t.Context(), wf, nil)
+			done <- err
+		}()
+		// Release the $2 call while the $1 call is still in flight.
+		synctest.Wait()
+		r.Signal("continue")
+		if err := <-done; err != nil || ai.calls != 2 {
+			t.Fatalf("got %d calls and %v, want both calls to succeed within the first node's $1 limit", ai.calls, err)
+		}
+	})
+}
+
+// stuckAI makes its first call wait until it is released.
+type stuckAI struct {
+	budgetFakeAI
+	started, release chan struct{}
+}
+
+func (s *stuckAI) Generate(ctx context.Context, n *AINode, in, out map[string]string) (string, error) {
+	close(s.started)
+	<-s.release
+	return s.budgetFakeAI.Generate(ctx, n, in, out)
+}
+
+func TestCancelledCallStopsWaitingForItsTurn(t *testing.T) {
+	ai := &stuckAI{started: make(chan struct{}), release: make(chan struct{})}
+	r := NewRunner(ai)
+	r.Budget = NewMeter(0, 0, 0)
+	run := func(ctx context.Context) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.Run(ctx, &Workflow{Name: "turn", Nodes: []Node{{ID: "n", Kind: KindAI, AI: &AINode{Prompt: "p"}}}}, nil)
+			done <- err
+		}()
+		return done
+	}
+	first := run(t.Context())
+	<-ai.started
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	second := run(ctx)
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("waiting call: %v, want its own deadline", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting call ignored its deadline")
+	}
+	close(ai.release)
+	if err := <-first; err != nil || ai.calls != 1 {
+		t.Errorf("first call: %v after %d calls, want 1", err, ai.calls)
 	}
 }
