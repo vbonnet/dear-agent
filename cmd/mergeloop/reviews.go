@@ -43,8 +43,9 @@ var (
 	// Gemini's result is posted by whoever ran it, as free text. Only the
 	// verdict line counts: text that merely mentions Gemini may well list
 	// problems.
-	geminiReviewed = regexp.MustCompile(`\AReviewed head: ([0-9a-f]{40})\s`)
-	geminiVerdict  = regexp.MustCompile(`(?m)^Gemini verdict: (\w+)\s*$`)
+	geminiReviewed = regexp.MustCompile(`\AReviewed head: ([0-9a-f]{40})[ \t]*\r?\n`)
+	geminiHeader   = regexp.MustCompile(`(?m)^[ \t]*Reviewed head:`)
+	geminiVerdict  = regexp.MustCompile(`(?m)^[ \t]*Gemini verdict:.*$`)
 )
 
 type ghPost struct {
@@ -251,18 +252,30 @@ func geminiResults(reviews []ghPost, owner string) []reviewResult {
 			continue
 		}
 		asksForChanges := r.State == stateChangesRequested
-		head := geminiReviewed.FindStringSubmatch(r.Body)
-		if head == nil && (!fromWorkflow || !asksForChanges) {
+		// Even a malformed update supersedes the previous clean result.
+		verdict := geminiVerdict.FindAllString(r.Body, 2)
+		if !geminiHeader.MatchString(r.Body) && len(verdict) == 0 && (!fromWorkflow || !asksForChanges) {
 			continue
 		}
 		result := reviewResult{at: r.SubmittedAt}
-		verdict := geminiVerdict.FindAllStringSubmatch(r.Body, -1)
-		if !asksForChanges && len(verdict) == 1 && verdict[0][1] == "clean" {
-			result.commit = head[1]
+		if !asksForChanges && (!fromWorkflow || r.User.Type == "Bot") &&
+			len(verdict) == 1 && strings.TrimRight(verdict[0], " \t\r") == "Gemini verdict: clean" {
+			result.commit = geminiCommit(r)
 		}
 		results = append(results, result)
 	}
 	return results
+}
+
+func geminiCommit(r ghPost) string {
+	head := geminiReviewed.FindStringSubmatch(r.Body)
+	if head == nil || len(geminiHeader.FindAllString(r.Body, 2)) != 1 {
+		return ""
+	}
+	if r.CommitID != "" && r.CommitID != head[1] {
+		return ""
+	}
+	return head[1]
 }
 
 // ownerHolds reports whether the owner requested changes and has not approved
