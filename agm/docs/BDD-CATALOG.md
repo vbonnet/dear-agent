@@ -952,6 +952,22 @@ rebase, and stale-lock cleanup instead of raw mutation commands, and the full
 publication gate must recognize the Go toolchain's documented install
 locations.
 
+### safe-push Command Boundary
+
+**File:** [`safe_push_force_policy.feature`](../test/bdd/features/safe_push_force_policy.feature)
+
+**Drives:** argument validation and the force-push destination check in
+`cmd/safe-push`.
+
+**Key scenarios:**
+- Help succeeds, and a missing repository or a missing or invalid timeout is
+  rejected before git runs.
+- A force-push to a protected branch is refused, and a force-with-lease push
+  to an unprotected branch is allowed.
+
+**Why this matters:** safe-push is the wrapper agents use in place of raw
+`git push`, so its refusal of a protected force-push has to stay executable.
+
 ### Review Thread Reply Safety
 
 **File:** [`review_thread_reply_safety.feature`](../test/bdd/features/review_thread_reply_safety.feature)

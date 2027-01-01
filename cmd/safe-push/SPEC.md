@@ -29,6 +29,7 @@ rejects malformed timeout arguments before invoking git.
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`
+- Feature: `agm/test/bdd/features/safe_push_force_policy.feature`
 
 ## Test Traceability
 
