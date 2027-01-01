@@ -101,6 +101,17 @@ func (m *Meter) Charge(node *Node, cost CostEstimate, perNodeElapsed time.Durati
 	m.tokens += cost.Tokens
 	m.dollars += cost.Dollars
 
+	// Run-level ceilings — cumulative.
+	if m.MaxRunTokens > 0 && m.tokens > m.MaxRunTokens {
+		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run tokens %d > MaxRunTokens %d", m.tokens, m.MaxRunTokens)}
+	}
+	if m.MaxRunDollars > 0 && m.dollars > m.MaxRunDollars {
+		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run dollars $%.4f > MaxRunDollars $%.4f", m.dollars, m.MaxRunDollars)}
+	}
+	if m.MaxRunWallclock > 0 && m.Now().Sub(m.startedAt) > m.MaxRunWallclock {
+		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run wallclock %s > MaxRunWallclock %s", m.Now().Sub(m.startedAt), m.MaxRunWallclock)}
+	}
+
 	// Per-node ceiling.
 	if b := node.Budget; b != nil {
 		if b.MaxTokens > 0 && cost.Tokens > b.MaxTokens {
@@ -112,17 +123,6 @@ func (m *Meter) Charge(node *Node, cost CostEstimate, perNodeElapsed time.Durati
 		if b.MaxWallclock > 0 && perNodeElapsed > b.MaxWallclock {
 			return outcomeFromBudget(b, fmt.Sprintf("node wallclock %s > max_wallclock %s", perNodeElapsed, b.MaxWallclock))
 		}
-	}
-
-	// Run-level ceilings — cumulative.
-	if m.MaxRunTokens > 0 && m.tokens > m.MaxRunTokens {
-		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run tokens %d > MaxRunTokens %d", m.tokens, m.MaxRunTokens)}
-	}
-	if m.MaxRunDollars > 0 && m.dollars > m.MaxRunDollars {
-		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run dollars $%.4f > MaxRunDollars $%.4f", m.dollars, m.MaxRunDollars)}
-	}
-	if m.MaxRunWallclock > 0 && m.Now().Sub(m.startedAt) > m.MaxRunWallclock {
-		return budgetOutcome{Action: "fail", Reason: fmt.Sprintf("run wallclock %s > MaxRunWallclock %s", m.Now().Sub(m.startedAt), m.MaxRunWallclock)}
 	}
 
 	return budgetOutcome{Action: "ok"}
