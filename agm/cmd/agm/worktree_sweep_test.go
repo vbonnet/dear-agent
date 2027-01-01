@@ -210,7 +210,8 @@ func TestWorktreeSweep_SlimOnlyNeedsAnAge(t *testing.T) {
 		return &ops.SweepResult{}, nil
 	}
 	sweepSlimOnly = true
-	if err := runWorktreeSweep(worktreeSweepCmd, nil); err == nil || got != nil {
+	err := runWorktreeSweep(worktreeSweepCmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "--slim-after") || got != nil {
 		t.Errorf("without an age: err = %v, swept = %v", err, got != nil)
 	}
 	sweepSlimAfter = time.Hour

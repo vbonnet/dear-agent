@@ -387,7 +387,9 @@ func unused(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUs
 	if _, _, known := use.verdict(opts, st.Path); known {
 		return false
 	}
-	if opts.now().Sub(use.lastActivity[st.Path]) < opts.SlimAfter {
+	// The zero time is a lookup that had no answer, not a very old worktree.
+	last := use.lastActivity[st.Path]
+	if last.IsZero() || opts.now().Sub(last) < opts.SlimAfter {
 		return false
 	}
 	awaiting, _ := deps.AwaitingInput(st.Path)
