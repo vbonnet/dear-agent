@@ -307,6 +307,9 @@ func TestStageRejectsNonportableSpecauditReferences(t *testing.T) {
 		{name: "wrapper alias", addition: "`<distribution-root>/bin/specaudit-wrapper`\n", wantError: "nonportable inline specaudit reference"},
 		{name: "case alias", addition: "`/tmp/dear-agent/tools/SpecAudit`\n", wantError: "nonportable inline specaudit reference"},
 		{name: "Unicode-adjacent alias", addition: "Use Ⱥspecaudit.\n", wantError: "outside a declared non-executable context"},
+		{name: "HTTP link label command", addition: "[Run specaudit inventory -repo .](https://example.test/tools)\n", wantError: "outside a declared non-executable context"},
+		{name: "HTTP link label beyond the logical name", addition: "[specaudit inventory](https://example.test/tools/specaudit)\n", wantError: "outside a declared non-executable context"},
+		{name: "HTTP image description command", addition: "![specaudit inventory -repo .](https://example.test/diagram.png)\n", wantError: "outside a declared non-executable context"},
 		{name: "indented command", addition: "    go run ../tools/specaudit\n", wantError: "ambiguous indented code block"},
 		{name: "untyped fence", addition: "```\ngo run ../tools/specaudit\n```\n", wantError: "ambiguous untyped code block"},
 		{name: "YAML command", addition: "```yaml\ncommand: go run ../tools/specaudit\n```\n", wantError: "unsupported code block language"},
@@ -414,7 +417,7 @@ func TestStageRejectsMutatedPortableCommandTemplates(t *testing.T) {
 func TestStageAllowsDeclaredNonExecutableSpecauditData(t *testing.T) {
 	fixture := newFixtureInputs(t)
 	path := filepath.Join(fixture.sourceRoot, "spec-governance", "skills", "audit-specs", "references", "audit-verdicts.md")
-	addition := "\nThe logical command is `specaudit`. See https://example.test/tools/specaudit, [specaudit](https://example.test/tools/specaudit), and <https://example.test/tools/specaudit>.\n\n" +
+	addition := "\nThe logical command is `specaudit`. See https://example.test/tools/specaudit, [specaudit](https://example.test/tools/specaudit), ![specaudit](https://example.test/tools/specaudit.png), and <https://example.test/tools/specaudit>.\n\n" +
 		"The installed child is `<distribution-root>/bin/specaudit`.\n\n" +
 		"Canonical traceability labels include `BDD Tests`, `BDD Traceability`, `BDD feature`, `Command BDD`, `Cross-surface BDD`, `Cross-surface contracts`, `Package Test Traceability`, `Related feature`, `Status BDD`, `Strict-spec linkage`, `Strictness BDD`, and `Test Traceability`.\n\n" +
 		"A full-line claim is `` - `path.feature` ``, and data outcomes include `needs product decision`, `no normative behavior changed`, `runtime_status: UNVERIFIED`, and `spec updated`.\n\n" +

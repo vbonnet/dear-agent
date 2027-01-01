@@ -423,17 +423,11 @@ func markdownProseText(document ast.Node, content []byte) (string, error) {
 			return ast.WalkSkipChildren, nil
 		case *ast.Link:
 			if isHTTPReference(string(typed.Destination)) {
-				prose.WriteByte('\n')
-				prose.Write(typed.Destination)
-				prose.WriteByte('\n')
-				return ast.WalkSkipChildren, nil
+				return writeHTTPReference(&prose, node, typed.Destination, content), nil
 			}
 		case *ast.Image:
 			if isHTTPReference(string(typed.Destination)) {
-				prose.WriteByte('\n')
-				prose.Write(typed.Destination)
-				prose.WriteByte('\n')
-				return ast.WalkSkipChildren, nil
+				return writeHTTPReference(&prose, node, typed.Destination, content), nil
 			}
 		case *ast.AutoLink:
 			prose.WriteByte('\n')
@@ -456,6 +450,36 @@ func markdownProseText(document ast.Node, content []byte) (string, error) {
 	decoded := util.ResolveNumericReferences([]byte(prose.String()))
 	decoded = util.ResolveEntityNames(decoded)
 	return string(decoded), nil
+}
+
+// writeHTTPReference records an HTTP link or image destination as a
+// reference. The visible label stays prose, so a command in a label gets the
+// same check as the same words in a paragraph. The one exception is a label
+// that is exactly the logical command name, which names the tool a link
+// documents and runs nothing.
+func writeHTTPReference(prose *strings.Builder, node ast.Node, destination, content []byte) ast.WalkStatus {
+	prose.WriteByte('\n')
+	prose.Write(destination)
+	prose.WriteByte('\n')
+	if strings.TrimSpace(visibleLabelText(node, content)) == "specaudit" {
+		return ast.WalkSkipChildren
+	}
+	return ast.WalkContinue
+}
+
+func visibleLabelText(node ast.Node, content []byte) string {
+	var label strings.Builder
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		switch typed := child.(type) {
+		case *ast.Text:
+			label.Write(typed.Segment.Value(content))
+		case *ast.String:
+			label.Write(typed.Value)
+		default:
+			label.WriteString(visibleLabelText(child, content))
+		}
+	}
+	return label.String()
 }
 
 func insideBlockquote(node ast.Node) bool {
