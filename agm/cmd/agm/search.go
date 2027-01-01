@@ -185,32 +185,28 @@ func runSearch(cmd *cobra.Command, args []string) error {
 // buildSearchMetadata cross-references conversation history sessions against
 // the archived-sessions list, producing per-session metadata blobs for the LLM
 // search backend. Only conversation entries with a matching archived session
-// are included.
+// are included. History knows a session by its Claude conversation, and the
+// results go by AGM's own session ID.
 func buildSearchMetadata(sessions []*history.SessionHistory, archivedSessions []*session.ArchivedSession) []llm.SessionMetadata {
-	archivedIDs := make(map[string]bool)
-	for _, s := range archivedSessions {
-		archivedIDs[s.SessionID] = true
-	}
-	var sessionMetadata []llm.SessionMetadata
-	for _, s := range sessions {
-		if !archivedIDs[s.SessionID] {
-			continue
-		}
-		var archivedSession *session.ArchivedSession
-		for _, a := range archivedSessions {
-			if a.SessionID == s.SessionID {
-				archivedSession = a
-				break
+	byConversation := make(map[string]*session.ArchivedSession)
+	for _, archived := range archivedSessions {
+		for _, id := range []string{archived.SessionID, archived.ClaudeUUID} {
+			if _, known := byConversation[id]; id != "" && !known {
+				byConversation[id] = archived
 			}
 		}
-		if archivedSession == nil {
+	}
+	var sessionMetadata []llm.SessionMetadata
+	for _, conversation := range sessions {
+		archived, ok := byConversation[conversation.SessionID]
+		if !ok {
 			continue
 		}
 		sessionMetadata = append(sessionMetadata, llm.SessionMetadata{
-			SessionID: s.SessionID,
-			Name:      archivedSession.Name,
-			Tags:      archivedSession.Tags,
-			Project:   s.Project,
+			SessionID: archived.SessionID,
+			Name:      archived.Name,
+			Tags:      archived.Tags,
+			Project:   conversation.Project,
 		})
 	}
 	return sessionMetadata

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ func TestSearchReadsArchivedSessionsFromStorage(t *testing.T) {
 	dbPath := filepath.Join(home, "agm.db")
 	t.Setenv("HOME", home)
 	t.Setenv("AGM_DB_PATH", dbPath)
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
 	originalCfg := cfg
 	t.Cleanup(func() { cfg = originalCfg })
 	cfg = &config.Config{SessionsDir: filepath.Join(home, "sessions")}
@@ -48,8 +50,19 @@ func TestSearchReadsArchivedSessionsFromStorage(t *testing.T) {
 		CreatedAt:     now,
 		UpdatedAt:     now,
 		Context:       manifest.Context{Project: "/work/api"},
+		Claude:        manifest.Claude{UUID: "conversation-1"},
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	// Without a Google Cloud project it stops right before it calls the model.
+	var searchErr error
+	said := captureStdout(t, func() { searchErr = runSearch(searchCmd, []string{"login"}) })
+	if searchErr == nil || !strings.Contains(searchErr.Error(), "GCP project ID not configured") {
+		t.Errorf("search stopped with %v before it got to the model", searchErr)
+	}
+	if !strings.Contains(said, "Querying AI for 1 archived sessions") {
+		t.Errorf("search didn't match the archived session to its conversation:\n%s", said)
 	}
 
 	found, err := findArchivedByID(adapter, "archived-session")
