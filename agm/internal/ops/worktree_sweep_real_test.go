@@ -51,6 +51,16 @@ func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
 		landed = append(landed, wt)
 		prs = append(prs, fmt.Sprintf(`{"number":%d,"state":"MERGED","headRefName":"landed-%d","headRefOid":"%s"}`, i+1, i, oid(wt)))
 	}
+	settings := add("holds-settings")
+	prs = append(prs, fmt.Sprintf(`{"number":8,"state":"MERGED","headRefName":"holds-settings","headRefOid":"%s"}`, oid(settings)))
+	ignores := filepath.Join(root, "ignores")
+	if err := os.WriteFile(ignores, []byte(".env\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "config", "core.excludesFile", ignores)
+	if err := os.WriteFile(filepath.Join(settings, ".env"), []byte("A=b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	wentOn := add("went-on")
 	prs = append(prs, fmt.Sprintf(`{"number":9,"state":"MERGED","headRefName":"went-on","headRefOid":"%s"}`, oid(wentOn)))
 	git(t, wentOn, "commit", "--allow-empty", "-m", "after the merge")
@@ -76,8 +86,8 @@ func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Removed) != 0 || res.Counts()[ClassActive] != 6 {
-		t.Fatalf("fresh worktrees: removed %v, counts %v; want all six kept as active", res.Removed, res.Counts())
+	if len(res.Removed) != 0 || res.Counts()[ClassActive] != 7 {
+		t.Fatalf("fresh worktrees: removed %v, counts %v; want all seven kept as active", res.Removed, res.Counts())
 	}
 
 	opts.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
@@ -95,6 +105,9 @@ func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
 			t.Errorf("%s holds commits that exist nowhere else and was removed", filepath.Base(wt))
 		}
 	}
+	if _, err := os.Stat(filepath.Join(settings, ".env")); err != nil {
+		t.Errorf("a settings file that exists nowhere else went with its merged worktree: %v", err)
+	}
 	if len(res.Failed) != 0 {
 		t.Errorf("failed: %v", res.Failed)
 	}
@@ -103,7 +116,7 @@ func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := strings.Count(string(log), "\n"); got != 1 {
-		t.Errorf("gh was called %d times for six worktrees of one repository, want once:\n%s", got, log)
+		t.Errorf("gh was called %d times for seven worktrees of one repository, want once:\n%s", got, log)
 	}
 }
 

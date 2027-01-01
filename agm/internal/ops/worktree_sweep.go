@@ -107,6 +107,9 @@ type SweepDeps interface {
 	// git-registered worktrees beneath it (main checkouts excluded).
 	Discover(base string) ([]DiscoveredWorktree, error)
 	IsDirty(worktreePath string) (bool, error)
+	// IgnoredFileToKeep names a git-ignored file that removing the worktree
+	// would delete for good, or returns "".
+	IgnoredFileToKeep(worktreePath string) (string, error)
 	LastCommit(worktreePath string) (when time.Time, subject string, err error)
 	MainRepo(worktreePath string) (string, error)
 	BaseRef(repoPath string) string
@@ -549,10 +552,24 @@ func huskReason(unpushed bool, prState string) string {
 	}
 }
 
+// mergedClass keeps a merged worktree that holds something git would delete with
+// it and nothing could bring back, like an ignored .env file. Being merged says
+// that the branch is safe, and ignored files are on no branch.
+func mergedClass(st WorktreeStatus, deps SweepDeps, reason string) WorktreeStatus {
+	switch keep, err := deps.IgnoredFileToKeep(st.Path); {
+	case err != nil:
+		return setClass(st, ClassUnknown, "ignored-files-check-failed")
+	case keep != "":
+		return setClass(st, ClassUnknown, "merged-but-holds-ignored-file:"+keep)
+	}
+	return setClass(st, ClassMerged, reason)
+}
+
 // classify decides one worktree's fate without mutating anything. Precedence
 // is strictly fail-safe: every uncertain or unprovable state resolves to a
 // kept class, and ClassMerged is reached ONLY through a positive
-// ancestor-of-base or PR-MERGED proof on a clean tree.
+// ancestor-of-base or PR-MERGED proof on a clean tree that
+// holds no ignored file worth keeping.
 func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath string, use worktreeUse) WorktreeStatus {
 	st := WorktreeStatus{
 		Path:       dw.Path,
@@ -615,7 +632,7 @@ func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath
 	}
 	if mv.Merged {
 		st.Pushed = true
-		return setClass(st, ClassMerged, mv.Reason)
+		return mergedClass(st, deps, mv.Reason)
 	}
 
 	// Clean, not active, not provably merged ⇒ husk.
@@ -821,6 +838,11 @@ func (RealSweepDeps) Discover(base string) ([]DiscoveredWorktree, error) {
 // IsDirty reports whether the worktree has uncommitted/untracked changes.
 func (RealSweepDeps) IsDirty(worktreePath string) (bool, error) {
 	return gitpkg.HasUncommittedChanges(worktreePath)
+}
+
+// IgnoredFileToKeep names an ignored file that no install or build brings back.
+func (RealSweepDeps) IgnoredFileToKeep(worktreePath string) (string, error) {
+	return gitpkg.IgnoredFileToKeep(worktreePath)
 }
 
 // LastCommit returns the worktree HEAD's committer date and subject.
