@@ -48,3 +48,6 @@ Feature: Canonical Wayfinder command guardrails
     And active command guidance should use the canonical entrypoint
     And Wayfinder phase enumeration should expose the nine named phases
     And Wayfinder plugin should expose one root skill
+
+  Scenario: Require prior lessons at RESEARCH completion without reopening finished research
+    Then Wayfinder should reject missing or placeholder lessons, accept "Found: none" and let older sessions start DESIGN
