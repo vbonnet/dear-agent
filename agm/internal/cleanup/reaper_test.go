@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
@@ -480,7 +481,21 @@ func TestReap_Integration_RealGit(t *testing.T) {
 	gitRun(t, aheadWT, "add", "a.txt")
 	gitRun(t, aheadWT, "commit", "-m", "work")
 
+	// A PR was merged before the local "work" commit.
+	installReaperPRView(t)
+	setPR := func(state, branch, head, commit string) {
+		commits := "[]"
+		if commit != "" {
+			commits = fmt.Sprintf(`[{"oid":%q}]`, commit)
+		}
+		t.Setenv("PR_RESPONSE", fmt.Sprintf(
+			`{"state":%q,"headRefName":%q,"headRefOid":%q,"commits":%s}`,
+			state, branch, head, commits))
+	}
+	base := strings.TrimSpace(gittest.Run(t, repo, "rev-parse", "main"))
+	setPR("MERGED", "claude/ahead", base, base)
 	res := ReapStaleWorktrees(ReaperOptions{
+		CheckMergedPR: true,
 		RepoPath:      repo,
 		WorktreesBase: filepath.Join(root, "worktrees"),
 	}, RealReaperGitOps{}, nil)
@@ -496,6 +511,62 @@ func TestReap_Integration_RealGit(t *testing.T) {
 			t.Fatalf("worktree %s must still exist: %v", keep, err)
 		}
 	}
+	tip := strings.TrimSpace(gittest.Run(t, aheadWT, "rev-parse", "HEAD"))
+	if state, known := gitpkg.PRState(repo, "claude/ahead"); known || state != "" {
+		t.Errorf("local tip missing from merged PR: got %q, known=%v", state, known)
+	}
+	setPR("MERGED", "claude/other", tip, tip)
+	if state, known := gitpkg.PRState(repo, "claude/ahead"); known || state != "" {
+		t.Errorf("same commit on another PR branch: got %q, known=%v", state, known)
+	}
+	updated := strings.Repeat("d", 40)
+	for _, pr := range []struct{ head, commit string }{
+		{tip, ""},      // The head alone proves coverage with an empty list.
+		{tip, base},    // The returned commit list omits the head.
+		{updated, tip}, // GitHub merged main into the PR.
+	} {
+		setPR("MERGED", "claude/ahead", pr.head, pr.commit)
+		if merged, known := (RealReaperGitOps{}).PRMerged(repo, "claude/ahead"); !known || !merged {
+			t.Errorf("PR with head %s and commit %s should cover local tip %s", pr.head, pr.commit, tip)
+		}
+	}
+	for _, state := range []string{"OPEN", "CLOSED"} {
+		setPR(state, "claude/ahead", base, base)
+		if got, known := gitpkg.PRState(repo, "claude/ahead"); !known || got != state {
+			t.Errorf("PR behind the local tip: got %q, known=%v, want %s", got, known, state)
+		}
+	}
+}
+
+// Supply only the requested fields, then run the caller's actual projection.
+// A renamed or missing field must affect the result just as it would in gh.
+func installReaperPRView(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Fatal("the PR response fixture requires jq")
+	}
+	const script = `#!/bin/sh
+set -eu
+[ "$1" = pr ] && [ "$2" = view ] || exit 2
+shift 2
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json) fields=$2; shift 2 ;;
+    --jq) query=$2; shift 2 ;;
+    --) shift; break ;;
+    *) exit 2 ;;
+  esac
+done
+[ "$#" = 1 ] && [ "$1" = claude/ahead ] || exit 2
+printf '%s\n' "$PR_RESPONSE" |
+  jq --arg fields "$fields" 'with_entries(select(.key as $k | $fields | split(",") | index($k)))' |
+  jq -er "$query"
+`
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func evalDir(t *testing.T, p string) string {

@@ -151,6 +151,9 @@ func securityReviewClean(raw json.RawMessage, commit string) bool {
 		HasAnyFindings        json.RawMessage `json:"has_any_findings"`
 		HasUnresolvedFindings json.RawMessage `json:"has_unresolved_findings"`
 	}
+	// Only explicit JSON nulls clear these pointers. An omitted field
+	// must not look like part of the inactive placeholder.
+	review.CommitSHA, review.Status = new(string), new(string)
 	if err := json.Unmarshal(raw, &review); err != nil {
 		return false
 	}

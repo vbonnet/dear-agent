@@ -343,6 +343,9 @@ func PrepareAgyCommand(launch AgyLaunch, parent []string) (PreparedCommand, erro
 		return PreparedCommand{}, fmt.Errorf("validate AGY pane command: %w", err)
 	}
 	snapshot := removeEnvironment(AgyEnvironment(parent, launch.SessionName), paneRuntimeEnvironment)
+	if err := installAgyPermissionGate(launch, executable, snapshot); err != nil {
+		return PreparedCommand{}, err
+	}
 	handoffPath, err := stageHandoff(AgyProtocol, snapshot, launch.DeferUntilProducerExit, "")
 	if err != nil {
 		return PreparedCommand{}, err
@@ -1589,7 +1592,7 @@ func handoffEnvironmentAllowlist(protocol string) map[string]bool {
 		for _, name := range agyAllowedEnvironment {
 			allowed[name] = true
 		}
-		allowed["AGM_SESSION_NAME"] = true
+		allowed["AGM_SESSION_NAME"], allowed[agyGateSessionEnv] = true, true
 	case ClaudeProtocol:
 		for _, name := range []string{
 			auth.OAuthEnvVar, "ANTHROPIC_API_KEY",

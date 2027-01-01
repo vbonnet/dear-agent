@@ -299,6 +299,16 @@ func (m *recordingMerger) Merge(_ context.Context, _ string, pr mergeloop.PR) er
 	return nil
 }
 
+func TestIncompleteReviewHistory(t *testing.T) {
+	pr := mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main", FromDependabot: true}
+	for _, item := range []string{"null", "{}", `{"state":"CHANGES_REQUESTED"}`, `{"user":{"login":"owner"}}`} {
+		installCloudGH(t, map[string]string{callCloudReviews(7): "[[],[" + item + "]]"})
+		if _, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", pr); err == nil {
+			t.Errorf("accepted %s as evidence of no owner hold", item)
+		}
+	}
+}
+
 func TestMissingReviewsReportsAnUnreadableAnswer(t *testing.T) {
 	installMergeLoopFakeGH(t, "echo offline >&2; exit 1")
 	if _, err := (ghReviewGate{}).MissingReviews(context.Background(), "owner/repo", mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main"}); err == nil {
@@ -448,8 +458,10 @@ case "$last" in
   repos/owner/repo/issues/7/comments*) cat %[1]s/comments ;;
   repos/owner/repo/issues/7/events*) printf '%%s\n' "${EVENTS:-[[]]}" ;;
   repos/owner/repo/pulls/7/reviews*) cat %[1]s/reviews ;;
-  repos/owner/repo/compare/main...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
-  repos/owner/repo/compare/feat%%2Fparent...*) echo "against its parent: $last" ;;
+  repos/owner/repo/git/ref/heads%%2Fmain) echo ffffffffffffffffffffffffffffffffffffffff ;;
+  repos/owner/repo/git/ref/heads%%2Ffeat%%2Fparent) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
+  repos/owner/repo/compare/ffffffffffffffffffffffffffffffffffffffff...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
+  repos/owner/repo/compare/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee...*) echo "diff --git a/$last b/$last" ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac`, dir))
 }
