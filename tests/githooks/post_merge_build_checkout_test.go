@@ -58,7 +58,8 @@ func runRebuildWith(t *testing.T, repo string, pathDirs []string, extraEnv ...st
 
 // startRebuild starts the hook, in a process group of its own, on a clone whose
 // merge needs a rebuild. The stub signals readiness at the returned path,
-// then blocks long enough for the test to interrupt it.
+// then blocks long enough for the test to interrupt it. It waits in one process:
+// a shell that polls with sleep can go on after SIGINT if that sleep ended well.
 func startRebuild(t *testing.T, repo, tmpDir string, pathDirs ...string) (*exec.Cmd, *lockedBuffer, string) {
 	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
