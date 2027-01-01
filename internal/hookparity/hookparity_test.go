@@ -1,11 +1,13 @@
 package hookparity_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -333,4 +335,55 @@ func repoRoot(t *testing.T) string {
 		t.Fatal("runtime.Caller failed")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+}
+
+func TestSupervisorHooks(t *testing.T) {
+	bin := t.TempDir()
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "../../cmd/pretool-supervisor-guard")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("AGM_CODEX_HOOK_ROOT", "")
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	for _, tc := range []struct{ dir, role, tool, input string }{
+		{".codex", "orchestrator", "Bash", `{"tool_name":"Bash","tool_input":{"command":"git commit"}}`},
+		{".codex", "orchestrator", "apply_patch", `{"tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Delete File: a.go\n*** End Patch"}}`},
+		{".agents", "overseer", "run_command", `{"toolCall":{"name":"run_command","args":{"CommandLine":"git commit"}}}`},
+		{".agents", "overseer", "edit_file", `{"toolCall":{"name":"edit_file","args":{"Path":"/repo/a.go"}}}`},
+		{".agents", "overseer", "write_file", `{"toolCall":{"name":"write_file","args":{"Path":"/repo/a.go"}}}`},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			settings := readHookSettings(t, filepath.Join(repoRoot(t), tc.dir, "hooks.json"))
+			var command string
+			for _, group := range settings.Hooks["PreToolUse"] {
+				for _, h := range group.Hooks {
+					if strings.Contains(h.Command, "pretool-supervisor-guard") && regexp.MustCompile(group.Matcher).MatchString(tc.tool) {
+						command = h.Command
+					}
+				}
+			}
+			if command == "" {
+				t.Fatal("missing supervisor hook")
+			}
+			t.Setenv("AGM_SESSION_NAME", "vroom-"+tc.role)
+			cmd := exec.Command("/bin/sh", "-c", command)
+			var stderr bytes.Buffer
+			cmd.Stdin, cmd.Stderr = strings.NewReader(tc.input), &stderr
+			out, err := cmd.Output()
+			reason := stderr.String()
+			if tc.dir == ".agents" {
+				var reply struct{ Decision, Reason string }
+				if err != nil || json.Unmarshal(out, &reply) != nil || reply.Decision != "deny" {
+					t.Fatalf("AGY: %v %s %s", err, out, reason)
+				}
+				reason = reply.Reason
+			} else if cmd.ProcessState.ExitCode() != 2 || len(out) != 0 {
+				t.Fatalf("Codex: %v %s %s", err, out, reason)
+			}
+			if !strings.Contains(reason, "vroom-dispatch-direct") || !strings.Contains(reason, tc.role) {
+				t.Fatalf("missing delegation guidance: %s", reason)
+			}
+		})
+	}
 }

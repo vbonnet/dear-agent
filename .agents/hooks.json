@@ -2,6 +2,10 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [{ "type": "command", "command": "command -v pretool-supervisor-guard >/dev/null 2>&1 || exit 0; exec pretool-supervisor-guard", "timeout": 5 }]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {

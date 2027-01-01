@@ -550,13 +550,23 @@ func parseSed(rest []string) (inPlace, scriptViaOpt bool, positionals []string) 
 	return inPlace, scriptViaOpt, positionals
 }
 
+// gitGlobalValueOptions are the global options (`git -h`) that take their
+// value as the following token, so that value must be consumed before the
+// subcommand is found. Without this, the `color.ui=false` of
+// `git -c color.ui=false status` would be read as the subcommand.
+var gitGlobalValueOptions = map[string]bool{
+	"-C": true, "-c": true, "--config-env": true,
+	"--git-dir": true, "--work-tree": true, "--namespace": true,
+	"--super-prefix": true, "--attr-source": true,
+}
+
 // parseGit splits a git invocation's arguments (everything after the literal
 // "git") into the -C directory override (if any), the subcommand, and its
 // arguments.
 func parseGit(args []string) (cFlag, sub string, subArgs []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if (a == "-C" || a == "--git-dir" || a == "--work-tree") && i+1 < len(args) {
+		if gitGlobalValueOptions[a] && i+1 < len(args) {
 			if a == "-C" {
 				cFlag = args[i+1]
 			}
@@ -709,12 +719,34 @@ func opensSpan(rest string, in byte) (end byte, width int) {
 // trips no write pattern — pure reads like cat/grep/ls/git log — is allowed.
 // cwd anchors relative paths and `cd` tracking.
 func (g *Guard) InspectCommand(command, cwd string) (allowed bool, message string) {
-	return g.inspect(command, cwd, 0)
+	return g.inspect(command, cwd, 0, g.pathCommandPolicy())
 }
 
-func (g *Guard) inspect(command, cwd string, depth int) (allowed bool, message string) {
+// commandPolicy supplies target and git checks and an optional command filter.
+// The walker itself — tokenising, runner stripping, shell nesting, redirection
+// handling, `cd` tracking, write-target extraction — is policy-free and shared,
+// so a second policy reuses all of it rather than reimplementing it.
+type commandPolicy struct {
+	supervisor string
+	classify   func(target, dir string) (allowed bool, message string)
+	git        func(args []string, dir string) (allowed bool, message string)
+}
+
+// pathCommandPolicy is the worktree-only filesystem policy: the default that
+// InspectCommand has always applied.
+func (g *Guard) pathCommandPolicy() commandPolicy {
+	return commandPolicy{
+		classify: func(target, dir string) (bool, string) { return g.Classify(target, dir) },
+		git:      g.checkGit,
+	}
+}
+
+func (g *Guard) inspect(command, cwd string, depth int, pol commandPolicy) (allowed bool, message string) {
 	if depth > maxShellDepth {
 		return true, "" // runaway nesting -> fail open, deny rules backstop
+	}
+	if pol.supervisor != "" {
+		return g.inspectSupervisor(command, cwd, depth, pol)
 	}
 	if strings.TrimSpace(command) == "" {
 		return true, ""
@@ -728,7 +760,7 @@ func (g *Guard) inspect(command, cwd string, depth int) (allowed bool, message s
 	if !ok {
 		return true, "" // unparseable -> defer to deny rules (fail open)
 	}
-	return g.checkSegments(tokens, cwd, depth)
+	return g.checkSegments(tokens, cwd, depth, pol)
 }
 
 // checkRedirections classifies the target of every redirection operator,
@@ -768,95 +800,60 @@ func (g *Guard) checkRedirectionsAt(tokens []string, classify func(string) (bool
 
 // checkSegments runs per-simple-command write analysis, tracking `cd` so a
 // chained `cd ~/src/repo && git commit` is attributed to the right directory.
-func (g *Guard) checkSegments(tokens []string, cwd string, depth int) (allowed bool, message string) {
-	currentDir := g.expand(cwd, cwd)
-	// alsoCheck holds directories a relative target might *also* resolve
-	// against, because a `cd` that would have moved the shell there may not
-	// have run. `false && cd /tmp; rm AGENTS.md` leaves the shell in the
-	// original directory, and tracking only the post-`cd` path would classify
-	// the removal against /tmp and miss the protected file. A `cd` in a
-	// pipeline has the same mismatch: it runs in a subshell.
-	var alsoCheck []string
-	var subshellDirs []string // saved cwd per open `(`
-	classify := func(target string) (bool, string) {
-		if ok, msg := g.Classify(target, currentDir); !ok {
-			return false, msg
-		}
-		for _, dir := range alsoCheck {
-			if ok, msg := g.Classify(target, dir); !ok {
-				return false, msg
-			}
-		}
-		return true, ""
-	}
+func (g *Guard) checkSegments(tokens []string, cwd string, depth int, pol commandPolicy) (allowed bool, message string) {
+	w := &segmentWalker{g: g, pol: pol, currentDir: g.expand(cwd, cwd)}
 	for _, seg := range splitSegments(tokens) {
-		// A `cd` inside `( … )` is undone when the subshell exits, so restore
-		// the caller's directory on `)`; otherwise `(cd /tmp); rm AGENTS.md`
-		// would classify the removal against /tmp while it really runs in cwd.
-		if len(seg.tokens) == 1 && (seg.tokens[0] == "(" || seg.tokens[0] == ")") {
-			if seg.tokens[0] == "(" {
-				subshellDirs = append(subshellDirs, currentDir)
-			} else if n := len(subshellDirs); n > 0 {
-				currentDir = subshellDirs[n-1]
-				subshellDirs = subshellDirs[:n-1]
-				alsoCheck = nil
-			}
+		if w.trackSubshell(seg) {
 			continue
 		}
-		segment := seg.tokens
-		if ok, msg := g.checkRedirectionsAt(segment, classify); !ok {
+		if ok, msg := g.checkRedirectionsAt(seg.tokens, w.classify); !ok {
 			return false, msg
 		}
-		args := stripRunners(realArgs(stripRedirections(segment)))
+		args := stripRunners(realArgs(stripRedirections(seg.tokens)))
 		if len(args) == 0 {
+			continue
+		}
+		if w.trackCD(seg, args) {
 			continue
 		}
 		// Classify by the command's basename so an absolute or PATH-qualified
 		// executable (`/bin/rm`, `/usr/bin/git`) is recognized the same as its
 		// bare name; otherwise `/bin/rm ~/src/f` would slip past every map lookup.
 		cmd := filepath.Base(args[0])
+		if ok, msg := g.checkSimpleCommand(cmd, args, w.currentDir, depth, pol, w.classify); !ok {
+			return false, msg
+		}
+	}
+	return true, ""
+}
 
-		// `cd` is matched on the literal command word, not the basename: only
-		// the shell builtin changes the shell's directory. An external program
-		// that merely happens to be named `cd` (`/tmp/cd /tmp`) cannot change
-		// its parent's cwd, so tracking it would move the guard's idea of the
-		// directory away from where the following commands actually run.
-		if args[0] == "cd" && len(args) > 1 {
-			next := g.expand(args[1], currentDir)
-			if seg.conditional() {
-				// The shell may still be in the previous directory, so keep
-				// it as a candidate rather than replacing it.
-				alsoCheck = append(alsoCheck, currentDir)
-			} else {
-				// An unconditional `cd` definitely ran; earlier uncertainty
-				// is resolved and the candidate set collapses.
-				alsoCheck = nil
-			}
-			currentDir = next
-			continue
-		}
-		if cmd == "git" {
-			if ok, msg := g.checkGit(args[1:], currentDir); !ok {
-				return false, msg
-			}
-			continue
-		}
-		if cmd == "gh" {
-			if ok, msg := checkGh(args[1:]); !ok {
-				return false, msg
-			}
-			continue
-		}
-		if nested, ok := shellWrapped(cmd, args[1:]); ok {
-			if allowed, msg := g.inspect(nested, currentDir, depth+1); !allowed {
-				return false, msg
-			}
-			continue
-		}
-		for _, target := range writeTargets(cmd, args[1:]) {
-			if ok, msg := classify(target); !ok {
-				return false, msg
-			}
+// checkSimpleCommand applies the per-command rules to one simple command whose
+// runners, redirections, and `cd` handling the caller has already resolved.
+// cmd is args[0]'s basename. Split out of checkSegments so that function stays
+// within the repository's cyclomatic-complexity budget.
+func (g *Guard) checkSimpleCommand(
+	cmd string,
+	args []string,
+	currentDir string,
+	depth int,
+	pol commandPolicy,
+	classify func(string) (bool, string),
+) (allowed bool, message string) {
+	if pol.supervisor != "" && cmd != "git" && !supervisorCommandAllowed(cmd, args[1:]) {
+		return false, supervisorGuidance(pol.supervisor, "run `"+cmd+"`")
+	}
+	switch cmd {
+	case "git":
+		return pol.git(args[1:], currentDir)
+	case "gh":
+		return checkGh(args[1:])
+	}
+	if nested, ok := shellWrapped(cmd, args[1:]); ok {
+		return g.inspect(nested, currentDir, depth+1, pol)
+	}
+	for _, target := range writeTargets(cmd, args[1:]) {
+		if ok, msg := classify(target); !ok {
+			return false, msg
 		}
 	}
 	return true, ""
