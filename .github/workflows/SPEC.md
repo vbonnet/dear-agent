@@ -24,6 +24,8 @@
 
 **DECL-WORKFLOW-10** When a Gemini quota fallback is claimed, the system shall accept only a nonempty review from the configured reviewer on the exact head that attests to the complete diff against the exact base and names the supported web reviewer or an explicitly allowed Gemini model in Agy.
 
+**DECL-WORKFLOW-16** When a version tag is pushed, the system shall publish the programs that `tools/release-build` makes, stamped with the tag's version, their checksums, and the notes at `docs/releases/<tag>.md`. If that file is missing or blank, the system shall stop before it builds or publishes anything.
+
 **DECL-WORKFLOW-17** When a cross-platform clean install starts, the system shall supersede an older run only for the same pull request and keep unrelated pull requests, scheduled runs and manual dispatches independent.
 
 **DECL-WORKFLOW-18** When CI tests a change to a build input, the system shall run every Go package of the module in exactly one test shard per operating system, and shall report the required "Build & Test" contexts as passed only when every shard passed.
@@ -45,6 +47,7 @@
   observable result protocol.
 - Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.
 - Gemini fallback (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` exercises the review step with paginated GitHub responses.
+- Release contents and notes (DECL-WORKFLOW-16): `tests/workflows/release_test.go`.
 - Test shards (DECL-WORKFLOW-18): `cmd/test-shard/split_test.go` compares the workflow's matrix with the split and runs the reporting step on each outcome.
 - Macs for ready pull requests (DECL-WORKFLOW-19): `tests/workflows/mac_runners_test.go` works out each job's systems for a draft, a ready pull request and an event without one.
 - Clean-install scheduling (DECL-WORKFLOW-17) is exercised by `tests/workflows/cross_platform_test.go` with the workflow's actual event filters and group expression.
