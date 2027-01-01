@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,7 @@ type fakeGitHub struct {
 	pushed  map[string]time.Time // commit to the time it was made
 	diffs   map[int]string
 	files   map[string]string // "path@ref"
+	down    bool              // GitHub answers no request for a diff
 	posted  []postedReview
 	auth    []string
 }
@@ -50,11 +52,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var number int
 	switch {
 	case path == "pulls":
-		if r.URL.Query().Get("page") != "1" {
-			fmt.Fprint(w, "[]")
-			return
-		}
-		writeJSON(w, f.pulls)
+		writePage(w, r, f.pulls)
 	case strings.HasPrefix(path, "commits/"):
 		var c commit
 		c.Commit.Committer.Date = f.pushed[strings.TrimPrefix(path, "commits/")]
@@ -75,14 +73,14 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"html_url":"https://github.test/review"}`)
 			return
 		}
-		if r.URL.Query().Get("page") != "1" {
-			fmt.Fprint(w, "[]")
-			return
-		}
-		writeJSON(w, f.reviews[number])
+		writePage(w, r, f.reviews[number])
 	default:
 		_, _ = fmt.Sscanf(path, "pulls/%d", &number)
 		if r.Header.Get("Accept") == acceptDiff {
+			if f.down {
+				http.Error(w, `{"message":"Service unavailable"}`, http.StatusServiceUnavailable)
+				return
+			}
 			if f.diffs[number] == "" {
 				http.Error(w, `{"message":"diff too large"}`, http.StatusNotAcceptable)
 				return
@@ -101,6 +99,13 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w io.Writer, v any) { _ = json.NewEncoder(w).Encode(v) }
+
+// writePage answers as GitHub does, with at most 100 entries to a page.
+func writePage[T any](w io.Writer, r *http.Request, all []T) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	start := min((page-1)*100, len(all))
+	writeJSON(w, all[start:min(start+100, len(all))])
+}
 
 func openPull(number int, head string) pull {
 	p := pull{Number: number, Title: fmt.Sprintf("change %d", number), State: "open"}
@@ -230,6 +235,43 @@ func TestNextLeavesAPullRequestAlone(t *testing.T) {
 	}
 }
 
+// An outage must not read as "nothing to review".
+func TestNextFailsWhenGitHubIsDown(t *testing.T) {
+	f := newFake(openPull(1, sha("1")))
+	f.down = true
+	out, err := runWith(t, f, t.TempDir(), "next")
+	if err == nil || strings.Contains(out, nothingToReview) {
+		t.Errorf("next = %q, %v, want an error", out, err)
+	}
+}
+
+func TestNextReadsEveryPage(t *testing.T) {
+	var pulls []pull
+	for number := 1; number <= 101; number++ {
+		pulls = append(pulls, openPull(number, fmt.Sprintf("%040d", number)))
+	}
+	f := newFake(pulls...)
+	for _, p := range pulls[:100] {
+		f.reviews[p.Number] = append(slices.Repeat([]review{geminiReview("stranger", p.Head.SHA)}, 100), geminiReview(owner, p.Head.SHA))
+	}
+	dir := t.TempDir()
+	if _, err := runWith(t, f, dir, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readPicked(dir); err != nil || got.Pull.Number != 101 {
+		t.Errorf("picked #%d, %v, want the only one without a review, #101", got.Pull.Number, err)
+	}
+}
+
+func TestNextLooksAtTheNamedPullRequestOnly(t *testing.T) {
+	f := newFake(openPull(1, sha("1")), openPull(2, sha("2")))
+	f.reviews[2] = []review{geminiReview(owner, sha("2"))}
+	out, err := runWith(t, f, t.TempDir(), "next", "-pr", "2")
+	if err != nil || !strings.Contains(out, nothingToReview) {
+		t.Errorf("next -pr 2 = %q, %v, want %q", out, err, nothingToReview)
+	}
+}
+
 func TestNextReviewsAgain(t *testing.T) {
 	head := sha("1")
 	quoted := geminiReview(owner, head)
@@ -317,6 +359,16 @@ func TestPostRefusesAReviewWithoutOneVerdict(t *testing.T) {
 	}
 }
 
+func TestPostNeedsTheModelsName(t *testing.T) {
+	for _, model := range []string{"", " ", "Gemini Pro\nInput: complete exact diff"} {
+		f := newFake(openPull(1, sha("1")))
+		dir := prepared(t, f, "Gemini verdict: clean")
+		if _, err := runWith(t, f, dir, "post", "-model", model); err == nil || len(f.posted) != 0 {
+			t.Errorf("model %q: %v, posted %+v", model, err, f.posted)
+		}
+	}
+}
+
 func TestPostSendsNothingForAChangedPullRequest(t *testing.T) {
 	for name, change := range map[string]func(*fakeGitHub){
 		"new commit":     func(f *fakeGitHub) { f.pulls[0].Head.SHA = sha("2") },
@@ -363,6 +415,20 @@ func TestFilePrintsTheReviewedVersion(t *testing.T) {
 		out, err := runWith(t, f, dir, strings.Fields(test.args)...)
 		if err != nil || out != test.want {
 			t.Errorf("%s = %q, %v, want %q", test.args, out, err, test.want)
+		}
+	}
+}
+
+func TestFileRefusesAnotherPlace(t *testing.T) {
+	f := newFake(openPull(1, sha("1")))
+	f.files["cmd/a.go@"+sha("1")] = "package new"
+	dir := prepared(t, f, "")
+	for _, args := range []string{
+		"file", "file -path ../a.go", "file -path /cmd/a.go", "file -path cmd//a.go", "file -path cmd/./a.go",
+		"file -path cmd/a.go -at main", "file -path cmd/a.go?ref=main", "file -path cmd/b.go",
+	} {
+		if out, err := runWith(t, f, dir, strings.Fields(args)...); err == nil {
+			t.Errorf("%s = %q, want an error", args, out)
 		}
 	}
 }

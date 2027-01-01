@@ -21,7 +21,7 @@ model could still do.
 
 **CLOUDREV-03** While the head commit is younger than the configured wait, the command shall not pick the pull request, so that a faster reviewer can go first.
 
-**CLOUDREV-04** If GitHub does not give the whole diff, or the diff is over 750,000 bytes, then the command shall skip the pull request and say so, because a review must cover the complete diff.
+**CLOUDREV-04** If GitHub does not give the whole diff because of its size, or the diff is over 750,000 bytes, then the command shall skip the pull request and say so, because a review must cover the complete diff. If GitHub gives no diff for another reason, then the command shall exit non-zero, so that an outage does not read as nothing to review.
 
 **CLOUDREV-05** When the command picks a pull request, the command shall write one input file with the review rules, the repository's rules from the base commit, and the diff marked as untrusted.
 

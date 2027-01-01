@@ -54,6 +54,10 @@ const (
 // base branch, so a pull request can't change the rules it is reviewed by.
 var trustedFiles = []string{"AGENTS.md", ".gemini/styleguide.md", "docs/policies/definition-of-done.ai.md"}
 
+// errTooLarge marks an answer that can't be reviewed whole, as opposed to one
+// that GitHub may give on the next try.
+var errTooLarge = errors.New("too large")
+
 var (
 	headLine    = regexp.MustCompile(`(?m)^[ \t]*Reviewed head:`)
 	verdictLine = regexp.MustCompile(`(?m)^[ \t]*Gemini verdict:.*$`)
@@ -166,8 +170,10 @@ func next(ctx context.Context, c client, now time.Time, o options, out io.Writer
 	}
 	// From a fixed start, one pull request whose review keeps failing would be
 	// picked by every run, and the others never.
-	start := rand.IntN(len(pulls) + 1) //nolint:gosec // G404: fairness, not security
-	pulls = slices.Concat(pulls[start:], pulls[:start])
+	if len(pulls) > 0 {
+		start := rand.IntN(len(pulls)) //nolint:gosec // G404: fairness, not security
+		pulls = slices.Concat(pulls[start:], pulls[:start])
+	}
 	for _, p := range pulls {
 		if !eligible(p, o) {
 			continue
@@ -179,11 +185,15 @@ func next(ctx context.Context, c client, now time.Time, o options, out io.Writer
 		if !waiting {
 			continue
 		}
-		diff, err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", o.repo, p.Number), acceptDiff)
-		if err == nil && len(diff) <= maxDiff {
-			return writeInput(ctx, c, o, p, string(diff), out)
+		diff, err := c.diff(ctx, o.repo, p.Number)
+		if errors.Is(err, errTooLarge) {
+			fmt.Fprintf(out, "Skipped #%d, because its whole diff can't be reviewed: %v.\n", p.Number, err)
+			continue
 		}
-		fmt.Fprintf(out, "Skipped #%d: its diff can't be read whole (%d bytes, %v).\n", p.Number, len(diff), err)
+		if err != nil {
+			return err
+		}
+		return writeInput(ctx, c, o, p, diff, out)
 	}
 	fmt.Fprintln(out, nothingToReview)
 	return nil
@@ -285,9 +295,14 @@ func file(ctx context.Context, c client, o options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ref := picked.Pull.Head.SHA
-	if o.at == "base" {
+	var ref string
+	switch o.at {
+	case "head":
+		ref = picked.Pull.Head.SHA
+	case "base":
 		ref = picked.Pull.Base.SHA
+	default:
+		return fmt.Errorf("-at is %q: say head or base", o.at)
 	}
 	text, err := c.file(ctx, picked.Repo, o.path, ref)
 	if err != nil {
@@ -396,6 +411,14 @@ func (c client) openPulls(ctx context.Context, repo string) ([]pull, error) {
 	}
 }
 
+func (c client) diff(ctx context.Context, repo string, number int) (string, error) {
+	text, err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), acceptDiff)
+	if err == nil && len(text) > maxDiff {
+		err = fmt.Errorf("%w: %d bytes, and the limit is %d", errTooLarge, len(text), maxDiff)
+	}
+	return string(text), err
+}
+
 func (c client) file(ctx context.Context, repo, path, ref string) (string, error) {
 	if path == "" {
 		return "", errors.New("-path is required")
@@ -455,10 +478,12 @@ func (c client) do(ctx context.Context, method, path, accept string, payload []b
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("read GitHub's answer to %s: %w", path, err)
+	case response.StatusCode == http.StatusNotAcceptable:
+		return nil, fmt.Errorf("%w: GitHub doesn't give %s whole: %.300s", errTooLarge, path, raw)
 	case response.StatusCode < 200 || response.StatusCode > 299:
 		return nil, fmt.Errorf("GitHub answered %s to %s %s: %.300s", response.Status, method, path, raw)
 	case len(raw) > maxReply:
-		return nil, fmt.Errorf("GitHub's answer to %s is over %d bytes", path, maxReply)
+		return nil, fmt.Errorf("%w: GitHub's answer to %s is over %d bytes", errTooLarge, path, maxReply)
 	}
 	return raw, nil
 }
