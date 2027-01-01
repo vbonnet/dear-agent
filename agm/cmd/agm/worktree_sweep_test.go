@@ -218,6 +218,27 @@ func TestWorktreeSweep_SlimOnlyNeedsAnAge(t *testing.T) {
 	}
 }
 
+// The store that tells which sessions live guards removals. A sweep that removes
+// nothing must not stop with it.
+func TestWorktreeSweep_SlimOnlyGoesOnWithoutTheSessionStore(t *testing.T) {
+	previous := sweepWorktrees
+	t.Cleanup(func() { sweepWorktrees, sweepSlimOnly, sweepSlimAfter = previous, false, 0 })
+	for _, slimOnly := range []bool{true, false} {
+		withSweepFlags(t, t.TempDir(), true, func(context.Context) (map[string]bool, error) {
+			return nil, errors.New("no store")
+		})
+		swept := false
+		sweepWorktrees = func(ops.SweepOptions, ops.SweepDeps, *slog.Logger) (*ops.SweepResult, error) {
+			swept = true
+			return &ops.SweepResult{}, nil
+		}
+		sweepSlimOnly, sweepSlimAfter = slimOnly, time.Hour
+		if err := runWorktreeSweep(worktreeSweepCmd, nil); (err == nil) != slimOnly || swept != slimOnly {
+			t.Errorf("slim-only=%v: swept = %v, err = %v", slimOnly, swept, err)
+		}
+	}
+}
+
 // withSweepFlags restores the package-level sweep flags and the live-set seam
 // after a test mutates them, so ordering between tests stays irrelevant.
 func withSweepFlags(t *testing.T, dir string, execute bool, lookup func(context.Context) (map[string]bool, error)) {

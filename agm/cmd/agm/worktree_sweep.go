@@ -171,21 +171,27 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 	// worktrees were reaped during the 2026-07-10 audit (ce-3knl.1). The
 	// merge/dirty guards do not compensate, because a live worktree sitting
 	// clean at origin/main classifies as MERGED (ce-3ch7).
+	//
+	// Slimming deletes no work, so --slim-only goes by what dry-run reporting
+	// uses, and goes on without it.
+	removes := sweepExecute && !sweepSlimOnly
 	lookup := sweepActiveSessions
-	if sweepExecute {
+	if removes {
 		lookup = sweepExecutableActiveSessions
 	}
 	active, err := lookup(ctx)
 	activeKnown := err == nil
 	if err != nil {
-		if sweepExecute {
+		if removes {
 			return fmt.Errorf("could not query active sessions (%w): refusing to execute a "+
 				"sweep that cannot prove which worktrees are live — re-run without --execute "+
 				"to classify only", err)
 		}
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not query active sessions (%v); dry-run classification only, "+
-				"--execute would refuse to run\n", err)
+		consequence := "dry-run classification only, --execute would refuse to run"
+		if sweepExecute {
+			consequence = "going on, because --slim-only removes no worktree"
+		}
+		fmt.Fprintf(os.Stderr, "Warning: could not query active sessions (%v); %s\n", err, consequence)
 	}
 
 	// Resolve self from the cwd's repo (worktreesBase itself is not a git
