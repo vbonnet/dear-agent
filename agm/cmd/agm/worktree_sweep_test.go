@@ -199,7 +199,7 @@ func TestWorktreeSweep_SlimsAfterADayUnlessToldOtherwise(t *testing.T) {
 
 // Without an age there is nothing to slim, and a sweep that silently did nothing
 // would read as a clean disk.
-func TestWorktreeSweep_SlimOnlyNeedsAnAge(t *testing.T) {
+func TestWorktreeSweep_SlimOnlyTakesTheDefaultAgeAndRefusesZero(t *testing.T) {
 	withSweepFlags(t, t.TempDir(), true, func(context.Context) (map[string]bool, error) { return nil, nil })
 	previous := sweepWorktrees
 	t.Cleanup(func() { sweepWorktrees, sweepSlimOnly, sweepSlimAfter = previous, false, defaultSweepSlimAfter })
@@ -208,14 +208,17 @@ func TestWorktreeSweep_SlimOnlyNeedsAnAge(t *testing.T) {
 		got = &opts
 		return &ops.SweepResult{}, nil
 	}
-	sweepSlimOnly, sweepSlimAfter = true, 0
+	sweepSlimOnly = true
+	if err := worktreeSweepCmd.Flags().Set("slim-after", worktreeSweepCmd.Flags().Lookup("slim-after").DefValue); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWorktreeSweep(worktreeSweepCmd, nil); err != nil || got == nil || !got.SlimOnly || got.SlimAfter != 24*time.Hour {
+		t.Errorf("without --slim-after: err = %v, options = %+v", err, got)
+	}
+	got, sweepSlimAfter = nil, 0
 	err := runWorktreeSweep(worktreeSweepCmd, nil)
 	if err == nil || !strings.Contains(err.Error(), "--slim-after") || got != nil {
-		t.Errorf("without an age: err = %v, swept = %v", err, got != nil)
-	}
-	sweepSlimAfter = time.Hour
-	if err := runWorktreeSweep(worktreeSweepCmd, nil); err != nil || got == nil || !got.SlimOnly {
-		t.Errorf("with an age: err = %v, options = %+v", err, got)
+		t.Errorf("with a zero age: err = %v, swept = %v", err, got != nil)
 	}
 }
 

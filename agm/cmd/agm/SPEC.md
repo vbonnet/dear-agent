@@ -138,7 +138,7 @@ Provide a production-ready CLI that:
 
 **CLI-78** When `agm worktree sweep` runs without `--slim-after`, the system shall slim the worktrees that it keeps once they are unused for 24 hours, and with a slim age of zero shall leave their files in place.
 
-**CLI-79** If `agm worktree sweep --slim-only` runs without a slim age, then the system shall refuse the command and name the missing flag.
+**CLI-79** If `agm worktree sweep --slim-only` runs with a slim age of zero, which leaves it nothing to do, then the system shall refuse the command and name `--slim-after`.
 
 **CLI-48** When destructive worktree maintenance scans repositories across the shared worktree base, the system shall aggregate active lifecycle records from every enabled configured workspace store and shall refuse execution if any configured store cannot be queried.
 

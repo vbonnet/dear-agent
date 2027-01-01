@@ -153,7 +153,7 @@ var (
 
 func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 	if sweepSlimOnly && sweepSlimAfter <= 0 {
-		return errors.New("--slim-only needs --slim-after to say how long a worktree has to be unused, such as 24h")
+		return errors.New("--slim-only does nothing with --slim-after 0: leave --slim-after out, or say how long a worktree has to be unused")
 	}
 	ctx := context.Background()
 
