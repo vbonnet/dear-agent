@@ -1,6 +1,6 @@
 # Stop Hook Utility Specification
 
-<!-- Last audited at: 2026-07-09 -->
+<!-- Last audited at: 2026-12-30 -->
 
 ## EARS Requirements
 
@@ -19,6 +19,10 @@
 **STOPHOOK-07** When findings contain only pass or warning severities, the system shall return hook exit code zero.
 
 **STOPHOOK-08** When repository state is inspected, the system shall report git status, unpushed commits, extra branches, and worktrees without requiring a harness-specific process.
+
+**STOPHOOK-09** When a session record of Claude Code, Codex, or Antigravity is read, the system shall report every finished tool call with the identifier and the failure that its harness recorded, and every text that the agent wrote, in order.
+
+**STOPHOOK-10** When a session record holds lines that are broken or unknown, the system shall skip them and read the rest, whatever the length of a line.
 
 ## BDD Traceability
 

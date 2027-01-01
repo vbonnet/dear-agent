@@ -15,6 +15,8 @@ session operations to the persistent merge-loop policy engine.
 
 **MLC-03** When a pull request is behind, the command shall rebase it only through `safe-rebase --pr --repo`, and shall report an error rather than fall back to an unguarded update-branch when `safe-rebase` is not installed.
 
+**MLC-29** When `tick` or `run` is invoked without an update limit, the command shall keep at most two behind pull requests up to date at a time.
+
 **MLC-04** When a green pull request is merged, the command shall delegate irreversible execution to the shared safe-merge library.
 
 **MLC-05** When known bot review threads remain unresolved, the command shall resolve only bot-authored threads and shall never resolve human-authored threads. A thread counts as bot-authored only when every comment in it — not merely the first — is from a known bot; a human reply anywhere in the thread, even after a bot's opening comment, disqualifies it from auto-resolution. In addition, the command shall resolve a bot-authored thread only when every comment in it carries a recognised advisory severity marker; a thread carrying a blocking marker, or any marker the command does not recognise, shall be withheld from auto-resolution.

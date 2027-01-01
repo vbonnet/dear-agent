@@ -45,6 +45,10 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
 
+**MLP-27** Where an update limit above zero is set, while that many pull requests were updated within the rebase cooldown or a merge has already been handed to the merger in the pass, the driver shall hold further updates of behind pull requests for a later pass, audit `update_slot_held`, and shall neither escalate the held pull requests nor count them as stalled, since a merge puts every other updated pull request behind again and wastes its CI run.
+
+**MLP-28** The driver shall drive pull requests that are current with the base before those behind it, and shall update the behind ones least recently updated first and lowest number first among equals, so a pull request that keeps falling behind cannot keep the others waiting.
+
 **MLP-19** When a pull request has waited in CI_PENDING for longer than the configured CI-pending threshold in one uninterrupted wait, the driver shall record one durable escalation for that wait, and shall clear it when the pull request leaves CI_PENDING.
 
 **MLP-20** If a pull request carries a block label, has a truncated or unreadable changed-file list, touches a path matching a sensitive glob on either side of a rename or copy, or has a changes-requested review, then the classifier shall not classify it green.
