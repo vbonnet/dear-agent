@@ -61,6 +61,22 @@ type Command struct {
 	Args    []string      // arguments, excluding argv[0]
 	Timeout time.Duration // wall-clock bound; zero means no deadline
 	Env     []string      // "KEY=value" settings that override the inherited environment
+	// ReplaceEnv, when non-nil, is the command's whole environment instead:
+	// nothing is inherited and Env is ignored. An empty, non-nil slice runs
+	// the command with no environment at all. Callers use it to keep
+	// credentials and settings from a child that must not see them.
+	ReplaceEnv []string
+	// Input, when non-empty, is the command's whole standard input, read
+	// from memory. Standard input is otherwise detached, so a command never
+	// waits on a terminal either way.
+	Input string
+	// Context, when non-nil, also bounds the command: once it is cancelled or
+	// its deadline passes, the whole process group is killed, as on a
+	// timeout. Result.Err then wraps the context's error. A context that is
+	// already done starts nothing. One that ends after the command exited
+	// but before Run returns still sets Result.Err, even over a clean exit:
+	// a caller that gave up never receives a run it can take as complete.
+	Context context.Context
 
 	// WaitDelay, Heartbeat and Progress are overridable for tests; zero values
 	// select the package defaults, and a nil Progress writes to stderr.
@@ -97,6 +113,14 @@ type Result struct {
 // Run executes the command. It always returns: either the command finished, or
 // the deadline expired and WaitDelay released the wait.
 func (c Command) Run() Result {
+	// A caller that is already done gets no command at all: AfterFunc below
+	// cancels asynchronously, so without this check a cancelled caller could
+	// still see the command start.
+	if c.Context != nil {
+		if err := c.Context.Err(); err != nil {
+			return Result{Err: fmt.Errorf("%s not started: %w", c.Label, err)}
+		}
+	}
 	progress := c.Progress
 	if progress == nil {
 		progress = os.Stderr
@@ -129,14 +153,30 @@ func (c Command) Run() Result {
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
 	}
 	defer cancel()
+	if c.Context != nil {
+		// The caller's context joins the signal and timeout bound rather
+		// than replacing it, so an interrupt still ends the whole group.
+		var cancelCaller context.CancelFunc
+		ctx, cancelCaller = context.WithCancel(ctx)
+		defer cancelCaller()
+		stop := context.AfterFunc(c.Context, cancelCaller)
+		defer stop()
+	}
 
 	// Callers pass fixed per-language command tables, never user input.
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
-	cmd.Env = append(cmd.Environ(), c.Env...)
+	if c.ReplaceEnv != nil {
+		cmd.Env = c.ReplaceEnv
+	} else {
+		cmd.Env = append(cmd.Environ(), c.Env...)
+	}
 	// Explicitly detach stdin. A gate must never block waiting on a terminal
 	// that a non-interactive host session does not have.
 	cmd.Stdin = nil
+	if c.Input != "" {
+		cmd.Stdin = strings.NewReader(c.Input)
+	}
 	// Kill the whole process group on cancellation, not just the launcher we
 	// started, so descendants do not outlive the gate that gave up on them.
 	configureProcessGroup(cmd)
@@ -236,6 +276,9 @@ func (c Command) Run() Result {
 	signal.Stop(arrived)
 	endIfInterrupted(cmd, arrived, interrupted)
 
+	if c.Context != nil && c.Context.Err() != nil && !timedOut {
+		err = fmt.Errorf("%s stopped: %w", c.Label, c.Context.Err())
+	}
 	result := Result{Output: out.String(), Elapsed: elapsed, TimedOut: timedOut, Truncated: out.dropped > 0, Err: err}
 	if c.SplitStderr {
 		result.Stderr = errOut.String()

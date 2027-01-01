@@ -132,6 +132,94 @@ func TestRunDetachesStdin(t *testing.T) {
 	}
 }
 
+// TestRunFeedsInput: a command can take a large input on standard input,
+// past Linux's 128 KiB limit on a single argument.
+func TestRunFeedsInput(t *testing.T) {
+	t.Parallel()
+
+	input := strings.Repeat("y", 200<<10)
+	res := Command{
+		Label:    "stdin feed",
+		Name:     "sh",
+		Args:     []string{"-c", "wc -c"},
+		Input:    input,
+		Timeout:  10 * time.Second,
+		Progress: &bytes.Buffer{},
+	}.Run()
+	if res.Err != nil {
+		t.Fatalf("unexpected error: %v", res.Err)
+	}
+	if got := strings.TrimSpace(res.Output); got != strconv.Itoa(len(input)) {
+		t.Errorf("command read %s bytes, want %d", got, len(input))
+	}
+}
+
+// TestRunStopsWhenTheCallerCancels: cancelling the caller's context after
+// the command started ends it at once, not at its timeout.
+func TestRunStopsWhenTheCallerCancels(t *testing.T) {
+	t.Parallel()
+
+	started := filepath.Join(t.TempDir(), "started")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Result, 1)
+	go func() {
+		done <- Command{
+			Label:    "cancelled child",
+			Name:     "sh",
+			Args:     []string{"-c", `touch "$1"; sleep 30`, "sh", started},
+			Timeout:  time.Minute,
+			Context:  ctx,
+			Progress: &bytes.Buffer{},
+		}.Run()
+	}()
+	waitForFile(t, started)
+	cancel()
+	select {
+	case res := <-done:
+		if !errors.Is(res.Err, context.Canceled) || res.TimedOut {
+			t.Errorf("cancelled run gave err %v, timed out %v", res.Err, res.TimedOut)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("command kept running after the caller cancelled")
+	}
+}
+
+// TestRunNeverStartsForACancelledCaller: a command whose caller is already
+// done must not start.
+func TestRunNeverStartsForACancelledCaller(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "ran")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := Command{
+		Label:    "never",
+		Name:     "sh",
+		Args:     []string{"-c", `touch "$1"`, "sh", marker},
+		Context:  ctx,
+		Progress: &bytes.Buffer{},
+	}.Run()
+	if !errors.Is(res.Err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", res.Err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the command ran for a caller that was already cancelled")
+	}
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s never appeared", path)
+}
+
 // TestRunReportsExitCode keeps failure reporting intact: a gate that bounds its
 // command must still surface why the command failed.
 func TestRunReportsExitCode(t *testing.T) {
@@ -639,5 +727,31 @@ func TestRunOverridesInheritedEnvironment(t *testing.T) {
 	}.Run()
 	if want := "child parent " + dir + "\n"; res.Err != nil || res.Output != want {
 		t.Errorf("Output %q, Err %v; want %q", res.Output, res.Err, want)
+	}
+}
+
+// TestReplaceEnvDoesNotInherit: a caller that selects the whole environment
+// gets exactly that, with nothing from the parent, while Env alone still
+// overrides the inherited environment.
+func TestReplaceEnvDoesNotInherit(t *testing.T) {
+	t.Setenv("BOUNDEDEXEC_PARENT", "parent")
+	t.Setenv("BOUNDEDEXEC_SELECTED", "inherited")
+	run := func(c Command) string {
+		c.Label, c.Name, c.Timeout, c.Progress = "env probe", "/bin/sh", 10*time.Second, &bytes.Buffer{}
+		c.Args = []string{"-c", `printf '[%s][%s]' "$BOUNDEDEXEC_PARENT" "$BOUNDEDEXEC_SELECTED"`}
+		res := c.Run()
+		if res.Err != nil {
+			t.Fatalf("env probe: %v", res.Err)
+		}
+		return res.Output
+	}
+	if got := run(Command{Env: []string{"BOUNDEDEXEC_SELECTED=selected"}}); got != "[parent][selected]" {
+		t.Errorf("Env override gave %q", got)
+	}
+	if got := run(Command{ReplaceEnv: []string{"BOUNDEDEXEC_SELECTED=selected"}}); got != "[][selected]" {
+		t.Errorf("ReplaceEnv gave %q, want [][selected]", got)
+	}
+	if got := run(Command{ReplaceEnv: []string{}, Env: []string{"BOUNDEDEXEC_PARENT=ignored"}}); got != "[][]" {
+		t.Errorf("empty ReplaceEnv gave %q, want [][]", got)
 	}
 }
