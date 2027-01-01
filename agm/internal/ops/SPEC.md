@@ -271,7 +271,7 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-49** When `Sweep` runs in dry-run mode without a caller-confirmed active-session set, the system shall still classify every worktree and shall remove nothing.
 
-**OPS-140** When `Sweep` classifies a worktree that a running process works in, that was created, checked out or committed in within the configured idle time, or whose last use cannot be read whatever that time is, the system shall keep it, whether or not the session store knows the session.
+**OPS-140** When `Sweep` classifies a worktree that a running process works in, that was created, checked out, committed in or had an unsaved file edited within the configured idle time, or whose last use cannot be read whatever that time is, the system shall keep it, whether or not the session store knows the session.
 
 **OPS-141** If `Sweep` is asked to execute and the running processes cannot be listed, or the working directory of a running process of the user cannot be read, then the system shall return `ErrProcessScanFailed` without removing any worktree.
 
@@ -280,6 +280,18 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 **OPS-155** If `Sweep` cannot compare a branch with the head of its merged pull request, then the system shall classify the worktree as unknown and not as orphaned.
 
 **OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
+
+**OPS-144** When a stale age is configured and neither git nor an uncommitted file or a folder above one shows use of a dirty, unpushed, detached or unmerged worktree within that age, the system shall classify it `STALE`, unless its session awaits input, its lock asks to preserve it, or its work cannot be saved.
+
+**OPS-145** When `Sweep` executes on a `STALE` worktree, the system shall save its uncommitted files and any commit that no branch holds in the owning repository before it removes the folder, shall keep the branch, and shall report the ref that holds the saved work. If the worktree was clean when the system classified it, then the system shall let Git refuse the removal of one that has changed since.
+
+**OPS-146** If a `MERGED` or `STALE` worktree holds files that cannot be saved, such as an ignored file that may have secrets in it, then the system shall keep the worktree and report why, in a dry run as well.
+
+**OPS-151** When `Sweep` executes on a `MERGED` worktree, the system shall save its ignored files other than build output in the owning repository before it removes the folder, and shall report the ref that holds them.
+
+**OPS-152** If Git refuses to remove a worktree after `Sweep` saved its work and unlocked it, then the system shall restore the lock with its reason, shall keep the saved work, and shall report both the refusal and the ref.
+
+**OPS-147** While no stale age is configured, the system shall keep every unmerged worktree.
 
 ### Worker results
 

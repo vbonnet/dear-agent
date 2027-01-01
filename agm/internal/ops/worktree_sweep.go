@@ -48,6 +48,11 @@ const (
 	// surfaced; the Reason distinguishes the sub-cases (unpushed-commits is
 	// real, unrecoverable data-loss risk).
 	ClassOrphaned Classification = "ORPHANED"
+	// ClassStale means nothing has used the worktree for a long time, and it is
+	// not merged: it is dirty, unpushed, detached or never got a pull request.
+	// It can still go, because its work is saved in the repository first. It is
+	// assigned only when the caller sets SweepOptions.StaleAfter.
+	ClassStale Classification = "STALE"
 	// ClassUnknown means safety could not be positively established (status,
 	// ancestor, base-ref, or main-repo probe failed; detached HEAD). Kept,
 	// fail-safe.
@@ -55,7 +60,7 @@ const (
 )
 
 // Reapable reports whether execute-mode is allowed to remove this class.
-func (c Classification) Reapable() bool { return c == ClassMerged }
+func (c Classification) Reapable() bool { return c == ClassMerged || c == ClassStale }
 
 // DiscoveredWorktree is one linked worktree found beneath the sweep base.
 type DiscoveredWorktree struct {
@@ -95,6 +100,13 @@ type WorktreeStatus struct {
 	// merge-base but no open or merged PR — abandoned in-flight work that
 	// needs human attention.
 	IsOrphanBranch bool `json:"is_orphan_branch,omitempty"`
+	// ParkedRef names the ref that holds what the worktree had uncommitted,
+	// ignored or detached. Empty when its branch already keeps everything. It is
+	// set too when the folder could not be removed after the save.
+	ParkedRef string `json:"parked_ref,omitempty"`
+	// CannotPark says what in a merged or long-unused worktree cannot be saved,
+	// which is why it was kept.
+	CannotPark string `json:"cannot_park,omitempty"`
 }
 
 // SweepDeps abstracts every filesystem/git/gh interaction the sweep needs so
@@ -121,6 +133,15 @@ type SweepDeps interface {
 	// LastActivity is when the worktree was last created, checked out or
 	// committed in.
 	LastActivity(worktreePath string) (time.Time, error)
+	// UncommittedActivity is the newest modification time among the changed
+	// and untracked files, or the zero time when there are none.
+	UncommittedActivity(worktreePath string) (time.Time, error)
+	// CheckParkable returns why ParkWorktree would refuse, without changing
+	// anything.
+	CheckParkable(worktreePath string) error
+	// ParkWorktree saves the work that only this worktree holds and returns
+	// the ref that keeps it, or "" when a branch already does.
+	ParkWorktree(worktreePath, name string) (ref string, err error)
 	// ProcessDirs lists the working directories of running processes.
 	ProcessDirs() ([]string, error)
 	// CommitsAboveMergeBase counts commits on branch above base
@@ -132,6 +153,7 @@ type SweepDeps interface {
 	// Positive only — see wtpolicy.AwaitingInput for the fail-safe stance.
 	AwaitingInput(worktreePath string) (awaiting bool, detail string)
 	UnlockWorktree(repoPath, worktreePath string) error
+	LockWorktree(repoPath, worktreePath, reason string) error
 	RemoveWorktree(repoPath, worktreePath string, force bool) error
 	DeleteBranch(repoPath, branch string, force bool) error
 }
@@ -172,6 +194,9 @@ type SweepOptions struct {
 	// no record there, and its new worktree is clean and level with the base,
 	// which reads as merged. Zero disables the check.
 	MinIdle time.Duration
+	// StaleAfter turns on ClassStale for worktrees unused for at least this
+	// long. Zero leaves it off, and every unmerged worktree is kept forever.
+	StaleAfter time.Duration
 	// MaxDuration stops an executing sweep from starting on another worktree
 	// after this long, so it reports what it did instead of being killed by its
 	// caller. Zero means no limit.
@@ -221,8 +246,9 @@ const nestedWorktreeMarker = "/.worktrees/"
 
 // Sweep discovers every worktree under opts.WorktreesBase, classifies each,
 // and (only when opts.Execute) removes the ones that are provably MERGED and
-// clean, deleting their now-orphaned local branch too. It is best-effort and
-// non-fatal: a failure on one worktree never aborts the others, and any
+// clean, deleting their now-orphaned local branch too. With opts.StaleAfter it
+// also removes long-unused ones after saving their work; those keep their
+// branch. It is best-effort and non-fatal: a failure on one worktree never aborts the others, and any
 // worktree whose safety cannot be positively established is kept.
 //
 // Each worktree is removed as soon as it is classified, longest unused first.
@@ -263,21 +289,20 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 			})
 			continue
 		}
-		st := classify(opts, deps, dw, selfPath, use)
-		res.Worktrees = append(res.Worktrees, st)
-		if !st.Class.Reapable() {
-			continue
-		}
-		if !opts.Execute {
+		st := confirmReapable(opts, deps, staleOr(opts, deps, use, classify(opts, deps, dw, selfPath, use)))
+		switch {
+		case !st.Class.Reapable():
+		case !opts.Execute:
 			res.Removed = append(res.Removed, st.Path)
-			continue
+		default:
+			if err := reap(&st, deps, logger); err != nil {
+				res.Failed[st.Path] = err.Error()
+				logger.Warn("sweep: remove failed; keeping", "path", st.Path, "error", err)
+			} else {
+				res.Removed = append(res.Removed, st.Path)
+			}
 		}
-		if err := reap(st, deps, logger); err != nil {
-			res.Failed[st.Path] = err.Error()
-			logger.Warn("sweep: remove failed; keeping", "path", st.Path, "error", err)
-			continue
-		}
-		res.Removed = append(res.Removed, st.Path)
+		res.Worktrees = append(res.Worktrees, st)
 	}
 
 	annotateDuplicates(res.Worktrees)
@@ -293,18 +318,30 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 
 // reap removes one worktree that classify found reapable, then its branch. An
 // error means the worktree is still there.
-func reap(w WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
+func reap(w *WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
+	// Git removes ignored files without a word, so a merged worktree goes
+	// through this too: its settings and notes are on no branch.
+	ref, err := deps.ParkWorktree(w.Path, filepath.Base(w.Path))
+	if err != nil {
+		return fmt.Errorf("save its work first: %w", err)
+	}
+	w.ParkedRef = ref
 	if w.Locked {
 		if err := deps.UnlockWorktree(w.MainRepo, w.Path); err != nil {
-			return fmt.Errorf("unlock: %w", err)
+			return withParkedRef(w, fmt.Errorf("unlock: %w", err))
 		}
 	}
-	// Non-force on purpose: git refuses to remove a dirty or locked
-	// worktree without --force, the last line of defense if a status
-	// probe raced. A lock that is there now was taken after this sweep
-	// looked, so it is somebody's and stays.
-	if err := deps.RemoveWorktree(w.MainRepo, w.Path, false); err != nil {
-		return err
+	// Force is only for changes the sweep knew of and has just saved. In any
+	// other worktree git's own refusal to drop changes stays in place. A lock
+	// that is there now was taken after this sweep looked, so it is somebody's
+	// and stays.
+	if err := deps.RemoveWorktree(w.MainRepo, w.Path, w.Dirty); err != nil {
+		return stillThere(w, deps, err)
+	}
+	if w.Class == ClassStale {
+		logger.Info("sweep: removed after saving its work", "path", w.Path, "branch", w.Branch,
+			"parked", w.ParkedRef, "via", w.Reason)
+		return nil
 	}
 	// Worktree (the sprawl artifact) is gone. Delete the orphaned local
 	// branch best-effort with -D: a squash-merged branch is one git
@@ -314,7 +351,7 @@ func reap(w WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
 		logger.Warn("sweep: worktree removed but local branch delete failed (left dangling)",
 			"path", w.Path, "branch", w.Branch, "error", err)
 	}
-	logger.Info("sweep: removed", "path", w.Path, "branch", w.Branch, "via", w.Reason)
+	logger.Info("sweep: removed", "path", w.Path, "branch", w.Branch, "parked", w.ParkedRef, "via", w.Reason)
 	return nil
 }
 
@@ -387,6 +424,90 @@ func (u worktreeUse) verdict(opts SweepOptions, path string) (Classification, st
 	return "", "", false
 }
 
+// staleOr turns a worktree that would be kept for its unmerged work into
+// ClassStale once nothing has touched it for opts.StaleAfter and that work can
+// be saved.
+//
+// Without this such worktrees stay forever: a sweep that needs a merge as proof
+// has nothing to say about a detached checkout, a folder with one stray file in
+// it, or a branch nobody pushed, and those are what piles up.
+func staleOr(opts SweepOptions, deps SweepDeps, use worktreeUse, st WorktreeStatus) WorktreeStatus {
+	unfinished := st.Class == ClassDirty || st.Class == ClassOrphaned || st.Reason == detachedHead
+	if opts.StaleAfter <= 0 || !unfinished || use.activityErr[st.Path] != nil {
+		return st
+	}
+	last := use.lastActivity[st.Path]
+	edited, err := deps.UncommittedActivity(st.Path)
+	if err != nil {
+		return st
+	}
+	if edited.After(last) {
+		last = edited
+	}
+	if opts.now().Sub(last) < opts.StaleAfter {
+		return st
+	}
+	// A detached worktree has not been through these checks yet.
+	if awaiting, detail := deps.AwaitingInput(st.Path); awaiting {
+		return setClass(st, ClassAwaitingInput, "awaiting-input:"+detail)
+	}
+	dirty, known := wtpolicy.Dirty(deps, st.Path)
+	if !known {
+		return setClass(st, ClassUnknown, "status-check-failed")
+	}
+	st.Dirty = dirty
+	if st.MainRepo == "" {
+		if st.MainRepo, err = deps.MainRepo(st.Path); err != nil {
+			return setClass(st, ClassUnknown, "main-repo-unresolved")
+		}
+	}
+	return setClass(st, ClassStale, st.Reason)
+}
+
+// stillThere puts back the lock of a worktree that git would not remove, and
+// says where the copy of its work is. That copy stays: an earlier sweep may have
+// made it.
+func stillThere(w *WorktreeStatus, deps SweepDeps, err error) error {
+	if w.Locked {
+		if lockErr := deps.LockWorktree(w.MainRepo, w.Path, w.LockReason); lockErr != nil {
+			err = fmt.Errorf("%w; its lock is gone: %w", err, lockErr)
+		}
+	}
+	return withParkedRef(w, err)
+}
+
+func withParkedRef(w *WorktreeStatus, err error) error {
+	if w.ParkedRef != "" {
+		return fmt.Errorf("%w; its work is also saved as %s", err, w.ParkedRef)
+	}
+	return err
+}
+
+// confirmReapable looks at the files of a reapable worktree that git knows
+// nothing about. It keeps one where such a file was edited recently, and one that
+// holds something the sweep can neither save nor bring back, like an ignored .env
+// file. It runs in a dry run too, so that the preview names what an execution
+// would keep.
+func confirmReapable(opts SweepOptions, deps SweepDeps, st WorktreeStatus) WorktreeStatus {
+	if !st.Class.Reapable() {
+		return st
+	}
+	if opts.MinIdle > 0 {
+		edited, err := deps.UncommittedActivity(st.Path)
+		if err != nil {
+			return setClass(st, ClassUnknown, "activity-check-failed")
+		}
+		if !edited.IsZero() && opts.now().Sub(edited) < opts.MinIdle {
+			return setClass(st, ClassActive, "recently-used")
+		}
+	}
+	if err := deps.CheckParkable(st.Path); err != nil {
+		st.CannotPark = err.Error()
+		return setClass(st, ClassUnknown, "cannot-be-saved")
+	}
+	return st
+}
+
 func setClass(st WorktreeStatus, c Classification, reason string) WorktreeStatus {
 	st.Class, st.Reason = c, reason
 	return st
@@ -430,9 +551,13 @@ func processExists(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
+// detachedHead is the reason given for a worktree that has no branch to reason
+// about.
+const detachedHead = "detached-head"
+
 // ownershipClass returns a terminal class (and ok=true) when a worktree must
-// not even be evaluated for merge: it is owned by something live, or it is a
-// detached HEAD with no branch to reason about. ok=false means "keep going".
+// not even be evaluated for merge because it is owned by something live or
+// marked to be preserved. ok=false means "keep going".
 func ownershipClass(opts SweepOptions, dw DiscoveredWorktree, selfPath string) (Classification, string, bool) {
 	switch {
 	case selfPath != "" && cleanPath(dw.Path) == selfPath:
@@ -447,8 +572,22 @@ func ownershipClass(opts SweepOptions, dw DiscoveredWorktree, selfPath string) (
 		return ClassActive, "locked-active-session", true
 	case dw.Locked && gitpkg.IsExplicitPreserve(dw.LockReason):
 		return ClassUnknown, "locked-preserved:" + dw.LockReason, true
-	case dw.Branch == "":
-		return ClassUnknown, "detached-head", true
+	}
+	return "", "", false
+}
+
+// useOrOwnership returns a terminal class when the worktree belongs to something
+// live, may be in use, or has no branch. The branch comes last: a detached
+// worktree can go once it is stale, so its use has to be known first.
+func useOrOwnership(opts SweepOptions, dw DiscoveredWorktree, selfPath string, use worktreeUse) (Classification, string, bool) {
+	if c, reason, ok := ownershipClass(opts, dw, selfPath); ok {
+		return c, reason, true
+	}
+	if c, reason, ok := use.verdict(opts, dw.Path); ok {
+		return c, reason, true
+	}
+	if dw.Branch == "" {
+		return ClassUnknown, detachedHead, true
 	}
 	return "", "", false
 }
@@ -489,11 +628,7 @@ func classify(opts SweepOptions, deps SweepDeps, dw DiscoveredWorktree, selfPath
 		st.LastCommit, st.Subject = when, subj
 	}
 
-	c, reason, ok := ownershipClass(opts, dw, selfPath)
-	if !ok {
-		c, reason, ok = use.verdict(opts, dw.Path)
-	}
-	if ok {
+	if c, reason, ok := useOrOwnership(opts, dw, selfPath, use); ok {
 		return setClass(st, c, reason)
 	}
 
@@ -786,6 +921,21 @@ func (RealSweepDeps) LastActivity(worktreePath string) (time.Time, error) {
 	return gitpkg.WorktreeActivity(worktreePath)
 }
 
+// UncommittedActivity returns when an uncommitted file last changed.
+func (RealSweepDeps) UncommittedActivity(worktreePath string) (time.Time, error) {
+	return gitpkg.UncommittedActivity(worktreePath)
+}
+
+// CheckParkable reports why a worktree's work could not be saved.
+func (RealSweepDeps) CheckParkable(worktreePath string) error {
+	return gitpkg.CheckParkable(worktreePath)
+}
+
+// ParkWorktree saves what only this worktree holds.
+func (RealSweepDeps) ParkWorktree(worktreePath, name string) (string, error) {
+	return gitpkg.ParkWorktree(worktreePath, name)
+}
+
 // ProcessDirs lists the working directories of running processes.
 func (RealSweepDeps) ProcessDirs() ([]string, error) { return ProcessWorkingDirs() }
 
@@ -803,6 +953,11 @@ func (RealSweepDeps) CommitsAboveMergeBase(repoPath, branch, base string) (int, 
 // with the assistant waiting on the user.
 func (RealSweepDeps) AwaitingInput(worktreePath string) (bool, string) {
 	return wtpolicy.AwaitingInput(worktreePath)
+}
+
+// LockWorktree locks a worktree via gitpkg.
+func (RealSweepDeps) LockWorktree(repoPath, worktreePath, reason string) error {
+	return gitpkg.LockWorktree(repoPath, worktreePath, reason)
 }
 
 // UnlockWorktree unlocks a locked worktree via gitpkg.

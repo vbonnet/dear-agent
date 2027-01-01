@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	gitpkg "github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/ops"
 )
 
@@ -56,13 +57,18 @@ Each worktree is classified as exactly one of:
                  the user (AskUserQuestion, or a trailing question) — kept
                  even if it looks merged, so the user can return and answer
   MERGED         branch is an ancestor of the base ref OR its PR is MERGED,
-                 and the tree is clean — the ONLY class reaped by --execute
+                 and the tree is clean — reaped by --execute, which first saves
+                 ignored files other than build output
   DIRTY          uncommitted or untracked changes — never touched
   ORPHANED       clean but not provably merged: a husk (no PR / open PR /
                  closed-unmerged / unpushed commits). Kept; 'unpushed-commits'
                  is real data-loss risk and is surfaced loudly
+  STALE          only with --stale-after: unmerged, but unused for that long
+                 and its work can be saved — --execute saves it in the
+                 repository, then removes the folder and keeps the branch
   UNKNOWN        safety could not be established (probe failed / detached
-                 HEAD) — kept, fail-safe
+                 HEAD), or it holds files that cannot be saved, like an ignored
+                 .env — kept, fail-safe
 
 The merge test is squash-safe: it never uses ahead/behind (which a
 squash-merge inflates to "ahead>0", the bug that lets husks accumulate). It
@@ -71,13 +77,24 @@ MERGED whose head contains everything on the branch. Worktrees sharing an identi
 flagged as a fan-out duplicate group (report-only).
 
 Dry-run is the default; nothing is removed without --execute. Even with
---execute only MERGED worktrees are removed — everything else is reported and
-left exactly as found (allowlist semantics). Worktrees are removed one by one as
+--execute only MERGED and STALE worktrees are removed — everything else is
+reported and left exactly as found (allowlist semantics). Worktrees are removed one by one as
 they are classified, longest unused first, so an interrupted sweep keeps the
 space it already freed.
 
+Work saved from a STALE worktree is one commit on top of its HEAD, under
+refs/agm/parked/ in the same repository. It is never pushed by itself. List and
+restore it with git:
+
+  git for-each-ref refs/agm/parked
+  git worktree add --detach <folder> <ref>
+
+A worktree stays when its work cannot be saved: another repository inside, an
+ignored file that may hold secrets, an unresolved merge, or too much data.
+
 Examples:
   agm worktree sweep
+  agm worktree sweep --stale-after 336h
   agm worktree sweep --execute
   agm worktree sweep --no-pr-check
   agm worktree sweep -o json > audit.json
@@ -94,6 +111,7 @@ var (
 	sweepOrphanOnly   bool
 	sweepMinIdle      time.Duration
 	sweepMaxDuration  time.Duration
+	sweepStaleAfter   time.Duration
 )
 
 const (
@@ -118,6 +136,8 @@ func init() {
 		"Print only orphan branches (commits above main merge-base, no open or merged PR)")
 	worktreeSweepCmd.Flags().DurationVar(&sweepMinIdle, "min-idle", defaultSweepMinIdle,
 		"Keep worktrees created, checked out or committed in more recently than this (0 disables)")
+	worktreeSweepCmd.Flags().DurationVar(&sweepStaleAfter, "stale-after", 0,
+		"Also reap unmerged worktrees unused for this long, after saving their work (0 keeps them all)")
 	worktreeSweepCmd.Flags().DurationVar(&sweepMaxDuration, "max-duration", defaultSweepMaxDuration,
 		"With --execute, stop starting on worktrees after this long and report the rest (0 disables)")
 }
@@ -131,6 +151,10 @@ var (
 )
 
 func runWorktreeSweep(cmd *cobra.Command, args []string) error {
+	// The post-merge hook starts this, and git gives hooks a repository to work on.
+	if err := gitpkg.ForgetInheritedRepository(); err != nil {
+		return err
+	}
 	ctx := context.Background()
 
 	worktreesBase := sweepWorktreesDir
@@ -181,6 +205,7 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 		SelfPath:            currentWorktreeTopLevel(selfRepo),
 		MinIdle:             sweepMinIdle,
 		MaxDuration:         sweepMaxDuration,
+		StaleAfter:          sweepStaleAfter,
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -222,6 +247,9 @@ func printWorktreeTable(out io.Writer, res *ops.SweepResult) {
 			branch = "(detached)"
 		}
 		reason := s.Reason
+		if s.CannotPark != "" {
+			reason += " [" + s.CannotPark + "]"
+		}
 		if s.DupCount > 1 {
 			reason = fmt.Sprintf("%s [dup x%d]", reason, s.DupCount)
 		}
@@ -232,7 +260,7 @@ func printWorktreeTable(out io.Writer, res *ops.SweepResult) {
 
 	counts := res.Counts()
 	classOrder := []ops.Classification{
-		ops.ClassActive, ops.ClassAwaitingInput, ops.ClassMerged,
+		ops.ClassActive, ops.ClassAwaitingInput, ops.ClassMerged, ops.ClassStale,
 		ops.ClassDirty, ops.ClassOrphaned, ops.ClassUnknown,
 	}
 	_, _ = fmt.Fprintf(out, "\n%d worktree(s):", len(res.Worktrees))
@@ -254,12 +282,33 @@ func printReapedSection(out io.Writer, res *ops.SweepResult, execute bool) {
 	if execute {
 		verb = "Reaped"
 	}
-	_, _ = fmt.Fprintf(out, "\n%s %d provably-merged worktree(s):\n", verb, len(res.Removed))
+	class := map[string]ops.WorktreeStatus{}
+	for _, w := range res.Worktrees {
+		class[w.Path] = w
+	}
+	_, _ = fmt.Fprintf(out, "\n%s %d worktree(s):\n", verb, len(res.Removed))
 	for _, p := range res.Removed {
-		_, _ = fmt.Fprintf(out, "  %s\n", p)
+		w := class[p]
+		_, _ = fmt.Fprintf(out, "  %s  (%s)\n", p, reapedNote(w, execute))
 	}
 	if !execute {
-		_, _ = fmt.Fprintln(out, "\nRe-run with --execute to remove the MERGED worktrees above.")
+		_, _ = fmt.Fprintln(out, "\nRe-run with --execute to remove the worktrees above.")
+	}
+}
+
+// reapedNote says where the work of a removed worktree is now.
+func reapedNote(w ops.WorktreeStatus, execute bool) string {
+	switch {
+	case w.ParkedRef != "":
+		return string(w.Class) + ", saved in " + w.ParkedRef
+	case w.Class != ops.ClassStale:
+		return string(w.Class)
+	case !execute:
+		return "STALE, its work is saved first"
+	case w.Branch != "":
+		return "STALE, kept in branch " + w.Branch
+	default:
+		return "STALE, already in the base branch"
 	}
 }
 

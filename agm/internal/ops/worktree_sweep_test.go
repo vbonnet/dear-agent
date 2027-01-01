@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,6 +41,10 @@ type fakeSweepDeps struct {
 
 	activity    map[string]time.Time // keyed by worktree path
 	activityErr map[string]error
+	edited      map[string]time.Time // newest uncommitted file, by worktree path
+	cannotPark  map[string]error
+	parkErr     map[string]error
+	parked      map[string]string // ref by worktree path, filled by ParkWorktree
 	processDirs []string
 	processErr  error
 	// onRemove runs after each successful removal, for tests that care about
@@ -58,6 +63,7 @@ type fakeSweepDeps struct {
 
 	unlockErr  map[string]error
 	unlocked   []string
+	relocked   map[string]string // path -> reason
 	removeErr  map[string]error
 	deleteErr  map[string]error
 	removed    []string
@@ -78,6 +84,18 @@ func (f *fakeSweepDeps) HasCommitsBeyondPR(_, branch string) (bool, error) {
 }
 func (f *fakeSweepDeps) LastActivity(p string) (time.Time, error) {
 	return f.activity[p], f.activityErr[p]
+}
+func (f *fakeSweepDeps) UncommittedActivity(p string) (time.Time, error) { return f.edited[p], nil }
+func (f *fakeSweepDeps) CheckParkable(p string) error                    { return f.cannotPark[p] }
+func (f *fakeSweepDeps) ParkWorktree(p, name string) (string, error) {
+	if err := f.parkErr[p]; err != nil {
+		return "", err
+	}
+	if f.parked == nil {
+		f.parked = map[string]string{}
+	}
+	f.parked[p] = "refs/agm/parked/" + name
+	return f.parked[p], nil
 }
 func (f *fakeSweepDeps) ProcessDirs() ([]string, error) { return f.processDirs, f.processErr }
 func (f *fakeSweepDeps) IsDirty(p string) (bool, error) {
@@ -141,6 +159,13 @@ func (f *fakeSweepDeps) UnlockWorktree(_, p string) error {
 		return err
 	}
 	f.unlocked = append(f.unlocked, p)
+	return nil
+}
+func (f *fakeSweepDeps) LockWorktree(_, p, reason string) error {
+	if f.relocked == nil {
+		f.relocked = map[string]string{}
+	}
+	f.relocked[p] = reason
 	return nil
 }
 func (f *fakeSweepDeps) RemoveWorktree(_, p string, force bool) error {
@@ -834,7 +859,9 @@ func TestSweep_UnlockFailurePreservesWorktree(t *testing.T) {
 	if len(f.delBranch) != 0 {
 		t.Fatalf("Deleted branches = %v, want none", f.delBranch)
 	}
-	if res.Failed["/wt/locked-fail"] == "" {
-		t.Fatalf("Expected failure recorded in res.Failed, got %+v", res.Failed)
+	const path = "/wt/locked-fail"
+	ref := f.parked[path]
+	if got := res.Failed[path]; ref == "" || !strings.Contains(got, ref) || !strings.Contains(got, "permission denied") {
+		t.Fatalf("unlock failure %q must identify the saved work at %q and retain the cause", got, ref)
 	}
 }

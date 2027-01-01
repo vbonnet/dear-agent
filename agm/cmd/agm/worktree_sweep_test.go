@@ -244,3 +244,24 @@ func TestWorktreeSweep_PassesItsDefaultLimits(t *testing.T) {
 		t.Errorf("min idle %v, max duration %v; want 6h and 8m", got.MinIdle, got.MaxDuration)
 	}
 }
+
+func TestReapedNote(t *testing.T) {
+	const ref = "refs/agm/parked/x-0123456789ab"
+	tests := []struct {
+		w       ops.WorktreeStatus
+		execute bool
+		want    string
+	}{
+		{ops.WorktreeStatus{Class: ops.ClassMerged}, true, "MERGED"},
+		{ops.WorktreeStatus{Class: ops.ClassMerged, ParkedRef: ref}, true, "MERGED, saved in " + ref},
+		{ops.WorktreeStatus{Class: ops.ClassStale, Branch: "b"}, false, "STALE, its work is saved first"},
+		{ops.WorktreeStatus{Class: ops.ClassStale, Branch: "b", ParkedRef: ref}, true, "STALE, saved in " + ref},
+		{ops.WorktreeStatus{Class: ops.ClassStale, Branch: "b"}, true, "STALE, kept in branch b"},
+		{ops.WorktreeStatus{Class: ops.ClassStale}, true, "STALE, already in the base branch"},
+	}
+	for _, tc := range tests {
+		if got := reapedNote(tc.w, tc.execute); got != tc.want {
+			t.Errorf("reapedNote(%+v, %v) = %q, want %q", tc.w, tc.execute, got, tc.want)
+		}
+	}
+}
