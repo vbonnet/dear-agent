@@ -64,7 +64,7 @@ func TestDeleteArchivedSession(t *testing.T) {
 		return ids
 	}
 
-	chosen, kept, restored := archive("chosen"), archive("kept"), archive("restored")
+	chosen, kept := archive("chosen"), archive("kept")
 
 	if err := deleteArchivedSession(adapter, chosen); err != nil {
 		t.Fatalf("delete the chosen session: %v", err)
@@ -83,18 +83,34 @@ func TestDeleteArchivedSession(t *testing.T) {
 		}
 	}
 
-	current, err := adapter.GetSession(restored.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	current.Lifecycle = ""
-	if err := adapter.UpdateSession(current); err != nil {
-		t.Fatal(err)
-	}
-	if err := deleteArchivedSession(adapter, restored); err == nil {
-		t.Error("deleted a session that was restored after it was chosen")
-	}
-	if !remaining()[restored.SessionID] {
-		t.Error("a session restored after it was chosen lost its record")
+	for what, change := range map[string]func(*manifest.Manifest) error{
+		"restored": func(m *manifest.Manifest) error {
+			_, err := adapter.ReactivateSession(m)
+			return err
+		},
+		"renamed": func(m *manifest.Manifest) error {
+			m.Name = "api again"
+			return adapter.UpdateSession(m)
+		},
+	} {
+		selected := archive(what)
+		current, err := adapter.GetSession(selected.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := change(current); err != nil {
+			t.Fatal(err)
+		}
+		if err := deleteArchivedSession(adapter, selected); err == nil {
+			t.Errorf("deleted a session that was %s after it was chosen", what)
+		}
+		if !remaining()[selected.SessionID] {
+			t.Errorf("a session %s after it was chosen lost its record", what)
+		}
+		for _, dir := range []string{getSessionDir(selected.SessionID), relocated(selected.SessionID)} {
+			if _, err := os.Stat(dir); err != nil {
+				t.Errorf("a session %s after it was chosen lost its files: %v", what, err)
+			}
+		}
 	}
 }
