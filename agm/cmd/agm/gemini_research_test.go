@@ -69,22 +69,27 @@ func TestGeminiResearchRunsUnderAReadOnlyGate(t *testing.T) {
 		}
 		return []byte("ok"), nil
 	}
-	before := policyFiles(t, root)
+	expectNoPolicyLeftBehind(t)
 	if _, err := runGeminiResearch(context.Background(), "q", geminiResearchOptions{agyPath: "/fake/agy"}, run); err != nil {
 		t.Fatal(err)
 	}
-	if after := policyFiles(t, root); !slices.Equal(before, after) {
-		t.Errorf("the run left its policy behind: %v, want %v", after, before)
-	}
 }
 
-func policyFiles(t *testing.T, root string) []string {
+func expectNoPolicyLeftBehind(t *testing.T) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(root, "*"))
-	if err != nil {
-		t.Fatal(err)
+	policies := func() []string {
+		files, err := filepath.Glob(filepath.Join(os.Getenv("AGM_AGY_GATE_ROOT"), "*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
 	}
-	return files
+	before := policies()
+	t.Cleanup(func() {
+		if after := policies(); !slices.Equal(before, after) {
+			t.Errorf("the run left its policy behind: %v, want %v", after, before)
+		}
+	})
 }
 
 func TestGeminiResearchDoesNotStartWithoutItsGate(t *testing.T) {
@@ -93,6 +98,7 @@ func TestGeminiResearchDoesNotStartWithoutItsGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AGM_AGY_HOOKS_FILE", hooksFile)
+	expectNoPolicyLeftBehind(t)
 	run := func(context.Context, string, []string, []string, string) ([]byte, error) {
 		t.Error("AGY was started without prompts and without the gate")
 		return nil, nil

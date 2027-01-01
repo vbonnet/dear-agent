@@ -57,15 +57,17 @@ func PrepareAgyOneShot(environ []string) (environment []string, done func(), err
 	}
 	run := "one-shot-" + rand.Text()
 	environment = append(filterEnvironment(environ, map[string]bool{agyGateSessionEnv: true}), agyGateSessionEnv+"="+run)
-	launch := AgyLaunch{SessionName: run, Permission: "dangerously-skip-permissions", PermissionAllow: agygate.OneShotAllow}
-	if err := installAgyPermissionGate(launch, executable, environment); err != nil {
-		return nil, nil, err
-	}
-	return environment, func() {
+	done = func() {
 		if root, err := agygate.RootIn(lookupIn(environment)); err == nil {
 			_ = os.Remove(agygate.PolicyPath(root, run))
 		}
-	}, nil
+	}
+	launch := AgyLaunch{SessionName: run, Permission: "dangerously-skip-permissions", PermissionAllow: agygate.OneShotAllow}
+	if err := installAgyPermissionGate(launch, executable, environment); err != nil {
+		done() // the policy may be in place although the hook is not
+		return nil, nil, err
+	}
+	return environment, done, nil
 }
 
 // guardAgyBypassLaunch refuses an AGY launch that skips AGY's own prompts
