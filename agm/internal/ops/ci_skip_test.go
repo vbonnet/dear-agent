@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 )
 
 func TestMain(m *testing.M) {
@@ -32,7 +34,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "set AGM_ALERT_QUEUE: %v\n", err)
 		os.Exit(1)
 	}
-	code := m.Run()
+	code := agygate.RunIsolated(m.Run)
 	_ = os.RemoveAll(queueDir)
 	os.Exit(code)
 }

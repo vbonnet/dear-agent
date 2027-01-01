@@ -205,9 +205,9 @@ type Driver struct {
 	// tick would have inherited them.
 	DryRun bool
 
-	// Pause is the operator kill switch, consulted before every tick. When it
-	// is engaged, or cannot be read, the tick performs no action. Nil never
-	// pauses.
+	// Pause is the operator kill switch, consulted before every tick and again
+	// right before each merge. When it is engaged, or cannot be read, the tick
+	// performs no further action. Nil never pauses.
 	Pause PauseSource
 
 	// MaxMergesPerTick caps how many merges the loop may start per tick. Zero
@@ -229,7 +229,8 @@ type TickResult struct {
 	Stalled       int
 	Skipped       int
 	Actions       map[State]int
-	// Paused is set when a kill switch stopped the tick before any action.
+	// Paused is set when a kill switch stopped the tick: before any action, or
+	// partway, right before a merge. The counts above are what was done first.
 	Paused      bool
 	PauseReason string
 
@@ -275,9 +276,7 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	}
 
 	res := TickResult{Actions: map[State]int{}}
-	if paused, reason := d.pauseEngaged(ctx); paused {
-		res.Paused, res.PauseReason = true, reason
-		d.audit(AuditEvent{Action: "paused", Detail: reason})
+	if d.stopIfPaused(ctx, AuditEvent{}, &res) {
 		return res, nil
 	}
 	maxOpen := d.Cap
@@ -304,6 +303,9 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 		}
 		st := d.drivePR(ctx, pr, &res)
 		res.Actions[st]++
+		if res.Paused {
+			break // Leave the rest alone, but still save what this pass did.
+		}
 	}
 
 	d.metrics().recordTick(ctx, res)
@@ -478,7 +480,7 @@ func (d *Driver) act(ctx context.Context, pr PR, cls Classification, now time.Ti
 				Detail: fmt.Sprintf("per-tick merge cap %d reached", d.MaxMergesPerTick)})
 			return cls.State, true
 		}
-		if d.reviewsHeld(ctx, pr) {
+		if d.reviewsHeld(ctx, pr) || ctx.Err() != nil {
 			res.Skipped++
 			return cls.State, false
 		}
@@ -617,7 +619,7 @@ func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickRe
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_error", Detail: err.Error()})
 		return false
 	}
-	d.Tracker.RecordAction(pr.Number, StateBehind, now)
+	d.Tracker.RecordAction(pr.Number, StateBehind, d.now())
 	res.Rebased++
 	res.updatesInFlight++
 	d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebased"})
@@ -701,8 +703,9 @@ func describeFindings(findings []BlockingFinding) string {
 		len(findings), strings.Join(parts, "; "))
 }
 
-// doMerge runs the independent gate and, if it passes, the merge. It returns
-// true when the gate refused, so the caller knows a refusal is in force.
+// doMerge runs the independent gate and, if it passes and the kill switch is
+// still off, the merge. It returns true when either held the merge, so the
+// caller knows a refusal is in force.
 func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickResult) bool {
 	if d.Deps.Merger == nil {
 		return false
@@ -731,6 +734,13 @@ func (d *Driver) doMerge(ctx context.Context, pr PR, now time.Time, res *TickRes
 			d.recordEscalation(ctx, pr.Number, refusal.reason, refusal.kind, now)
 			res.Escalated++
 		}
+		return true
+	}
+	// The pass can be minutes old by now, and a merge is the one action here
+	// that nobody can take back, so an operator who has engaged the switch
+	// since the pass began must still win.
+	if d.stopIfPaused(ctx, AuditEvent{PR: pr.Number, State: StateGreen}, res) {
+		res.Skipped++
 		return true
 	}
 	res.MergeAttempts++
