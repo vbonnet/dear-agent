@@ -40,6 +40,12 @@ nowhere else. The full form is in `docs/policies/dear-retro.ai.md`.
 
 **ESRH-14** Where the beads command is installed, the hook shall also ask for a bead for each idea, on the bead that already has it.
 
+**ESRH-15** When run with `-since`, the command shall list each Claude Code, Codex and Antigravity session that did real work in that last while, archived ones included and subagents left out, with the failed steps and the retros of that time.
+
+**ESRH-16** When a listed session has real work after its last retro, or no retro at all, the command shall say so.
+
+**ESRH-17** When a program read a listed session's answer, the command shall say so, because such a session is not asked for a retro.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/engram_hook_guardrails.feature`
