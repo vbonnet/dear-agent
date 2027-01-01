@@ -4,30 +4,41 @@
 
 ## Overview
 
-`engram/hooks/cmd/stop-retrospect` is an advisory stop-hook adapter that counts
-the failed steps of a session and scans it for late promises. It prefers the
-harness-provided transcript path and uses Claude project history only as a
-compatibility fallback.
+`engram/hooks/cmd/stop-retrospect` is a stop hook for Claude Code and Codex. When
+an agent is about to finish, it asks for a short DEAR retro at the end of the
+last message, and says how many steps really failed, because agents work around
+failures without reporting them. The short form lives in this command and
+nowhere else. The full form is in `docs/policies/dear-retro.ai.md`.
 
 ## EARS Requirements
 
-**ESRH-01** When hook input is invalid, the command shall report the read failure and exit successfully so retrospective advice cannot block session shutdown.
+**ESRH-01** When hook input or a session record cannot be read, the command shall report the failure on standard error and let the agent stop, so that a retro can never hold a session open.
 
 **ESRH-02** When a transcript path is provided by the harness, the command shall analyze that path without model-family assumptions.
 
-**ESRH-03** When no transcript path is provided, the Claude compatibility fallback shall accept only a path-separator-free session identifier, and shall never read the record of another session.
+**ESRH-03** When no transcript path is provided, the Claude compatibility fallback shall accept only a plain session identifier, and shall never read the record of another session.
 
-**ESRH-04** When no conversation can be found, the hook shall report a skipped passing check, and when one cannot be read to its end, a warning and no other check.
+**ESRH-04** When no session record can be found, the hook shall let the agent stop.
 
 **ESRH-05** When a session record is scanned, the system shall read all of it, whatever its length and whatever the length of a line, and shall ignore malformed entries.
 
-**ESRH-06** When assistant content is a string or an array of text blocks, the system shall extract text for promise analysis.
+**ESRH-06** When steps are counted, the hook shall count those that finished since the last message with a retro, each step once, and as failed those that their harness marked as failed.
 
-**ESRH-07** When potential late promises are found, the hook shall report warnings with bounded examples and shall remain advisory.
+**ESRH-07** When an agent stops without a retro in its last message after at least five steps or a failed one, the hook shall keep it going once, with the counts and the short form to answer in.
 
 **ESRH-08** When hook execution exceeds 10 seconds, the shared stop-hook runner shall terminate the operation according to its timeout contract.
 
-**ESRH-09** When a session record is scanned, the hook shall report how many steps the session finished and how many of them its harness marked as failed, counting each step once.
+**ESRH-09** If any steps failed and the final retro omits or misstates the number of failed steps or the total number of finished steps, then the hook shall keep the agent going once with both correct counts.
+
+**ESRH-10** While a stop hook has already kept the agent going in the same turn, the hook shall let the agent stop.
+
+**ESRH-11** When a program started the session to read its answer, or `DEAR_RETRO` is `0`, or a subagent stops, the hook shall let the agent stop.
+
+**ESRH-12** When the last message ends with a question, or with one that a few short lines follow, the hook shall let the agent stop, because the work waits for a person.
+
+**ESRH-13** The hook shall never tell an agent to go on with its work, so that a request for a retro cannot stand in for a person's approval.
+
+**ESRH-14** Where the beads command is installed, the hook shall also ask for a bead for each idea, on the bead that already has it.
 
 ## BDD Traceability
 
