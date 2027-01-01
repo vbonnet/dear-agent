@@ -42,8 +42,9 @@ func TestCloudTick(t *testing.T) {
 	t.Chdir(dir) // away from this repository's own safe-merge settings
 	calls := installCloudGH(t, replies)
 
+	// Without the update limit, one pass both merges and updates.
 	var opts options
-	if err := newMergeLoopFlagSet("tick", &opts).Parse([]string{"--dry-run", "--pause-variable="}); err != nil {
+	if err := newMergeLoopFlagSet("tick", &opts).Parse([]string{"--dry-run", "--pause-variable=", "--max-updates-in-flight=0"}); err != nil {
 		t.Fatal(err)
 	}
 	driver, err := newDriver("owner/repo", opts)

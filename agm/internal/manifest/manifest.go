@@ -56,22 +56,34 @@ type Manifest struct {
 // other active harnesses use this manifest field as the shared control-plane
 // record plus their harness-specific startup/runtime permission surface.
 type PermissionPolicy struct {
-	Profile       string                   `yaml:"profile,omitempty"`
-	ProfileSource string                   `yaml:"profile_source,omitempty"` // flag or role
-	Sources       []string                 `yaml:"sources,omitempty"`        // defaults, explicit, profile, parent
-	InheritParent bool                     `yaml:"inherit_parent,omitempty"`
-	Explicit      []string                 `yaml:"explicit,omitempty"`
-	Allow         []string                 `yaml:"allow,omitempty"`
-	Targets       []PermissionPolicyTarget `yaml:"targets,omitempty"`
+	Profile       string   `yaml:"profile,omitempty" json:"profile,omitempty"`
+	ProfileSource string   `yaml:"profile_source,omitempty" json:"profile_source,omitempty"` // flag or role
+	Sources       []string `yaml:"sources,omitempty" json:"sources,omitempty"`               // defaults, explicit, profile, parent
+	InheritParent bool     `yaml:"inherit_parent,omitempty" json:"inherit_parent,omitempty"`
+	Explicit      []string `yaml:"explicit,omitempty" json:"explicit,omitempty"`
+	// Allow is the whole resolved allowlist. A recorded policy without entries
+	// allows nothing; only a session without a policy falls back to defaults.
+	Allow   []string                 `yaml:"allow,omitempty" json:"allow"`
+	Targets []PermissionPolicyTarget `yaml:"targets,omitempty" json:"targets,omitempty"`
+}
+
+// AllowList copies the allowlist a harness gate must enforce. It is nil only
+// without a recorded policy, when the gate's defaults apply; a recorded policy
+// without entries yields an empty list, so it is never widened to defaults.
+func (p *PermissionPolicy) AllowList() []string {
+	if p == nil {
+		return nil
+	}
+	return append([]string{}, p.Allow...)
 }
 
 // PermissionPolicyTarget describes how a harness carries the resolved policy.
 type PermissionPolicyTarget struct {
-	Harness           string `yaml:"harness"`
-	PolicySurface     string `yaml:"policy_surface"`
-	StartupSurface    string `yaml:"startup_surface"`
-	RuntimeSurface    string `yaml:"runtime_surface"`
-	NativeEnforcement string `yaml:"native_enforcement"`
+	Harness           string `yaml:"harness" json:"harness"`
+	PolicySurface     string `yaml:"policy_surface" json:"policy_surface"`
+	StartupSurface    string `yaml:"startup_surface" json:"startup_surface"`
+	RuntimeSurface    string `yaml:"runtime_surface" json:"runtime_surface"`
+	NativeEnforcement string `yaml:"native_enforcement" json:"native_enforcement"`
 }
 
 // IsExpired returns true if the session is disposable and its TTL has elapsed.
