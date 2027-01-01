@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -373,6 +374,36 @@ func TestHooksUpdateKeepsAnEditSavedMeanwhile(t *testing.T) {
 	})
 	if data, _ := os.ReadFile(hooksFile); err == nil || string(data) != fmt.Sprintf(`{"edit":%d}`, edits) {
 		t.Fatalf("updateHooks = %v, file %s", err, data)
+	}
+}
+
+// A hooks file that can no longer be read is not an edit: the launch has to stop
+// with the reason, and the file stays as it is.
+func TestHooksUpdateReportsAReadThatFailsBeforeTheReplacement(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	hooksFile := filepath.Join(t.TempDir(), "hooks.json")
+	attempts := 0
+	err := updateHooks(hooksFile, func(document map[string]any) bool {
+		if attempts++; attempts < maxHooksAttempts {
+			if err := os.WriteFile(hooksFile, fmt.Appendf(nil, `{"edit":%d}`, attempts), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Chmod(hooksFile, 0); err != nil {
+			t.Fatal(err)
+		}
+		document[hookName] = gateEntry("/opt/agm")
+		return true
+	})
+	if attempts != maxHooksAttempts || !errors.Is(err, fs.ErrPermission) || errors.Is(err, errHooksChanged) {
+		t.Fatalf("updateHooks = %v after %d attempts, want the failed read", err, attempts)
+	}
+	if err := os.Chmod(hooksFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(hooksFile); err != nil || string(data) != fmt.Sprintf(`{"edit":%d}`, maxHooksAttempts-1) {
+		t.Fatalf("the hooks file changed: %s, %v", data, err)
 	}
 }
 

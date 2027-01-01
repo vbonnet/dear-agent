@@ -130,8 +130,12 @@ func updateHooks(hooksFile string, change func(map[string]any) bool) error {
 			return fmt.Errorf("encode AGY hooks file: %w", err)
 		}
 		err = writePrivateFile(hooksFile, encoded.Bytes(), func() error {
-			if now, err := readOptional(hooksFile); err != nil || !bytes.Equal(now, before) {
-				return errors.Join(errHooksChanged, err)
+			now, err := readOptional(hooksFile)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(now, before) {
+				return errHooksChanged
 			}
 			return nil
 		})
