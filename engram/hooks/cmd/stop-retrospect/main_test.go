@@ -1,95 +1,103 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestAnalyzeConversation_Empty(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.jsonl")
-	os.WriteFile(path, []byte(""), 0o644)
+func analyze(t *testing.T, lines ...string) conversationFindings {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := analyzeConversation(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return findings
+}
 
-	findings := analyzeConversation(path)
-	if findings.undoneCount != 0 {
-		t.Errorf("expected 0 undone, got %d", findings.undoneCount)
-	}
-	if findings.brokenPromises != 0 {
-		t.Errorf("expected 0 broken promises, got %d", findings.brokenPromises)
-	}
-	if findings.failedTools != 0 {
-		t.Errorf("expected 0 failed tools, got %d", findings.failedTools)
+func TestAnalyzeConversation_Empty(t *testing.T) {
+	findings := analyze(t)
+	if findings.brokenPromises != 0 || findings.steps != 0 || findings.failedSteps != 0 {
+		t.Errorf("expected nothing in an empty session, got %+v", findings)
 	}
 }
 
 func TestAnalyzeConversation_WithPromises(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.jsonl")
-
-	// Write a few JSONL lines with promises
-	lines := []string{
+	findings := analyze(t,
 		`{"type":"assistant","message":{"role":"assistant","content":"I'll fix the bug"}}`,
 		`{"type":"assistant","message":{"role":"assistant","content":"Let me update the docs"}}`,
 		`{"type":"assistant","message":{"role":"assistant","content":"I will add tests"}}`,
-	}
-	content := ""
-	for _, l := range lines {
-		content += l + "\n"
-	}
-	os.WriteFile(path, []byte(content), 0o644)
-
-	findings := analyzeConversation(path)
+	)
 	// Late promises (last 30%) should be detected
 	if findings.brokenPromises == 0 {
 		t.Error("expected some broken promises from late conversation")
 	}
 }
 
-func TestAnalyzeConversation_ToolErrors(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.jsonl")
+// A long session has most of its failures past the first few hundred lines, and
+// one result can be larger than any fixed line limit.
+func TestAnalyzeConversation_CountsTheWholeSession(t *testing.T) {
+	result := func(id int, failed bool, content string) string {
+		return fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t%d","is_error":%t,"content":%q}]}}`,
+			id, failed, content)
+	}
+	var lines []string
+	for id := range 1200 {
+		lines = append(lines, result(id, id%100 == 99, "x"))
+	}
+	lines = append(lines, result(1200, false, strings.Repeat("x", 3<<20)), result(1201, true, "x"), result(1201, true, "x"))
 
-	content := `{"type":"tool_error","message":{}}
-{"type":"tool_error","message":{}}
-{"type":"assistant","message":{"role":"assistant","content":"ok"}}
-`
-	os.WriteFile(path, []byte(content), 0o644)
-
-	findings := analyzeConversation(path)
-	if findings.failedTools != 2 {
-		t.Errorf("expected 2 failed tools, got %d", findings.failedTools)
+	findings := analyze(t, lines...)
+	if findings.steps != 1202 || findings.failedSteps != 13 {
+		t.Errorf("got %d of %d steps failed, want 13 of 1202", findings.failedSteps, findings.steps)
 	}
 }
 
-func TestExtractText_String(t *testing.T) {
-	raw := []byte(`{"role":"assistant","content":"hello world"}`)
-	text := extractText(raw)
-	if text != "hello world" {
-		t.Errorf("expected 'hello world', got %q", text)
+func TestAnalyzeConversation_OnlyCountsFinishedSteps(t *testing.T) {
+	findings := analyze(t,
+		`{"step_index":1,"source":"MODEL","type":"RUN_COMMAND","status":"DONE"}`,
+		`{"step_index":2,"source":"MODEL","type":"CODE_ACTION","status":"ERROR"}`,
+		`{"step_index":3,"source":"MODEL","type":"RUN_COMMAND","status":"RUNNING"}`,
+		`{"step_index":4,"source":"MODEL","type":"VIEW_FILE","status":"PENDING"}`,
+	)
+	if findings.steps != 2 || findings.failedSteps != 1 {
+		t.Errorf("got %d of %d steps failed, want 1 of 2", findings.failedSteps, findings.steps)
 	}
 }
 
-func TestExtractText_ContentBlocks(t *testing.T) {
-	raw := []byte(`{"role":"assistant","content":[{"type":"text","text":"hello"},{"type":"text","text":"world"}]}`)
-	text := extractText(raw)
-	if text != "hello world" {
-		t.Errorf("expected 'hello world', got %q", text)
+func TestFindConversationFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".claude", "projects", "p")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestFindConversationFile_NoHome(t *testing.T) {
-	// Should return empty gracefully
-	result := findConversationFile("/nonexistent", "")
-	// This might find files from the actual home dir, so just check it doesn't panic
-	_ = result
+	session := filepath.Join(dir, "mine.jsonl")
+	if err := os.WriteFile(session, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := findConversationFile("mine"); got != session {
+		t.Errorf("findConversationFile(mine) = %q, want %q", got, session)
+	}
+	// Never another session's record.
+	for _, sessionID := range []string{"", "someone-elses"} {
+		if got := findConversationFile(sessionID); got != "" {
+			t.Errorf("findConversationFile(%q) = %q, want empty", sessionID, got)
+		}
+	}
 }
 
 func TestFindConversationFile_RejectsPathShapedSessionID(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	for _, sessionID := range []string{"../outside", "nested/session", `nested\\session`} {
-		if got := findConversationFile("", sessionID); got != "" {
+		if got := findConversationFile(sessionID); got != "" {
 			t.Errorf("findConversationFile(%q) = %q, want empty", sessionID, got)
 		}
 	}
