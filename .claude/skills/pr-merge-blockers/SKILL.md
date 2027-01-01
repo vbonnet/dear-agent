@@ -26,18 +26,18 @@ threads or an out-of-date branch. See the DEAR retro
 
    Install once if missing: `make install-pr-blockers`.
 
-2. Apply the printed fix for each blocker, in the printed order:
+2. Check the conditions below before acting on each fix.
 
    | Blocker | Exact fix |
    |---|---|
-   | `DRAFT` | `gh pr ready <n>` once the Codex and Gemini reviews are clean (humans flip security/money/agent-governance PRs) |
+   | `DRAFT` | Respect any `needs-human` label or owner hold. Under the [merge policy](../../../docs/policies/autonomous-merge.ai.md), only a human marks security, money, agent governance or agent control surface changes (including notifications) ready. For routine PRs without holds, run `gh pr ready <n>` once Codex (including any security review), Gemini and checks are clean and all threads are resolved. |
    | `CONFLICTS` | `safe-rebase` onto base, resolve, `safe-push` |
    | `FAILING_REQUIRED_CHECK` | fix the named check; known flakes get one rerun |
    | `PENDING_REQUIRED_CHECK` | `gh pr checks <n> --watch` |
    | `UNRESOLVED_THREADS` | address each thread, then apply the canonical per-thread reply and recovery lifecycle from `resolve-review-threads --help`; sweep with `resolve-review-threads resolve-all <owner> <repo> <n>` (it refuses unanswered threads) |
    | `CHANGES_REQUESTED` | address the review, push, re-request |
    | `REVIEW_REQUIRED` | obtain an approving review |
-   | `BEHIND` | `gh pr update-branch <n>` |
+   | `BEHIND` | Wait on drafts as below. Update eligible PRs near merge. |
 
 3. Re-run `pr-blockers <number>` until the verdict is `READY`.
 
@@ -53,10 +53,10 @@ threads or an out-of-date branch. See the DEAR retro
   measure with the query below. Unresolved must reach zero, outdated or not.
   `isOutdated` only means the diff hunk moved. On #1242 all three outdated
   threads were unaddressed P1 findings, so outdated never licenses a resolve.
-- **BEHIND churn is normal, not a defect.** Branch protection requires
-  branches up to date with base, so every merge flips sibling PRs to BEHIND.
-  The fix is one `gh pr update-branch`, not an investigation. Expect a bot
-  re-review after any push; resolve the new threads and go again.
+- **BEHIND is a merge requirement.** Leave an unchanged draft alone until
+  both reviews are clean unless it conflicts or its author needs a newer
+  base. Respect holds. Before requesting repeat reviews, check whether the
+  existing reviews carry over under `docs/policies/autonomous-merge.ai.md`.
 
 ## Resolving threads: evidence, not volume
 
