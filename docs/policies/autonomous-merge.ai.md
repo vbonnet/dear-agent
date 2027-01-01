@@ -46,6 +46,27 @@ check of `main` fails, until that check passes there again; merge the fix with
 `MERGELOOP_PAUSED=true` (`gh variable set MERGELOOP_PAUSED --body true`).
 Use the label to stop every loop: a cloud session cannot read the variable.
 
+## Risk tiers
+
+One scale for how much scrutiny a change gets. The highest tier that applies
+wins, and size never lowers it.
+
+| Tier | What it covers | Wayfinder session | Who merges |
+|---|---|---|---|
+| exploration | spikes, prototypes and research that never merge to `main` | optional | nobody |
+| routine | changes to `main` outside the critical categories | yes, usually XS or S for a small routine change | any agent, once both reviews are clean |
+| critical | the categories under NEVER | yes, at L or XL however small the diff | a human |
+
+`internal/mergeloop.Policy.TierForPaths` decides the tier from changed paths.
+A one-line correction to a README can be routine. Adding a one-line change
+to the merge classifier makes the whole PR critical. Removing that classifier
+change leaves only the original documentation correction for assessment.
+
+The merge loop blocks a critical PR. `safe-pr create` refuses one without
+`--draft`, and stamps the tier and the session's level on every PR it opens. For
+decisions that are words rather than files, the `human_required` categories in
+`.safe-merge.yml` are the critical tier.
+
 ## ALWAYS
 
 - Diagnose a non-merging or unclear PR with `pr-blockers <number>` BEFORE any
@@ -57,6 +78,9 @@ Use the label to stop every loop: a cloud session cannot read the variable.
   does, get a Codex review and a Gemini review of the PR's current commit. When
   neither has an open finding, checks are green and threads are resolved, mark
   it ready and merge it with `safe-merge --pr <number>`, via the normal gate.
+  CI doesn't test drafts on macOS, so `Build & Test (macos-latest)` is missing
+  there. Mark the PR ready without it. That starts CI again with macOS, and the
+  PR can merge once that passes.
   Any agent may do this for any routine PR, not only its author. An update from
   the target branch that leaves the PR's own diff unchanged keeps its reviews.
   A PR pointed at another branch, or whose target branch was force-pushed,
@@ -68,10 +92,16 @@ Use the label to stop every loop: a cloud session cannot read the variable.
   review that starts `Reviewed head: <sha>` and has the line
   `Gemini verdict: clean` or `Gemini verdict: findings`. `gemini-review.yml`
   and `external-pr-reviewer` skip drafts, so don't wait for them.
+- Leave an unchanged draft alone while either review is outstanding. Update
+  early only for a real conflict or if the author needs a specific base
+  change, such as a fix for a failing check. Otherwise wait until the PR
+  can proceed to merge. Being behind alone never warrants toggling draft
+  status or requesting fresh reviews. Respect human holds throughout.
 - Before you push new code to a ready PR, turn it back into a draft
   (`gh pr ready <n> --undo`), then get both reviews again. A ready PR can
   otherwise merge before anyone reviews the new code.
-- Route every PR through Wayfinder V2 + `safe-pr`.
+- Route every PR through Wayfinder V2 + `safe-pr`, planned at the level its risk
+  tier asks for.
 - When unsure whether something is security/money/governance/control-surface,
   treat it as yes and leave the PR as a draft for a human. A product change
   alone is not a reason to wait.
@@ -81,5 +111,5 @@ Use the label to stop every loop: a cloud session cannot read the variable.
 The carve-out exists because the changes that most need eyes — a guard, an auth
 path, a price, a policy — are exactly the ones an over-eager agent will wave
 through. When in doubt about one of those, open a draft PR and stop. For the
-rest, a reviewed PR that nobody merges is a defect too: it goes stale and has to
-be updated, tested and reviewed again.
+rest, merge promptly once the gates pass. A base update reruns checks.
+Apply the review rules above if the diff or target changes.

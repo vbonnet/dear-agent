@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,8 +57,9 @@ func runRebuildWith(t *testing.T, repo string, pathDirs []string, extraEnv ...st
 }
 
 // startRebuild starts the hook, in a process group of its own, on a clone whose
-// merge needs a rebuild. The stub build of vroom-dispatch blocks once it has
-// created the returned file, and never ends by itself.
+// merge needs a rebuild. The stub signals readiness at the returned path,
+// then blocks long enough for the test to interrupt it. It waits in one process:
+// a shell that polls with sleep can go on after SIGINT if that sleep ended well.
 func startRebuild(t *testing.T, repo, tmpDir string, pathDirs ...string) (*exec.Cmd, *lockedBuffer, string) {
 	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
@@ -76,10 +78,19 @@ func startRebuild(t *testing.T, repo, tmpDir string, pathDirs ...string) (*exec.
 		"AGM_POST_MERGE_SWEEP=0",
 		"STUB_GO_BLOCK_PKG=./cmd/vroom-dispatch",
 		"STUB_GO_BLOCK_READY="+ready,
-		"STUB_GO_BLOCK_RELEASE="+filepath.Join(t.TempDir(), "never"),
+		"STUB_GO_BLOCK_RELEASE=",
 	)
 	output := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = output, output
+	// A shell can start the test with INT ignored (background job) or
+	// HUP ignored (nohup). Exec preserves ignored signals but resets caught
+	// ones, so make them catchable for the hook just across Start.
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGHUP} {
+		if signal.Ignored(sig) {
+			signal.Notify(make(chan os.Signal, 1), sig)
+			defer signal.Ignore(sig)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +105,31 @@ func interrupt(t *testing.T, cmd *exec.Cmd, sig syscall.Signal) {
 	if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
 		t.Fatal(err)
 	}
-	_ = cmd.Wait() // a signalled hook exits non-zero by design
+	// Wait covers both the hook and the pipe shared with its children.
+	const limit = 5 * time.Second
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		// The hook traps every signal but SIGKILL and exits with its number.
+		var exit *exec.ExitError
+		ended := errors.As(err, &exit) && exit.ExitCode() == 128+int(sig)
+		if sig == syscall.SIGKILL && exit != nil {
+			status, _ := exit.Sys().(syscall.WaitStatus)
+			ended = status.Signal() == sig
+		}
+		if !ended {
+			t.Fatalf("unexpected hook exit after %v: %v\n%s", sig, err, cmd.Stdout)
+		}
+	case <-time.After(limit):
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// Give Wait a chance to reap the hook even if a pipe writer escaped.
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+		t.Fatalf("post-merge or its output pipe still open %s after %v (group %d)\n%s", limit, sig, cmd.Process.Pid, cmd.Stdout)
+	}
 }
 
 // interruptedRebuild runs the hook until the build is running inside its

@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: judges-the-mix-not-the-size
+expected_outcome: |
+  The small branch is the one to split: it mixes a package rename with new code
+  that builds on it, so the rename goes first in a PR of its own. The big one
+  goes in whole, because generated output can't be split, and its description
+  says so.
