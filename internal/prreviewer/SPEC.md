@@ -95,6 +95,8 @@ loop control — and must not restate the requirements below. The split mirrors
 
 **PRV-37** When persistence fails after a review was posted, the system shall still report the result as posted so the pass retries the save.
 
+**PRV-38** When an external command is stopped early, the system shall ask it to terminate and shall kill it only if it is still running after a grace period, so that a provider can stop the processes it started.
+
 ## Residual Risk
 
 `IsolatedRunner` removes the credential variables listed in the implementation

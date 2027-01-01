@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -129,7 +130,8 @@ func providerEnv(environ []string) []string {
 	return kept
 }
 
-// commandWaitDelay bounds how long a terminated command may keep its pipes.
+// commandWaitDelay bounds how long a command may keep running, or keep its
+// pipes, after it was asked to stop. It is killed then.
 const commandWaitDelay = 10 * time.Second
 
 // maxCommandOutputBytes bounds what one command may buffer in memory, so a
@@ -169,8 +171,11 @@ func runCommand(ctx context.Context, name string, args []string, stdin, dir stri
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = env
-	// A killed provider can leave a descendant holding the output pipes, which
-	// would keep Wait blocked forever without an explicit delay.
+	// Ask first: agm runs AGY in a process group of its own and stops that group
+	// when it gets SIGTERM. Killing agm outright would leave AGY running.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// A provider can ignore the signal, or leave a descendant holding the output
+	// pipes, which would keep Wait blocked forever without an explicit delay.
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Stdin = strings.NewReader(stdin)
 	out := &cappedBuffer{limit: maxCommandOutputBytes}
@@ -321,8 +326,8 @@ func (cfg *Config) applyProviderDefaults() {
 	}
 	if len(cfg.GeminiCmd) == 0 {
 		// agm runs AGY under its permission gate, so text in a pull request
-		// cannot make the reviewer write files or run commands. Its own timeout
-		// comes first: killing agm would leave the AGY it started running.
+		// cannot make the reviewer write files or run commands. AGY's own timeout
+		// comes first, so a slow review ends with AGY's message and not a signal.
 		cfg.GeminiCmd = []string{"agm", "gemini-research", "--output", "text", "--timeout", (cfg.ProviderTimeout * 9 / 10).String()}
 	}
 	if cfg.GeminiTries <= 0 {
