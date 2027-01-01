@@ -101,7 +101,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Searching %d sessions from history...\n", len(sessions))
 
 	// Get list of archived sessions to filter results
-	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", nil)
+	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", adapter)
 	if err != nil {
 		ui.PrintError(err,
 			"Failed to list archived sessions",
@@ -230,7 +230,7 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 	case 1:
 		// Single result - show details and confirm
 		result := results[0]
-		archivedSession, err := findArchivedByID(result.SessionID)
+		archivedSession, err := findArchivedByID(adapter, result.SessionID)
 		if err != nil {
 			return err
 		}
@@ -269,7 +269,7 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 		// Load archived session details
 		var sessionInfos []ui.ArchivedSessionInfo
 		for _, result := range results {
-			archivedSession, err := findArchivedByID(result.SessionID)
+			archivedSession, err := findArchivedByID(adapter, result.SessionID)
 			if err != nil {
 				continue // Skip if not found
 			}
@@ -295,7 +295,7 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 		}
 
 		// Find and restore selected session
-		archivedSession, err := findArchivedByID(selectedID)
+		archivedSession, err := findArchivedByID(adapter, selectedID)
 		if err != nil {
 			return err
 		}
@@ -305,9 +305,9 @@ func handleSearchResults(adapter *dolt.Adapter, query string, results []llm.Sear
 }
 
 // findArchivedByID finds an archived session by session ID
-func findArchivedByID(sessionID string) (*session.ArchivedSession, error) {
+func findArchivedByID(adapter *dolt.Adapter, sessionID string) (*session.ArchivedSession, error) {
 	// Search both locations
-	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", nil)
+	archivedSessions, err := session.FindArchived(cfg.SessionsDir, "*", adapter)
 	if err != nil {
 		return nil, err
 	}
