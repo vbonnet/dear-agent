@@ -227,7 +227,7 @@ func (r *Repo) run(args ...string) error {
 }
 
 func (r *Repo) command(args ...string) *exec.Cmd {
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", append([]string{"--literal-pathspecs"}, args...)...)
 	cmd.Dir = r.dir
 	if r.env != nil {
 		cmd.Env = append([]string(nil), r.env...)

@@ -217,13 +217,21 @@ func TestRestore_RevertsFile(t *testing.T) {
 		t.Fatalf("EnsureRepo: %v", err)
 	}
 
-	testFile := filepath.Join(dir, "versioned.ai.md")
+	const name = "note[1].ai.md"
+	other := filepath.Join(dir, "note1.ai.md")
+	if err := os.WriteFile(other, []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.TrackChange(other, "neighbor"); err != nil {
+		t.Fatal(err)
+	}
+	testFile := filepath.Join(dir, name)
 
 	// Version 1
 	if err := os.WriteFile(testFile, []byte("version 1"), 0644); err != nil {
 		t.Fatalf("write v1: %v", err)
 	}
-	hash1, err := repo.TrackChange("versioned.ai.md", "v1")
+	hash1, err := repo.TrackChange(name, "v1")
 	if err != nil {
 		t.Fatalf("TrackChange v1: %v", err)
 	}
@@ -232,15 +240,25 @@ func TestRestore_RevertsFile(t *testing.T) {
 	if err := os.WriteFile(testFile, []byte("version 2"), 0644); err != nil {
 		t.Fatalf("write v2: %v", err)
 	}
-	if _, err := repo.TrackChange("versioned.ai.md", "v2"); err != nil {
+	if _, err := repo.TrackChange(name, "v2"); err != nil {
 		t.Fatalf("TrackChange v2: %v", err)
 	}
 
+	if err := os.WriteFile(other, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := repo.Diff(name, hash1, ""); err != nil || !strings.Contains(diff, "+version 2") || strings.Contains(diff, "draft") {
+		t.Errorf("diff for %s = %q, %v", name, diff, err)
+	}
+
 	// Restore to v1
-	if err := repo.Restore("versioned.ai.md", hash1); err != nil {
+	if err := repo.Restore(name, hash1); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
 
+	if got, err := os.ReadFile(other); err != nil || string(got) != "draft" {
+		t.Errorf("neighbor after restore = %q, %v", got, err)
+	}
 	data, err := os.ReadFile(testFile)
 	if err != nil {
 		t.Fatalf("read after restore: %v", err)
