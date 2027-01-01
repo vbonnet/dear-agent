@@ -577,6 +577,8 @@ policy persistence.
 - Every active harness has a permission policy target.
 - Resolved permission policy includes default and profile permissions.
 - The manifest records the resolved policy as the shared source of truth.
+- AGY sessions launched without prompts pass every tool call through AGM's
+  permission gate (`agm/internal/permissionparity/agygate`).
 
 **Why this matters:** Harnesses have different native permission features, so
 AGM must preserve one durable policy contract across them.
@@ -915,6 +917,17 @@ rather than a Claude-only accounting path.
 **Key scenarios:**
 - Only backticked repository paths are read as claims.
 - A claim about a missing artifact is reported as a finding.
+
+### Vulnerability Policy Audit
+
+**File:** [`vulnerability_policy.feature`](../test/bdd/features/vulnerability_policy.feature)
+
+**Drives:** the severity policy, fourteen-day MEDIUM deadline and input
+validation in `cmd/vulnerability-policy`.
+
+**Key scenarios:**
+- Severity and the fourteen-day MEDIUM deadline decide the outcome.
+- Invalid or incomplete input exits as invalid input.
 
 ### CI Health Escape Analysis
 

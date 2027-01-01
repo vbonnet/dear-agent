@@ -306,6 +306,7 @@ type ArchivedSession struct {
 	Tags         []string
 	Project      string
 	ManifestPath string // Full path to manifest.yaml
+	ClaudeUUID   string // Claude conversation, as ~/.claude/history.jsonl names it
 }
 
 // FindArchived searches for archived sessions matching the given glob pattern
@@ -398,6 +399,7 @@ func buildArchivedSession(m *manifest.Manifest, manifestPath string) *ArchivedSe
 		Tags:         m.Context.Tags,
 		Project:      m.Context.Project,
 		ManifestPath: manifestPath,
+		ClaudeUUID:   m.Claude.UUID,
 	}
 }
 

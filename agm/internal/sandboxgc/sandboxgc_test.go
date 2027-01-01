@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -606,7 +607,7 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 	}
 }
 
-func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
+func TestReapRefusesInterruptedPartialProcessList(t *testing.T) {
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Fatal(err)
@@ -616,7 +617,7 @@ func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
 	t.Setenv("PATH", bin)
 	t.Setenv("EMITTED", filepath.Join(bin, "emitted"))
 	// Confirm the command actually emitted a usable but unrelated path
-	// before the deadline. Replace the shell so cancellation stops the wait.
+	// before it was stopped. Replace the shell so cancellation stops the wait.
 	const script = "#!/bin/sh\nprintf 'p1\\nn/bin/sh\\n'\n: > \"$EMITTED\"\nexec \"$PROBE_SLEEP\" 15\n"
 	if err := os.WriteFile(filepath.Join(bin, "lsof"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -625,14 +626,27 @@ func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
 	var host fakeHost
 	c := host.checker(base, false)
 	c.ListProcPaths = NewChecker(base, nil).ListProcPaths
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// End the scan once the command has printed, rather than after a fixed
+	// time: a busy machine can need over a second just to start the script.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	var watch sync.WaitGroup
+	defer watch.Wait()
 	defer cancel()
+	watch.Go(func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(bin, "emitted")); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
 	err = c.ReapContext(ctx, filepath.Join(base, "worker"))
 	if _, statErr := os.Stat(os.Getenv("EMITTED")); statErr != nil {
 		t.Fatalf("probe never emitted its partial result: %v", statErr)
 	}
 	var refusal *RefusalError
-	if !errors.Is(ctx.Err(), context.DeadlineExceeded) || !errors.As(err, &refusal) ||
+	if !errors.Is(ctx.Err(), context.Canceled) || !errors.As(err, &refusal) ||
 		!refusal.ProbeFailure || refusal.Reason != ReasonLiveProcess || refusal.ProcessID != 0 ||
 		len(host.unmounted) != 0 || len(host.removed) != 0 {
 		t.Fatalf("partial probe: err=%v unmounted=%v removed=%v", err, host.unmounted, host.removed)

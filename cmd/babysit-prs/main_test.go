@@ -54,7 +54,7 @@ func TestRun_DryRunChangesNothing(t *testing.T) {
 func TestRun_UpdatesThenMerges(t *testing.T) {
 	calls := fakeCommands(t, laptopList+`
 "pr update-branch "*) ;;`)
-	if err := run([]string{"--repo", "o/r"}); err != nil {
+	if err := run([]string{"--repo", "o/r", "--cap", "1"}); err != nil {
 		t.Fatal(err)
 	}
 	log := calls()
@@ -94,11 +94,26 @@ safe-merge --pr 17 --repo o/r
 
 // BPR-11: a stranger's pull request still counts toward the cap.
 func TestRun_CapCountsOthers(t *testing.T) {
-	calls := fakeCommands(t, `"pr list "*) echo '[{"number":11,"author":{"login":"o"}},{"number":12,"author":{"login":"someone"}}]' ;;`)
+	// Newest first, the queue is mine, a draft, then a stranger's PR.
+	// Without a server-side draft filter the stranger falls outside the limit.
+	calls := fakeCommands(t, `"pr list "*)
+	mine='{"number":11,"author":{"login":"o"}}'
+	next='{"number":13,"isDraft":true}'
+	limit=2
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		--draft=false|-d=false) next='{"number":12,"author":{"login":"someone"}}' ;;
+		--limit|-L) shift; limit=$1 ;;
+		--limit=*|-L=*) limit=${1#*=} ;;
+		-L?*) limit=${1#-L} ;;
+		esac
+		shift
+	done
+	if [ "$limit" -gt 1 ]; then echo "[$mine,$next]"; else echo "[$mine]"; fi ;;`)
 	if err := run([]string{"--repo", "o/r", "--cap", "1"}); err != nil {
 		t.Fatal(err)
 	}
-	if log := calls(); strings.Count(log, "\n") != 1 {
+	if log := calls(); log == "" || strings.Contains(log, "update-branch") || strings.Contains(log, "safe-merge") {
 		t.Errorf("above the cap, run made these calls:\n%s", log)
 	}
 }

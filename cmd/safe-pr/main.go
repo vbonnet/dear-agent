@@ -28,7 +28,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -181,6 +180,11 @@ func runContext(ctx context.Context, argv []string) error {
 	p.req.Session = &s
 	if err := p.req.Validate(); err != nil {
 		return err
+	}
+	if p.req.Verb == "create" {
+		if err := applyRiskTier(ctx, cwd, &p.req); err != nil {
+			return err
+		}
 	}
 	// A request the REST route would refuse must fail now, not after an hour of
 	// preflight.
@@ -534,79 +538,11 @@ func handlePostCreate(ctx context.Context, req *safepr.Request, prURL string, ve
 }
 
 // requestsDraft reports whether the pass-through GitHub CLI arguments request
-// draft creation. GitHub's boolean flags accept -d/--draft and explicit
-// Boolean values; the final occurrence wins, matching gh argument parsing.
+// draft creation, read as gh reads them: the last draft flag wins. Arguments gh
+// would reject request nothing.
 func requestsDraft(args []string) bool {
-	draft := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if ghCreateFlagConsumesNext(arg) {
-			i++
-			continue
-		}
-		if arg == "--draft" || arg == "-d" {
-			draft = true
-			continue
-		}
-		value, longForm := strings.CutPrefix(arg, "--draft=")
-		if !longForm {
-			value, longForm = strings.CutPrefix(arg, "-d=")
-		}
-		if longForm {
-			parsed, err := strconv.ParseBool(value)
-			if err == nil {
-				draft = parsed
-			}
-			continue
-		}
-		clusterDraft, consumesNext := draftInShorthandCluster(arg)
-		if clusterDraft {
-			draft = true
-		}
-		if consumesNext {
-			i++
-		}
-	}
-	return draft
-}
-
-func ghCreateFlagConsumesNext(arg string) bool {
-	longValueFlags := []string{
-		"--assignee", "--base", "--body", "--body-file", "--head", "--label",
-		"--milestone", "--project", "--recover", "--reviewer", "--template", "--title",
-	}
-	shortValueFlags := []string{"-a", "-B", "-b", "-H", "-l", "-m", "-p", "-R", "-r", "-T", "-t"}
-	return slices.Contains(longValueFlags, arg) || slices.Contains(shortValueFlags, arg)
-}
-
-// draftInShorthandCluster follows pflag's shorthand-cluster rule: Boolean
-// shorthands may be combined, while the first value-taking shorthand consumes
-// the rest of the token. For example, -dt requests draft and then a title from
-// the next argument, while -td gives title the value "d" and is not draft.
-func draftInShorthandCluster(arg string) (draft bool, consumesNext bool) {
-	if len(arg) < 3 || !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") {
-		return false, false
-	}
-	valueTaking := "aBbHlmpRrTt"
-	clusterText, explicitValue, hasExplicitValue := strings.Cut(strings.TrimPrefix(arg, "-"), "=")
-	cluster := []rune(clusterText)
-	for i, shorthand := range cluster {
-		if shorthand == 'd' {
-			if i == len(cluster)-1 && hasExplicitValue {
-				parsed, err := strconv.ParseBool(explicitValue)
-				if err == nil {
-					draft = parsed
-				}
-				return draft, false
-			}
-			draft = true
-			continue
-		}
-		if strings.ContainsRune(valueTaking, shorthand) {
-			return draft, i == len(cluster)-1 && !hasExplicitValue
-		}
-	}
-	return draft, false
+	target, err := parsePRTarget(args)
+	return err == nil && target.draft
 }
 
 // verifyCIPollWindow bounds how long warnIfNoCI waits for the first check-run
@@ -775,8 +711,10 @@ On create, safe-pr stops after provider-visible PR creation. Once checks and
 review are ready, use safe-merge for routine agent-authored merge admission.
 A PR created with --draft is left for its owner to advance. For an ordinary
 PR that is the authoring agent; for the autonomous-merge carve-out categories
-(security, money, agent governance, agent control surfaces)
-it is a human.
+(security, money, agent governance, agent control surfaces) it is a human.
+When the changed paths put a PR in that critical risk tier, create refuses it
+without --draft. Every created PR states its risk tier and the level its
+Wayfinder session was planned at.
 Refused for create: --web, --fill*, --body-file/-F, --editor (interactive or
 unstampable); --title is required. Every run appends a JSONL audit record to
 ~/.local/state/dear-agent/safe-pr.log.
