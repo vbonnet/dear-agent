@@ -48,6 +48,14 @@ func TestSweep_SlimsWhatItKeeps(t *testing.T) {
 		{"committed in since", func(f *fakeSweepDeps, _ *SweepOptions) {
 			f.activity[wt] = sweepNow.Add(-23 * time.Hour)
 		}, false},
+		{"last use unknown, with the idle check off", func(f *fakeSweepDeps, o *SweepOptions) {
+			f.activityErr = map[string]error{wt: errors.New("no HEAD log")}
+			o.MinIdle = 0
+		}, false},
+		{"last use missing without an error", func(f *fakeSweepDeps, o *SweepOptions) {
+			f.activity[wt] = time.Time{}
+			o.MinIdle = 0
+		}, false},
 		{"edited since", func(f *fakeSweepDeps, _ *SweepOptions) {
 			f.dirty = map[string]bool{wt: true}
 			f.lastEdit = map[string]time.Time{wt: sweepNow.Add(-23 * time.Hour)}

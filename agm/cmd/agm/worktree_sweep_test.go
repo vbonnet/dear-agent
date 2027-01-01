@@ -209,7 +209,8 @@ func TestWorktreeSweep_SlimOnlyNeedsAnAge(t *testing.T) {
 		return &ops.SweepResult{}, nil
 	}
 	sweepSlimOnly, sweepSlimAfter = true, 0
-	if err := runWorktreeSweep(worktreeSweepCmd, nil); err == nil || got != nil {
+	err := runWorktreeSweep(worktreeSweepCmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "--slim-after") || got != nil {
 		t.Errorf("without an age: err = %v, swept = %v", err, got != nil)
 	}
 	sweepSlimAfter = time.Hour
@@ -222,7 +223,7 @@ func TestWorktreeSweep_SlimOnlyNeedsAnAge(t *testing.T) {
 // nothing must not stop with it.
 func TestWorktreeSweep_SlimOnlyGoesOnWithoutTheSessionStore(t *testing.T) {
 	previous := sweepWorktrees
-	t.Cleanup(func() { sweepWorktrees, sweepSlimOnly, sweepSlimAfter = previous, false, 0 })
+	t.Cleanup(func() { sweepWorktrees, sweepSlimOnly, sweepSlimAfter = previous, false, defaultSweepSlimAfter })
 	for _, slimOnly := range []bool{true, false} {
 		withSweepFlags(t, t.TempDir(), true, func(context.Context) (map[string]bool, error) {
 			return nil, errors.New("no store")
