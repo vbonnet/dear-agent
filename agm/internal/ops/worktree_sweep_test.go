@@ -745,6 +745,9 @@ func TestClassify_ExplicitPreserveLockIsUnknown(t *testing.T) {
 		"do-not-reap",
 		"do_not_reap",
 		"wip: in progress test",
+		// What somebody wrote in their own words.
+		"active credential drift fix",
+		"read-only review of the rollout",
 	}
 	for _, reason := range cases {
 		dw := DiscoveredWorktree{
@@ -790,7 +793,7 @@ func TestClassify_SafePROwnedLock(t *testing.T) {
 		Repo:       "repo",
 		Branch:     "branch-a",
 		Locked:     true,
-		LockReason: "safe-pr-owned:99999999:build",
+		LockReason: "safe-pr-owned:99999999:safe-pr create",
 	}
 	stDead := classifyOne(opts, f, dwDead)
 	if stDead.Class != ClassMerged {

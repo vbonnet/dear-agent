@@ -279,7 +279,9 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-155** If `Sweep` cannot compare a branch with the head of its merged pull request, then the system shall classify the worktree as unknown and not as orphaned.
 
-**OPS-161** If a merged worktree holds a git-ignored file that no install, build or test run brings back, or its ignored files cannot be listed, then `Sweep` shall keep the worktree and classify it as unknown, naming the file in the reason.
+**OPS-161** If a merged worktree holds a git-ignored file that no install, build or test run brings back, or its ignored files cannot be listed, then the system shall keep the worktree in a `Sweep`, classify it as unknown and name the file in the reason.
+
+**OPS-162** While a worktree is locked with a word for preserving it or with a sentence that somebody wrote, and not with git's default reason, a session ID or the ID of a process that has ended, the system shall keep it locked and in place in a `Sweep`, also when its branch is merged.
 
 **OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
 
