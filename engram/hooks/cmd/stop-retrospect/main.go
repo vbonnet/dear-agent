@@ -1,9 +1,12 @@
 // stop-retrospect asks an agent that is about to finish to end with a short
 // DEAR retro, and tells it how many of its steps really failed. It asks at most
 // once per stop, and any problem of its own lets the agent stop.
+//
+// With -since it is no hook, and lists which recent sessions ended with a retro.
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -25,6 +28,24 @@ import (
 const minSteps = 5
 
 func main() {
+	var since time.Duration
+	flag.Func("since", "don't act as a hook: list the sessions of this last while, such as 24h, and their retros",
+		func(value string) (err error) {
+			since, err = parseSince(value)
+			return err
+		})
+	flag.Parse()
+	if since > 0 {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			err = list(os.Stdout, home, time.Now().Add(-since))
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[stop-retrospect] %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	os.Exit(stophook.RunWithTimeout(10*time.Second, func() int {
 		if err := run(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "[stop-retrospect] %v\n", err)
@@ -122,13 +143,20 @@ func readWork(path, lastMessage string) (work, error) {
 		steps = covered // this last retro closed them
 	}
 
-	result := work{steps: len(steps), last: last}
+	result := count(steps)
+	result.last = last
+	return result, nil
+}
+
+// count adds up steps, which hold for each tool call whether it failed.
+func count(steps map[string]bool) work {
+	result := work{steps: len(steps)}
 	for _, failed := range steps {
 		if failed {
 			result.failed++
 		}
 	}
-	return result, nil
+	return result
 }
 
 // withoutSpace makes a message comparable, however its parts were joined.
@@ -149,6 +177,9 @@ func retroIn(message string) string {
 }
 
 func hasRetro(message string) bool { return retroIn(message) != "" }
+
+// isReal says whether there is enough work to learn from.
+func (w work) isReal() bool { return w.steps >= minSteps || w.failed > 0 }
 
 // waits says whether the message ends by asking something, also when the
 // choices or a short note follow the question. The agent then waits for a
@@ -183,7 +214,7 @@ func (w work) ask() string {
 		}
 		return fmt.Sprintf(recountRequest, count)
 	}
-	if w.steps < minSteps && w.failed == 0 {
+	if !w.isReal() {
 		return ""
 	}
 	request := fmt.Sprintf(retroRequest, count, count)

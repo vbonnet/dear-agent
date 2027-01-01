@@ -3,6 +3,7 @@ package stophook
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Event is one thing a session record shows: a tool call that came back, or
@@ -26,6 +28,8 @@ type Event struct {
 	Text string
 	// Message is the same for the parts of one message, and for no other.
 	Message string
+	// Time is when the record says it happened, or zero where it doesn't say.
+	Time time.Time
 }
 
 // ReadTranscript calls visit for each event in a whole session record, in
@@ -35,7 +39,13 @@ func ReadTranscript(path string, visit func(Event)) error {
 	number := 0
 	return readLines(path, func(line []byte) bool {
 		number++
-		for _, event := range parseLine(line) {
+		events := parseLine(line)
+		if len(events) == 0 {
+			return true
+		}
+		at := lineTime(line)
+		for _, event := range events {
+			event.Time = at
 			if event.Message == "" {
 				event.Message = "line " + strconv.Itoa(number)
 			}
@@ -80,6 +90,42 @@ func CodexExec(path string) bool {
 		return true
 	})
 	return err == nil && started == "exec"
+}
+
+// CodexSubagent says whether another session started this Codex session. Codex
+// keeps the records of both in one place.
+func CodexSubagent(path string) bool {
+	subagent := false
+	err := readLines(path, func(line []byte) bool {
+		var entry struct {
+			Payload struct {
+				Source struct { // a plain string for other sessions
+					Subagent any `json:"subagent"`
+				} `json:"source"`
+			} `json:"payload"`
+		}
+		subagent = json.Unmarshal(line, &entry) == nil && entry.Payload.Source.Subagent != nil
+		return false // only the first line says it
+	})
+	return err == nil && subagent
+}
+
+// ClaudeSDK says whether a program last started a Claude Code session to read
+// its answer, as "claude -p" and the SDKs do. The record names the entry point
+// on most lines, and the last one counts, because a script can resume a session
+// that a person began. Sessions under Remote Control can look the same.
+func ClaudeSDK(path string) bool {
+	entrypoint := ""
+	err := readLines(path, func(line []byte) bool {
+		var entry struct {
+			Entrypoint string `json:"entrypoint"`
+		}
+		if json.Unmarshal(line, &entry) == nil && entry.Entrypoint != "" {
+			entrypoint = entry.Entrypoint
+		}
+		return true
+	})
+	return err == nil && strings.HasPrefix(entrypoint, "sdk-")
 }
 
 // readLines calls visit for each line of a session record until it returns
@@ -151,6 +197,22 @@ func parseLine(line []byte) []Event {
 	default:
 		return claudeEvents(entry)
 	}
+}
+
+// lineTime reads the time stamp of a line, in the form that each harness uses.
+func lineTime(line []byte) time.Time {
+	var stamp struct {
+		Timestamp string `json:"timestamp"`  // Claude Code and Codex
+		CreatedAt string `json:"created_at"` // Antigravity
+	}
+	if json.Unmarshal(line, &stamp) != nil {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339, cmp.Or(stamp.Timestamp, stamp.CreatedAt))
+	if err != nil {
+		return time.Time{}
+	}
+	return at
 }
 
 func claudeEvents(entry transcriptLine) []Event {
