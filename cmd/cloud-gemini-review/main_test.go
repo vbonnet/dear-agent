@@ -419,16 +419,27 @@ func TestFilePrintsTheReviewedVersion(t *testing.T) {
 	}
 }
 
-func TestFileRefusesAnotherPlace(t *testing.T) {
+func TestFileStaysInTheRepository(t *testing.T) {
 	f := newFake(openPull(1, sha("1")))
 	f.files["cmd/a.go@"+sha("1")] = "package new"
+	f.files["cmd/a.go@main"] = "package main"
 	dir := prepared(t, f, "")
-	for _, args := range []string{
-		"file", "file -path ../a.go", "file -path /cmd/a.go", "file -path cmd//a.go", "file -path cmd/./a.go",
-		"file -path cmd/a.go -at main", "file -path cmd/a.go?ref=main", "file -path cmd/b.go",
+	for args, asks := range map[string]bool{
+		"file":                             false,
+		"file -path ../a.go":               false,
+		"file -path /cmd/a.go":             false,
+		"file -path cmd//a.go":             false,
+		"file -path cmd/./a.go":            false,
+		"file -path cmd/a.go -at main":     false,
+		"file -path cmd/a.go?ref=main&x=y": true, // a file with an odd name, which isn't there
+		"file -path cmd/b.go":              true,
 	} {
+		before := len(f.auth)
 		if out, err := runWith(t, f, dir, strings.Fields(args)...); err == nil {
 			t.Errorf("%s = %q, want an error", args, out)
+		}
+		if asked := len(f.auth) > before; asked != asks {
+			t.Errorf("%s: asked GitHub = %v, want %v", args, asked, asks)
 		}
 	}
 }
