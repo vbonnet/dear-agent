@@ -248,17 +248,33 @@ func (validator *portableMarkdownValidator) recordCodeBlock() error {
 	return nil
 }
 
+func hasShellComment(file *syntax.File) bool {
+	found := len(file.Last) > 0
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if _, ok := node.(*syntax.Comment); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
 func validatePortableShellBlock(packagePath, body string, count *int) (portableShellCommands, error) {
 	if _, err := visitSpecauditReferences(packagePath, body, count, func(int) error { return nil }); err != nil {
 		return 0, err
 	}
 
-	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(body), packagePath)
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX), syntax.KeepComments(true)).Parse(strings.NewReader(body), packagePath)
 	if err != nil {
 		return 0, fmt.Errorf("markdown payload %q shell block is not valid POSIX shell: %w", packagePath, err)
 	}
 	if len(file.Stmts) == 0 {
 		return 0, fmt.Errorf("markdown payload %q contains an empty shell block", packagePath)
+	}
+	// A comment runs nothing, but text the grammar check never sees should
+	// not reach a packaged shell block, so comments are refused outright.
+	if hasShellComment(file) {
+		return 0, fmt.Errorf("markdown payload %q shell block contains a comment", packagePath)
 	}
 
 	commands := portableShellCommands(0)

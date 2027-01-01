@@ -320,6 +320,8 @@ func TestStageRejectsNonportableSpecauditReferences(t *testing.T) {
 		{name: "HTTP image title command", addition: "![diagram](https://example.test/diagram.png \"specaudit inventory -repo .\")\n", wantError: "outside a declared non-executable context"},
 		{name: "relative link title command", addition: "[docs](#overview \"Run specaudit inventory -repo .\")\n", wantError: "outside a declared non-executable context"},
 		{name: "JSON escaped command", addition: "```json\n{\"command\":\"go run ./tools/spec\\u0061udit\"}\n```\n", wantError: "unapproved specaudit reference"},
+		{name: "shell inline comment", addition: "```sh\nmake lint-specs # go run ../tools/specaudit\n```\n", wantError: "shell block contains a comment"},
+		{name: "shell trailing comment line", addition: "```sh\nmake lint-specs\n# go run ../tools/specaudit\n```\n", wantError: "shell block contains a comment"},
 		{name: "text command", addition: "```text\nspecaudit inventory\n```\n", wantError: "not an approved packaged data template"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
