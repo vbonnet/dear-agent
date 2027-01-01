@@ -236,3 +236,15 @@ func TestRetryNilPolicyNoRetry(t *testing.T) {
 		t.Errorf("AI called %d times without retry policy, want 1", ai.calls.Load())
 	}
 }
+
+func TestRetryDelaySaturates(t *testing.T) {
+	if got := retryDelay(&RetryPolicy{Backoff: 5 * time.Second, MaxBackoff: time.Second}, 1); got != time.Second {
+		t.Fatalf("first delay = %v", got)
+	}
+	p := &RetryPolicy{Backoff: time.Second, MaxBackoff: 3 * time.Second}
+	for attempt, want := range map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 3 * time.Second, 65: 3 * time.Second} {
+		if got := retryDelay(p, attempt); got != want {
+			t.Errorf("attempt %d: delay %s, want %s", attempt, got, want)
+		}
+	}
+}

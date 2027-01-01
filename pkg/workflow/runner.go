@@ -770,6 +770,9 @@ func retryDelay(policy *RetryPolicy, attempt int) time.Duration {
 	}
 	delay := backoff
 	for i := 1; i < attempt; i++ {
+		if delay > maxBackoff/2 {
+			return maxBackoff
+		}
 		delay *= 2
 	}
 	if delay > maxBackoff {
