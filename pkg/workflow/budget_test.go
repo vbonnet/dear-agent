@@ -35,6 +35,11 @@ func TestMeterChargeOK(t *testing.T) {
 	if tok != 100 || dol != 0.10 {
 		t.Errorf("Totals = %d/%v", tok, dol)
 	}
+	m = NewMeter(100, 0.10, 0)
+	node := &Node{Budget: &Budget{MaxTokens: 100, MaxDollars: 0.10}}
+	if got := m.Charge(node, CostEstimate{Tokens: 100, Dollars: 0.10}, time.Second); got.Action != "ok" {
+		t.Errorf("exactly at both limits: %v", got)
+	}
 }
 
 func TestMeterPerNodeFail(t *testing.T) {
@@ -62,6 +67,14 @@ func TestMeterPerNodeTruncate(t *testing.T) {
 	if out.Action != "truncate" {
 		t.Errorf("Action = %q, want truncate", out.Action)
 	}
+	// The same overrun cannot turn a hard run limit into partial success.
+	m = NewMeter(150, 0, 0)
+	if first := m.Charge(&Node{}, CostEstimate{Tokens: 75}, 0); first.Action != "ok" {
+		t.Fatal(first)
+	}
+	if got := m.Charge(node, CostEstimate{Tokens: 100}, 0); got.Action != "fail" {
+		t.Fatalf("run limit with truncation: %v", got)
+	}
 }
 
 func TestMeterPerNodeWallclock(t *testing.T) {
@@ -85,7 +98,10 @@ func TestMeterRunLevelFail(t *testing.T) {
 
 func TestMeterRunLevelDollars(t *testing.T) {
 	m := NewMeter(0, 1.0, 0)
-	out := m.Charge(&Node{}, CostEstimate{Dollars: 2.5}, 0)
+	if first := m.Charge(&Node{}, CostEstimate{Dollars: 0.75}, 0); first.Action != "ok" {
+		t.Fatal(first)
+	}
+	out := m.Charge(&Node{}, CostEstimate{Dollars: 0.50}, 0)
 	if out.Action != "fail" {
 		t.Errorf("Action = %q, want fail", out.Action)
 	}
