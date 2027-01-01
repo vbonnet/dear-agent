@@ -19,7 +19,7 @@ var (
 
 var wikiIngestCmd = &cobra.Command{
 	Use:   "ingest --page <path>",
-	Short: "Audit backlinks after adding a new page to engram-kb",
+	Short: "Audit backlinks after adding a new page to dear-agent-kb",
 	Long: `ingest runs a backlink audit for a newly added page. It scans all
 existing pages for mentions of the new page's title or filename stem and
 prints suggestions for where to add bidirectional [[links]].

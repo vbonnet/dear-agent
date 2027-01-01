@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const defaultKBPath = "~/src/engram-kb"
+const defaultKBPath = "~/src/dear-agent-kb"
 
 var (
 	wikiKBPath string // --kb flag shared across wiki subcommands
@@ -16,8 +16,8 @@ var (
 
 var wikiCmd = &cobra.Command{
 	Use:   "wiki",
-	Short: "Knowledge-base operations for engram-kb",
-	Long: `wiki provides lint, index, and backlink operations for the engram-kb
+	Short: "Knowledge-base operations for dear-agent-kb",
+	Long: `wiki provides lint, index, and backlink operations for the dear-agent-kb
 markdown knowledge base.
 
 Subcommands:
@@ -32,7 +32,7 @@ Override with --kb.`,
 func init() {
 	rootCmd.AddCommand(wikiCmd)
 	wikiCmd.PersistentFlags().StringVar(&wikiKBPath, "kb", defaultKBPath,
-		"path to the engram-kb root directory")
+		"path to the dear-agent-kb root directory")
 }
 
 // resolveKBPath expands ~ and returns an absolute path.

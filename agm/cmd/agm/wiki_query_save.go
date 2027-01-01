@@ -29,7 +29,7 @@ var wikiQuerySaveCmd = &cobra.Command{
 	Use:   "query-save",
 	Short: "Save a synthesised query answer as a new wiki page (compounding mechanism)",
 	Long: `query-save writes a query + its synthesised answer as a new research page
-in engram-kb, then runs the ingest workflow (backlink audit + index update).
+in dear-agent-kb, then runs the ingest workflow (backlink audit + index update).
 
 This is the compounding mechanism: answers that are worth keeping become
 first-class wiki pages, making future queries faster.

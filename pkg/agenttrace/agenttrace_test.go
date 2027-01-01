@@ -172,7 +172,7 @@ func TestStateTransitionSpan_RecordsFields(t *testing.T) {
 
 func TestMemoryOpSpan_RecordsFields(t *testing.T) {
 	sr := newRecorder(t)
-	_, span := StartMemoryOp(context.Background(), MemoryQuery, "engram-kb")
+	_, span := StartMemoryOp(context.Background(), MemoryQuery, "dear-agent-kb")
 	span.SetQuery("otel four pillar schema")
 	span.SetRelevanceScore(0.87)
 	span.SetFreshness(90 * time.Second)
@@ -187,7 +187,7 @@ func TestMemoryOpSpan_RecordsFields(t *testing.T) {
 	if got := m[attrMemoryOperation].AsString(); got != "query" {
 		t.Errorf("operation = %q, want query", got)
 	}
-	if got := m[attrMemoryStore].AsString(); got != "engram-kb" {
+	if got := m[attrMemoryStore].AsString(); got != "dear-agent-kb" {
 		t.Errorf("store = %q", got)
 	}
 	if got := m[attrMemoryQuery].AsString(); got != "otel four pillar schema" {
