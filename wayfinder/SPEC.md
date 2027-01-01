@@ -61,10 +61,12 @@
 
 **WAY-28** When BUILD is completed for a bugfix session, the system shall require a declared test that fails without the fix and passes with it, or a stated reason why no test can show the bug.
 
-## Traceability
+**WAY-29** When RESEARCH is completed, the system shall require a Prior lessons section that says where past retrospectives were searched and what was found.
+
+## BDD Traceability
 
 - Commands and state: `wayfinder/cmd/wayfinder-session`
 - Gates: `wayfinder/cmd/wayfinder-session/internal/validator`
 - Stop behavior: `wayfinder/hooks/cmd/stop-wayfinder-guard`
-- Cross-surface contracts: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
-- Strict-spec linkage: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+- Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
+- Feature: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
