@@ -3,13 +3,16 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/config"
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
+	"github.com/vbonnet/dear-agent/agm/internal/history"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
+	"github.com/vbonnet/dear-agent/agm/internal/session"
 )
 
 func TestSearchReadsArchivedSessionsFromStorage(t *testing.T) {
@@ -41,18 +44,23 @@ func TestSearchReadsArchivedSessionsFromStorage(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = adapter.Close() })
 	now := time.Now()
-	if err := adapter.CreateSession(&manifest.Manifest{
-		SchemaVersion: manifest.SchemaVersion,
-		SessionID:     "archived-session",
-		Name:          "api-login",
-		Harness:       "claude-code",
-		Lifecycle:     manifest.LifecycleArchived,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-		Context:       manifest.Context{Project: "/work/api"},
-		Claude:        manifest.Claude{UUID: "conversation-1"},
-	}); err != nil {
-		t.Fatal(err)
+	for _, archived := range []struct{ id, name, conversation string }{
+		{"archived-session", "api-login", "conversation-1"},
+		{"older-session", "api-tests", ""},
+	} {
+		if err := adapter.CreateSession(&manifest.Manifest{
+			SchemaVersion: manifest.SchemaVersion,
+			SessionID:     archived.id,
+			Name:          archived.name,
+			Harness:       "claude-code",
+			Lifecycle:     manifest.LifecycleArchived,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+			Context:       manifest.Context{Project: "/work/api"},
+			Claude:        manifest.Claude{UUID: archived.conversation},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Without a Google Cloud project it stops right before it calls the model.
@@ -65,11 +73,22 @@ func TestSearchReadsArchivedSessionsFromStorage(t *testing.T) {
 		t.Errorf("search didn't match the archived session to its conversation:\n%s", said)
 	}
 
-	found, err := findArchivedByID(adapter, "archived-session")
+	// Each match has to lead back to its session by the ID that the model gets.
+	archived, err := session.FindArchived(cfg.SessionsDir, "*", adapter)
 	if err != nil {
-		t.Fatalf("look up a search result: %v", err)
+		t.Fatal(err)
 	}
-	if found.Name != "api-login" {
-		t.Errorf("found %q, want api-login", found.Name)
+	var names []string
+	for _, match := range buildSearchMetadata([]*history.SessionHistory{
+		{SessionID: "conversation-1"}, {SessionID: "older-session"}, {SessionID: "still-active"},
+	}, archived) {
+		found, err := findArchivedByID(adapter, match.SessionID)
+		if err != nil {
+			t.Fatalf("look up the match %q: %v", match.SessionID, err)
+		}
+		names = append(names, found.Name)
+	}
+	if want := []string{"api-login", "api-tests"}; !slices.Equal(names, want) {
+		t.Errorf("matches lead to %v, want %v", names, want)
 	}
 }
