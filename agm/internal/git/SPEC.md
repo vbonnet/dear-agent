@@ -33,6 +33,8 @@ inspection plus guarded manifest commits and cleanup operations.
 
 **GIT-17** When asked for one branch's pull request, the system shall answer only with a pull request of this repository whose head branch has exactly that name, and shall otherwise report it as unknown.
 
+**GIT-21** When asked which ignored file of a worktree to keep, the system shall name the first one that is neither inside a folder that an install or a build fills nor recognizable as build output, shall name a settings or infrastructure state file also inside a build folder, and shall return an error when Git cannot list them.
+
 **GIT-12** When reporting a worktree's last use, the system shall read only timestamps that creating, checking out or committing changes, so that inspecting a worktree never counts as using it, and shall return an error when one of them is missing or unreadable.
 
 ## BDD Traceability

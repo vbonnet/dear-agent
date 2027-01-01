@@ -35,6 +35,9 @@ type fakeSweepDeps struct {
 	prState map[string]string // keyed by branch
 	prKnown map[string]bool   // keyed by branch
 
+	ignored    map[string]string // keyed by worktree path
+	ignoredErr map[string]error
+
 	beyondPR    map[string]bool // keyed by branch
 	beyondPRErr map[string]error
 
@@ -75,6 +78,9 @@ func (f *fakeSweepDeps) HasCommitsBeyondPR(_, branch string) (bool, error) {
 		return true, err
 	}
 	return f.beyondPR[branch], nil
+}
+func (f *fakeSweepDeps) IgnoredFileToKeep(p string) (string, error) {
+	return f.ignored[p], f.ignoredErr[p]
 }
 func (f *fakeSweepDeps) LastActivity(p string) (time.Time, error) {
 	return f.activity[p], f.activityErr[p]
@@ -250,6 +256,26 @@ func TestClassify_Matrix(t *testing.T) {
 			dw:         DiscoveredWorktree{Path: wt, Branch: br},
 			wantClass:  ClassUnknown,
 			wantReason: "base-ref-unresolved",
+		},
+		{
+			name: "merged with an ignored file that exists nowhere else is UNKNOWN",
+			setup: func(f *fakeSweepDeps) {
+				f.ancestor = map[string]bool{br: true}
+				f.ignored = map[string]string{wt: "sub/.env"}
+			},
+			dw:         DiscoveredWorktree{Path: wt, Branch: br},
+			wantClass:  ClassUnknown,
+			wantReason: "merged-but-holds-ignored-file:sub/.env",
+		},
+		{
+			name: "merged with unreadable ignored files is UNKNOWN",
+			setup: func(f *fakeSweepDeps) {
+				f.ancestor = map[string]bool{br: true}
+				f.ignoredErr = map[string]error{wt: errors.New("x")}
+			},
+			dw:         DiscoveredWorktree{Path: wt, Branch: br},
+			wantClass:  ClassUnknown,
+			wantReason: "ignored-files-check-failed",
 		},
 		{
 			name:       "ancestor probe failure is UNKNOWN",

@@ -56,13 +56,15 @@ Each worktree is classified as exactly one of:
                  the user (AskUserQuestion, or a trailing question) — kept
                  even if it looks merged, so the user can return and answer
   MERGED         branch is an ancestor of the base ref OR its PR is MERGED,
-                 and the tree is clean — the ONLY class reaped by --execute
+                 and the tree is clean and holds no ignored file (like .env)
+                 that a build would not bring back — the ONLY class reaped
+                 by --execute
   DIRTY          uncommitted or untracked changes — never touched
   ORPHANED       clean but not provably merged: a husk (no PR / open PR /
                  closed-unmerged / unpushed commits). Kept; 'unpushed-commits'
                  is real data-loss risk and is surfaced loudly
   UNKNOWN        safety could not be established (probe failed / detached
-                 HEAD) — kept, fail-safe
+                 HEAD / merged but holding an ignored file) — kept, fail-safe
 
 The merge test is squash-safe: it never uses ahead/behind (which a
 squash-merge inflates to "ahead>0", the bug that lets husks accumulate). It
