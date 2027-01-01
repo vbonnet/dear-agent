@@ -677,7 +677,7 @@ func (r *Runner) runWithRetry(nc *nodeContext, node *Node, outcome *nodeOutcome,
 			return
 		}
 
-		if res.Error == nil || policy == nil {
+		if res.Error == nil || policy == nil || errors.Is(res.Error, ErrBudgetExceeded) {
 			return
 		}
 
