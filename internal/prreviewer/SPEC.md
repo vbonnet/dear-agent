@@ -95,6 +95,8 @@ loop control — and must not restate the requirements below. The split mirrors
 
 **PRV-37** When persistence fails after a review was posted, the system shall still report the result as posted so the pass retries the save.
 
+**PRV-38** When an external command is stopped early, the system shall ask it to terminate and shall kill it only if it is still running after a grace period, so that a provider can stop the processes it started.
+
 ## Residual Risk
 
 `IsolatedRunner` removes the credential variables listed in the implementation
@@ -103,7 +105,9 @@ the operator with the operator's filesystem access and its own provider
 credentials. A provider that obeys injected instructions could therefore still
 read operator-readable files. Closing that gap requires an OS-level sandbox for
 provider execution, which is out of scope for this contract and is not claimed
-by any requirement above.
+by any requirement above. The default secondary provider, `agm gemini-research`,
+runs AGY under AGM's permission gate, so it can read files and use the web but
+not write files or run commands.
 
 A provider command that declares the prompt placeholder receives the pull
 request title and bounded diff in its argument vector, where a process listing

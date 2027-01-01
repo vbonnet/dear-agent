@@ -81,9 +81,7 @@ type Runner struct {
 	RoleResolver *roles.Resolver
 
 	// Budget is the run-level budget meter. Wraps every AI call via
-	// MeteredAIExecutor. Nil disables run-level budget enforcement;
-	// per-node Budget caps still apply if a node declares them and a
-	// MeteredAIExecutor is wired manually.
+	// MeteredAIExecutor. A node can also declare its own per-call budget.
 	Budget *Meter
 
 	// Permissions is the bounded-permissions enforcer. Nil falls back
@@ -117,8 +115,9 @@ type Runner struct {
 	// persistence into an unbounded execution context.
 	terminalPersistenceTimeout time.Duration
 
-	mu      sync.Mutex
-	signals map[string]chan struct{}
+	mu       sync.Mutex
+	signals  map[string]chan struct{}
+	costTurn chan struct{}
 }
 
 // UseSQLiteState wires a SQLiteState as State, Recorder, and AuditSink in
@@ -678,7 +677,7 @@ func (r *Runner) runWithRetry(nc *nodeContext, node *Node, outcome *nodeOutcome,
 			return
 		}
 
-		if res.Error == nil || policy == nil {
+		if res.Error == nil || policy == nil || errors.Is(res.Error, ErrBudgetExceeded) {
 			return
 		}
 
@@ -816,22 +815,8 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 		if rendered.Effort == "" {
 			rendered.Effort = resolved.Effort
 		}
-		// Hand the budget meter the per-node context so it can
-		// attribute spend to the right row when the executor returns.
-		if mx, ok := r.AI.(*MeteredAIExecutor); ok {
-			mx.CurrentNode = node
-			mx.CurrentNodeStarted = time.Now()
-			defer func() { mx.CurrentNode = nil; mx.CurrentNodeStarted = time.Time{} }()
-		}
-	} else if mx, ok := r.AI.(*MeteredAIExecutor); ok {
-		// Even when no role is set, a node with a Budget block needs
-		// the meter to know which node it's charging.
-		mx.CurrentNode = node
-		mx.CurrentNodeStarted = time.Now()
-		defer func() { mx.CurrentNode = nil; mx.CurrentNodeStarted = time.Time{} }()
 	}
-
-	return r.AI.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
+	return r.generateCharged(nc, node, &rendered)
 }
 
 // executeBash runs the rendered command under /bin/sh -c and returns its
