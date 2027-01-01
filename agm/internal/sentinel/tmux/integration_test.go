@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,13 @@ func TestRecovery_Integration(t *testing.T) {
 	defer cleanupTestSession(t, sessionName)
 
 	client := NewClient()
+
+	// Ctrl-C ends a shell that is still starting, so wait until it runs commands
+	sendTestKeys(t, sessionName, `printf 'rea%s\n' dy`, "Enter")
+	require.Eventually(t, func() bool {
+		content, err := client.GetPaneContent(sessionName)
+		return err == nil && strings.Contains(content, "ready")
+	}, 10*time.Second, 20*time.Millisecond, "shell did not start")
 
 	// Send Escape key (common recovery method)
 	err := client.SendKeys(sessionName, "Escape")

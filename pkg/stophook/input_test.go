@@ -56,3 +56,25 @@ func TestReadInput(t *testing.T) {
 		})
 	}
 }
+
+func TestReadInput_HowTheTurnEnds(t *testing.T) {
+	// Claude Code 2.1.358 and Codex 0.180.0 both send these.
+	input, err := ReadInput(strings.NewReader(
+		`{"hook_event_name":"Stop","last_assistant_message":"Done.","stop_hook_active":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.Event != "Stop" || input.LastMessage != "Done." || !input.Continued {
+		t.Errorf("input = %+v", input)
+	}
+}
+
+func TestKeepGoing(t *testing.T) {
+	var out strings.Builder
+	if err := KeepGoing(&out, `say "why"`); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), `{"decision":"block","reason":"say \"why\""}`+"\n"; got != want {
+		t.Errorf("answer = %s, want %s", got, want)
+	}
+}

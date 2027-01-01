@@ -122,6 +122,8 @@ back, and the locale a pane's own shell runs under.
 
 **TMUX-56** When the system cannot establish what locale a running tmux server provides, the system shall leave that environment unchanged, because an unreadable environment is not evidence that it is non-UTF-8.
 
+**TMUX-57** When the tmux server ends while the system asks whether a session may still run, the system shall ask again, for a bounded time, and shall take the next answer, so that a session whose server ended with it does not count as one that may still run.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/harness_parity.feature`

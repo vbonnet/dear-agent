@@ -310,7 +310,7 @@ func stubGo(t *testing.T, recordFile string) string {
 		"  [ -n \"$STUB_GO_FAIL_PKG\" ] && [ \"$pkg\" = \"$STUB_GO_FAIL_PKG\" ] && exit 1\n" +
 		"  if [ -n \"$STUB_GO_BLOCK_PKG\" ] && [ \"$pkg\" = \"$STUB_GO_BLOCK_PKG\" ]; then\n" +
 		"    : > \"$STUB_GO_BLOCK_READY\"\n" +
-		"    while [ ! -e \"$STUB_GO_BLOCK_RELEASE\" ]; do sleep 0.01; done\n" +
+		"    [ -n \"$STUB_GO_BLOCK_RELEASE\" ] || exec sleep 60; while [ ! -e \"$STUB_GO_BLOCK_RELEASE\" ]; do sleep 0.01; done\n" +
 		"  fi\n" +
 		"  [ -n \"$out\" ] && printf 'fakebin\\n' > \"$out\"\n" +
 		"  printf '%s|%s|%s\\n' \"$pkg\" \"$(git rev-parse HEAD 2>/dev/null)\" \"$ldflags\" >> \"" + recordFile + "\"\n" +
@@ -429,32 +429,6 @@ func mergeBranchChanging(t *testing.T, repo string, files map[string]string) {
 	git(t, repo, "commit", "-qm", "change")
 	git(t, repo, "checkout", "-q", "main")
 	git(t, repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
-}
-
-// runRebuildRecord runs the hook with a stub `go` (and no agm) and returns the
-// path to the record file capturing every `go install` invocation (pkg + the
-// HEAD of the directory it built in).
-func runRebuildRecord(t *testing.T, repo string, extraEnv ...string) string {
-	t.Helper()
-	if _, err := exec.LookPath("bash"); err != nil {
-		t.Skip("bash not available")
-	}
-	home := t.TempDir()
-	record := filepath.Join(t.TempDir(), "installed")
-	goDir := stubGo(t, record)
-	cmd := exec.Command("bash", hookPath(t))
-	cmd.Dir = repo
-	cmd.Env = append(gittest.Env(t),
-		"HOME="+home,
-		"PATH="+goDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"DEAR_AGENT_MANAGED_REPO_ROOTS="+repo, // scope the hook to this temp repo
-		"AGM_POST_MERGE_SWEEP=0",              // isolate Stage 1: no sweep
-	)
-	cmd.Env = append(cmd.Env, extraEnv...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("hook must exit 0, got %v\n%s", err, out)
-	}
-	return record
 }
 
 // runRebuild runs the hook with a stub `go` (and no agm) and returns the pkgs

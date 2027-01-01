@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -78,11 +77,7 @@ func confirmMergedWithin(
 	confirmCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(confirmCtx, "gh", "pr", "view",
-		fmt.Sprintf("%d", prNum), "--repo", repo,
-		"--json", "state,headRefOid")
-	cmd.WaitDelay = mergeConfirmationCommandWaitDelay
-	out, err := runCommand(cmd)
+	out, err := prViewJSON(confirmCtx, prNum, repo, "state,headRefOid")
 	if err != nil {
 		if ctxErr := confirmCtx.Err(); ctxErr != nil {
 			err = ctxErr

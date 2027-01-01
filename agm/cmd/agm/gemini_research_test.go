@@ -1,11 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 )
 
 func TestBuildGeminiResearchArgs(t *testing.T) {
@@ -15,16 +22,89 @@ func TestBuildGeminiResearchArgs(t *testing.T) {
 	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"--print", "--dangerously-skip-permissions", "--disable-slash-commands",
+		"--dangerously-skip-permissions", "--disable-slash-commands",
 		"--print-timeout 1m30s", "--effort high", "--model gemini-x", "--add-dir /frames", "-p",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("args %q missing %q", joined, want)
 		}
 	}
+	// AGY takes the argument after a bare --print as the prompt.
+	if slices.Contains(args, "--print") {
+		t.Errorf("args %v would lose the flag after --print", args)
+	}
 	// The prompt must be the final argument (after -p), never interpreted as a flag.
 	if args[len(args)-1] != "what is RAG?" || args[len(args)-2] != "-p" {
 		t.Errorf("prompt must trail as `-p <prompt>`, got %v", args)
+	}
+}
+
+// Research reads text that anyone can write, so the run that reads it gets a
+// gate of its own, whatever the session that started it may do.
+func TestGeminiResearchRunsUnderAReadOnlyGate(t *testing.T) {
+	root := os.Getenv("AGM_AGY_GATE_ROOT")
+	if _, err := agygate.EnsurePolicy(root, "agy-parent", "auto", []string{"Bash(*)", "Write(*)"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(agygate.SessionEnv, "agy-parent")
+	run := func(_ context.Context, _ string, _, env []string, _ string) ([]byte, error) {
+		for tool, want := range map[string]string{
+			"read_file": "allow", "search_web": "allow", "read_url_content": "allow",
+			"write_file": "deny", "run_command": "deny", "invoke_subagent": "deny",
+		} {
+			var stdout bytes.Buffer
+			payload := `{"toolCall":{"name":"` + tool + `","args":{"Path":"/tmp/x","CommandLine":"git status"}}}`
+			agygate.RunHook(strings.NewReader(payload), &stdout, io.Discard, func(name string) string {
+				value := ""
+				for _, entry := range env {
+					if rest, ok := strings.CutPrefix(entry, name+"="); ok {
+						value = rest
+					}
+				}
+				return value
+			})
+			if !strings.Contains(stdout.String(), `"decision":"`+want+`"`) {
+				t.Errorf("%s in a research run: %s, want %s", tool, stdout.String(), want)
+			}
+		}
+		return []byte("ok"), nil
+	}
+	expectNoPolicyLeftBehind(t)
+	if _, err := runGeminiResearch(context.Background(), "q", geminiResearchOptions{agyPath: "/fake/agy"}, run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expectNoPolicyLeftBehind(t *testing.T) {
+	t.Helper()
+	policies := func() []string {
+		files, err := filepath.Glob(filepath.Join(os.Getenv("AGM_AGY_GATE_ROOT"), "*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+	before := policies()
+	t.Cleanup(func() {
+		if after := policies(); !slices.Equal(before, after) {
+			t.Errorf("the run left its policy behind: %v, want %v", after, before)
+		}
+	})
+}
+
+func TestGeminiResearchDoesNotStartWithoutItsGate(t *testing.T) {
+	hooksFile := filepath.Join(t.TempDir(), "hooks.json")
+	if err := os.WriteFile(hooksFile, []byte(`{"hooks":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGM_AGY_HOOKS_FILE", hooksFile)
+	expectNoPolicyLeftBehind(t)
+	run := func(context.Context, string, []string, []string, string) ([]byte, error) {
+		t.Error("AGY was started without prompts and without the gate")
+		return nil, nil
+	}
+	if _, err := runGeminiResearch(context.Background(), "q", geminiResearchOptions{agyPath: "/fake/agy"}, run); err == nil {
+		t.Error("runGeminiResearch() reported no error")
 	}
 }
 

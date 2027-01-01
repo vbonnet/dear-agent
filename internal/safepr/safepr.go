@@ -27,9 +27,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/vbonnet/dear-agent/internal/mergeloop"
 	"github.com/vbonnet/dear-agent/internal/sessionid"
 	"github.com/vbonnet/dear-agent/wayfinder/cmd/wayfinder-session/statusread"
 )
@@ -48,6 +50,16 @@ type Session struct {
 	// "Closes <bead>" line into the create body; vroom-dispatch-direct's
 	// reconcile reads that line to tie the merged PR back to its bead.
 	BeadID string
+	// RiskLevel is the level the session was planned at, XS to XL.
+	RiskLevel string
+}
+
+// PlannedBelowCritical reports whether the session was planned at a level that
+// asks for less than a critical change needs: below L, no rollback plan is
+// required, and XS and S also skip DESIGN, SPEC and PLAN. It is false when the
+// session names no level.
+func (s *Session) PlannedBelowCritical() bool {
+	return s.RiskLevel != "" && s.RiskLevel != "L" && s.RiskLevel != "XL"
 }
 
 // ResolveSessionDir picks the wayfinder project directory: the --wayfinder
@@ -93,7 +105,7 @@ func LoadSession(dir string) (Session, error) {
 	if len(st.Beads) > 0 {
 		beadID = strings.TrimSpace(st.Beads[0])
 	}
-	return Session{ID: st.ProjectName, ProjectPath: abs, BeadID: beadID}, nil
+	return Session{ID: st.ProjectName, ProjectPath: abs, BeadID: beadID, RiskLevel: st.RiskLevel}, nil
 }
 
 func isActiveStatus(status string) bool {
@@ -114,6 +126,10 @@ type Request struct {
 	// Each becomes a "Fixes-PR: #N" trailer line on create, so escaped
 	// defects can be traced back to the change that introduced them.
 	FixesPRs []int
+	// RiskTier is the change's tier, and RiskReason says what makes it
+	// critical. Both are stamped on create when set.
+	RiskTier   mergeloop.RiskTier
+	RiskReason string
 }
 
 // deniedCloseFlags are gh pr close flags that defeat the wrapper's purpose.
@@ -155,7 +171,11 @@ func (r *Request) Validate() error {
 		return fmt.Errorf("no wayfinder session resolved; this is a wrapper " +
 			"bug — Validate must run after session resolution")
 	}
-	for _, a := range r.GhArgs {
+	for i := 0; i < len(r.GhArgs); i++ {
+		a := r.GhArgs[i]
+		if a == "--" && r.Verb == "close" {
+			break // gh reads everything after this as text. A -- that is an option's value never gets here.
+		}
 		flag := a
 		if i := strings.IndexByte(a, '='); i > 0 {
 			flag = a[:i]
@@ -165,6 +185,15 @@ func (r *Request) Validate() error {
 		case "create":
 			denied = deniedCreateFlags
 		case "close":
+			switch a {
+			case "-c", "--comment", "-R", "--repo":
+				i++ // The next argument is a value, even if it starts with -d.
+				continue
+			}
+			// gh accepts -d alone and in clusters such as -dR owner/repo.
+			if strings.HasPrefix(flag, "-d") {
+				flag = "--delete-branch"
+			}
 			denied = deniedCloseFlags
 		}
 		if why, bad := denied[flag]; bad {
@@ -188,7 +217,7 @@ func (r *Request) Validate() error {
 		}
 	}
 	if r.Verb == "close" || r.Verb == "reopen" {
-		if !hasFlag(r.GhArgs, "--comment", "-c") {
+		if !hasText(r.GhArgs, "--comment", "-c") {
 			return fmt.Errorf("safe-pr %s requires an explicit --comment explaining why the PR "+
 				"is being mutated — unattributed state changes are invisible to reviewers and cannot be audited; "+
 				"use: safe-pr %s --wayfinder <dir> --comment \"reason\" <number>", r.Verb, r.Verb)
@@ -228,7 +257,8 @@ func (r *Request) checkSessionLeak() error {
 }
 
 // Trailer renders the attribution block stamped onto the PR. On create it
-// also lists each earlier PR this one fixes, one "Fixes-PR: #N" line apiece.
+// also lists each earlier PR this one fixes, one "Fixes-PR: #N" line apiece,
+// and the change's risk tier.
 func (r *Request) Trailer() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\nWayfinder-Session: %s\nWayfinder-Project: %s",
@@ -237,8 +267,28 @@ func (r *Request) Trailer() string {
 		for _, n := range r.FixesPRs {
 			fmt.Fprintf(&b, "\nFixes-PR: #%d", n)
 		}
+		r.writeRisk(&b)
 	}
 	return b.String()
+}
+
+// writeRisk adds the change's tier next to the level its session was planned
+// at, so whoever merges it sees when the two disagree.
+func (r *Request) writeRisk(b *strings.Builder) {
+	if r.RiskTier == "" {
+		return
+	}
+	fmt.Fprintf(b, "\nRisk-Tier: %s", r.RiskTier)
+	if r.RiskReason != "" {
+		fmt.Fprintf(b, " (%s)", r.RiskReason)
+	}
+	if r.Session.RiskLevel == "" {
+		return
+	}
+	fmt.Fprintf(b, "\nWayfinder-Risk-Level: %s", r.Session.RiskLevel)
+	if r.RiskTier == mergeloop.TierCritical && r.Session.PlannedBelowCritical() {
+		b.WriteString(" (critical work is planned at L or XL)")
+	}
 }
 
 // StampedArgs returns the final gh argv (after "gh"): the verb mapped to
@@ -274,25 +324,35 @@ func referencesBead(args []string, beadID string) bool {
 	return false
 }
 
-// stampFlag appends trailer to the value of `long`/`short` in args, handling
-// both the split ("--body", "x") and inline ("--body=x") forms; when the flag
-// is absent it is appended with the trailer as its whole value.
+// flagValue reads args[i] as long or short in any form gh takes: "--body x",
+// "--body=x", "-b x", "-b=x". It returns the index of the argument that holds
+// the value and the text in front of the value there. The index is past the end
+// when the value is missing.
+func flagValue(args []string, i int, long, short string) (at int, prefix string, ok bool) {
+	switch a := args[i]; {
+	case a == long || a == short:
+		return i + 1, "", true
+	case strings.HasPrefix(a, long+"="):
+		return i, long + "=", true
+	case strings.HasPrefix(a, short+"="):
+		return i, short + "=", true
+	}
+	return i, "", false
+}
+
+// stampFlag appends trailer to every value of long or short in args; when the
+// flag is absent it is appended with the trailer as its whole value.
 func stampFlag(args []string, long, short, trailer string) []string {
-	out := make([]string, 0, len(args)+2)
+	out := slices.Clone(args)
 	stamped := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case (a == long || a == short) && i+1 < len(args):
-			out = append(out, a, args[i+1]+"\n\n"+trailer)
-			i++
-			stamped = true
-		case strings.HasPrefix(a, long+"="):
-			out = append(out, a+"\n\n"+trailer)
-			stamped = true
-		default:
-			out = append(out, a)
+	for i := 0; i < len(out); i++ {
+		at, _, ok := flagValue(out, i, long, short)
+		if !ok || at == len(out) {
+			continue
 		}
+		out[at] += "\n\n" + trailer
+		stamped = true
+		i = at
 	}
 	if !stamped {
 		out = append(out, long, trailer)
@@ -300,9 +360,30 @@ func stampFlag(args []string, long, short, trailer string) []string {
 	return out
 }
 
+// hasText reports whether args carry the flag and no value of it is blank. A
+// blank one would leave the trace trailer standing where the text belongs. The
+// form "-cx" does not count: it would go out without the trailer.
+func hasText(args []string, long, short string) bool {
+	found := false
+	for i := 0; i < len(args); i++ {
+		at, prefix, ok := flagValue(args, i, long, short)
+		switch {
+		case !ok && strings.HasPrefix(args[i], short):
+			return false
+		case !ok:
+			continue
+		case at == len(args) || strings.TrimSpace(args[at][len(prefix):]) == "":
+			return false
+		}
+		found = true
+		i = at
+	}
+	return found
+}
+
 func hasFlag(args []string, long, short string) bool {
-	for _, a := range args {
-		if a == long || a == short || strings.HasPrefix(a, long+"=") {
+	for i := range args {
+		if _, _, ok := flagValue(args, i, long, short); ok {
 			return true
 		}
 	}

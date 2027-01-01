@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vbonnet/dear-agent/agm/internal/debug"
@@ -514,15 +515,19 @@ func TestMonitorAndAnswerTrustPromptUsesCurrentPaneProbe(t *testing.T) {
 		}
 	})
 
+	// In synctest's bubble time only passes while everything waits, so a busy
+	// machine can't use up the timeout before the first probe.
 	t.Run("selected negative stays blocked until bounded timeout", func(t *testing.T) {
 		t.Parallel()
-		err := monitorAndAnswerTrustPromptWithProbe(t.Context(), "session", 5*time.Millisecond, time.Millisecond,
-			func(context.Context, string, bool) (tmux.ClaudeInputProbe, error) {
-				return tmux.ClaudeInputProbe{DialogOwnsInput: true}, nil
-			})
-		if err == nil || !strings.Contains(err.Error(), "couldn't find its affirmative option") {
-			t.Fatalf("error = %v, want bounded unresolved-dialog failure", err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			err := monitorAndAnswerTrustPromptWithProbe(t.Context(), "session", 5*time.Millisecond, time.Millisecond,
+				func(context.Context, string, bool) (tmux.ClaudeInputProbe, error) {
+					return tmux.ClaudeInputProbe{DialogOwnsInput: true}, nil
+				})
+			if err == nil || !strings.Contains(err.Error(), "couldn't find its affirmative option") {
+				t.Fatalf("error = %v, want bounded unresolved-dialog failure", err)
+			}
+		})
 	})
 
 	t.Run("current composer proves no trust prompt remains", func(t *testing.T) {

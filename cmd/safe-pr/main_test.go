@@ -71,6 +71,21 @@ func TestParsePRURL(t *testing.T) {
 	if _, _, ok := parsePRURL("https://github.com/vbonnet/dear-agent/issues/582"); ok {
 		t.Error("parsePRURL should not match an issues URL")
 	}
+	for _, u := range []string{"/files", "?diff=split", "#issuecomment-1"} {
+		if repo, num, ok := parsePRURL("https://github.com/o/r/pull/7" + u); !ok || repo != "o/r" || num != "7" {
+			t.Errorf("parsePRURL with %s = (%q, %q, %v), want (o/r, 7, true)", u, repo, num, ok)
+		}
+	}
+	for _, u := range []string{
+		"https://mygithub.com/o/r/pull/7", "https://github.com.example.com/o/r/pull/7",
+		"https://example.com/github.com/o/r/pull/7", "https://github.com@example.com/o/r/pull/7",
+		"https://example.com/?u=https://github.com/o/r/pull/7", "http://github.com/o/r/pull/7",
+		"github.com/o/r/pull/7", "https://github.com/o/r/pull/7x",
+	} {
+		if repo, num, ok := parsePRURL(u); ok {
+			t.Errorf("parsePRURL(%q) = (%q, %q), want it refused", u, repo, num)
+		}
+	}
 }
 
 func TestParseArgs_VerifyCI(t *testing.T) {
@@ -321,6 +336,8 @@ func TestRequestsDraft(t *testing.T) {
 		{args: []string{"-fd=false"}, want: false},
 		{args: []string{"-fd=true"}, want: true},
 		{args: []string{"-df=false"}, want: true},
+		{args: []string{"--draft", "-fd=false"}, want: false},
+		{args: []string{"--draft", "-dd=false"}, want: false},
 		{args: []string{"-dt", "title", "--draft=false"}, want: false},
 		{args: []string{"-td"}, want: false},
 		{args: []string{"-Rfoo/docs"}, want: false},
@@ -425,6 +442,9 @@ func TestParseArgs_SkipPreflight(t *testing.T) {
 }
 
 func TestValidateRemoteURL(t *testing.T) {
+	// A cloud session rewrites SSH remotes to HTTPS through GIT_CONFIG_*, which
+	// would turn the ssh case into a valid remote.
+	t.Setenv("GIT_CONFIG_COUNT", "0")
 	cases := []struct {
 		name      string
 		remoteURL string
@@ -538,6 +558,7 @@ func TestPreflightGuardDirectory(t *testing.T) {
 }
 
 func TestRun_PreflightFail_BlocksPRCreate(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -557,6 +578,7 @@ func TestRun_PreflightFail_BlocksPRCreate(t *testing.T) {
 }
 
 func TestRun_PreflightPass_ProceedsToPRCreate(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -583,6 +605,7 @@ func TestRun_PreflightPass_ProceedsToPRCreate(t *testing.T) {
 }
 
 func TestRun_SkipPreflight_NoPreflightRun(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -617,6 +640,7 @@ func TestRun_SkipPreflight_NoPreflightRun(t *testing.T) {
 }
 
 func TestRun_CreateProtectsPreflightAndGitHubMutation(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
 	dir := t.TempDir()
@@ -666,6 +690,7 @@ func TestRun_CreateProtectsPreflightAndGitHubMutation(t *testing.T) {
 }
 
 func TestRun_CreateAuditsFinalTransactionOutcome(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	tests := []struct {
 		name      string
 		runAction bool

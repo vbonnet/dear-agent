@@ -20,6 +20,7 @@
 //	safe-merge --pr 42 --repo vbonnet/dear-agent
 //	safe-merge --pr 42 --watch
 //	safe-merge --pr 42 --dry-run
+//	safe-merge --pr 45 --stack
 package main
 
 import (
@@ -59,6 +60,7 @@ func run(argv []string) error {
 	watchTimeout := fs.Duration("watch-timeout", safegit.DefaultWatchTimeout, "how long to wait in watch mode")
 	dryRun := fs.Bool("dry-run", false, "check gates but do not execute the merge")
 	configPath := fs.String("config", "", "path to .safe-merge.yml (default: repo root; absent → P4 gates skipped)")
+	stack := fs.Bool("stack", false, "also check and merge the open pull requests below this one in its stack")
 	skipReviewCheck := fs.Bool("skip-review-check", false, "bypass unresolved-thread gate (audited; emergency use only)")
 
 	if err := fs.Parse(argv); err != nil {
@@ -90,7 +92,7 @@ func run(argv []string) error {
 		}
 	}()
 
-	return safegit.SafeMergeContext(context.Background(), safegit.MergeConfig{
+	return safeMerge(context.Background(), safegit.MergeConfig{
 		PRNumber:        *prNum,
 		Repo:            resolvedRepo,
 		DryRun:          *dryRun,
@@ -98,8 +100,12 @@ func run(argv []string) error {
 		WatchTimeout:    *watchTimeout,
 		ConfigPath:      *configPath,
 		SkipReviewCheck: *skipReviewCheck,
+		Stack:           *stack,
 	})
 }
+
+// safeMerge is a variable so that tests can read the request built from flags.
+var safeMerge = safegit.SafeMergeContext
 
 const usage = `safe-merge — vetted, gated PR merger (AGENTS.md principle 9 wrapper).
 
@@ -114,6 +120,8 @@ Flags:
   --watch                  poll until all gates pass (default: one-shot)
   --watch-timeout <dur>    how long to wait in watch mode (default: 45m)
   --dry-run                check gates only; do not execute merge
+  --stack                  also merge the open pull requests below this one in
+                           its stack, after every gate has passed on each
   --config <path>          path to .safe-merge.yml (default: repo root)
   --skip-review-check      bypass unresolved-thread gate (audited; emergency use only)
   -h, --help               show this help
@@ -135,6 +143,11 @@ P4 gates (only when a .safe-merge.yml is present — see below):
     such as Codex, also passes when its status comment shows a finished review
     of the head commit. A review that never arrives, or one that predates the
     last push (stale), is surfaced — never a silent pass.
+  - required_personas: safe-merge asks each listed persona to review the diff
+    and blocks on anything it says must be fixed first. Which model answers
+    doesn't matter; the persona registry (pkg/reviewpersona) decides who may
+    block. A review that can't run or breaks also blocks. The same diff is
+    reviewed once.
   - flaky_checks: a failing flaky check gets one sanctioned rerun
     (gh run rerun --failed); a second failure is a real block.
 
@@ -143,6 +156,7 @@ P4 gates (only when a .safe-merge.yml is present — see below):
     - login: "some-reviewer[bot]"
       timeout_minutes: 30
       require_newer_than_push: true
+  required_personas: [security-engineer, qa-engineer]
   flaky_checks:
     - name: "TestFullLifecycle"
       max_retries: 1
@@ -155,6 +169,15 @@ P4 gates (only when a .safe-merge.yml is present — see below):
       - name: security-boundary
         reason: "touches a security boundary"
         patterns: ['(?i)\bwrite.?guard\b']
+
+Stacks:
+  GitHub merges a stack from the bottom, so merging one pull request of it also
+  merges every open one below. Without --stack, safe-merge refuses a pull
+  request that has any. With it, each of them must pass the same gates, and the
+  merge is one request that lands them all, one squash commit each. main then
+  moves once, so a stack waits for one round of checks instead of one per pull
+  request. A stack that is behind its base is reported, never updated: it has to
+  stay linear, so rebase it.
 
 Watch mode:
   With --watch, safe-merge polls every 30 seconds until all gates pass or
@@ -170,7 +193,9 @@ Merge execution uses GitHub auto-merge so protected direct-merge policies and
 merge queues remain supported. A pull request in a stack merges through the
 asynchronous REST merge instead, because the provider refuses the auto-merge
 mutation for those. Either way the exact head SHA is pinned, and diagnostics
-name the interface that was actually used.
+name the interface that was actually used. A Claude Code cloud session refuses
+'gh pr' and GraphQL, so there every gate reads GitHub's REST API, one more gate
+asks GitHub whether it would merge, and the merge is a REST squash merge.
 
 Post-merge: the local worktree is removed and local branch deletion is attempted
 on a best-effort basis; a squash merge leaves the gated head off the local base,

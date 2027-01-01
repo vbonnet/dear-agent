@@ -2,7 +2,7 @@
 // drives every open PR toward MERGED with zero human mechanics — rebasing
 // behind branches, spawning agents to fix CI failures and resolve conflicts,
 // and delegating the squash-merge to the vetted safe-merge wrapper. The human
-// is escalated to only for genuine policy blocks (security / product / money).
+// is escalated to only for genuine policy blocks (docs/policies/autonomous-merge.ai.md).
 //
 // Modes:
 //
@@ -13,12 +13,18 @@
 //
 //	mergeloop tick [--repo owner/name] [--cap N] [--max-attempts N] [--dry-run] [--enable-agents]
 //	               [--rebase-cooldown D] [--rebase-failure-backoff D]
-//	               [--max-merges-per-tick N] [--max-merges-per-day N]
-//	               [--pause-file PATH] [--pause-variable NAME]
+//	               [--max-updates-in-flight N]
+//	               [--max-merges-per-tick N]
+//	               [--pause-file PATH] [--pause-label NAME] [--pause-variable NAME]
 //
 // Kill switch: the loop does nothing while the pause file exists (default
-// $DEAR_AGENT_STATE_DIR/mergeloop.paused) or while the repo Actions variable
-// MERGELOOP_PAUSED is true. If the switch cannot be read, the tick fails closed.
+// $DEAR_AGENT_STATE_DIR/mergeloop.paused), while the label mergeloop-paused is
+// on any open issue or pull request, or while the repo Actions variable
+// MERGELOOP_PAUSED is true. If a switch cannot be read, the tick fails closed.
+// A cloud session cannot read the variable: docs/cloud-sessions.md.
+//
+// The loop also does nothing while a check of the default branch fails, until
+// that check passes there again. Merge the fix with safe-merge.
 //
 //	mergeloop run  [--interval 10m] [...same flags]
 package main
@@ -59,10 +65,12 @@ type options struct {
 	agentHarness       string
 	agentModel         string
 
+	maxUpdates       int
 	maxMergesPerTick int
-	maxMergesPerDay  int
 	pauseFile        string
+	pauseLabel       string
 	pauseVariable    string
+	requireReviews   bool
 }
 
 func run(argv []string) error {
@@ -134,8 +142,8 @@ func initTelemetry() (shutdown func()) {
 	}
 }
 
-// newDriver loads the repo-scoped tracker and merge budget and assembles the
-// driver with its real gh/safe-* adapters and kill switches.
+// newDriver loads the repo-scoped tracker and assembles the driver with its real
+// gh/safe-* adapters and kill switches.
 func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 	tracker, err := mergeloop.LoadTracker(repo, "")
 	if err != nil {
@@ -160,9 +168,16 @@ func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 		Metrics: mergeloop.NewMetrics(),
 	}
 
-	budget, err := mergeloop.LoadMergeBudget(repo, "")
-	if err != nil {
-		return nil, fmt.Errorf("loading merge budget: %w", err)
+	if opts.requireReviews {
+		deps.Reviews = ghReviewGate{}
+	}
+
+	variablePause := newRepoVariablePause(repo, opts.pauseVariable)
+	if opts.pauseLabel != "" {
+		variablePause.others = append(variablePause.others, fmt.Sprintf("the label %q", opts.pauseLabel))
+	}
+	if opts.pauseFile != "" {
+		variablePause.others = append(variablePause.others, "the pause file "+opts.pauseFile)
 	}
 
 	return &mergeloop.Driver{
@@ -176,14 +191,15 @@ func newDriver(repo string, opts options) (*mergeloop.Driver, error) {
 		RebaseCooldown:       opts.rebaseCooldown,
 		RebaseFailureBackoff: opts.rebaseFailBack,
 		CIPendingThreshold:   opts.ciPendingThreshold,
+		MaxUpdatesInFlight:   opts.maxUpdates,
 
 		Pause: mergeloop.AnyPause{
 			mergeloop.FilePause{Path: opts.pauseFile},
-			newRepoVariablePause(repo, opts.pauseVariable),
+			newRepoLabelPause(repo, opts.pauseLabel),
+			variablePause,
+			newBrokenMainPause(repo),
 		},
 		MaxMergesPerTick: opts.maxMergesPerTick,
-		MaxMergesPerDay:  opts.maxMergesPerDay,
-		Budget:           budget,
 	}, nil
 }
 
@@ -201,9 +217,11 @@ func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
 	fs.BoolVar(&opts.enableAgents, "enable-agents", false, "spawn AGM agents to fix CI/conflicts; off → defer those PRs")
 	fs.StringVar(&opts.agentHarness, "agent-harness", "claude-code", "AGM harness for repair agents")
 	fs.StringVar(&opts.agentModel, "agent-model", "", "optional AGM model or model-family alias for repair agents")
+	fs.IntVar(&opts.maxUpdates, "max-updates-in-flight", mergeloop.DefaultMaxUpdatesInFlight, "behind PRs kept up to date at a time, least recently updated first; the rest wait their turn (0 = no cap)")
 	fs.IntVar(&opts.maxMergesPerTick, "max-merges-per-tick", mergeloop.DefaultMaxMergesPerTick, "merges started per tick; further green PRs wait for the next tick (0 = no cap)")
-	fs.IntVar(&opts.maxMergesPerDay, "max-merges-per-day", mergeloop.DefaultMaxMergesPerDay, "merges in any rolling 24h, counted across ticks (0 = no cap)")
+	fs.BoolVar(&opts.requireReviews, "require-reviews", false, "merge only when a clean Codex and a clean Gemini review cover the pull request's current code")
 	fs.StringVar(&opts.pauseFile, "pause-file", mergeloop.DefaultPauseFile(), "kill switch: while this file exists the loop does nothing (empty disables)")
+	fs.StringVar(&opts.pauseLabel, "pause-label", DefaultPauseLabel, "kill switch: label that pauses the loop while it is on any open issue or pull request (empty disables)")
 	fs.StringVar(&opts.pauseVariable, "pause-variable", DefaultPauseVariable, "kill switch: repo Actions variable that pauses the loop when true (empty disables)")
 	return fs
 }
@@ -243,14 +261,22 @@ func doRun(d *mergeloop.Driver, repo string, interval time.Duration) error {
 }
 
 func printSummary(repo string, res mergeloop.TickResult, dur time.Duration) {
-	if res.Paused {
-		fmt.Printf("mergeloop %s: PAUSED (%s), no action taken\n", repo, res.PauseReason)
-		return
+	fmt.Println(summary(repo, res, dur))
+}
+
+func summary(repo string, res mergeloop.TickResult, dur time.Duration) string {
+	// Paused before it listed anything, the pass did nothing. Paused right
+	// before a merge, it may have acted, so its counts are still reported.
+	if res.Paused && res.OpenPRs == 0 {
+		return fmt.Sprintf("mergeloop %s: PAUSED (%s), no action taken", repo, res.PauseReason)
 	}
-	fmt.Printf("mergeloop %s: %d open | merged=%d rebased=%d agents=%d escalated=%d stalled=%d skipped=%d",
+	line := fmt.Sprintf("mergeloop %s: %d open | merged=%d rebased=%d agents=%d escalated=%d stalled=%d skipped=%d",
 		repo, res.OpenPRs, res.Merged, res.Rebased, res.AgentsSpawn, res.Escalated, res.Stalled, res.Skipped)
-	if dur > 0 {
-		fmt.Printf(" (%s)", dur.Round(time.Millisecond))
+	if res.Paused {
+		line += fmt.Sprintf(" | PAUSED before the next merge (%s)", res.PauseReason)
 	}
-	fmt.Println()
+	if dur > 0 {
+		line += fmt.Sprintf(" (%s)", dur.Round(time.Millisecond))
+	}
+	return line
 }

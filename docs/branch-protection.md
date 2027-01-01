@@ -116,11 +116,11 @@ go run ./cmd/merge-audit \
 
 ## Out-of-date churn and the merge-queue question
 
-Strict required checks ("branch must be up to date") mean every merge to
-`main` flips every sibling PR to `mergeStateStatus: BEHIND`. This is expected
-churn, not a defect: the fix is always `gh pr update-branch <n>` (which
-`pr-blockers <n>` will tell you), followed by the bot re-review cycle on the
-new push. `babysit-prs` and `mergeloop` automate exactly this loop.
+Strict checks require a current base at merge time. `babysit-prs` and
+`mergeloop` skip drafts. Leave unchanged drafts alone until both reviews
+are clean unless there is a conflict or the author needs a newer base.
+See [autonomous merge](policies/autonomous-merge.ai.md) for holds and when
+reviews carry over.
 
 The structural absorber for this churn would be a **GitHub merge queue**
 (`merge_queue` ruleset rule): PRs enter a queue, GitHub builds each candidate
@@ -131,8 +131,27 @@ recommendation stands as a trigger condition: if update-branch churn (or
 serial merge latency) becomes the dominant merge cost, transferring the repo
 to an organization and enabling the merge queue is the correct fix, and
 `safe-merge` is already compatible (it merges via `--auto`, which composes
-with a queue). Until then, `--auto` plus `update-branch` is the sanctioned
-path.
+with a queue). Update eligible branches close to merge and use `safe-merge`.
+
+Pull requests that build on each other don't have to pay for this churn one by
+one. Registered as a **GitHub stack**, they land in one request, one squash
+commit each, and `main` moves once. The stack then waits for one round of
+checks, not one per pull request:
+
+```bash
+# Register them, bottom first (or use the `gh stack` extension).
+gh api -X POST repos/vbonnet/dear-agent/stacks \
+  -F 'pull_requests[]=101' -F 'pull_requests[]=102' -F 'pull_requests[]=103'
+
+# Merge the top one, and every open one below it.
+safe-merge --pr 103 --repo vbonnet/dear-agent --stack
+```
+
+GitHub merges a stack from the bottom, so merging one of its pull requests also
+merges every open one below. `safe-merge` therefore refuses a pull request with
+open ones below it unless it gets `--stack`, and then runs every gate on each of
+them first. A stack has to stay linear: rebase it (`gh stack rebase`, or "Rebase
+stack" on GitHub) and never use `update-branch` on one of its branches.
 
 ## Retiring classic branch protection
 

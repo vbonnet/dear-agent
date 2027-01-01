@@ -147,7 +147,12 @@ func run(argv []string) error {
 		if err != nil {
 			return err
 		}
-		if res.Updated {
+		switch {
+		case res.AlreadyCurrent:
+			fmt.Fprintf(os.Stderr, "\nsafe-rebase: nothing to do — PR #%d (%s) already holds the newest %s\n", args.pr, res.HeadRef, res.BaseRef)
+		case res.Updated && safegit.RESTOnlySession():
+			fmt.Fprintf(os.Stderr, "\nsafe-rebase: done — %s merged into PR #%d (%s) on GitHub, since a cloud session cannot rebase it there\n", res.BaseRef, args.pr, res.HeadRef)
+		case res.Updated:
 			fmt.Fprintf(os.Stderr, "\nsafe-rebase: done — PR #%d (%s) rebased onto %s on GitHub\n", args.pr, res.HeadRef, res.BaseRef)
 		}
 		return nil
@@ -177,7 +182,8 @@ func run(argv []string) error {
 
 const usage = `safe-rebase — rebase a feature branch onto main with safety checks.
 
-This is the approved merge strategy for agents handling stale PRs (AGENTS.md).
+Leave unchanged drafts alone until both reviews are clean, there is a
+conflict or the author needs a newer base (AGENTS.md).
 Force-push is legitimate ONLY on feature branches during rebase — this wrapper
 enforces that invariant by refusing to operate on protected branches.
 
@@ -207,6 +213,8 @@ PR mode (--pr):
   the expected head, so a push that lands in between is refused. Closed PRs,
   fork heads and protected head branches are refused. Conflicts are refused
   by GitHub and reported, never resolved. No local checkout is touched.
+  A Claude Code cloud session cannot ask for a rebase, so GitHub merges the
+  base into the PR head there, with the same checks and the same expected head.
 
 Safety:
   - REFUSES to operate on protected branches (main, master, develop, release)

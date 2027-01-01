@@ -740,6 +740,8 @@ case "$*" in
     else
       printf '%s\n' '{"number":42,"stack":null}'
     fi ;;
+  "api repos/owner/repo/stacks/43")
+    printf '%s\n' '{"number":43,"pull_requests":[{"number":42,"state":"open","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},{"number":44,"state":"open","head":{"sha":"dddddddddddddddddddddddddddddddddddddddd"}}]}' ;;
   "pr merge 42 --repo owner/repo --squash --auto --delete-branch --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     printf '%s\n' graphql > "$SAFEGIT_ATTEMPT_MERGE_TRANSPORT"
     merge_body ;;

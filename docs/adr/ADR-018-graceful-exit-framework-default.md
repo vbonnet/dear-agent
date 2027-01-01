@@ -42,5 +42,5 @@ the contract.
 
 > **Terminology note.** This ADR extends the workflow-engine lifecycle hooks
 > (Define / **Enforce** / Audit / **Resolve & Refine**), distinct
-> from canonical Process DEAR (Define / **Execute** / Audit /
-> **Retro**); see [ADR-035](ADR-035-dear-terminology-disambiguation.md).
+> from canonical Process DEAR (Definitions / Enforcement / Audit /
+> Retro); see [ADR-035](ADR-035-dear-terminology-disambiguation.md).

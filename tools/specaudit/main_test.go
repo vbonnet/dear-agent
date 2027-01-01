@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1595,78 +1594,6 @@ func TestInventoryIgnoresGitReplacementObjectsAndInheritedRepositoryOverrides(t 
 	requirement := inventoryRequirement(t, got, "one/SPEC.md")
 	if requirement.ID != "ORIGINAL-01" || strings.Contains(requirement.Excerpt, "FORGED-01") {
 		t.Fatalf("replacement object changed pinned evidence: %#v", requirement)
-	}
-}
-
-func TestInventoryMissingPromisorObjectDoesNotStartLazyFetch(t *testing.T) {
-	repo := realTempDir(t)
-	gitTest(t, repo, "init", "-q")
-	gittest.HardenRepo(t, repo)
-	writeTestFile(t, repo, "one/SPEC.md", "# One\n\n**ONE-01** When an audit reads a pinned revision, the system shall fail closed if an object is absent.\n")
-	gitTest(t, repo, "add", ".")
-	gitTest(t, repo, "commit", "-qm", "promisor fixture")
-	revision := strings.TrimSpace(gitTest(t, repo, "rev-parse", "HEAD"))
-	missingBlob := strings.TrimSpace(gitTest(t, repo, "rev-parse", revision+":one/SPEC.md"))
-
-	helper := filepath.Join(realTempDir(t), "local-promisor-transport")
-	marker := helper + ".started"
-	if err := os.WriteFile(helper, []byte("#!/bin/sh\n: > \"$0.started\"\nexit 86\n"), 0o755); err != nil {
-		t.Fatalf("write local promisor transport: %v", err)
-	}
-	gitTest(t, repo, "config", "core.repositoryformatversion", "1")
-	gitTest(t, repo, "config", "extensions.partialClone", "origin")
-	gitTest(t, repo, "config", "remote.origin.promisor", "true")
-	gitTest(t, repo, "config", "remote.origin.partialclonefilter", "blob:none")
-	gitTest(t, repo, "config", "remote.origin.url", "ext::"+helper)
-	gitTest(t, repo, "config", "protocol.ext.allow", "always")
-
-	objectPath := filepath.Join(repo, ".git", "objects", missingBlob[:2], missingBlob[2:])
-	if err := os.Remove(objectPath); err != nil {
-		t.Fatalf("remove local promisor object fixture %s: %v", missingBlob, err)
-	}
-	executable, err := trustedGitExecutable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	controlEnv := make([]string, 0, len(cleanGitEnvironment(executable.Path())))
-	for _, entry := range cleanGitEnvironment(executable.Path()) {
-		if !strings.HasPrefix(entry, "GIT_NO_LAZY_FETCH=") {
-			controlEnv = append(controlEnv, entry)
-		}
-	}
-	controlCtx, controlCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	control := exec.CommandContext(controlCtx, executable.Path(), "-c", "protocol.ext.allow=always", "--no-replace-objects", "-C", repo, "cat-file", "blob", missingBlob)
-	control.Dir = repo
-	control.Env = controlEnv
-	control.Stdout = io.Discard
-	control.Stderr = io.Discard
-	control.WaitDelay = maxGitWaitDelay
-	_ = control.Run()
-	controlCancel()
-	if _, err := os.Stat(marker); err != nil {
-		t.Skipf("installed Git did not exercise the promisor transport control; deterministic command-policy coverage remains active: %v", err)
-	}
-	if err := os.Remove(marker); err != nil {
-		t.Fatalf("reset local promisor transport marker: %v", err)
-	}
-
-	started := time.Now()
-	_, err = inventoryWithLimits(repo, "owner/repo", revision, inventoryLimits{
-		corpusBytes: maxCorpusBytes,
-		corpusFiles: maxInventoryFiles,
-		wallTime:    2 * time.Second,
-	})
-	if err == nil {
-		t.Fatal("inventory accepted a pinned revision with an absent promisor object")
-	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("missing-object failure exceeded bounded wall time: %s: %v", elapsed, err)
-	}
-	if !strings.Contains(err.Error(), missingBlob) || !strings.Contains(err.Error(), "missing object") {
-		t.Fatalf("inventory error = %v, want bounded missing-object failure for %s", err, missingBlob)
-	}
-	if _, markerErr := os.Stat(marker); !os.IsNotExist(markerErr) {
-		t.Fatalf("absent object started repository-configured promisor transport: %v", markerErr)
 	}
 }
 

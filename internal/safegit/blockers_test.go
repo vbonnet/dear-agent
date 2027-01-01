@@ -161,3 +161,20 @@ func TestStateBlockers_CleanIsEmpty(t *testing.T) {
 		t.Fatalf("clean state should have no blockers, got %v", blockerCodes(bs))
 	}
 }
+
+func TestDraftBehindAdvice(t *testing.T) {
+	st := openPR()
+	st.IsDraft, st.MergeStateStatus = true, "BEHIND"
+	bs := ClassifyBlockers(st, "owner/repo", nil, nil)
+	if len(bs) != 2 || bs[0].Code != BlockDraft || bs[1].Code != BlockBehind {
+		t.Fatalf("missing diagnosis: %v", bs)
+	}
+	if !strings.Contains(bs[0].Fix, "reviews") || !strings.Contains(bs[1].Fix, "reviews") ||
+		strings.Contains(bs[1].Fix, "update-branch") {
+		t.Errorf("premature draft advice: %v", bs)
+	}
+	st.MergeStateStatus = "DIRTY"
+	if got := StateBlockers(st, "owner/repo"); len(got) != 2 || got[1].Code != BlockConflicts {
+		t.Errorf("draft conflict hidden: %v", got)
+	}
+}

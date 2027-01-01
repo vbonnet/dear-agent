@@ -18,9 +18,11 @@
 
 **REPO-SCRIPT-08** When preflight runs in isolated mode, the system shall provision scratch roots under a dedicated cache directory with owner-only permissions and shall register cleanup handlers to remove the isolated scratch on exit or failure.
 
-**REPO-SCRIPT-09** When full preflight runs, the system shall acquire an exclusive host-scoped advisory lease before dependency download, compilation, lint, and test execution, serialize concurrent executions across worktrees, report owner information upon contention, timeout, or cancellation without terminating the active leaseholder, and release the lease upon process termination.
+**REPO-SCRIPT-09** When full preflight runs, the system shall acquire an exclusive host-scoped advisory lease before dependency download, compilation, lint, and test execution, serialize concurrent executions across worktrees, report owner information upon contention, timeout, or cancellation without terminating the active leaseholder, and release the lease upon process termination even when a process that the run started outlives it.
 
 **REPO-SCRIPT-10** When a local preflight gate fails, the system shall record the failing gate name, and the names of the failing tests when that gate collected them, to the report file the calling tool reads, and shall determine test failure from the test command's own exit status rather than the enclosing pipeline's.
+
+**REPO-SCRIPT-11** When the Claude bulk installer installs, updates or removes plugins, the system shall manage only `agm`, `wayfinder`, `youtube` and `research-pipeline` under the selected marketplace name.
 
 ## BDD Traceability
 
@@ -29,3 +31,4 @@
 - Feature: `tests/bats/isolated-preflight.bats` (REPO-SCRIPT-08)
 - Feature: `tests/bats/preflight-lease.bats` (REPO-SCRIPT-09)
 - Feature: `tests/bats/preflight-gate.bats` (REPO-SCRIPT-10)
+- Feature: `tests/bats/install-claude-plugins.bats` (REPO-SCRIPT-11)

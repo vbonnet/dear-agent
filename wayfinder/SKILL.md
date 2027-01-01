@@ -16,9 +16,10 @@ Wayfinder is a thin interface to the `wayfinder session` CLI. The CLI and
 `WAYFINDER-STATUS.md` own transition state; this skill owns only the working
 method.
 
-Use Wayfinder for multi-phase or high-risk work where discovery and review
-evidence matter. Skip it for an obvious, contained change that can be verified
-directly.
+Use Wayfinder for multi-phase and high-risk work. If the repository requires
+a session for every pull request, start one even for a one-line change.
+For a small routine change, XS or S is usually enough. When sessions are
+optional, you can verify a contained routine change directly.
 
 ## Start
 
@@ -38,6 +39,19 @@ directly.
      --project-type <feature|research|infrastructure|refactor|bugfix> \
      --risk-level <XS|S|M|L|XL>
    ```
+
+Pick the level by consequence first and size second. Changes reserved for
+human approval require L or XL, even for one line. These two examples use the
+dear-agent merge policy. Open both as drafts: `safe-pr` refuses a critical
+change without `--draft`, and a routine one is reviewed before it is ready.
+
+| Changed path | Tier | Example level | Marked ready by |
+| --- | --- | --- | --- |
+| `README.md` | routine | S | an agent, after two clean reviews |
+| `internal/mergeloop/classify.go` | critical | L | a human |
+
+If the same PR touches both files, use the critical tier. A reviewer must
+still check for sensitive behavior when the path alone does not reveal it.
 
 Use `--skip-roadmap` only when SETUP adds no useful task breakdown. Never
 edit `WAYFINDER-STATUS.md` by hand.
@@ -79,7 +93,7 @@ Use `--reason` only for the explicit hash-mismatch override described by
 |---|---|
 | CHARTER | Objective, scope, constraints, success conditions |
 | PROBLEM | Evidence that the problem and affected users are understood |
-| RESEARCH | Existing-solution search and a `Decision:` of reuse, adapt, build, redirect, or delay |
+| RESEARCH | Record the existing-solution search. Under `## Prior lessons`, fill in `Searched:` and `Found:` outside code fences. End the record with one plain `Decision:` line followed on that line by exactly one of reuse, adapt, build, redirect, or delay. |
 | DESIGN | Current architecture, seams, invariants, and trade-offs in both `DESIGN-<name>.md` and `ARCHITECTURE.md` |
 | SPEC | Observable requirements and acceptance criteria |
 | PLAN | Ordered implementation and verification steps |
@@ -92,6 +106,12 @@ Use `--reason` only for the explicit hash-mismatch override described by
 additional deterministic checks.
 Use `wayfinder session complete-phase --help` and the returned errors as the
 authoritative gate contract.
+
+Before deciding in RESEARCH, look up what earlier sessions learned:
+`wayfinder session lessons <root> <term>...` ranks the retrospectives under an
+archive by how many of the terms they mention. Each additional term can add
+matches. Use specific phrases. Record any unreadable entries as coverage gaps
+and check the source before relying on an excerpt.
 
 ## Rewind and close
 

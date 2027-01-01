@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/internal/safegit"
 )
 
 const maxClassifiedProviderDiagnosticBytes = 4096
@@ -213,11 +215,12 @@ func isProviderDiagnosticSpace(b byte) bool {
 }
 
 // ghGraphQL sends one typed GraphQL envelope through standard input and
-// returns stdout. Query text and variable values never enter child argv.
-// Body-free failures preserve gh's stderr. Body-sensitive failures retain only
-// the redacted access-denied category because gh debug output can echo either
-// the request envelope or a provider response containing comment bodies.
+// returns stdout. Query text and variable values never enter child argv. A
+// session that refuses GraphQL gets the same answer from REST.
 func ghGraphQL(ctx context.Context, query string, variables map[string]any) ([]byte, error) {
+	if safegit.RESTOnlySession() {
+		return restAnswer(ctx, query, variables)
+	}
 	payload, err := json.Marshal(struct {
 		Query     string         `json:"query"`
 		Variables map[string]any `json:"variables"`
@@ -225,13 +228,24 @@ func ghGraphQL(ctx context.Context, query string, variables map[string]any) ([]b
 	if err != nil {
 		return nil, fmt.Errorf("encode gh api graphql request: %w", err)
 	}
+	return runProvider(ctx, graphQLOperationCarriesSensitiveBody(query, variables), payload,
+		"api", "graphql", "--input", "-")
+}
 
-	// #nosec G702 -- fixed executable and fixed argv; request data is stdin.
-	cmd := exec.CommandContext(ctx, "gh", "api", "graphql", "--input", "-")
-	cmd.Stdin = bytes.NewReader(payload)
+// runProvider runs gh once and returns stdout. Body-free failures preserve gh's
+// stderr. Body-sensitive failures retain only the redacted access-denied
+// category because gh debug output can echo either the request or a provider
+// response containing comment bodies.
+func runProvider(ctx context.Context, carriesSensitiveBody bool, stdin []byte, args ...string) ([]byte, error) {
+	operation := "gh " + strings.Join(args, " ")
+	if len(args) > 1 && args[1] == "graphql" {
+		operation = "gh api graphql"
+	}
+	// #nosec G702 -- fixed executable; argv holds no comment text.
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Stdin = bytes.NewReader(stdin)
 	var out, errBuf bytes.Buffer
 	classifier := newRedactedProviderDiagnosticClassifier()
-	carriesSensitiveBody := graphQLOperationCarriesSensitiveBody(query, variables)
 	cmd.Stdout = &out
 	if carriesSensitiveBody {
 		cmd.Stderr = classifier
@@ -245,12 +259,12 @@ func ghGraphQL(ctx context.Context, query string, variables map[string]any) ([]b
 			cause = &providerAccessDeniedError{cause: err}
 		}
 		if carriesSensitiveBody {
-			return nil, fmt.Errorf("gh api graphql: %w (provider diagnostics suppressed because the operation carries sensitive comment-body data)", cause)
+			return nil, fmt.Errorf("%s: %w (provider diagnostics suppressed because the operation carries sensitive comment-body data)", operation, cause)
 		}
 		if msg := bytes.TrimSpace(errBuf.Bytes()); len(msg) > 0 {
-			return nil, fmt.Errorf("gh api graphql: %w: %s", cause, msg)
+			return nil, fmt.Errorf("%s: %w: %s", operation, cause, msg)
 		}
-		return nil, fmt.Errorf("gh api graphql: %w", cause)
+		return nil, fmt.Errorf("%s: %w", operation, cause)
 	}
 	return out.Bytes(), nil
 }

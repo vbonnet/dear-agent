@@ -51,55 +51,30 @@ func TestRunControlVariantBenchmark(t *testing.T) {
 	}
 }
 
+// The detection is arithmetic on recorded durations, so these cases give it
+// fixed ones. Measuring real sleeps here failed on busy runners, where the
+// jitter is larger than the difference between the two sleeps.
 func TestRegressionDetection(t *testing.T) {
-	// Use 50ms base delays. Differences must be large enough to survive
-	// system scheduling jitter (~1-2ms) and integer millisecond rounding.
-	// Avoid testing near the 5% threshold — that's inherently flaky.
 	tests := []struct {
-		name            string
-		controlDelay    time.Duration
-		experimentDelay time.Duration
-		wantRegression  bool
+		name           string
+		controlMs      float64
+		experimentMs   float64
+		wantRegression bool
 	}{
-		{
-			// Make the experiment intentionally faster than control so measured
-			// overhead is negative, guaranteeing no regression regardless of
-			// CI scheduler jitter. The previous 51ms/50ms (2%) case was too
-			// close to the 5% detection threshold and flaked on loaded runners.
-			name:            "No regression (experiment faster than control)",
-			controlDelay:    60 * time.Millisecond,
-			experimentDelay: 50 * time.Millisecond, // ~17% faster — overhead is negative
-			wantRegression:  false,
-		},
-		{
-			name:            "Regression detected (20% overhead)",
-			controlDelay:    50 * time.Millisecond,
-			experimentDelay: 60 * time.Millisecond, // 60ms = 20% — well above 5% threshold
-			wantRegression:  true,
-		},
-		{
-			name:            "Clear regression (10% overhead)",
-			controlDelay:    50 * time.Millisecond,
-			experimentDelay: 55 * time.Millisecond, // 55ms = 10% — safely above 5% threshold
-			wantRegression:  true,
-		},
+		{name: "experiment faster than control", controlMs: 60, experimentMs: 50, wantRegression: false},
+		{name: "same duration", controlMs: 50, experimentMs: 50, wantRegression: false},
+		{name: "4% overhead", controlMs: 50, experimentMs: 52, wantRegression: false},
+		{name: "5% overhead", controlMs: 100, experimentMs: 105, wantRegression: true},
+		{name: "10% overhead", controlMs: 50, experimentMs: 55, wantRegression: true},
+		{name: "20% overhead", controlMs: 50, experimentMs: 60, wantRegression: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			controlFn := func() error {
-				time.Sleep(tt.controlDelay)
-				return nil
-			}
-			experimentFn := func() error {
-				time.Sleep(tt.experimentDelay)
-				return nil
-			}
-
-			result, err := RunControlVariantBenchmark(controlFn, experimentFn, 30)
-			if err != nil {
-				t.Fatalf("RunControlVariantBenchmark() error = %v", err)
-			}
+			result := computeBenchmarkStatistics(
+				[]BenchmarkRun{{DurationMs: tt.controlMs}, {DurationMs: tt.controlMs}},
+				[]BenchmarkRun{{DurationMs: tt.experimentMs}, {DurationMs: tt.experimentMs}},
+			)
 
 			if result.RegressionDetected != tt.wantRegression {
 				t.Errorf("RegressionDetected = %v, want %v (overhead = %.2f%%)",

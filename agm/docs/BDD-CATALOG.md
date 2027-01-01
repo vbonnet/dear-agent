@@ -577,6 +577,8 @@ policy persistence.
 - Every active harness has a permission policy target.
 - Resolved permission policy includes default and profile permissions.
 - The manifest records the resolved policy as the shared source of truth.
+- AGY sessions launched without prompts pass every tool call through AGM's
+  permission gate (`agm/internal/permissionparity/agygate`).
 
 **Why this matters:** Harnesses have different native permission features, so
 AGM must preserve one durable policy contract across them.
@@ -916,6 +918,17 @@ rather than a Claude-only accounting path.
 - Only backticked repository paths are read as claims.
 - A claim about a missing artifact is reported as a finding.
 
+### Vulnerability Policy Audit
+
+**File:** [`vulnerability_policy.feature`](../test/bdd/features/vulnerability_policy.feature)
+
+**Drives:** the severity policy, fourteen-day MEDIUM deadline and input
+validation in `cmd/vulnerability-policy`.
+
+**Key scenarios:**
+- Severity and the fourteen-day MEDIUM deadline decide the outcome.
+- Invalid or incomplete input exits as invalid input.
+
 ### CI Health Escape Analysis
 
 **File:** [`ci_health_escape_analysis.feature`](../test/bdd/features/ci_health_escape_analysis.feature)
@@ -951,6 +964,22 @@ policy packages.
 rebase, and stale-lock cleanup instead of raw mutation commands, and the full
 publication gate must recognize the Go toolchain's documented install
 locations.
+
+### safe-push Command Boundary
+
+**File:** [`safe_push_force_policy.feature`](../test/bdd/features/safe_push_force_policy.feature)
+
+**Drives:** argument validation and the force-push destination check in
+`cmd/safe-push`.
+
+**Key scenarios:**
+- Help succeeds, and a missing repository or a missing or invalid timeout is
+  rejected before git runs.
+- A force-push to a protected branch is refused, and a force-with-lease push
+  to an unprotected branch is allowed.
+
+**Why this matters:** safe-push is the wrapper agents use in place of raw
+`git push`, so its refusal of a protected force-push has to stay executable.
 
 ### Review Thread Reply Safety
 
@@ -1171,6 +1200,19 @@ harness and model family reports through documented, testable contracts.
 contracts for manifests, discovery, execution, integrity checks, EventBus
 subscriptions, and cost-governed skill frontmatter.
 
+### Skill Contract Guardrails
+
+**File:** [`skill_contract_guardrails.feature`](../test/bdd/features/skill_contract_guardrails.feature)
+
+**Drives:** the SPEC of `pkg/skilllint`, which covers how a skill is written and
+the commands that this repository's own skills give an agent.
+
+**Key scenarios:**
+- The package that checks skills keeps the SPEC for them.
+
+**Why this matters:** An agent runs a skill's commands as they stand. A command
+that hides an error can let the wrong version of a skill ship.
+
 ### Source And Knowledge Package Guardrails
 
 **File:** [`source_knowledge_package_guardrails.feature`](../test/bdd/features/source_knowledge_package_guardrails.feature)
@@ -1193,7 +1235,7 @@ drifting into backend-specific assumptions.
 **File:** [`quality_command_guardrails.feature`](../test/bdd/features/quality_command_guardrails.feature)
 
 **Drives:** `cmd/ears-lint`, `cmd/ears-to-bdd`, `cmd/test-affected`,
-`cmd/repo-health`, `cmd/structural-health`, and `cmd/src-health` SPEC coverage.
+`cmd/test-shard`, `cmd/repo-health`, `cmd/structural-health`, and `cmd/src-health` SPEC coverage.
 
 **Key scenarios:**
 - Repo quality command packages keep co-located SPEC coverage.
@@ -1772,10 +1814,9 @@ make test-bdd          # godog feature tests (TestFeatures)
 go test ./test/bdd/... # features + SPEC invariants + contract drift
 ```
 
-CI runs this package via the root `ci.yml` "Build & Test" job
-(`go test -race ./...`), on every PR that touches a build input — Go source,
-build metadata, or an embedded/hash-verified asset. A pure documentation PR
-skips the job's steps (ADR-039); it also cannot change this package.
+CI runs this package in one of the root `ci.yml` "Tests" shards, on every PR
+that touches a build input — Go source, build metadata, or an
+embedded/hash-verified asset. A pure documentation PR skips the shards (ADR-039); it also cannot change this package.
 
 ---
 

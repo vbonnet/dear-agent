@@ -94,7 +94,7 @@ func newAgentMetrics(mp metric.MeterProvider) *AgentMetrics {
 	)
 	dearCycleDuration, _ := m.Float64Histogram(
 		"dear.cycle.duration_ms",
-		metric.WithDescription("Duration of a DEAR (Define-Execute-Audit-Retro) cycle in milliseconds"),
+		metric.WithDescription("Duration of a DEAR (Definitions-Enforcement-Audit-Retro) cycle in milliseconds"),
 		metric.WithUnit("ms"),
 	)
 	humanTypingDetected, _ := m.Int64Counter(
@@ -317,9 +317,9 @@ func (a *AgentMetrics) recordEvalCaseGenerated(ctx context.Context) {
 }
 
 // RecordDEARCycleDuration records the wall-clock duration of one DEAR
-// (Define-Execute-Audit-Retro) cycle in milliseconds, tagged with the phase
-// that just completed (low cardinality, e.g. "define", "execute", "audit",
-// "retro"). An empty phase records the sample untagged.
+// (Definitions-Enforcement-Audit-Retro) cycle in milliseconds, tagged with the
+// phase that just completed (low cardinality, e.g. "definitions",
+// "enforcement", "audit", "retro"). An empty phase records the sample untagged.
 func RecordDEARCycleDuration(ctx context.Context, phase string, ms float64) {
 	Agent().recordDEARCycle(ctx, phase, ms)
 }

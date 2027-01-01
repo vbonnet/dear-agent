@@ -97,7 +97,7 @@ roles:
   research:
     description: "long-context analysis"
     primary:
-      model: gemini-3.1-pro
+      model: gemini-4-carbon
       effort: high
       max_context: 1000000
 ```
@@ -124,21 +124,34 @@ hardcoding a `model:`.
 
 #### Multi-provider load-spreading
 
-The shipped `config/roles.yaml` deliberately puts each role's **primary**
-tier on a different provider so a typical workflow round-robins across
-Anthropic, OpenAI, and Google. The benefits:
+The shipped `config/roles.yaml` spreads the roles over three vendors:
+`research` starts on Google, `reviewer` on OpenAI, and `implementer` and
+`orchestrator` on Anthropic. Each role's other two tiers are on the other two
+vendors, so an outage moves only the roles that start at that vendor, and rate
+limits are shared out.
 
-- A single-vendor outage degrades one role at a time, not the whole engine.
-- Per-vendor rate limits are spread across the workload.
-- Each role's secondary/tertiary tiers spill onto the other two providers,
-  so any single role survives the loss of any single vendor.
+The provider factory (`pkg/llm/provider`) can't build a Gemini provider yet, so
+the router passes over the Google tiers and `research` starts on Claude. Until
+that changes, a role survives an Anthropic or OpenAI outage only if both of
+those are signed in.
 
-| Role           | Primary (vendor)             | Secondary       | Tertiary        | Why this primary                        |
-|----------------|------------------------------|-----------------|-----------------|------------------------------------------|
-| `research`     | `gemini-3.1-pro` (Google)    | `claude-opus-4-7` | `gpt-5.5-pro` | 1M-context window, strong synthesis      |
-| `implementer`  | `claude-opus-4-7` (Anthropic)| `gpt-5.5-pro`   | `gemini-3.1-pro`| Highest accepted-patch rate in evals     |
-| `reviewer`     | `gpt-5.5-pro` (OpenAI)       | `claude-opus-4-7` | `gemini-2.5-pro` | Off-vendor critic — different blind spots |
-| `orchestrator` | `claude-sonnet-4-6` (Anthropic)| `gemini-3.5-flash` | `gpt-5.4-mini` | Cheap/fast for high-volume routing       |
+| Role           | Primary (vendor)                | Secondary           | Tertiary        | Why this primary                             |
+|----------------|---------------------------------|---------------------|-----------------|----------------------------------------------|
+| `research`     | `gemini-4-carbon` (Google)      | `claude-opus-5-6`   | `gpt-6.3-astra` | 1M-token limit, built for open-ended research |
+| `implementer`  | `claude-opus-5-6` (Anthropic)   | `gpt-6.3-astra`     | `gemini-4-neon` | Built for long-running agentic coding        |
+| `reviewer`     | `gpt-6.3-astra` (OpenAI)        | `claude-opus-5-6`   | `gemini-4-neon` | Off-vendor critic with different blind spots |
+| `orchestrator` | `claude-sonnet-5-6` (Anthropic) | `gemini-4-hydrogen` | `gpt-6-luna`    | Fast and cheaper for high-volume routing     |
+
+The reasons are the makers' own descriptions, not results from this
+repository's work.
+
+Each command looks for a roles file in its own way, and without one they differ:
+
+- `workflow-roles` and `agm review` use the table above, which is compiled in.
+- `workflow-run` reads only `-roles <path>` or `./config/roles.yaml`, not
+  `.dear-agent/roles.yaml`. With neither, it sends every AI node straight to
+  Anthropic and ignores the node's `role`.
+- `quota-meter --roles` reports that it found no roles file.
 
 The `Resolver` walks tiers in order and skips any tier whose model fails the
 node's capability or budget filters, or that the optional

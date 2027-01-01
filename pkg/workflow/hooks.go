@@ -11,7 +11,8 @@ import (
 // Define, Enforce, Audit, and Resolve. The four hooks line up with the substrate
 // properties from ADR-010: callers plug in their own logic to participate in
 // each phase without forking the runner. Do not call this "DEAR" in docs; ADR-035
-// reserves that acronym for the process-level Define/Execute/Audit/Retro loop.
+// reserves that acronym for the process-level Definitions/Enforcement/Audit/Retro
+// loop.
 //
 //   - OnDefine fires once per run, after Validate has accepted the workflow
 //     and before any node executes. Use it to inspect or annotate the

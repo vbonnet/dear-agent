@@ -383,6 +383,58 @@ models:
     confidence: "MEDIUM"
     last_updated: "2026-09-09T00:00:00Z"
 
+  - model_id: "gpt-6.2-sol"
+    provider: "openai"
+    max_context_tokens: 500000
+    sweet_spot_threshold: 0.60
+    warning_threshold: 0.70
+    danger_threshold: 0.80
+    critical_threshold: 0.90
+    benchmark_sources:
+      - "https://learn.chatgpt.com/docs/models"
+    notes: "Codex CLI default. 500000 is the window Codex gives it; model_context_window can raise it to 872000. API requests over 272000 input tokens cost more, see docs/model-registry.md."
+    confidence: "MEDIUM"
+    last_updated: "2026-12-26T00:00:00Z"
+
+  - model_id: "openai/gpt-6.2-sol"
+    provider: "openai"
+    max_context_tokens: 500000
+    sweet_spot_threshold: 0.60
+    warning_threshold: 0.70
+    danger_threshold: 0.80
+    critical_threshold: 0.90
+    benchmark_sources:
+      - "https://learn.chatgpt.com/docs/models"
+    notes: "Provider-qualified alias of gpt-6.2-sol; must stay in step with it."
+    confidence: "MEDIUM"
+    last_updated: "2026-12-26T00:00:00Z"
+
+  - model_id: "gpt-6-luna"
+    provider: "openai"
+    max_context_tokens: 200000
+    sweet_spot_threshold: 0.60
+    warning_threshold: 0.70
+    danger_threshold: 0.80
+    critical_threshold: 0.90
+    benchmark_sources:
+      - "https://developers.openai.com/api/docs/models/gpt-6-luna"
+    notes: "Codex CLI fast tier. OpenAI doesn't publish the window Codex gives it, so this is a conservative estimate; the API's is 1050000."
+    confidence: "LOW"
+    last_updated: "2026-12-26T00:00:00Z"
+
+  - model_id: "openai/gpt-6-luna"
+    provider: "openai"
+    max_context_tokens: 200000
+    sweet_spot_threshold: 0.60
+    warning_threshold: 0.70
+    danger_threshold: 0.80
+    critical_threshold: 0.90
+    benchmark_sources:
+      - "https://developers.openai.com/api/docs/models/gpt-6-luna"
+    notes: "Provider-qualified alias of gpt-6-luna; must stay in step with it."
+    confidence: "LOW"
+    last_updated: "2026-12-26T00:00:00Z"
+
   - model_id: "gpt-5.5"
     provider: "openai"
     max_context_tokens: 200000
@@ -392,7 +444,7 @@ models:
     critical_threshold: 0.90
     benchmark_sources:
       - "AGM active-harness capability contract"
-    notes: "Codex CLI default; conservative thresholds pending model-specific benchmark data."
+    notes: "Codex CLI default until 2026-10; conservative thresholds pending model-specific benchmark data."
     confidence: "LOW"
     last_updated: "2026-07-09T00:00:00Z"
 

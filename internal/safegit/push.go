@@ -86,7 +86,8 @@ func CredentialResetArgs(ghPath string) []string {
 // Options are only recognized before a bare `--`. Git treats every token after
 // the end-of-options separator as a repository or refspec, so `git push origin
 // -- -f` pushes a branch named "-f" and is not a force push — while a `+ref`
-// after `--` still forces that ref and is still rejected.
+// after `--` still requests a forced update. ForcePushViolation checks the
+// destination against the branch policy.
 //
 // The leading-plus test applies only to refspecs. `git push` is
 // `git push [options] [repository [refspec...]]`, so the first positional names

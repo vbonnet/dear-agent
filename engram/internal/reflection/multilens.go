@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/vbonnet/dear-agent/pkg/retrolint"
 )
 
 // Multi-lens retro aggregation (ce-bi19).
@@ -577,12 +579,15 @@ func classifySection(heading string) section {
 	}
 }
 
-// ParseRetroArtifact parses a DEAR retro document into a RetroArtifact. Root
-// causes are drawn from the Audit section (and any "root cause" lines anywhere);
-// remediations are drawn from bullet lines in the Retro section.
+// ParseRetroArtifact parses a DEAR retro document into a RetroArtifact.
+// Remediations are drawn from the Retro section. In the current format, root causes
+// are what the retro states as such, or else what Definitions says broke; Audit
+// records fixes. In an older retro they are drawn from the Audit section, and from
+// any "root cause" lines anywhere.
 func ParseRetroArtifact(path, content string) *RetroArtifact {
 	a := &RetroArtifact{Path: path, Title: strings.TrimSuffix(filepath.Base(path), ".md")}
 	cur := sectionNone
+	current := retrolint.UsesCurrentFormat(content)
 
 	for line := range strings.SplitSeq(content, "\n") {
 		if m := h1Pattern.FindStringSubmatch(line); m != nil {
@@ -596,6 +601,9 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 		if m := metaSevPattern.FindStringSubmatch(line); m != nil {
 			a.Severity = strings.TrimSpace(m[1])
 			continue
+		}
+		if current {
+			continue // read by readCurrentRetro
 		}
 		if m := h2Pattern.FindStringSubmatch(line); m != nil {
 			cur = classifySection(strings.TrimSpace(m[1]))
@@ -632,9 +640,37 @@ func ParseRetroArtifact(path, content string) *RetroArtifact {
 		}
 	}
 
+	if current {
+		a.RootCauses, a.Remediations = readCurrentRetro(content)
+	}
 	a.RootCauses = dedupeStrings(a.RootCauses)
 	a.Remediations = dedupeStrings(a.Remediations)
 	return a
+}
+
+// readCurrentRetro returns the root causes and remediations of a retro in the
+// Definitions, Enforcement, Audit, Retro format.
+func readCurrentRetro(content string) (causes, remediations []string) {
+	doc := retrolint.ReadDocument(content)
+	if causes = cleanStatements(doc.Causes); len(causes) == 0 {
+		causes = cleanStatements(doc.Defects)
+	}
+	for _, s := range doc.Sections {
+		if s.Part == retrolint.PartRetro {
+			remediations = append(remediations, cleanStatements(s.Items())...)
+		}
+	}
+	return causes, remediations
+}
+
+func cleanStatements(statements []string) []string {
+	var out []string
+	for _, s := range statements {
+		if s = cleanStatement(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // leadingParen strips a single leading parenthetical qualifier like "(one line)".

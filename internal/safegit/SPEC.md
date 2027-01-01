@@ -16,11 +16,11 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 ## EARS Requirements
 
-**SAFEGIT-01** When a push request contains a force flag, mirror flag, or force refspec, the system shall reject the push before invoking git.
+**SAFEGIT-01** When a push uses `--mirror`, `--all` or `--tags`, the system shall refuse it before starting `git push`, with or without a force flag. For any other push with a force flag or force refspec, refuse unless read-only local checks establish the remote default branch and identify every affected branch as unprotected. The protected set includes `main`, `master`, the remote default branch and each exact branch name listed in the repeated `safegit.protectedbranch` configuration. Evaluate explicit targets, implicit destinations and named lease refs. An unresolved destination requires refusal. Passing this check does not override other checks or remote branch protection.
 
 **SAFEGIT-02** When building push arguments, the system shall clear inherited credential helpers and install the GitHub CLI helper as the only helper.
 
-**SAFEGIT-03** When a push exceeds its timeout, the system shall return an error that states the push did not complete.
+**SAFEGIT-03** When a push, or the fetch of a rebase, exceeds its timeout, the system shall stop Git and return an error that states it did not complete, without needing a timeout command on the machine.
 
 **SAFEGIT-04** When a rebase targets a protected branch, the system shall reject the rebase before invoking git.
 
@@ -68,7 +68,7 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-26** When a short-option cluster contains a value-taking option (`-o`), the system shall stop scanning at that letter, since the remainder of the word is the option's value rather than further options.
 
-**SAFEGIT-27** When a push request contains a bare `--` separator, the system shall classify no later token as a flag, since git treats every token after the end-of-options separator as a repository or refspec; a leading-`+` force refspec after `--` shall still be rejected.
+**SAFEGIT-27** When a push request contains a bare `--` separator, the system shall treat subsequent arguments as repository or refspec operands. A refspec beginning with `+` still requests a forced update, so the destination checks in SAFEGIT-01 apply.
 
 **SAFEGIT-28** When a push request contains any prefix of a history-overwriting long option (`--m`, `--forc`, `--force-w`), the system shall classify it as a force flag, since git's parse-options resolves unambiguous abbreviations; the system shall match by prefix rather than reproduce git's ambiguity rules, because over-blocking an abbreviation git itself rejects is safe while under-blocking overwrites remote history.
 
@@ -77,6 +77,8 @@ used by agents instead of raw git or raw GitHub merge commands.
 **SAFEGIT-30** When the set of commits a push would publish cannot be determined, the system shall report the skipped scan on the diagnostic stream and shall allow the push to proceed.
 
 **SAFEGIT-31** When a pull request belongs to a stack and clears every merge gate, the system shall complete the merge at the exact gated head, since a pull request that satisfies every gate shall not be left unmergeable by the provider interface the system chose.
+
+**SAFEGIT-57** When the caller supplies an expected head commit or target branch, the system shall refuse before the provider merge command if the observed head or target differs from the corresponding expectation.
 
 **SAFEGIT-32** When the system cannot determine which merge interface a pull request requires, the system shall block the merge rather than assume one, since either assumption can merge through a path the provider refuses.
 
@@ -105,6 +107,36 @@ used by agents instead of raw git or raw GitHub merge commands.
 **SAFEGIT-44** When the provider's reply is a pull request object for the requested pull request and its stack field is absent or null, the system shall treat the pull request as not part of a stack and use the ordinary merge interface; when the reply is not such an object, names another pull request, or carries a stack value that is neither an object nor null, the system shall block the merge as undetermined, since the provider sends the stack object only for pull requests in a stack.
 
 **SAFEGIT-45** When watch mode encounters a failed gate before issuing a merge request, the system shall retry eligible gates until cancelled or timed out. Once the provider merge command runs, the system shall return the transaction's confirmation result without issuing another merge request.
+
+**SAFEGIT-46** While the session cannot use the provider's GraphQL interface, the system shall answer every merge gate from the provider's REST interface, and shall block the merge when an answer is refused, incomplete, or about another pull request, since an omission would read as a passing gate.
+
+**SAFEGIT-47** While required checks are worked out over REST, the system shall count only the newest run of a check per app, workflow, and event, shall count an unfinished run as pending, shall ignore a workflow run that a newer run has replaced or that an event GitHub does not evaluate started, and shall accept a context scoped to an integration only from that integration's own check run.
+
+**SAFEGIT-48** While required checks are worked out over REST, when every other gate before base freshness has passed, the system shall block the merge unless the provider itself reports the pull request as mergeable or only behind its base, since REST carries no provider verdict on which checks are required.
+
+**SAFEGIT-49** While the session cannot use the provider's GraphQL interface, when an unstacked pull request is merged, the system shall request one squash merge over REST pinned to the exact gated head.
+
+**SAFEGIT-50** While the session cannot use the provider's GraphQL interface, when open review threads block a merge, the system shall name `resolve-review-threads` as the way to resolve them, as it does elsewhere, and shall not name the provider route that resolves a thread without checking its answer.
+
+**SAFEGIT-51** While the session cannot use the provider's GraphQL interface, when review threads are listed, the system shall join the session's thread list with the pull request's review comments, shall fail when a thread or an opening comment is in only one of them, and shall mark a thread whose replies differ between them, since a decision on its last comment could miss one.
+
+**SAFEGIT-52** While the session cannot use the provider's GraphQL interface, when open pull requests are listed, the system shall read every page of the provider's REST list, shall fail when a page or a pull request is incomplete or listed twice, and shall report a pull request as coming from another repository unless the provider names its head repository as this one.
+
+**SAFEGIT-53** While the session cannot use the provider's GraphQL interface, when a consumer asks for one pull request's author, labels, or origin, the system shall answer from the provider's REST interface in the form its GraphQL client prints, and shall fail when the reply has no list of labels, since a label can hold a merge.
+
+**SAFEGIT-54** When a pull request to merge has open pull requests below it in its stack, the system shall name them and refuse the merge unless the operator asked for the stack, since the provider merges them along with it.
+
+**SAFEGIT-55** When the operator asks for the stack, the system shall check every open pull request below the requested one against the same gates and base freshness before it asks for the merge, shall refuse the merge when one fails, was closed without merging or moved meanwhile, shall end those checks with the comparison of the lowest one with the target branch, and shall write an audit entry for each one merged.
+
+**SAFEGIT-56** When a pull request in a stack does not contain its live base, the system shall report how to rebase the stack and shall not request a branch update, since the merge commit of an update leaves a stack that the provider does not merge.
+
+**SAFEGIT-58** When `.safe-merge.yml` lists required personas, the system shall merge only after each of them has reviewed the diff of the pull request, and of every open one below it that merges along with it, and reported no CRITICAL or HIGH finding, whichever model backend answered. After a new review the system shall check every other gate again, and it shall refuse the merge when a base or head differs at the final freshness proof from what was reviewed.
+
+**SAFEGIT-59** If a required persona's review cannot run for want of a sign-in or a usable backend, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again, and shall report a caller's own cancellation or deadline as such.
+
+**SAFEGIT-60** When a persona has already reviewed the same diff in the same repository under the same instructions, the system shall reuse its newest recorded review, and shall ask for a new one when any of those changes, when the record is not a complete review by that persona, or when a later part of the record log cannot be read.
+
+**SAFEGIT-61** If an entry in the list of personas is empty, unknown, repeated, or cannot block, then the system shall reject the configuration.
 
 ## BDD Traceability
 

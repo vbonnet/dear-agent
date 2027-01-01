@@ -6,6 +6,16 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
+    # One PR for all minor and patch bumps, because main takes one PR per full
+    # build. Majors stay out: dependabot-automerge.yml leaves a PR for a human
+    # when any update in it is a major one. GitHub Actions below have no group,
+    # because Dependabot opens no PR for a major bump while the group's PR is
+    # open (dependabot-core#14202), and those PRs stay open until a human merges.
+    groups:
+      go-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     labels:
       - "dependencies"
     commit-message:

@@ -1,0 +1,20 @@
+{
+  "holdout_cases": 34,
+  "holdout_send_backs": 9,
+  "final_skill": [
+    14,
+    15,
+    16
+  ],
+  "version_1": [
+    12,
+    21,
+    24
+  ],
+  "no_skill": [
+    13,
+    20,
+    22
+  ],
+  "always_merge": 27
+}

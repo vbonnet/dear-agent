@@ -14,7 +14,7 @@ import (
 
 // SAFEGIT-43: every gate passes, then selecting the merge transport fails. That failure
 // comes before the provider merge command, so the error must say no merge was
-// requested (mergeloop gives the merge allowance back on it) and no merge call
+// requested (mergeloop goes on to the next PR on it) and no merge call
 // may reach the provider.
 func TestAttemptMergeFailureBeforeMergeRequestIsMarkedNotRequested(t *testing.T) {
 	callLog := installMergeProvider(t, mergeProviderScenario{})
@@ -178,7 +178,7 @@ func TestWatchCannotRefundAfterLostMergeReply(t *testing.T) {
 	}
 }
 
-func TestWatchTimeoutAfterGateFailureKeepsReasonAndAllowance(t *testing.T) {
+func TestWatchTimeoutAfterGateFailureKeepsReasonAndMark(t *testing.T) {
 	t.Setenv("SAFE_MERGE_AUDIT_DIR", t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
 		gate := errors.New("waiting for checks")
@@ -272,7 +272,7 @@ exit 1
 	}
 }
 
-func TestWatchCancellationAfterRequestKeepsAllowance(t *testing.T) {
+func TestWatchCancellationAfterRequestIsNotMarked(t *testing.T) {
 	callLog := installMergeProvider(t, mergeProviderScenario{stack: "null"})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -338,6 +338,8 @@ case "$*" in
   "api repos/owner/repo/pulls/7")
     if [ -z "$FAKE_STACK" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     printf '{"number":7,"stack":%s}\n' "$FAKE_STACK" ;;
+  "api repos/owner/repo/stacks/43")
+    printf '%s\n' '{"number":43,"pull_requests":[{"number":7,"state":"open","head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}' ;;
   "api repos/owner/repo/git/ref/heads%2Fmain")
     printf '%s\n' '{"ref":"refs/heads/main","object":{"sha":"cccccccccccccccccccccccccccccccccccccccc","type":"commit"}}' ;;
   "api repos/owner/repo/compare/cccccccccccccccccccccccccccccccccccccccc...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -355,13 +357,13 @@ esac
 // SAFEGIT-43: once the merge command has run, a confirmation that times out
 // may follow a request GitHub accepted, so the error must carry no
 // not-requested mark even though it reads "pending", and safe-merge must not
-// say it stopped before the request. mergeloop keeps the allowance for it.
+// say it stopped before the request. mergeloop merges nothing else in that tick.
 // Both merge routes run end to end through attemptMerge: the provider accepts
 // the one merge request and the PR then stays OPEN at the gated head.
 func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *testing.T) {
 	for _, tc := range []struct{ name, stack, mergeCall string }{
 		{"ordinary route", "null", "pr merge "},
-		{"asynchronous route", "{}", "/merge"},
+		{"asynchronous route", `{"number":43}`, "/merge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			callLog := installMergeProvider(t, mergeProviderScenario{stack: tc.stack})
@@ -394,4 +396,57 @@ func TestAttemptMergePendingConfirmationAfterRequestIsNotMarkedNotRequested(t *t
 			}
 		})
 	}
+}
+
+// SAFEGIT-57: a push between the caller's checks and the merge brings in code
+// the caller never saw. The head it did check still reaches the merge command.
+func TestSafeMergeMergesOnlyTheHeadTheCallerChecked(t *testing.T) {
+	const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	moved := strings.Repeat("e", 40)
+	merge := func(t *testing.T, expected, target string) (string, error) {
+		callLog := installMergeProvider(t, mergeProviderScenario{stack: "null"})
+		var err error
+		_ = captureStderr(t, func() {
+			err = SafeMerge(MergeConfig{
+				PRNumber:        7,
+				Repo:            "owner/repo",
+				SkipReviewCheck: true,
+				ExpectedHead:    expected,
+				ExpectedBase:    target,
+				WatchTimeout:    50 * time.Millisecond,
+				WatchInterval:   5 * time.Millisecond,
+				Now:             time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC),
+			})
+		})
+		calls, readErr := os.ReadFile(callLog)
+		if readErr != nil {
+			t.Fatalf("read provider call log: %v", readErr)
+		}
+		return string(calls), err
+	}
+
+	t.Run("the head moved", func(t *testing.T) {
+		calls, err := merge(t, moved, "main")
+		if !errors.Is(err, ErrMergeNotRequested) || !strings.Contains(err.Error(), "head moved from "+moved) {
+			t.Errorf("SafeMerge error = %v, want a refusal that names the moved head", err)
+		}
+		if strings.Contains(calls, "pr merge ") {
+			t.Errorf("a moved head still reached the merge command:\n%s", calls)
+		}
+	})
+	t.Run("the target changed without a push", func(t *testing.T) {
+		calls, err := merge(t, currentHead, "release")
+		if !errors.Is(err, ErrMergeNotRequested) || strings.Contains(calls, "pr merge ") {
+			t.Fatalf("retargeted request should stop before merge: %v, calls %s", err, calls)
+		}
+	})
+	t.Run("the head is the one checked", func(t *testing.T) {
+		calls, err := merge(t, currentHead, "main")
+		if errors.Is(err, ErrMergeNotRequested) {
+			t.Errorf("SafeMerge refused the head the caller checked: %v", err)
+		}
+		if n := strings.Count(calls, "pr merge "); n != 1 {
+			t.Errorf("merge requests = %d, want 1:\n%s", n, calls)
+		}
+	})
 }
