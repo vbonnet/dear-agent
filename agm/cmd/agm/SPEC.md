@@ -136,7 +136,7 @@ Provide a production-ready CLI that:
 
 **CLI-75** When `agm worktree sweep` runs without `--min-idle` and `--max-duration`, the system shall keep worktrees used in the last 6 hours and, with `--execute`, shall stop starting on worktrees after 8 minutes, which is inside the disk watchdog's limit.
 
-**CLI-78** When `agm worktree sweep` runs without `--slim-after`, the system shall leave the files of every worktree that it keeps in place.
+**CLI-78** When `agm worktree sweep` runs without `--slim-after`, the system shall slim the worktrees that it keeps once they are unused for 24 hours, and with a slim age of zero shall leave their files in place.
 
 **CLI-79** If `agm worktree sweep --slim-only` runs without a slim age, then the system shall refuse the command and name the missing flag.
 

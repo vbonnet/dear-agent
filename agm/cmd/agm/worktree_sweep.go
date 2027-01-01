@@ -77,8 +77,8 @@ left exactly as found (allowlist semantics). Worktrees are removed one by one as
 they are classified, longest unused first, so an interrupted sweep keeps the
 space it already freed.
 
-With --slim-after, every worktree that stays and that nothing has used for that
-long gives back the space of its committed files. Changed, untracked and ignored
+Every worktree that stays and that nothing has used for --slim-after (default:
+24h) gives back the space of its committed files. Changed, untracked and ignored
 files, files in the top folder and all commits stay. To get the files back, run
 in that worktree:
 
@@ -89,7 +89,7 @@ in that worktree:
 Examples:
   agm worktree sweep
   agm worktree sweep --execute
-  agm worktree sweep --execute --slim-after 24h
+  agm worktree sweep --execute --slim-after 0   # leave kept worktrees whole
   agm worktree sweep --no-pr-check
   agm worktree sweep -o json > audit.json
   agm worktree sweep --worktrees-dir ~/worktrees --execute
@@ -116,6 +116,10 @@ const (
 	// defaultSweepMaxDuration stays inside the disk watchdog's ten-minute
 	// limit, so that an unattended sweep reports instead of being killed.
 	defaultSweepMaxDuration = 8 * time.Minute
+	// defaultSweepSlimAfter bounds what unfinished work takes to about one day
+	// of full worktrees. Agents make hundreds a day, so a longer wait fills a
+	// disk, and a session that comes back later needs one command to go on.
+	defaultSweepSlimAfter = 24 * time.Hour
 )
 
 func init() {
@@ -133,7 +137,7 @@ func init() {
 		"Keep worktrees created, checked out or committed in more recently than this (0 disables)")
 	worktreeSweepCmd.Flags().DurationVar(&sweepMaxDuration, "max-duration", defaultSweepMaxDuration,
 		"With --execute, stop starting on worktrees after this long and report the rest (0 disables)")
-	worktreeSweepCmd.Flags().DurationVar(&sweepSlimAfter, "slim-after", 0,
+	worktreeSweepCmd.Flags().DurationVar(&sweepSlimAfter, "slim-after", defaultSweepSlimAfter,
 		"Take committed files off the disk in kept worktrees unused for this long; `git sparse-checkout disable` brings them back (0 disables)")
 	worktreeSweepCmd.Flags().BoolVar(&sweepSlimOnly, "slim-only", false,
 		"Remove no worktree; only do what --slim-after says")

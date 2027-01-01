@@ -45,6 +45,10 @@ current code, and repair or quarantine the stale living document in scope.
 
 3. Treat `~/src/dear-agent` as a read-only source checkout. Create a branch in
    `~/worktrees/dear-agent/` and make all edits there.
+   If folders are missing in a worktree that was unused for a day, the sweep
+   took their committed files off the disk: `git sparse-checkout disable` brings
+   them back. Remove a worktree that you made only to review or test something:
+   `git worktree remove <path>` refuses when it holds changes.
 4. Use the canonical Wayfinder workflow for consequential work. Keep its run
    artifacts in a worktree created from the research repository identified by
    [`.dear-agent.yml`](.dear-agent.yml), never in this repository.
