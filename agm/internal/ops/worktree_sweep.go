@@ -384,7 +384,7 @@ func canSlim(opts SweepOptions, deps SweepDeps, path string) (bool, error) {
 // checkout gets its class before anyone looked at who works in it.
 func unused(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse) bool {
 	if st.Class == ClassActive || st.Class == ClassAwaitingInput ||
-		st.Locked && gitpkg.IsExplicitPreserve(st.LockReason) {
+		st.Locked && asksToPreserve(st.LockReason) {
 		return false
 	}
 	if _, _, known := use.verdict(opts, st.Path); known {
