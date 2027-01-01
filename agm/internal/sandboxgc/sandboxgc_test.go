@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -606,7 +607,7 @@ func TestCheckerRejectsUnusableHostInventory(t *testing.T) {
 	}
 }
 
-func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
+func TestReapRefusesInterruptedPartialProcessList(t *testing.T) {
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Fatal(err)
@@ -628,15 +629,18 @@ func TestReapRefusesTimedOutPartialProcessList(t *testing.T) {
 	// End the scan once the command has printed, rather than after a fixed
 	// time: a busy machine can need over a second just to start the script.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	var watch sync.WaitGroup
+	defer watch.Wait()
 	defer cancel()
-	go func() {
+	watch.Go(func() {
 		for ctx.Err() == nil {
 			if _, err := os.Stat(filepath.Join(bin, "emitted")); err == nil {
 				cancel()
+				return
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-	}()
+	})
 	err = c.ReapContext(ctx, filepath.Join(base, "worker"))
 	if _, statErr := os.Stat(os.Getenv("EMITTED")); statErr != nil {
 		t.Fatalf("probe never emitted its partial result: %v", statErr)
