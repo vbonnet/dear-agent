@@ -57,6 +57,9 @@ Use the label to stop every loop: a cloud session cannot read the variable.
   does, get a Codex review and a Gemini review of the PR's current commit. When
   neither has an open finding, checks are green and threads are resolved, mark
   it ready and merge it with `safe-merge --pr <number>`, via the normal gate.
+  CI doesn't test drafts on macOS, so `Build & Test (macos-latest)` is missing
+  there. Mark the PR ready without it. That starts CI again with macOS, and the
+  PR can merge once that passes.
   Any agent may do this for any routine PR, not only its author. An update from
   the target branch that leaves the PR's own diff unchanged keeps its reviews.
   A PR pointed at another branch, or whose target branch was force-pushed,

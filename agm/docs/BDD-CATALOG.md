@@ -916,6 +916,17 @@ rather than a Claude-only accounting path.
 - Only backticked repository paths are read as claims.
 - A claim about a missing artifact is reported as a finding.
 
+### Vulnerability Policy Audit
+
+**File:** [`vulnerability_policy.feature`](../test/bdd/features/vulnerability_policy.feature)
+
+**Drives:** the severity policy, fourteen-day MEDIUM deadline and input
+validation in `cmd/vulnerability-policy`.
+
+**Key scenarios:**
+- Severity and the fourteen-day MEDIUM deadline decide the outcome.
+- Invalid or incomplete input exits as invalid input.
+
 ### CI Health Escape Analysis
 
 **File:** [`ci_health_escape_analysis.feature`](../test/bdd/features/ci_health_escape_analysis.feature)

@@ -48,9 +48,13 @@ Required-status workflow. Core test jobs:
   save: daily, from scratch, and when `go.sum` changes. A pure documentation PR
   skips these jobs, because it cannot change what they produce. A push to `main`
   skips the macOS shards when exactly the same files passed them on the merged
-  PR; the daily run always covers both systems.
+  PR; the daily run always covers both systems. A draft runs on Linux only.
+  Marking it ready starts CI again with macOS, and so does every push after
+  that. To test a draft on macOS, start the workflow by hand on its branch.
 - **Build & Test** — the two required contexts. It always runs and passes only
-  when every shard passed or nothing that builds had changed.
+  when every shard passed or nothing that builds had changed. On a draft,
+  `Build & Test (macos-latest)` is missing, not skipped: a missing required
+  check blocks the merge, and a skipped one doesn't.
 - **CI Gateway** — aggregate summary of the path-scoped jobs, and a **required
   status check** (`.github/rulesets/main.json`). Fails if any upstream job
   failed or was cancelled, and *also* fails if a job was skipped when the
