@@ -7,6 +7,7 @@
 # RELATED-SPEC: cmd/structural-health/SPEC.md
 # RELATED-SPEC: cmd/src-health/SPEC.md
 # RELATED-SPEC: cmd/gemini-review-request/SPEC.md
+# RELATED-SPEC: cmd/cloud-gemini-review/SPEC.md
 Feature: Quality command guardrails
   Repo quality and SPEC/BDD command packages should carry executable SPEC
   traceability because they enforce the same quality gates that protect parity
@@ -28,6 +29,7 @@ Feature: Quality command guardrails
       | cmd/structural-health     |
       | cmd/src-health            |
       | cmd/gemini-review-request |
+      | cmd/cloud-gemini-review   |
 
   Scenario: Repo health follows tag-free BDD enforcement
     When repo health measures executable BDD discovery
