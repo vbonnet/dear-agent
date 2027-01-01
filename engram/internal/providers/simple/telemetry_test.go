@@ -2,12 +2,41 @@ package simple
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/vbonnet/dear-agent/engram/internal/consolidation"
 	"github.com/vbonnet/dear-agent/internal/telemetry"
 )
+
+func TestMissingNamespaceReportsMissingMemory(t *testing.T) {
+	provider := &SimpleFileProvider{storagePath: t.TempDir()}
+	ns := []string{"missing"}
+	for op, mutate := range map[string]func(context.Context) error{
+		"update": func(ctx context.Context) error {
+			return provider.UpdateMemory(ctx, ns, "note", consolidation.MemoryUpdate{})
+		},
+		"delete": func(ctx context.Context) error {
+			return provider.DeleteMemory(ctx, ns, "note")
+		},
+	} {
+		t.Run(op, func(t *testing.T) {
+			recorder := &mockTelemetryRecorder{}
+			err := mutate(consolidation.WithTelemetryRecorder(t.Context(), recorder))
+			if !errors.Is(err, consolidation.ErrNotFound) {
+				t.Fatalf("missing memory: %v", err)
+			}
+			if len(recorder.events) != 1 {
+				t.Fatalf("expected one event, got %d", len(recorder.events))
+			}
+			event := recorder.events[0].data
+			if event["success"] != false || event["error_msg"] != consolidation.ErrNotFound.Error() {
+				t.Errorf("missing memory telemetry = %v", event)
+			}
+		})
+	}
+}
 
 // mockTelemetryRecorder implements TelemetryRecorder for testing
 type mockTelemetryRecorder struct {
