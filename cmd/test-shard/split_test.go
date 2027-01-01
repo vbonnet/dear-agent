@@ -272,7 +272,7 @@ func TestWorkflowRunsEveryShardOnce(t *testing.T) {
 	}
 	// tested-on-pr is skipped on a pull request, so its answer is empty there.
 	// Then a draft runs on Linux, and everything else on both systems.
-	if got, want := job.Strategy.Matrix.OS.Value, `${{ fromJSON(needs.tested-on-pr.outputs.systems || github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}`; got != want {
+	if got, want := job.Strategy.Matrix.OS.Value, `${{ fromJSON(needs.tested-on-pr.outputs.systems || needs.still-draft.outputs.draft == 'true' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}`; got != want {
 		t.Errorf("the shards run on %q, want %q", got, want)
 	}
 	if got, want := wf.Jobs["tested-on-pr"].If, "github.event_name == 'push' && github.ref == 'refs/heads/main'"; got != want {

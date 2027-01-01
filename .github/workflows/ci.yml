@@ -47,6 +47,14 @@ jobs:
     name: Change Detection
     uses: ./.github/workflows/changed-paths.yml
 
+  # Skipped unless the event says draft. Only the answer 'true' leaves macOS out.
+  still-draft:
+    name: Draft State
+    if: github.event.pull_request.draft
+    uses: ./.github/workflows/draft-state.yml
+    permissions:
+      pull-requests: read
+
   # A merge pushes the files that its pull request passed with, and Macs are
   # scarce: GitHub runs 5 at once for this account. This job asks GitHub whether
   # these exact files passed every macOS test on the pull request. If it can't
@@ -80,7 +88,7 @@ jobs:
 
   ci:
     name: Tests (${{ matrix.os }}, ${{ matrix.shard }} of 2)
-    needs: [changes, tested-on-pr]
+    needs: [changes, tested-on-pr, still-draft]
     # Scoped at the job level: none of these check names is required, so a
     # documentation PR takes no runner. `build-and-test` below reports the
     # required contexts. See ADR-039 for the `!cancelled()` and
@@ -105,7 +113,7 @@ jobs:
         # Both systems, unless this is a push of files that passed on macOS or a
         # draft. Most runs are for drafts, and they kept pull requests that could
         # merge waiting hours for a Mac.
-        os: ${{ fromJSON(needs.tested-on-pr.outputs.systems || github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
+        os: ${{ fromJSON(needs.tested-on-pr.outputs.systems || needs.still-draft.outputs.draft == 'true' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
         # cmd/test-shard splits the packages, and every package is in exactly
         # one shard. The last shard also runs the steps that don't test.
         # GitHub runs at most 5 macOS jobs at once for this account, so a third
@@ -261,7 +269,7 @@ jobs:
   # check says which one it was.
   build-and-test:
     name: Build & Test (${{ matrix.os }})
-    needs: [changes, ci]
+    needs: [changes, ci, still-draft]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -271,7 +279,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         # A draft has no macOS result to report. Its required check has to stay
         # missing, because GitHub counts a skipped one as passed.
-        exclude: ${{ fromJSON(github.event.pull_request.draft && '[{"os":"macos-latest"}]' || '[]') }}
+        exclude: ${{ fromJSON(needs.still-draft.outputs.draft == 'true' && '[{"os":"macos-latest"}]' || '[]') }}
     steps:
       - name: Report the test shards
         env:

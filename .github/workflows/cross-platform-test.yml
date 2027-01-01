@@ -35,8 +35,18 @@ env:
   GIT_TERMINAL_PROMPT: "0"
 
 jobs:
+  # Skipped unless the event says draft. Only the answer 'true' leaves macOS out.
+  still-draft:
+    name: Draft State
+    if: github.event.pull_request.draft
+    uses: ./.github/workflows/draft-state.yml
+    permissions:
+      pull-requests: read
+
   unix:
     name: Clean Install (${{ matrix.os }})
+    needs: still-draft
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -44,7 +54,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         # A draft doesn't use a Mac; marking it ready starts this again.
-        exclude: ${{ fromJSON(github.event.pull_request.draft && '[{"os":"macos-latest"}]' || '[]') }}
+        exclude: ${{ fromJSON(needs.still-draft.outputs.draft == 'true' && '[{"os":"macos-latest"}]' || '[]') }}
 
     steps:
       - name: Checkout (clean)

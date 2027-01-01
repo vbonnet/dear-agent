@@ -50,7 +50,9 @@ Required-status workflow. Core test jobs:
   skips the macOS shards when exactly the same files passed them on the merged
   PR; the daily run always covers both systems. A draft runs on Linux only.
   Marking it ready starts CI again with macOS, and so does every push after
-  that. To test a draft on macOS, start the workflow by hand on its branch.
+  that. The event can be out of date, so for a draft CI asks GitHub again
+  (`draft-state.yml`), and runs macOS too when it gets no answer. To test a
+  draft on macOS, start the workflow by hand on its branch.
 - **Build & Test** — the two required contexts. It always runs and passes only
   when every shard passed or nothing that builds had changed. On a draft,
   `Build & Test (macos-latest)` is missing, not skipped: a missing required
