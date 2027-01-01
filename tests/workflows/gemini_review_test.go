@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,23 +15,7 @@ import (
 // Replay the workflow's real shell and jq against GitHub review pages. Only
 // the network boundary is replaced, so the verdict is the Actions step output.
 func TestGeminiFallbackAttestation(t *testing.T) {
-	raw, err := os.ReadFile("../../.github/workflows/gemini-review.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wf workflowFile
-	if err := yaml.Unmarshal(raw, &wf); err != nil {
-		t.Fatal(err)
-	}
-	var script string
-	for _, step := range wf.Jobs["review"].Steps {
-		if step.ID == "attestation" {
-			script = step.Run
-		}
-	}
-	if script == "" {
-		t.Fatal("missing review attestation step")
-	}
+	script := geminiStep(t, "attestation")
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq is required on hosted runners")
 	}
@@ -46,11 +31,16 @@ func TestGeminiFallbackAttestation(t *testing.T) {
 		valid                                           bool
 	}{
 		{"current Agy", "owner", head, "COMMENTED", body, agy, true},
+		// The form docs/policies/autonomous-merge.ai.md asks for.
+		{"agent's review", "owner", head, "COMMENTED", strings.Replace(body, "Gemini quota fallback attestation", "Gemini review", 1), agy, true},
+		{"another heading", "owner", head, "COMMENTED", strings.Replace(body, "Gemini quota fallback attestation", "Codex review", 1), agy, false},
 		{"second approved model", "owner", head, "COMMENTED", strings.Replace(body, agy, "gemini-4-neon-medium", 1), agy + ",gemini-4-neon-medium", true},
 		{"model prefix", "owner", head, "COMMENTED", body, agy + "er,gemini-4-neon-medium", false},
 		{"spaced allowlist", "owner", head, "COMMENTED", body, "gemini-4-neon-medium, " + agy + "\n", true},
 		{"web line endings", "owner", head, "COMMENTED", strings.ReplaceAll(strings.Replace(body, model, "Gemini Flash-Lite web", 1), "\n", "\r\n"), "", true},
 		{"web", "owner", head, "COMMENTED", strings.Replace(body, model, "Gemini Flash-Lite web", 1), agy, true},
+		{"Google's cloud", "owner", head, "COMMENTED", strings.Replace(body, model, "Gemini Pro via Antigravity cloud", 1), "", true},
+		{"weaker model in Google's cloud", "owner", head, "COMMENTED", strings.Replace(body, model, "Gemini Flash via Antigravity cloud", 1), agy, false},
 		{"unconfigured Agy", "owner", head, "COMMENTED", body, "", false},
 		{"changed Agy model", "owner", head, "COMMENTED", strings.Replace(body, agy, "gemini-4-carbon-high", 1), "gemini-4-carbon-high", true},
 		{"non-Gemini model", "owner", head, "COMMENTED", strings.Replace(body, agy, "other-model", 1), "other-model", false},
@@ -95,4 +85,66 @@ func TestGeminiFallbackAttestation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A list that can't be read must fail the run. Taken for "no review", it would
+// put a reviewed commit back to waiting.
+func TestGeminiReviewListFailureFailsTheRun(t *testing.T) {
+	script := geminiStep(t, "attestation")
+	for name, gh := range map[string]string{
+		"refused":  "echo '[]'; return 1",
+		"not JSON": "echo 'Bad gateway'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "output")
+			cmd := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", "gh() { "+gh+"; }\n"+script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
+			if log, err := cmd.CombinedOutput(); err == nil {
+				t.Errorf("the step passed: %s", log)
+			}
+			if got, _ := os.ReadFile(out); len(got) != 0 {
+				t.Errorf("the step reported %q", got)
+			}
+		})
+	}
+}
+
+func TestGeminiStatusWaitsForTheReview(t *testing.T) {
+	script := geminiStep(t, "status")
+	for valid, state := range map[string]string{"true": "success", "false": "pending", "": "pending"} {
+		t.Run("valid="+valid, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", "gh() { printf '%s\n' \"$@\"; }\n"+script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_REPOSITORY=owner/repo", "HEAD_SHA=abc", "VALID=" + valid}
+			raw, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("status step failed: %v\n%s", err, raw)
+			}
+			sent := strings.Split(string(raw), "\n")
+			for _, want := range []string{"repos/owner/repo/statuses/abc", "context=Gemini Review", "state=" + state} {
+				if !slices.Contains(sent, want) {
+					t.Errorf("sent %q, want it to hold %q", sent, want)
+				}
+			}
+		})
+	}
+}
+
+// geminiStep returns the shell that the workflow runs in one step.
+func geminiStep(t *testing.T, id string) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../.github/workflows/gemini-review.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf workflowFile
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range wf.Jobs["review"].Steps {
+		if step.ID == id && step.Run != "" {
+			return step.Run
+		}
+	}
+	t.Fatalf("the workflow has no step %q", id)
+	return ""
 }
