@@ -97,6 +97,7 @@ func RegisterScenarioDefinitions(ctx *godog.ScenarioContext) {
 	steps.RegisterStallDetectionSteps(ctx)
 	steps.RegisterTestSupportPackageGuardrailSteps(ctx)
 	steps.RegisterAgySavedSessionDiscoverySteps(ctx)
+	steps.RegisterAgyPermissionGateSteps(ctx)
 	steps.RegisterClaudeSandboxTrustSteps(ctx)
 	steps.RegisterHarnessParitySteps(ctx)
 	steps.RegisterHarnessSpecGuardrailSteps(ctx)
