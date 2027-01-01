@@ -20,7 +20,11 @@ binaries.
 
 **OTEL-LOCAL-04** When `up` cannot find a Jaeger binary and `--fetch` is not set, the command shall return an install hint for the current platform.
 
-**OTEL-LOCAL-05** When `up --fetch` is used, the command shall download the pinned Jaeger release asset and its checksum, verify SHA-256, extract the `jaeger` binary, and mark it executable.
+**OTEL-LOCAL-05** When `up --fetch` cannot find a local Jaeger binary, the command shall download the selected release archive (the pinned version by default) and the platform SHA-256 manifest named `jaeger-<version>-<goos>-<goarch>.sha256sum.txt` (omit the leading `v` from the release tag), verify the extracted `jaeger` binary against its manifest entry, and install it as an executable only after that check passes.
+
+**OTEL-LOCAL-12** When the extracted binary fails checksum verification, the command shall discard the unverified download and leave the launch path unchanged.
+
+**OTEL-LOCAL-13** When `up --fetch` stages the extracted binary for verification, the command shall use a staging path unique to that invocation and shall make the staged binary executable before atomically moving it to the cache path, so concurrent fetches cannot publish bytes another invocation verified and an interrupted install cannot publish a non-executable binary.
 
 **OTEL-LOCAL-06** When a collector is already alive on the Jaeger UI port, the command shall reuse it and print the OTLP environment export.
 
@@ -36,4 +40,5 @@ binaries.
 
 ## BDD Traceability
 
-- `agm/test/bdd/features/observability_package_guardrails.feature` enforces that this command keeps co-located SPEC coverage.
+- Feature: `agm/test/bdd/features/observability_package_guardrails.feature`
+- Package tests: `cmd/otel-local/main_test.go` checks the release manifest, overlapping installations, and cache contents after accepted and rejected downloads.
