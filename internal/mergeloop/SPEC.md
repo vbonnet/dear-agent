@@ -45,7 +45,7 @@ per pass, tracks bounded repair attempts, and records durable audit evidence.
 
 **MLP-18** If a rebase attempt fails, then the driver shall not start the rebase cooldown or count the attempt as progress, and shall retry only after a failure backoff that doubles per consecutive failure up to a cap; a successful rebase shall clear that backoff.
 
-**MLP-27** Where an update limit above zero is set, while that many pull requests were updated within the rebase cooldown or a merge has already been handed to the merger in the pass, the driver shall hold further updates of behind pull requests for a later pass, audit `update_slot_held`, and shall neither escalate the held pull requests nor count them as stalled, since a merge puts every other updated pull request behind again and wastes its CI run.
+**MLP-27** Where an update limit above zero is set, the driver shall reserve one slot per successful update through cooldown, extend it for an unconfirmed head or pending, missing or unreadable required checks until two hours from completion of the update request if later, and report expiry once without restarting that run. A known replacement, draft, retarget or departure ends the reservation. The driver shall defer other updates at capacity or after a merge attempt in the pass, audit `update_slot_held` and neither escalate nor count a PR as stalled just for waiting its turn.
 
 **MLP-28** The driver shall drive pull requests that are current with the base before those behind it, and shall update the behind ones least recently updated first and lowest number first among equals, so a pull request that keeps falling behind cannot keep the others waiting.
 

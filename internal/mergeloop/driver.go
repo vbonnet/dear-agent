@@ -140,10 +140,7 @@ type Deps struct {
 }
 
 // DefaultRebaseCooldown is the default minimum delay between two rebases of the
-// same PR. It is sized above the slowest required check in this repository
-// (Build & Test (ubuntu-latest), measured at ~23 minutes) so that a rebase the
-// loop performs has time to produce a verdict before the loop considers
-// rebasing again.
+// same PR. Required checks can take longer.
 const DefaultRebaseCooldown = 30 * time.Minute
 
 // DefaultRebaseFailureBackoff is the default wait before retrying a rebase
@@ -175,8 +172,7 @@ type Driver struct {
 	// to finish, the PR is reset before it can ever present a green, up-to-date
 	// check set, and it can never merge no matter how many ticks run.
 	//
-	// The cooldown must therefore exceed the slowest required check. Zero
-	// disables it and restores the previous rebase-every-tick behaviour.
+	// Zero disables the timer. The update limit also observes required CI.
 	RebaseCooldown time.Duration
 
 	// RebaseFailureBackoff is the wait before retrying a rebase that failed.
@@ -186,9 +182,8 @@ type Driver struct {
 	RebaseFailureBackoff time.Duration
 
 	// MaxUpdatesInFlight caps how many behind PRs are brought up to date at a
-	// time: ones updated within RebaseCooldown count, since their CI is still
-	// running. Zero turns the limit off, and with it the hold on updates after
-	// a merge in the same pass.
+	// time. A pending run can hold its slot beyond the cooldown (MLP-27).
+	// Zero disables the cap and the hold after a merge in the same pass.
 	MaxUpdatesInFlight int
 
 	// CIPendingThreshold bounds how long a PR may wait in CI_PENDING before a
@@ -297,7 +292,7 @@ func (d *Driver) Tick(ctx context.Context) (TickResult, error) {
 	}
 
 	now := d.now()
-	res.updatesInFlight = d.updatesInFlight(prs, now)
+	d.planUpdates(prs, now, &res)
 	for _, pr := range d.orderForUpdates(prs) {
 		if ctx.Err() != nil {
 			break // Persist completed updates before returning the cancellation.
@@ -361,6 +356,11 @@ func (d *Driver) drivePR(ctx context.Context, pr PR, res *TickResult) State {
 	}
 
 	cls := d.Policy.Classify(pr, rec.AgentAttempts, agentActive)
+	// Freeing capacity for another PR must not restart this run.
+	if d.MaxUpdatesInFlight > 0 && (rec.UpdateState == waiting || rec.UpdateState == released) &&
+		(cls.State == StateBehind || cls.State == StateGreen) {
+		cls = Classification{StateCIPending, "waiting for checks on the updated head"}
+	}
 
 	// Start (or stop) the stall clock BEFORE evaluating it, so a PR that has
 	// only just become actionable is measured from now rather than from
@@ -605,7 +605,7 @@ func (d *Driver) doRebase(ctx context.Context, pr PR, now time.Time, res *TickRe
 		d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "update_slot_held", Detail: why})
 		return true
 	}
-	err := d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
+	err := d.update(ctx, pr)
 	if err != nil {
 		if ctx.Err() != nil {
 			d.audit(AuditEvent{PR: pr.Number, State: StateBehind, Action: "rebase_interrupted", Detail: ctx.Err().Error()})
@@ -859,6 +859,9 @@ func isSpawnUnavailable(err error) bool { return errors.Is(err, ErrSpawnUnavaila
 // appendAudit writes one JSONL line to the merge-loop audit log, mirroring the
 // safe-merge audit convention.
 func appendAudit(ev AuditEvent) {
+	if ev.Action == "update_slot_released" {
+		fmt.Fprintf(os.Stderr, "mergeloop %s PR #%d %s: %s\n", ev.Repo, ev.PR, ev.Action, ev.Detail)
+	}
 	dir := StateDir()
 	if d := os.Getenv("MERGELOOP_AUDIT_DIR"); d != "" {
 		dir = d

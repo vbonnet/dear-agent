@@ -13,6 +13,26 @@ import (
 	"unicode/utf8"
 )
 
+func runStreaming(ctx context.Context, timeout time.Duration, log io.Writer, name string, args ...string) error {
+	return runWithOutput(ctx, timeout, log, os.Stdout, name, args...)
+}
+
+func TestRebaseHead(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\ntest \"$SAFE_REBASE_PRINT_HEAD\" = 1 || exit 13\necho \"$RESULT\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "safe-rebase"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	sha := strings.Repeat("b", 40)
+	for out, want := range map[string]string{sha: sha, "": "", "old wrapper": ""} {
+		t.Setenv("RESULT", out)
+		if got, err := (&safeRebaser{}).RebaseHead(t.Context(), "example/fixture", 73); err != nil || got != want {
+			t.Errorf("result %q: %q, %v", out, got, err)
+		}
+	}
+}
+
 // Run the actual adapter against a local executable. Its only inputs are
 // the PR-mode arguments and this test's synthetic stderr and exit status.
 func runFixtureRebase(t *testing.T, status, message string) error {

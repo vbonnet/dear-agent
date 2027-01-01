@@ -315,9 +315,14 @@ func ghJSON(ctx context.Context, timeout time.Duration, args []string) ([]byte, 
 type safeRebaser struct{ dryRun bool }
 
 func (s *safeRebaser) Rebase(ctx context.Context, repo string, pr int) error {
+	_, err := s.RebaseHead(ctx, repo, pr)
+	return err
+}
+
+func (s *safeRebaser) RebaseHead(ctx context.Context, repo string, pr int) (string, error) {
 	if s.dryRun {
 		fmt.Printf("  [dry-run] would rebase PR #%d\n", pr)
-		return nil
+		return "", nil
 	}
 	// Rebase only through safe-rebase's PR mode, which carries the head SHA it
 	// read as the expected head and refuses forks, protected heads and
@@ -325,9 +330,15 @@ func (s *safeRebaser) Rebase(ctx context.Context, repo string, pr int) error {
 	// it rebased whatever head was current, unguarded.
 	path, err := exec.LookPath("safe-rebase")
 	if err != nil {
-		return fmt.Errorf("safe-rebase not installed (go install ./cmd/safe-rebase): %w", err)
+		return "", fmt.Errorf("safe-rebase not installed (go install ./cmd/safe-rebase): %w", err)
 	}
-	return runStreaming(ctx, 90*time.Second, os.Stderr, path, safeRebaseArgs(repo, pr)...)
+	var output stderrCapture
+	err = runWithOutput(ctx, 90*time.Second, os.Stderr, &output, path, safeRebaseArgs(repo, pr)...)
+	head := strings.TrimSpace(string(output.buf))
+	if output.truncated || (len(head) != 40 && len(head) != 64) || strings.Trim(head, "0123456789abcdef") != "" {
+		head = ""
+	}
+	return head, err
 }
 
 // safeRebaseArgs is mergeloop's invocation contract with safe-rebase's PR
@@ -520,12 +531,12 @@ func (a *agmSpawner) Spawn(ctx context.Context, req mergeloop.AgentRequest) (str
 
 // ---- shared helpers ----
 
-func runStreaming(ctx context.Context, timeout time.Duration, log io.Writer, name string, args ...string) error {
+func runWithOutput(ctx context.Context, timeout time.Duration, log, output io.Writer, name string, args ...string) error {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, name, args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	cmd.Stdout = os.Stdout
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "SAFE_REBASE_PRINT_HEAD=1")
+	cmd.Stdout = output
 	// Keep the live log and a bounded diagnostic for the audit record.
 	// A descendant can retain the pipe after the direct child exits.
 	cmd.WaitDelay = time.Second

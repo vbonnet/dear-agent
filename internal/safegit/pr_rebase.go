@@ -34,6 +34,8 @@ type PRRebaseResult struct {
 	// AlreadyCurrent means that the head holds the base's newest commit, so
 	// nothing was requested. Only a session without GraphQL looks first.
 	AlreadyCurrent bool
+	// ResultHead is empty when GitHub has yet to report the new head.
+	ResultHead string
 }
 
 // GHRunner runs one gh command and returns its stdout. It is a seam for tests.
@@ -110,12 +112,24 @@ func SafeRebasePR(ctx context.Context, cfg PRRebaseConfig, run GHRunner) (*PRReb
 		return res, nil
 	}
 
-	if _, err := run(ctx, "api", "graphql",
+	out, err = run(ctx, "api", "graphql",
 		"-f", "query="+updateBranchRebaseMutation,
 		"-f", "pr="+pr.NodeID,
-		"-f", "sha="+pr.Head.SHA); err != nil {
+		"-f", "sha="+pr.Head.SHA)
+	if err != nil {
 		appendRebaseAudit(pr.Head.Ref, pr.Base.Ref, "error", err.Error(), nil)
 		return res, fmt.Errorf("GitHub refused to rebase PR #%d (conflict, moved head, or API error): %w", cfg.PR, err)
+	}
+	// A missing or stale result must never trigger another mutation.
+	var reply struct {
+		Data struct {
+			UpdatePullRequestBranch struct{ PullRequest struct{ HeadRefOid string } }
+		}
+	}
+	if json.Unmarshal(out, &reply) == nil {
+		if h := reply.Data.UpdatePullRequestBranch.PullRequest.HeadRefOid; validGitOID(h) && h != res.HeadSHA {
+			res.ResultHead = h
+		}
 	}
 	res.Updated = true
 	appendRebaseAudit(pr.Head.Ref, pr.Base.Ref, "pr_rebased",
@@ -140,6 +154,7 @@ func mergeBaseIntoPR(ctx context.Context, cfg PRRebaseConfig, res *PRRebaseResul
 	}
 	if current {
 		res.AlreadyCurrent = true
+		res.ResultHead = res.HeadSHA
 		return nil
 	}
 	if cfg.DryRun {

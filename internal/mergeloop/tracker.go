@@ -26,6 +26,11 @@ type PRRecord struct {
 	// also clearing an unrelated stall escalation.
 	EscalationKind string    `json:"escalation_kind,omitempty"`
 	LastRebaseAt   time.Time `json:"last_rebase_at,omitzero"`
+	// An empty state is a tracker written before update slots tracked CI.
+	UpdateState string `json:"update_state,omitempty"`
+	UpdateHead  string `json:"update_head,omitempty"`
+	UpdateFrom  string `json:"update_from,omitempty"`
+	UpdateBase  string `json:"update_base,omitempty"`
 	// RebaseFailures counts consecutive failed rebase attempts since the last
 	// successful one; LastRebaseFailAt is when the latest of them failed.
 	RebaseFailures   int       `json:"rebase_failures,omitempty"`
@@ -70,7 +75,18 @@ func LoadTracker(repo, path string) (*Tracker, error) {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, fmt.Errorf("parsing tracker state %s: %w", path, err)
 	}
-	if recs, ok := stored[repo]; ok && recs != nil {
+	if stored == nil {
+		return nil, fmt.Errorf("null tracker state in %s", path)
+	}
+	if recs, ok := stored[repo]; ok {
+		if recs == nil {
+			return nil, fmt.Errorf("null tracker state for %s", repo)
+		}
+		for n, r := range recs {
+			if r == nil || r.Number != n || (r.UpdateState != "" && r.LastRebaseAt.IsZero()) {
+				return nil, fmt.Errorf("invalid tracker record for PR #%d", n)
+			}
+		}
 		t.records = recs
 	}
 	return t, nil
@@ -302,6 +318,9 @@ func (t *Tracker) Save() error {
 		if err := json.Unmarshal(data, &stored); err != nil {
 			return fmt.Errorf("parsing existing tracker state %s: %w", t.path, err)
 		}
+	}
+	if stored == nil {
+		return fmt.Errorf("null tracker state in %s", t.path)
 	}
 	stored[t.repo] = t.records
 	data, err := json.MarshalIndent(stored, "", "  ")

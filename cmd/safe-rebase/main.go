@@ -147,6 +147,9 @@ func run(argv []string) error {
 		if err != nil {
 			return err
 		}
+		if os.Getenv("SAFE_REBASE_PRINT_HEAD") == "1" && res.ResultHead != "" {
+			fmt.Println(res.ResultHead)
+		}
 		switch {
 		case res.AlreadyCurrent:
 			fmt.Fprintf(os.Stderr, "\nsafe-rebase: nothing to do — PR #%d (%s) already holds the newest %s\n", args.pr, res.HeadRef, res.BaseRef)

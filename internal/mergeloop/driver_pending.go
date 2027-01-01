@@ -7,8 +7,7 @@ import (
 )
 
 // DefaultCIPendingThreshold is the default bound on one uninterrupted
-// CI_PENDING wait before it is escalated. It is well above a normal full CI
-// run, so only a check that never starts or never finishes reaches it.
+// CI_PENDING wait before it is escalated. A busy runner queue can exceed it.
 const DefaultCIPendingThreshold = 2 * time.Hour
 
 // pendingEscalationKind owns escalations raised for an over-long CI wait, so
