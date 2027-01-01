@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"path"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -423,10 +424,12 @@ func markdownProseText(document ast.Node, content []byte) (string, error) {
 			prose.WriteByte('\n')
 			return ast.WalkSkipChildren, nil
 		case *ast.Link:
+			writeLinkTitle(&prose, typed.Title)
 			if isHTTPReference(string(typed.Destination)) {
 				return writeHTTPReference(&prose, node, typed.Destination, content), nil
 			}
 		case *ast.Image:
+			writeLinkTitle(&prose, typed.Title)
 			if isHTTPReference(string(typed.Destination)) {
 				return writeHTTPReference(&prose, node, typed.Destination, content), nil
 			}
@@ -451,6 +454,17 @@ func markdownProseText(document ast.Node, content []byte) (string, error) {
 	decoded := util.ResolveNumericReferences([]byte(prose.String()))
 	decoded = util.ResolveEntityNames(decoded)
 	return string(decoded), nil
+}
+
+// writeLinkTitle adds a link or image title to the prose, on its own line.
+// A title is visible text, so it gets the same check as a paragraph.
+func writeLinkTitle(prose *strings.Builder, title []byte) {
+	if len(title) == 0 {
+		return
+	}
+	prose.WriteByte('\n')
+	prose.Write(title)
+	prose.WriteByte('\n')
 }
 
 // writeHTTPReference records an HTTP link or image destination as a
@@ -509,7 +523,7 @@ func validateJSONSpecauditReferences(packagePath, value string, count *int) erro
 	if err := json.Unmarshal([]byte(value), &decoded); err != nil {
 		return fmt.Errorf("markdown payload %q contains an invalid JSON data block: %w", packagePath, err)
 	}
-	return walkJSONStrings(decoded, func(candidate string) error {
+	return walkJSONStringTokens(value, func(candidate string) error {
 		found, err := visitSpecauditReferences(packagePath, candidate, count, func(int) error { return nil })
 		if err != nil || found == 0 {
 			return err
@@ -521,32 +535,26 @@ func validateJSONSpecauditReferences(packagePath, value string, count *int) erro
 	})
 }
 
-func walkJSONStrings(value any, visit func(string) error) error {
-	switch typed := value.(type) {
-	case string:
-		return visit(typed)
-	case []any:
-		for _, element := range typed {
-			if err := walkJSONStrings(element, visit); err != nil {
-				return err
-			}
+// walkJSONStringTokens visits every string in a JSON value, keys included, in
+// source order. It reads tokens rather than a decoded map, because a map keeps
+// only the last value of a duplicate key, and an earlier value would go
+// unchecked.
+func walkJSONStringTokens(value string, visit func(string) error) error {
+	decoder := json.NewDecoder(strings.NewReader(value))
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
-	case map[string]any:
-		keys := make([]string, 0, len(typed))
-		for key := range typed {
-			keys = append(keys, key)
+		if err != nil {
+			return err
 		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if err := visit(key); err != nil {
-				return err
-			}
-			if err := walkJSONStrings(typed[key], visit); err != nil {
+		if text, ok := token.(string); ok {
+			if err := visit(text); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
 }
 
 func validateProseSpecauditReferences(packagePath, value string, count *int) error {
