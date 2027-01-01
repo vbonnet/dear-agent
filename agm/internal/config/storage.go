@@ -2,9 +2,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // GetStoragePath returns the physical storage root retained by Load.
@@ -150,6 +152,9 @@ func EnsureSymlinkBootstrap(cfg *Config) error {
 		return fmt.Errorf("failed to resolve retained storage path: %w", err)
 	}
 	dotfilePath := filepath.Join(homeDir, ".agm")
+	if err := checkStorageSeparation(dotfilePath, centralizedPath); err != nil {
+		return err
+	}
 
 	// Step 1: Check if dotfile path exists
 	info, err := os.Lstat(dotfilePath)
@@ -219,27 +224,24 @@ func migrateToSymlink(dotfilePath, centralizedPath string) error {
 		return fmt.Errorf("failed to backup dotfile: %w", err)
 	}
 
-	// Ensure centralized directory exists
-	if err := os.MkdirAll(centralizedPath, 0o700); err != nil {
-		// Rollback on failure
-		os.Rename(backupPath, dotfilePath)
-		return fmt.Errorf("failed to create centralized directory: %w", err)
+	// A shared destination may already hold other sessions.
+	var created []string
+	rollback := func(cause error) error {
+		for _, path := range slices.Backward(created) {
+			cause = errors.Join(cause, os.Remove(path))
+		}
+		return errors.Join(cause, os.Rename(backupPath, dotfilePath))
 	}
-
-	// Copy data from backup to centralized location
-	if err := copyDir(backupPath, centralizedPath); err != nil {
-		// Rollback on failure
-		os.RemoveAll(centralizedPath)
-		os.Rename(backupPath, dotfilePath)
-		return fmt.Errorf("failed to copy data to centralized location: %w", err)
+	if err := makeMigrationDir(centralizedPath, 0o700, &created); err != nil {
+		return rollback(fmt.Errorf("failed to create centralized directory: %w", err))
+	}
+	if err := copyDir(backupPath, centralizedPath, &created); err != nil {
+		return rollback(fmt.Errorf("failed to copy data to centralized location: %w", err))
 	}
 
 	// Create symlink
 	if err := os.Symlink(centralizedPath, dotfilePath); err != nil {
-		// Rollback on failure
-		os.RemoveAll(centralizedPath)
-		os.Rename(backupPath, dotfilePath)
-		return fmt.Errorf("failed to create symlink: %w", err)
+		return rollback(fmt.Errorf("failed to create symlink: %w", err))
 	}
 
 	// Success - keep backup for safety
@@ -247,8 +249,35 @@ func migrateToSymlink(dotfilePath, centralizedPath string) error {
 	return nil
 }
 
+// Record each successful mkdir in creation order, including missing parents.
+// A pre-existing or concurrently created directory belongs to someone else.
+func makeMigrationDir(path string, mode os.FileMode, created *[]string) error {
+	err := os.Mkdir(path, mode)
+	if parent := filepath.Dir(path); os.IsNotExist(err) && parent != path {
+		if err := makeMigrationDir(parent, 0o700, created); err != nil {
+			return err
+		}
+		err = os.Mkdir(path, mode)
+	}
+	if err == nil {
+		*created = append(*created, path)
+		return nil
+	}
+	if os.IsExist(err) {
+		if existing, statErr := os.Lstat(path); statErr == nil && existing.IsDir() {
+			return nil
+		}
+	}
+	return err
+}
+
 // copyDir recursively copies a directory
-func copyDir(src, dst string) error {
+func copyDir(src, dst string, created *[]string) error {
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -268,21 +297,20 @@ func copyDir(src, dst string) error {
 		dstPath := filepath.Join(dst, relPath)
 
 		if info.IsDir() {
-			return os.MkdirAll(dstPath, info.Mode())
+			return makeMigrationDir(dstPath, info.Mode(), created)
 		}
-
-		// Copy file
-		return copyFile(path, dstPath, info.Mode())
+		input, err := root.ReadFile(relPath)
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode())
+		if err != nil {
+			return err
+		}
+		*created = append(*created, dstPath)
+		_, err = out.Write(input)
+		return errors.Join(err, out.Close())
 	})
-}
-
-// copyFile copies a single file
-func copyFile(src, dst string, mode os.FileMode) error {
-	input, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dst, input, mode)
 }
 
 // VerifyStorageIntegrity checks that storage is configured correctly
