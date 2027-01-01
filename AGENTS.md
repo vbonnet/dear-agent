@@ -44,7 +44,9 @@ current code, and repair or quarantine the stale living document in scope.
    ```
 
 3. Treat `~/src/dear-agent` as a read-only source checkout. Create a branch in
-   `~/worktrees/dear-agent/` and make all edits there.
+   `~/worktrees/dear-agent/` and make all edits there. When its folders are gone
+   after a day unused, `git sparse-checkout disable` brings them back. Remove a
+   worktree you made only for a review or a test with `git worktree remove`.
 4. Use the canonical Wayfinder workflow for consequential work. Keep its run
    artifacts in a worktree created from the research repository identified by
    [`.dear-agent.yml`](.dear-agent.yml), never in this repository.
@@ -65,8 +67,7 @@ current code, and repair or quarantine the stale living document in scope.
   delivery gates (see
   [`harness-hygiene.ai.md`](docs/policies/harness-hygiene.ai.md) and
   [`definition-of-done.ai.md`](docs/policies/definition-of-done.ai.md)).
-  Without that lens and both gates, the tax is just paid by whoever debugs it
-  later.
+  Without that lens and both gates, whoever debugs it later just pays the tax.
 - Prefer deep modules and typed commands over long prompts, shell pipelines,
   or duplicated flag catalogs.
 - Use deterministic, positive enforcement: state what was attempted, the safe
@@ -138,8 +139,7 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
 - Rebase with `safe-rebase`, but not a draft just because it's behind (see the
   merge policy). Do not resolve semantic conflicts automatically.
 - Create or close PRs with `safe-pr` and an active Wayfinder project. If no
-  approved project exists, escalate with `agm escalate`; there is no bypass
-  mode.
+  approved project exists, use `agm escalate`; there is no bypass mode.
 - Read PR state and checks with the read-only GitHub commands. Diagnose any
   non-merging PR with `pr-blockers <number>` before other investigation; never
   guess at a merge blocker. After addressing a review thread's issue, any agent
