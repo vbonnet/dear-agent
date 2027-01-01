@@ -88,13 +88,27 @@ func (h *History) AppendEvent(eventType, phase string, data map[string]interface
 	}
 
 	// Open file with O_APPEND for concurrent-safe writes
-	file, err := os.OpenFile(h.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(h.path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to open history file: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 
-	// Write event as single line (JSON + newline)
+	// A legacy log may end in a complete event with no final newline.
+	// Include the separator in the same append as the new event.
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := file.ReadAt(last[:], info.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			jsonData = append([]byte{'\n'}, jsonData...)
+		}
+	}
 	if _, err := file.Write(append(jsonData, '\n')); err != nil {
 		return fmt.Errorf("failed to write event: %w", err)
 	}
