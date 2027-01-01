@@ -221,7 +221,14 @@ func (p *brokenMainPause) retired(ctx context.Context, workflow int64) bool {
 		State string `json:"state"`
 	}
 	err := p.get(ctx, &w, "api", fmt.Sprintf("repos/%s/actions/workflows/%d", p.repo, workflow))
-	return err == nil && w.State != "" && w.State != "active"
+	if err != nil {
+		return false
+	}
+	switch w.State {
+	case "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually":
+		return true
+	}
+	return false
 }
 
 // stillBroken returns those of r's failed jobs that no later run has cleared.
