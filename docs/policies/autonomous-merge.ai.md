@@ -90,8 +90,19 @@ decisions that are words rather than files, the `human_required` categories in
 - Get both reviews while the PR is still a draft: comment `@codex review`, and
   run Gemini yourself on the whole diff (`agy`), then post its result as a PR
   review that starts `Reviewed head: <sha>` and has the line
-  `Gemini verdict: clean` or `Gemini verdict: findings`. `gemini-review.yml`
-  and `external-pr-reviewer` skip drafts, so don't wait for them.
+  `Gemini verdict: clean` or `Gemini verdict: findings`. Don't wait for another
+  reviewer: `external-pr-reviewer` skips drafts, and `gemini-review.yml` never
+  runs Gemini. It sets the commit status "Gemini Review" once it finds a posted
+  review with these lines at the top:
+
+  ```text
+  Reviewed head: <full head SHA>
+
+  Gemini review
+  Reviewer: <model ID> via Agy
+  Input: complete exact diff
+  Base SHA: <full base SHA>
+  ```
 - Leave an unchanged draft alone while either review is outstanding. Update
   early only for a real conflict or if the author needs a specific base
   change, such as a fix for a failing check. Otherwise wait until the PR

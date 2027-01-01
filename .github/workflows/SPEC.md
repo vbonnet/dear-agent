@@ -22,7 +22,7 @@
 
 **DECL-WORKFLOW-09** When a workflow creates an issue carrying a label, the workflow shall first ensure that the label exists in the repository, so a missing label cannot stop the alert from being filed. It shall leave an existing label as it is, and a failure to create the label shall not stop the step from updating an existing issue.
 
-**DECL-WORKFLOW-10** When a Gemini quota fallback is claimed, the system shall accept only a nonempty review from the configured reviewer on the exact head that attests to the complete diff against the exact base and names the supported web reviewer or an explicitly allowed Gemini model in Agy, whether its heading is the quota fallback attestation or the Gemini review that agents post on a draft, and shall run the check again when such a review is submitted, edited or dismissed.
+**DECL-WORKFLOW-10** When a pull request or one of its reviews changes, the system shall set the commit status "Gemini Review" of the head to success if Gemini has reviewed that commit and to pending otherwise. It shall count only a nonempty review from the configured reviewer on the exact head that attests to the complete diff against the exact base and names the supported web reviewer, Gemini Pro in Google's Antigravity cloud, or an explicitly allowed Gemini model in Agy. It shall not call Gemini itself, and shall fail without setting the status when it can't read the reviews.
 
 **DECL-WORKFLOW-17** When a cross-platform clean install starts, the system shall supersede an older run only for the same pull request and keep unrelated pull requests, scheduled runs and manual dispatches independent.
 
@@ -44,7 +44,7 @@
   harness; deterministic Bats fixtures and workflow-source checks exercise the
   observable result protocol.
 - Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.
-- Gemini fallback (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` exercises the review step with paginated GitHub responses.
+- Gemini review status (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` runs the workflow's shell on paginated GitHub responses, on unreadable ones, and for each status.
 - Test shards (DECL-WORKFLOW-18): `cmd/test-shard/split_test.go` compares the workflow's matrix with the split and runs the reporting step on each outcome.
 - Macs for ready pull requests (DECL-WORKFLOW-19): `tests/workflows/mac_runners_test.go` works out each job's systems for a draft, a ready pull request and an event without one.
 - Clean-install scheduling (DECL-WORKFLOW-17) is exercised by `tests/workflows/cross_platform_test.go` with the workflow's actual event filters and group expression.
