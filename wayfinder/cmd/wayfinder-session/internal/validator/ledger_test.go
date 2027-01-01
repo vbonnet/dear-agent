@@ -1,10 +1,14 @@
 package validator
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/pkg/reviewpersona"
 )
 
 func TestGateLedgerStamp(t *testing.T) {
@@ -80,8 +84,9 @@ func TestUnknownLanguageTestsAreSkippedNotCounted(t *testing.T) {
 }
 
 func TestReviewGateSkipWithoutCredentialsIsRecorded(t *testing.T) {
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	// No backend resolved, the way Resolve answers when no login, key or
+	// Vertex project is set up.
+	withReview(t, nil, nil, nil)
 	l := &GateLedger{}
 	if err := ValidateGate(t.TempDir(), "PLAN", nil, l); err != nil {
 		t.Fatalf("ValidateGate: %v", err)
@@ -100,11 +105,13 @@ func TestReviewGateSkipWithoutCredentialsIsRecorded(t *testing.T) {
 }
 
 // TestAdvisoryReviewThatDidNotRunIsNotAPass pins that an advisory review
-// gate which lets completion through without a successful review (here the
-// review tool is missing, so no persona votes) is recorded as not passed.
+// gate which lets completion through without a successful review (here every
+// persona review breaks, so no persona votes) is recorded as not passed.
 func TestAdvisoryReviewThatDidNotRunIsNotAPass(t *testing.T) {
-	t.Setenv("ANTHROPIC_API_KEY", "test-key-not-used")
-	t.Setenv("PATH", t.TempDir())
+	withReview(t, []reviewpersona.Backend{reviewpersona.BackendAPI}, nil,
+		func(context.Context, string, string, string, string) (*Vote, error) {
+			return nil, errors.New("review crashed")
+		})
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "SPEC-solution-requirements.md"), []byte("# SPEC\n\nWhen X, the system shall Y.\n"), 0o600); err != nil {
 		t.Fatal(err)

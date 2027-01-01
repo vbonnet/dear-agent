@@ -87,8 +87,8 @@ func TestForceFlag(t *testing.T) {
 		// refspec, so a branch literally named `-f` is not a force flag.
 		{"dashdash then branch named -f is not force", []string{"origin", "--", "-f"}, "", false},
 		{"dashdash then cluster-shaped branch is not force", []string{"--", "origin", "-uf"}, "", false},
-		{"dashdash still blocks force refspec", []string{"--", "origin", "+main"}, "+main", true},
-		{"force before dashdash still blocks", []string{"-uf", "--", "origin", "main"}, "-uf", true},
+		{"force refspec detected after dashdash", []string{"--", "origin", "+main"}, "+main", true},
+		{"force flag detected before dashdash", []string{"-uf", "--", "origin", "main"}, "-uf", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestPushArgs_NoRepoDirOmitsDashC(t *testing.T) {
 }
 
 func TestPush_RejectsForceBeforeRunning(t *testing.T) {
-	// Force is rejected up front, so this never shells out to git.
+	// The protected destination must be rejected before git push starts.
 	err := Push("", []string{"--force", "origin", "main"}, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "protected/default") {
 		t.Fatalf("expected force rejection, got %v", err)
@@ -152,6 +152,7 @@ func TestForcePushViolation_AllowsFeatureBranches(t *testing.T) {
 		{"force-with-lease branch", []string{"--force-with-lease", "origin", "feature/rebased"}},
 		{"short force branch", []string{"-f", "origin", "fix/stale-pr"}},
 		{"force refspec to feature", []string{"origin", "+HEAD:refs/heads/feature/rebased"}},
+		{"force refspec after separator to feature", []string{"--", "origin", "+HEAD:refs/heads/feature/rebased"}},
 		{"implicit current feature", []string{"--force-with-lease", "origin"}},
 	}
 	for _, tc := range cases {
@@ -173,6 +174,7 @@ func TestForcePushViolation_BlocksProtectedBranches(t *testing.T) {
 		{"force master", []string{"--force-with-lease", "origin", "master"}},
 		{"force lease equals main", []string{"--force-with-lease=main", "origin"}},
 		{"force refspec to main", []string{"origin", "+HEAD:refs/heads/main"}},
+		{"force refspec after separator to main", []string{"--", "origin", "+HEAD:refs/heads/main"}},
 		{"mirror", []string{"--mirror"}},
 		{"implicit current main", []string{"--force-with-lease", "origin"}},
 	}

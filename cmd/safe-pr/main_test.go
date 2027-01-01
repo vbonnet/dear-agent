@@ -336,6 +336,8 @@ func TestRequestsDraft(t *testing.T) {
 		{args: []string{"-fd=false"}, want: false},
 		{args: []string{"-fd=true"}, want: true},
 		{args: []string{"-df=false"}, want: true},
+		{args: []string{"--draft", "-fd=false"}, want: false},
+		{args: []string{"--draft", "-dd=false"}, want: false},
 		{args: []string{"-dt", "title", "--draft=false"}, want: false},
 		{args: []string{"-td"}, want: false},
 		{args: []string{"-Rfoo/docs"}, want: false},
@@ -556,6 +558,7 @@ func TestPreflightGuardDirectory(t *testing.T) {
 }
 
 func TestRun_PreflightFail_BlocksPRCreate(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -575,6 +578,7 @@ func TestRun_PreflightFail_BlocksPRCreate(t *testing.T) {
 }
 
 func TestRun_PreflightPass_ProceedsToPRCreate(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -601,6 +605,7 @@ func TestRun_PreflightPass_ProceedsToPRCreate(t *testing.T) {
 }
 
 func TestRun_SkipPreflight_NoPreflightRun(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	bypassCreateWorktreeProtection(t)
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
@@ -635,6 +640,7 @@ func TestRun_SkipPreflight_NoPreflightRun(t *testing.T) {
 }
 
 func TestRun_CreateProtectsPreflightAndGitHubMutation(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	captureSafePRAudits(t)
 	t.Setenv("WAYFINDER_PROJECT_DIR", "")
 	dir := t.TempDir()
@@ -684,6 +690,7 @@ func TestRun_CreateProtectsPreflightAndGitHubMutation(t *testing.T) {
 }
 
 func TestRun_CreateAuditsFinalTransactionOutcome(t *testing.T) {
+	t.Chdir(riskBranch(t, "README.md"))
 	tests := []struct {
 		name      string
 		runAction bool

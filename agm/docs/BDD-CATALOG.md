@@ -577,6 +577,8 @@ policy persistence.
 - Every active harness has a permission policy target.
 - Resolved permission policy includes default and profile permissions.
 - The manifest records the resolved policy as the shared source of truth.
+- AGY sessions launched without prompts pass every tool call through AGM's
+  permission gate (`agm/internal/permissionparity/agygate`).
 
 **Why this matters:** Harnesses have different native permission features, so
 AGM must preserve one durable policy contract across them.
@@ -916,6 +918,17 @@ rather than a Claude-only accounting path.
 - Only backticked repository paths are read as claims.
 - A claim about a missing artifact is reported as a finding.
 
+### Vulnerability Policy Audit
+
+**File:** [`vulnerability_policy.feature`](../test/bdd/features/vulnerability_policy.feature)
+
+**Drives:** the severity policy, fourteen-day MEDIUM deadline and input
+validation in `cmd/vulnerability-policy`.
+
+**Key scenarios:**
+- Severity and the fourteen-day MEDIUM deadline decide the outcome.
+- Invalid or incomplete input exits as invalid input.
+
 ### CI Health Escape Analysis
 
 **File:** [`ci_health_escape_analysis.feature`](../test/bdd/features/ci_health_escape_analysis.feature)
@@ -951,6 +964,22 @@ policy packages.
 rebase, and stale-lock cleanup instead of raw mutation commands, and the full
 publication gate must recognize the Go toolchain's documented install
 locations.
+
+### safe-push Command Boundary
+
+**File:** [`safe_push_force_policy.feature`](../test/bdd/features/safe_push_force_policy.feature)
+
+**Drives:** argument validation and the force-push destination check in
+`cmd/safe-push`.
+
+**Key scenarios:**
+- Help succeeds, and a missing repository or a missing or invalid timeout is
+  rejected before git runs.
+- A force-push to a protected branch is refused, and a force-with-lease push
+  to an unprotected branch is allowed.
+
+**Why this matters:** safe-push is the wrapper agents use in place of raw
+`git push`, so its refusal of a protected force-push has to stay executable.
 
 ### Review Thread Reply Safety
 
