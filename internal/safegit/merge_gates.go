@@ -97,7 +97,8 @@ func checkCIGate(ctx context.Context, cfg MergeConfig, baseRef string) error {
 }
 
 // checkFreshnessGate is gate 5, the last provider read before the merge.
-func checkFreshnessGate(ctx context.Context, cfg MergeConfig, baseRef, headSHA string, stacked bool, lower []stackedPR) error {
+func checkFreshnessGate(ctx context.Context, cfg MergeConfig, gated gatedMerge) error {
+	baseRef, headSHA, stacked := gated.state.BaseRefName, gated.state.HeadRefOid, gated.stacked
 	// Gate 5: independently resolve the live base and prove it is an ancestor of
 	// the exact gated head. Running this last means a branch update and subsequent
 	// CI cycle are only ever requested for a PR that cleared every other gate.
@@ -111,7 +112,10 @@ func checkFreshnessGate(ctx context.Context, cfg MergeConfig, baseRef, headSHA s
 		if err != nil {
 			return err
 		}
-		return checkLowerFreshness(ctx, cfg.Repo, lower)
+		if err := gated.confirmReviewed(cfg.PRNumber, liveBase); err != nil {
+			return err
+		}
+		return checkLowerFreshness(ctx, cfg.Repo, gated)
 	}); err != nil {
 		if errors.Is(err, ErrBranchUpdateRequested) {
 			appendAuditEntry(cfg.Repo, cfg.PRNumber, "branch_update_requested",
@@ -194,4 +198,51 @@ func checkPullRequestGates(ctx context.Context, cfg MergeConfig, now time.Time) 
 		return attemptState, fmt.Errorf("provider-agreement gate: %w", err)
 	}
 	return attemptState, nil
+}
+
+// gatedMerge is what the gates before base freshness agreed to.
+type gatedMerge struct {
+	state   PRState
+	stacked bool
+	lower   []stackedPR // open pull requests that merge along with this one
+
+	// reviewed is the base and head the required personas read, by pull request.
+	// It is nil when no persona is required.
+	reviewed map[int]liveBaseSnapshot
+}
+
+// maxGatePasses bounds how often a new review sends checkGates back to the
+// start. The second pass finds that review on record, unless the pull request
+// changed meanwhile.
+const maxGatePasses = 3
+
+// checkGates runs every gate but base freshness, with the required personas
+// last, so a model is only asked about a merge that is otherwise ready. A
+// persona can read for minutes, in which a check can fail, a review thread can
+// open or a pull request can join the stack. So after a new review every gate
+// runs again.
+func checkGates(ctx context.Context, cfg MergeConfig, now time.Time) (gatedMerge, error) {
+	for range maxGatePasses {
+		var gated gatedMerge
+		var err error
+		if gated.state, err = checkPullRequestGates(ctx, cfg, now); err != nil {
+			return gated, err
+		}
+		// Runs before Gate 5 so no provider round trip separates the freshness
+		// proof from the merge. See resolveMergeTransport.
+		stackNumber, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
+		if err != nil {
+			return gated, err
+		}
+		gated.stacked = stackNumber != 0
+		if gated.lower, err = checkStackGate(ctx, cfg, now, stackNumber, gated.state.HeadRefOid); err != nil {
+			return gated, err
+		}
+		asked, err := checkPersonaGate(ctx, cfg, now, &gated)
+		if err != nil || !asked {
+			return gated, err
+		}
+		fmt.Fprintln(os.Stderr, "safe-merge: a persona has just read the changes; checking every gate again")
+	}
+	return gatedMerge{}, fmt.Errorf("%w: PR #%d kept changing while the personas were reading; retry", ErrPersonaGate, cfg.PRNumber)
 }

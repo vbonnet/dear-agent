@@ -130,9 +130,13 @@ func checkLowerStack(ctx context.Context, cfg MergeConfig, now time.Time, stackN
 // checkLowerFreshness proves that every lower pull request contains its base. It
 // goes from the top down, so that the lowest one, the only one on the target
 // branch, is compared with it by the last provider read before the merge.
-func checkLowerFreshness(ctx context.Context, repo string, lower []stackedPR) error {
-	for _, pr := range slices.Backward(lower) {
-		if _, err := checkBranchFreshness(ctx, pr.Number, repo, pr.baseRef, pr.Head.SHA, true); err != nil {
+func checkLowerFreshness(ctx context.Context, repo string, gated gatedMerge) error {
+	for _, pr := range slices.Backward(gated.lower) {
+		live, err := checkBranchFreshness(ctx, pr.Number, repo, pr.baseRef, pr.Head.SHA, true)
+		if err == nil {
+			err = gated.confirmReviewed(pr.Number, live)
+		}
+		if err != nil {
 			return fmt.Errorf("PR #%d below it: %w", pr.Number, err)
 		}
 	}

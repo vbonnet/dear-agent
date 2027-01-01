@@ -52,3 +52,4 @@ answered. Subscription logins keep costs down, and the API path stays supported.
 - Package tests: `pkg/reviewpersona/reviewpersona_test.go`
 - Registry: `pkg/reviewpersona/personas.yaml`
 - Consumer: the Wayfinder multi-persona gate, `wayfinder/cmd/wayfinder-session/internal/validator/multi_persona_gate.go`
+- Consumer: the required-persona merge gate, `internal/safegit/persona_review.go`

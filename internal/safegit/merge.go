@@ -269,6 +269,9 @@ func watchMergeWithAttempt(
 		if watchCtx.Err() != nil {
 			return contextResult(err)
 		}
+		if errors.Is(err, errPersonaReviewIncomplete) {
+			return err
+		}
 
 		// Watch retries gates. Once a merge request may have reached the
 		// provider, the transaction has already polled for confirmation.
@@ -342,24 +345,13 @@ func attemptMerge(ctx context.Context, cfg MergeConfig) (retErr error) {
 		span.End()
 	}()
 
-	attemptState, err := checkPullRequestGates(ctx, cfg, now)
+	gated, err := checkGates(ctx, cfg, now)
 	if err != nil {
 		return err
 	}
+	attemptState, stacked, lower := gated.state, gated.stacked, gated.lower
 	headInfo := prHeadResult{SHA: attemptState.HeadRefOid, Branch: attemptState.HeadRefName, Repo: attemptState.HeadRepo()}
-
-	// Runs before Gate 5 so no provider round trip separates the freshness
-	// proof from the merge. See resolveMergeTransport.
-	stackNumber, err := resolveMergeTransport(ctx, cfg.PRNumber, cfg.Repo)
-	if err != nil {
-		return err
-	}
-	stacked := stackNumber != 0
-	lower, err := checkStackGate(ctx, cfg, now, stackNumber, headInfo.SHA)
-	if err != nil {
-		return err
-	}
-	if err := checkFreshnessGate(ctx, cfg, attemptState.BaseRefName, headInfo.SHA, stacked, lower); err != nil {
+	if err := checkFreshnessGate(ctx, cfg, gated); err != nil {
 		return err
 	}
 

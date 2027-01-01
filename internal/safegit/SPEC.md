@@ -130,6 +130,14 @@ used by agents instead of raw git or raw GitHub merge commands.
 
 **SAFEGIT-56** When a pull request in a stack does not contain its live base, the system shall report how to rebase the stack and shall not request a branch update, since the merge commit of an update leaves a stack that the provider does not merge.
 
+**SAFEGIT-58** When `.safe-merge.yml` lists required personas, the system shall merge only after each of them has reviewed the diff of the pull request, and of every open one below it that merges along with it, and reported no CRITICAL or HIGH finding, whichever model backend answered. After a new review the system shall check every other gate again, and it shall refuse the merge when a base or head differs at the final freshness proof from what was reviewed.
+
+**SAFEGIT-59** If a required persona's review cannot run for want of a sign-in or a usable backend, breaks, or cannot be recorded, then the system shall block the merge, name the persona or the failure, and stop watching rather than ask again, and shall report a caller's own cancellation or deadline as such.
+
+**SAFEGIT-60** When a persona has already reviewed the same diff in the same repository under the same instructions, the system shall reuse its newest recorded review, and shall ask for a new one when any of those changes, when the record is not a complete review by that persona, or when a later part of the record log cannot be read.
+
+**SAFEGIT-61** If an entry in the list of personas is empty, unknown, repeated, or cannot block, then the system shall reject the configuration.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/local_development_guardrails.feature`

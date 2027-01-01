@@ -359,9 +359,9 @@ func (s *safeMerger) Merge(ctx context.Context, repo string, pr mergeloop.PR) er
 
 // classifyMergeError maps a safe-merge failure onto the driver's sentinels.
 // ErrMergeNotRequested and ErrBranchUpdateRequested both establish that
-// no merge command ran. A soft gate among those becomes ErrNotReady.
-// Other failures carrying either marker become ErrMergeNotStarted. An
-// unmarked failure uses up the tick's merge whatever its wording, since a
+// no merge command ran. A soft gate or a persona's block among those becomes
+// ErrNotReady. Other failures carrying either marker become ErrMergeNotStarted.
+// An unmarked failure uses up the tick's merge whatever its wording, since a
 // confirmation that times out with "merge is pending" follows a request
 // GitHub may still carry out (MLC-23).
 func classifyMergeError(err error) error {
@@ -371,7 +371,7 @@ func classifyMergeError(err error) error {
 	if !errors.Is(err, safegit.ErrMergeNotRequested) && !errors.Is(err, safegit.ErrBranchUpdateRequested) {
 		return err
 	}
-	if isSoftMergeError(err) {
+	if errors.Is(err, safegit.ErrPersonaGate) || isSoftMergeError(err) {
 		return fmt.Errorf("%w: %w", mergeloop.ErrNotReady, err)
 	}
 	return fmt.Errorf("%w: %w", mergeloop.ErrMergeNotStarted, err)

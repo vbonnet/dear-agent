@@ -62,15 +62,29 @@ func parseReview(text string) (Review, error) {
 	if err := json.Unmarshal([]byte(text[start:end+1]), &r, json.MatchCaseInsensitiveNames(true)); err != nil {
 		return Review{}, fmt.Errorf("decode review answer: %w", err)
 	}
+	if err := r.Validate(); err != nil {
+		return Review{}, err
+	}
+	return r, nil
+}
+
+// Validate rejects a review that says nothing or whose findings can't be
+// ranked. A caller that stores reviews checks them again when it reads them.
+func (r Review) Validate() error {
 	if strings.TrimSpace(r.Summary) == "" && len(r.Findings) == 0 {
-		return Review{}, errors.New("review answer is empty")
+		return errors.New("review answer is empty")
 	}
 	for i, f := range r.Findings {
 		switch strings.ToUpper(f.Severity) {
 		case "CRITICAL", "HIGH", "MEDIUM", "LOW":
 		default:
-			return Review{}, fmt.Errorf("review finding %d has unknown severity %q", i, f.Severity)
+			return fmt.Errorf("review finding %d has unknown severity %q", i, f.Severity)
 		}
 	}
-	return r, nil
+	return nil
 }
+
+// Instructions returns all that a persona is told before it sees an artifact.
+// A caller that stores reviews keeps a digest of it, so that new wording asks
+// for a new review.
+func Instructions(p Persona, phase string) string { return systemPrompt(p, phase) }

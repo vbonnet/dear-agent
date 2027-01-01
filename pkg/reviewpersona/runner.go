@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -308,6 +309,8 @@ func ExecCLI(ctx context.Context, args, env []string, stdin string) (string, err
 	cmd.Env = env
 	cmd.Dir = os.TempDir()
 	cmd.Stdin = strings.NewReader(stdin)
+	// A child that keeps the output pipe open must not outlive the deadline.
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

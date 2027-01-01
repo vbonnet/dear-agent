@@ -145,6 +145,10 @@ func TestClassifyMergeError(t *testing.T) {
 			t.Errorf("unmarked %q must use up the tick: got %v", unmarked, got)
 		}
 	}
+	persona := fmt.Errorf("%w: qa-engineer, HIGH: drops data: %w", safegit.ErrPersonaGate, safegit.ErrMergeNotRequested)
+	if got := classifyMergeError(persona); !errors.Is(got, mergeloop.ErrNotReady) {
+		t.Errorf("persona block: got %v, want ErrNotReady so the stall clock keeps running", got)
+	}
 	other := errors.New("merge confirmation timed out")
 	if got := classifyMergeError(other); errors.Is(got, mergeloop.ErrMergeNotStarted) || errors.Is(got, mergeloop.ErrNotReady) {
 		t.Errorf("ambiguous error must use up the tick: got %v", got)
