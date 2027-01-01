@@ -803,6 +803,7 @@ rebuild_changed_binaries() {
     maybe_rebuild "agm/cmd/agm-reaper" agm/cmd/agm-reaper/ agm/internal/ pkg/ internal/ go.mod go.sum
   fi
   maybe_rebuild "cmd/vroom-dispatch" cmd/vroom-dispatch/ pkg/ internal/ go.mod go.sum
+  maybe_rebuild "engram/hooks/cmd/stop-retrospect" engram/hooks/cmd/stop-retrospect/ pkg/stophook/ go.mod go.sum
   maybe_rebuild_wayfinder
   # Self-update the deploy tool: keep ~/go/bin/dear-deploy current so on-demand /
   # Orchestrator invocations (Layer 2, ce-33sy) run trunk. Stage 1.6 below does

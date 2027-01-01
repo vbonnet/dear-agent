@@ -228,7 +228,7 @@ func (b *Breaker) Admit(family string) Verdict {
 
 	if len(kept) >= limit {
 		verdict.Allowed = false
-		verdict.RetryAfter = max(time.Until(kept[0].Add(time.Hour)), 0)
+		verdict.RetryAfter = kept[0].Add(time.Hour).Sub(now)
 		verdict.Reason = fmt.Sprintf("%s; throttled to %d starts per hour and %d have already run",
 			verdict.Reason, limit, len(kept))
 		return verdict

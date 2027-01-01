@@ -96,7 +96,7 @@ func buildSessionMetadata(session *manifest.Manifest) map[string]any {
 		}
 	}
 	addCompletionMetadata(metadata, session)
-	return metadata
+	return withPermissionPolicyMetadata(metadata, session.PermissionPolicy)
 }
 
 func addOpenAISessionMetadata(metadata map[string]any, openAI *manifest.OpenAI) {
@@ -1467,7 +1467,7 @@ func unmarshalSessionMetadata(session *manifest.Manifest, metadataJSON []byte) e
 	applyAgyMetadata(session, metadata)
 	applyPiMetadata(session, metadata)
 	applyEngramMetadata(session, metadata)
-	return nil
+	return applyPermissionPolicyMetadata(session, metadata)
 }
 
 func applyStateMetadata(session *manifest.Manifest, metadata map[string]any) {
