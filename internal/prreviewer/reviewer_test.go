@@ -477,7 +477,7 @@ func TestIsAccessDeniedClassifiesTerminalFailures(t *testing.T) {
 }
 
 func TestProviderEnvDropsGitHubCredentials(t *testing.T) {
-	got := providerEnv([]string{"PATH=/usr/bin", "GITHUB_PERSONAL_ACCESS_TOKEN=ghp_secret", "GH_TOKEN=ghp_secret", "GITHUB_TOKEN=ghs_secret", "AGM_AGY_GATE_SESSION=worker", "HOME=/home/op", "GH_CONFIG_DIR=/home/op/.config/gh"})
+	got := providerEnv([]string{"PATH=/usr/bin", "GITHUB_PERSONAL_ACCESS_TOKEN=ghp_secret", "GH_TOKEN=ghp_secret", "GITHUB_TOKEN=ghs_secret", "HOME=/home/op", "GH_CONFIG_DIR=/home/op/.config/gh"})
 	want := []string{"PATH=/usr/bin", "HOME=/home/op"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("providerEnv() = %#v, want %#v", got, want)
@@ -590,14 +590,15 @@ func TestRunCommandReportsOperatorCancellation(t *testing.T) {
 	}
 }
 
-func TestDefaultSecondaryProviderUsesAgyPrintMode(t *testing.T) {
-	cfg := Config{Repos: []string{"owner/repo"}, StatePath: filepath.Join(t.TempDir(), "state.json")}
-	if err := cfg.setDefaults(); err != nil {
-		t.Fatalf("setDefaults() error = %v", err)
-	}
-	want := []string{"agy", "--mode", "plan", "--disable-slash-commands", "-p", PromptPlaceholder}
-	if !slices.Equal(cfg.GeminiCmd, want) {
-		t.Fatalf("default GeminiCmd = %#v, want %#v", cfg.GeminiCmd, want)
+func TestDefaultSecondaryProviderIsGatedAndStopsFirst(t *testing.T) {
+	for timeout, want := range map[time.Duration]string{0: "9m0s", time.Minute: "54s"} {
+		cfg := Config{Repos: []string{"owner/repo"}, StatePath: filepath.Join(t.TempDir(), "state.json"), ProviderTimeout: timeout}
+		if err := cfg.setDefaults(); err != nil {
+			t.Fatalf("setDefaults() error = %v", err)
+		}
+		if want := []string{"agm", "gemini-research", "--output", "text", "--timeout", want}; !slices.Equal(cfg.GeminiCmd, want) {
+			t.Errorf("default GeminiCmd = %#v, want %#v", cfg.GeminiCmd, want)
+		}
 	}
 }
 

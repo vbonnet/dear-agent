@@ -47,6 +47,11 @@ func BypassMode(mode string) bool {
 	}
 }
 
+// OneShotAllow is the allowlist for an AGY run that answers one prompt. With
+// the files every gated session may read, it covers research and review, and
+// leaves out writing and running commands.
+var OneShotAllow = []string{"WebFetch(*)", "WebSearch(*)"}
+
 // SessionEnv names the gated session to the hook. Only AGM's own AGY launch
 // sets it. AGM_SESSION_NAME cannot serve: every harness AGM starts carries it,
 // so an AGY someone runs from inside a Claude or Codex session would look like

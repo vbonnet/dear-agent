@@ -1,6 +1,6 @@
 # AGY Permission Gate Specification
 
-<!-- Last audited at: 2026-12-26 -->
+<!-- Last audited at: 2026-12-31 -->
 
 ## Purpose
 
@@ -35,10 +35,13 @@ file and decides each call with the same matching rules as `piadapter`.
 
 - The hooks path, payload (`toolCall.name`, `toolCall.args`), decision output
   and named-hook layout follow Google's published AGY hooks reference, read on
-  2026-12-24. The live check below passed on AGY 1.6.4 for macOS on
-  2026-12-26: under `--dangerously-skip-permissions` in print mode, a denied
+  2026-12-24. In the live check below, AGY 1.6.7 for macOS obeyed the gate on
+  2026-12-31: under `--dangerously-skip-permissions` in print mode, a denied
   write left no file and an allowlisted command ran. Run it again after an AGY
   upgrade, because AGY 1.1.21 was reported not to run hooks under that flag.
+- AGY's plan mode does not replace the gate for one-shot runs. AGY 1.6.7
+  ignores `--mode plan` when slash commands are off, and headless runs have
+  been reported to write files in it (google-antigravity/antigravity-cli#1181).
 - Editors do not take AGM's lock on the hooks file. AGM reads the file again
   right before it replaces it, so only an edit saved in that instant is lost.
 - Web tools have no target in the matcher shared with Pi. `WebFetch(*)` and
@@ -59,5 +62,6 @@ file and decides each call with the same matching rules as `piadapter`.
 - Package tests: `agm/internal/permissionparity/agygate/*_test.go`
 - Installed-AGY check (opt-in, `AGM_LIVE_AGY=1`): `live_agy_integration_test.go` in the same package
 - Launch wiring: `agm/internal/harnessexec/agy_gate.go`
+- One-shot runs: `agm/cmd/agm/gemini_research_test.go`
 - Resume: `agm/internal/ops/agy_gate_resume_test.go`
 - Surface record: `agm/internal/permissionparity/SPEC.md` (APP-08, APP-17 to APP-19)

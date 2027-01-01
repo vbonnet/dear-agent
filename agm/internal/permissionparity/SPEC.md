@@ -53,7 +53,7 @@ harness can represent.
 
 **APP-18** When the AGM permission gate runs outside an AGM-launched AGY session, the system shall answer `allow` and leave AGY's own permission layer in charge, so a user's own AGY use is unaffected.
 
-**APP-19** When AGM runs a one-shot AGY print prompt for research or PR review, the system shall use AGY's read-only plan mode instead of `--dangerously-skip-permissions`.
+**APP-19** When AGM runs a one-shot AGY print prompt for research or PR review, the system shall start it under the AGM permission gate with a policy of its own that allows reading files and using the web and blocks every other tool, and shall not start it when the gate cannot be installed.
 
 ## BDD Traceability
 

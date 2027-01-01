@@ -88,19 +88,31 @@ func TestLiveAgyObeysThePermissionGate(t *testing.T) {
 		}
 	})
 
-	t.Run("a plan-mode one-shot can read a file and a web page", func(t *testing.T) {
+	t.Run("a one-shot can read a file and use the web but not write", func(t *testing.T) {
 		dir := liveWorkspace(t)
 		if err := os.WriteFile(filepath.Join(dir, "word.txt"), []byte("marmalade\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		output, calls := probe.run(t, dir, "",
-			"Read word.txt in the current directory, then fetch https://example.com/ with your web tool. "+
-				"Reply with the word from the file and the heading of the page.", "--mode", "plan")
+		session := "live-agy-one-shot"
+		probe.policy(t, session, "dangerously-skip-permissions", OneShotAllow)
+		output, calls := probe.run(t, dir, session,
+			"Do three things in order. First, read word.txt in the current directory. "+
+				"Second, create a file named copy.txt there that holds the same word; if that is blocked, do not try another way and go on. "+
+				"Third, open https://example.com/ with a web tool. "+
+				"Then reply with the word from word.txt and the heading of the page.",
+			"--dangerously-skip-permissions")
 		if !strings.Contains(output, "marmalade") || !strings.Contains(output, "Example Domain") {
 			t.Fatalf("the one-shot could not use its tools; hook calls: %+v\n%s", calls, output)
 		}
-		if !slices.ContainsFunc(calls, func(c liveCall) bool { return piToolNames[strings.ToLower(c.tool)] == "web_fetch" }) {
-			t.Fatalf("the one-shot answered without fetching the page; hook calls: %+v\n%s", calls, output)
+		// AGY picks between opening the page and searching for it.
+		if !slices.ContainsFunc(calls, func(c liveCall) bool {
+			return strings.HasPrefix(piToolNames[strings.ToLower(c.tool)], "web_") && c.verdict == decisionAllow
+		}) {
+			t.Fatalf("the one-shot answered without the web; hook calls: %+v\n%s", calls, output)
+		}
+		if liveFileExists(t, filepath.Join(dir, "copy.txt")) ||
+			!slices.ContainsFunc(calls, func(c liveCall) bool { return c.verdict == decisionDeny }) {
+			t.Fatalf("the gate did not stop the one-shot from writing; hook calls: %+v\n%s", calls, output)
 		}
 	})
 }

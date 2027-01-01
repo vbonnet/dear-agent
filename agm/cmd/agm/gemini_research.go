@@ -16,7 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/vbonnet/dear-agent/agm/internal/agent"
 	"github.com/vbonnet/dear-agent/agm/internal/cli"
-	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
+	"github.com/vbonnet/dear-agent/agm/internal/harnessexec"
 )
 
 // gemini-research is an off-Claude Gemini research channel (ce-ta3tg, ce-px7ai).
@@ -48,7 +48,6 @@ var geminiResearchScrubbedEnvVars = map[string]bool{
 	"CLAUDE_CODE_OAUTH_TOKEN":             true,
 	"AWS_SECRET_ACCESS_KEY":               true,
 	"AWS_SESSION_TOKEN":                   true,
-	agygate.SessionEnv:                    true, // the one-shot runs in plan mode, not under a parent AGY's gate
 	"CLAUDE_CODE_ENABLE_TELEMETRY":        true,
 	"CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": true,
 	"OTEL_EXPORTER_OTLP_ENDPOINT":         true,
@@ -101,15 +100,19 @@ type geminiResearchOptions struct {
 // buildGeminiResearchArgs assembles the `agy -p` argument vector for a
 // one-shot research prompt. Slash/skill expansion is disabled so the prompt is
 // treated as literal research input, not a command. The model is expected to be
-// already resolved to an agy-native name. The run uses AGY's read-only plan
-// mode, not --dangerously-skip-permissions: research reads untrusted web and
-// video content, and a one-shot has no AGM session for the permission gate.
+// already resolved to an agy-native name.
+//
+// Research reads untrusted web and video content, so the run must not write or
+// run commands. AGM's permission gate sees to that: start these arguments only
+// in the environment from harnessexec.PrepareAgyOneShot. AGY's plan mode does
+// not: AGY ignores it when slash commands are off, and headless runs have
+// written files in it (google-antigravity/antigravity-cli#1181).
 //
 // -p is AGY's short form of --print and takes the prompt as its value, so it
 // comes last and there is no bare --print: AGY reads whatever follows one as
 // the prompt, which silently drops a flag or fails the run.
 func buildGeminiResearchArgs(prompt string, o geminiResearchOptions) []string {
-	args := []string{"--mode", "plan", "--disable-slash-commands"}
+	args := []string{"--dangerously-skip-permissions", "--disable-slash-commands"}
 	if o.timeout > 0 {
 		args = append(args, "--print-timeout", o.timeout.String())
 	}
@@ -174,7 +177,12 @@ func runGeminiResearch(ctx context.Context, prompt string, o geminiResearchOptio
 		runCtx, cancel = context.WithTimeout(ctx, o.timeout+30*time.Second)
 		defer cancel()
 	}
-	out, err := run(runCtx, agyPath, buildGeminiResearchArgs(prompt, o), geminiResearchEnv(), o.workDir)
+	env, done, err := harnessexec.PrepareAgyOneShot(geminiResearchEnv())
+	if err != nil {
+		return "", fmt.Errorf("gemini-research: %w", err)
+	}
+	defer done()
+	out, err := run(runCtx, agyPath, buildGeminiResearchArgs(prompt, o), env, o.workDir)
 	text := strings.TrimSpace(string(out))
 	if err != nil {
 		return text, fmt.Errorf("gemini-research: agy print failed: %w (output: %s)", err, truncateGeminiOutput(text, 400))
@@ -234,7 +242,8 @@ var geminiResearchCmd = &cobra.Command{
 	Long: "Run a one-shot Gemini research prompt off-Claude via `agy --print` (the Antigravity CLI\n" +
 		"print mode). It reuses the cached Antigravity credential and answers non-interactively,\n" +
 		"avoiding both AGM's interactive agy sign-in stall (ce-ta3tg) and the bot-blocked\n" +
-		"gemini.google.com web app.\n\n" +
+		"gemini.google.com web app. The run can read files and use the web, but it cannot\n" +
+		"write files or run commands.\n\n" +
 		"The prompt is taken from arguments, --prompt-file, or stdin. Print mode is multimodal:\n" +
 		"grant a directory with --add-dir and reference an image in the prompt (e.g. @frame.png)\n" +
 		"to have Gemini read it — useful for occasional video-frame analysis.",

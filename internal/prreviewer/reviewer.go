@@ -97,7 +97,7 @@ func (r IsolatedRunner) Run(ctx context.Context, name string, args []string, std
 	return runCommand(ctx, name, args, stdin, dir, providerEnv(os.Environ()))
 }
 
-// scrubbedProviderVars are environment variables, mostly credentials, that the
+// scrubbedProviderVars are environment variables that carry credentials the
 // providers do not need. Providers authenticate from their own configuration,
 // so removing these keeps an unrelated token out of a process that reads
 // contributor-controlled text. Kept in line with the scrub list used by the
@@ -114,9 +114,6 @@ var scrubbedProviderVars = []string{
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"AWS_SECRET_ACCESS_KEY",
 	"AWS_SESSION_TOKEN",
-	// Not a credential: agygate.SessionEnv, which would put the one-shot AGY
-	// reviewer under the permission gate of an AGY session that started it.
-	"AGM_AGY_GATE_SESSION",
 }
 
 // providerEnv removes the scrubbed credentials from an environment listing.
@@ -319,17 +316,17 @@ func (cfg *Config) applyProviderDefaults() {
 		// (agm/internal/agent/codex_trust.go).
 		cfg.CodexCmd = []string{"codex", "exec", "--skip-git-repo-check", "-"}
 	}
+	if cfg.ProviderTimeout <= 0 {
+		cfg.ProviderTimeout = 10 * time.Minute
+	}
 	if len(cfg.GeminiCmd) == 0 {
-		// The canonical one-shot AGY invocation in agm/cmd/agm/gemini_research.go
-		// is print mode with the prompt in argv; agy has no stdin prompt form.
-		// -p takes the prompt as its value, so a bare --print must not come first.
-		cfg.GeminiCmd = []string{"agy", "--mode", "plan", "--disable-slash-commands", "-p", PromptPlaceholder}
+		// agm runs AGY under its permission gate, so text in a pull request
+		// cannot make the reviewer write files or run commands. Its own timeout
+		// comes first: killing agm would leave the AGY it started running.
+		cfg.GeminiCmd = []string{"agm", "gemini-research", "--output", "text", "--timeout", (cfg.ProviderTimeout * 9 / 10).String()}
 	}
 	if cfg.GeminiTries <= 0 {
 		cfg.GeminiTries = 2
-	}
-	if cfg.ProviderTimeout <= 0 {
-		cfg.ProviderTimeout = 10 * time.Minute
 	}
 	if cfg.MaxDiffBytes <= 0 {
 		cfg.MaxDiffBytes = 256 * 1024

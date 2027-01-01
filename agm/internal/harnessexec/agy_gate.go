@@ -1,7 +1,9 @@
 package harnessexec
 
 import (
+	"crypto/rand"
 	"fmt"
+	"os"
 
 	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 	"github.com/vbonnet/dear-agent/agm/internal/rbac"
@@ -39,6 +41,31 @@ func installAgyPermissionGate(launch AgyLaunch, executable string, environ []str
 		return fmt.Errorf("prepare AGY permission gate: %w", err)
 	}
 	return nil
+}
+
+// PrepareAgyOneShot puts an AGY run that answers one prompt under the gate, so
+// it can read files and use the web and nothing else. environ is the
+// environment meant for AGY; the returned one names the run to the gate. Call
+// done when AGY has exited. On an error, do not start AGY without prompts.
+//
+// The run gets a name of its own, because a shared one could be an AGM
+// session's, with that session's allowlist.
+func PrepareAgyOneShot(environ []string) (environment []string, done func(), err error) {
+	executable, err := resolvePrivateExecutable()
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve AGM private executor: %w", err)
+	}
+	run := "one-shot-" + rand.Text()
+	environment = append(filterEnvironment(environ, map[string]bool{agyGateSessionEnv: true}), agyGateSessionEnv+"="+run)
+	launch := AgyLaunch{SessionName: run, Permission: "dangerously-skip-permissions", PermissionAllow: agygate.OneShotAllow}
+	if err := installAgyPermissionGate(launch, executable, environment); err != nil {
+		return nil, nil, err
+	}
+	return environment, func() {
+		if root, err := agygate.RootIn(lookupIn(environment)); err == nil {
+			_ = os.Remove(agygate.PolicyPath(root, run))
+		}
+	}, nil
 }
 
 // guardAgyBypassLaunch refuses an AGY launch that skips AGY's own prompts
