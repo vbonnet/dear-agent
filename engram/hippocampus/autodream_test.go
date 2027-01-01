@@ -2,9 +2,11 @@ package hippocampus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -431,5 +433,159 @@ func TestPrune_EnforcesMaxTopicFiles(t *testing.T) {
 			t.Errorf("topic files (%d) exceed MaxTopicFiles (%d) but nothing was archived",
 				totalAfter, config.MaxTopicFiles)
 		}
+	}
+}
+
+func TestConsolidateBindsBothSides(t *testing.T) {
+	signal := Signal{Type: SignalFact, Content: "blue sky"}
+	entry := formatSignalEntry(signal)
+	for _, tc := range []struct {
+		existing, incoming, winner string
+		keepOld, keepNew           bool
+	}{
+		{"- red", entry, "new", false, true},
+		{"- red", entry, "existing", true, false},
+		{"  red ", " " + strings.TrimPrefix(entry, "- ") + "\t", "new", false, true},
+		{"  red ", " " + strings.TrimPrefix(entry, "- ") + "\t", "existing", true, false},
+		{"", entry, "new", true, true},
+		{"- red", "missing", "new", true, true},
+		{"missing", entry, "existing", true, true},
+	} {
+		doc, err := ParseMemoryMD("# Other\n- redwood\n# Color\n- red")
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+			return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, tc.existing, tc.incoming, tc.winner), nil
+		})
+		NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, []Signal{signal})
+		got := doc.Render()
+		if !strings.Contains(got, "- redwood") || strings.Contains(got, "# Color\n- red") != tc.keepOld || strings.Contains(got, entry) != tc.keepNew {
+			t.Errorf("%+v: %q", tc, got)
+		}
+	}
+}
+
+func TestUnsettledContradictionKeepsSimilarNotes(t *testing.T) {
+	const old = "- Always use spaces for indentation"
+	signal := Signal{Type: SignalPreference, Content: "Always use tabs for indentation"}
+	entry := formatSignalEntry(signal)
+	for _, tc := range []struct{ name, memory, existing, incoming, winner string }{
+		{"unknown existing", old, "- Use spaces", entry, "existing"},
+		{"unknown incoming", old, old, "- Use tabs", "new"},
+		{"existing twice", old + "\n# Notes\n" + old, old, entry, "new"},
+		{"no winner", old, old, entry, ""},
+		{"unknown winner", old, old, entry, "both"},
+	} {
+		doc, err := ParseMemoryMD("# Preferences\n" + tc.memory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+			return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, tc.existing, tc.incoming, tc.winner), nil
+		})
+		NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, []Signal{signal})
+		if got := doc.FindSection("Preferences").Content; !slices.Contains(got, old) || !slices.Contains(got, entry) {
+			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+}
+
+func TestContradictionDoesNotReplaceSimilarPreferences(t *testing.T) {
+	const old = "- I prefer spaces when formatting source examples for Python"
+	python := Signal{Type: SignalPreference, Content: "I prefer tabs when formatting source examples for Python"}
+	kotlin := Signal{Type: SignalPreference, Content: "I prefer tabs when formatting source examples for Kotlin"}
+	fresh, other := formatSignalEntry(python), formatSignalEntry(kotlin)
+	// Only the Python preference is in dispute. The Kotlin note can be
+	// stored already or arrive later in the same batch.
+	for _, tc := range []struct {
+		name, winner string
+		stored       []string
+		signals      []Signal
+		want         []string
+	}{
+		{"unrelated stored", "new", []string{old, other}, []Signal{python}, []string{fresh, other}},
+		{"unrelated later", "new", []string{old}, []Signal{python, kotlin}, []string{fresh, other}},
+		{"existing wins", "existing", []string{old}, []Signal{python, kotlin}, []string{old, other}},
+		{"no valid choice", "invalid", []string{old, other}, []Signal{python}, []string{old, fresh, other}},
+		{"winner already stored", "new", []string{old, other, fresh}, []Signal{python}, []string{fresh, other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := ParseMemoryMD("# Preferences\n" + strings.Join(tc.stored, "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+				return fmt.Sprintf(`{"contradictions":[{"existing":%q,"new":%q,"winner":%q}]}`, old, fresh, tc.winner), nil
+			})
+			NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, tc.signals)
+			got := slices.Clone(doc.FindSection("Preferences").Content)
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("preferences = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConsolidateSettlesOnlyUndisputedContradictions(t *testing.T) {
+	const old = "- Always use spaces for indentation"
+	signals := []Signal{
+		{Type: SignalPreference, Content: "Always use tabs for indentation"},
+		{Type: SignalPreference, Content: "Sunset"},
+		{Type: SignalPreference, Content: "Coffee"},
+	}
+	tabs, sunset, coffee := formatSignalEntry(signals[0]), formatSignalEntry(signals[1]), formatSignalEntry(signals[2])
+	newWins := Contradiction{Existing: old, New: tabs, Winner: "new"}
+	oldWins := Contradiction{Existing: strings.TrimPrefix(old, "- "), New: " " + tabs + " ", Winner: "existing"}
+	independent := Contradiction{Existing: "- Tea", New: coffee, Winner: "new"}
+	want := []string{old, "- Sunrise", tabs, sunset, coffee}
+	slices.Sort(want)
+
+	for _, tc := range []struct {
+		name   string
+		claims []Contradiction
+	}{
+		{"opposite winners", []Contradiction{newWins, oldWins}},
+		{"invalid winner", []Contradiction{newWins, {Existing: old, New: tabs, Winner: "both"}}},
+		{"missing incoming", []Contradiction{newWins, {Existing: old, New: "missing", Winner: "new"}}},
+		{"missing existing", []Contradiction{oldWins, {Existing: "missing", New: tabs, Winner: "existing"}}},
+		{"linked decisions", []Contradiction{newWins,
+			{Existing: "- Sunrise", New: tabs, Winner: "existing"},
+			{Existing: "- Sunrise", New: sunset, Winner: "existing"},
+		}},
+	} {
+		claims := append([]Contradiction{independent, independent}, tc.claims...)
+		for _, order := range []string{"forward", "reverse"} {
+			if order == "reverse" {
+				slices.Reverse(claims)
+			}
+			data, err := json.Marshal(map[string][]Contradiction{"contradictions": claims})
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
+				return string(data), nil
+			})
+			doc, err := ParseMemoryMD("# Preferences\n" + old + "\n- Sunrise\n- Tea")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := NewAutodream("", nil, llm, AutodreamConfig{}).consolidate(t.Context(), &MemoryState{MemoryDoc: doc}, signals)
+			got := slices.Sorted(slices.Values(doc.FindSection("Preferences").Content))
+			if !slices.Equal(got, want) {
+				t.Errorf("%s %s: notes = %q, want %q", tc.name, order, got, want)
+			}
+			if !slices.Equal(result.contradictions, []Contradiction{independent}) {
+				t.Errorf("%s %s: resolved %v, want only %v", tc.name, order, result.contradictions, independent)
+			}
+		}
+	}
+}
+
+func TestSimilarityRequiresMajority(t *testing.T) {
+	if got := findSimilarEntry([]string{"- shared first", "- shared second"}, "- shared second"); got != 1 {
+		t.Fatalf("replacement index = %d, want 1", got)
 	}
 }

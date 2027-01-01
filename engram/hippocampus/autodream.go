@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -257,22 +258,23 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 		}
 	}
 
+	var protected map[string]bool
 	if len(existingEntries) > 0 && len(incomingEntries) > 0 {
 		contradictions, err := a.llm.DetectContradictions(ctx, existingEntries, incomingEntries)
 		if err == nil && len(contradictions) > 0 {
-			result.contradictions = contradictions
-
-			// Apply contradiction resolutions: remove losers from existing entries
-			for _, c := range contradictions {
-				if c.Winner == "new" {
-					// Remove the contradicted existing entry
-					for i := range state.MemoryDoc.Sections {
-						sec := &state.MemoryDoc.Sections[i]
-						sec.Content = removeEntry(sec.Content, c.Existing)
-						for j := range sec.Children {
-							sec.Children[j].Content = removeEntry(sec.Children[j].Content, c.Existing)
-						}
-					}
+			result.contradictions, protected = settleContradictions(contradictions, existingEntries, incomingEntries)
+		}
+	}
+	for _, c := range result.contradictions {
+		// A decision applies to this exact pair. A winning note must neither
+		// replace a similar third note nor be replaced by one later in the batch.
+		protected[c.Existing], protected[c.New] = true, true
+		if c.Winner == "new" {
+			for i := range state.MemoryDoc.Sections {
+				sec := &state.MemoryDoc.Sections[i]
+				sec.Content = removeEntry(sec.Content, c.Existing)
+				for j := range sec.Children {
+					sec.Children[j].Content = removeEntry(sec.Children[j].Content, c.Existing)
 				}
 			}
 		}
@@ -291,7 +293,7 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 		sec := state.MemoryDoc.FindSection(section)
 		if sec != nil {
 			existingIdx := findSimilarEntry(sec.Content, entry)
-			if existingIdx >= 0 {
+			if existingIdx >= 0 && (sec.Content[existingIdx] == entry || !protected[entry] && !protected[sec.Content[existingIdx]]) {
 				// Update existing entry (newer wins)
 				sec.Content[existingIdx] = entry
 				result.updated = append(result.updated, entry)
@@ -307,10 +309,87 @@ func (a *Autodream) consolidate(ctx context.Context, state *MemoryState, signals
 	return result
 }
 
-// removeEntry removes the first entry containing the target text.
+// Settle the entire reply before deleting anything. A note that both wins and
+// loses makes every decision linked to it uncertain, regardless of reply order.
+func settleContradictions(reply []Contradiction, existing, incoming []string) ([]Contradiction, map[string]bool) {
+	unsure := make(map[string]bool)
+	var candidates []Contradiction
+	for _, c := range reply {
+		old, fresh := matchEntries(existing, c.Existing), matchEntries(incoming, c.New)
+		if len(old) != 1 || len(fresh) != 1 || (c.Winner != "new" && c.Winner != "existing") {
+			for _, entry := range append(old, fresh...) {
+				unsure[entry] = true
+			}
+			continue
+		}
+		c.Existing, c.New = old[0], fresh[0]
+		candidates = append(candidates, c)
+	}
+
+	protectDisputedNotes(candidates, unsure)
+	seen := make(map[[2]string]bool)
+	var settled []Contradiction
+	for _, c := range candidates {
+		pair := [2]string{c.Existing, c.New}
+		if !unsure[c.Existing] && !unsure[c.New] && !seen[pair] {
+			seen[pair] = true
+			settled = append(settled, c)
+		}
+	}
+	return settled, unsure
+}
+
+func protectDisputedNotes(candidates []Contradiction, unsure map[string]bool) {
+	neighbors := make(map[string][]string)
+	won, lost := make(map[string]bool), make(map[string]bool)
+	for _, c := range candidates {
+		winner, loser := c.Existing, c.New
+		if c.Winner == "new" {
+			winner, loser = loser, winner
+		}
+		won[winner], lost[loser] = true, true
+		neighbors[winner] = append(neighbors[winner], loser)
+		neighbors[loser] = append(neighbors[loser], winner)
+	}
+	for note := range won {
+		if lost[note] {
+			unsure[note] = true
+		}
+	}
+	var queue []string
+	for note := range unsure {
+		queue = append(queue, note)
+	}
+	for i := 0; i < len(queue); i++ {
+		for _, other := range neighbors[queue[i]] {
+			if !unsure[other] {
+				unsure[other] = true
+				queue = append(queue, other)
+			}
+		}
+	}
+}
+
+// matchEntries returns the entries that say exactly what target says, with or
+// without the bullet marker.
+func matchEntries(entries []string, target string) []string {
+	text := strings.TrimPrefix(strings.TrimSpace(target), "- ")
+	if text == "" {
+		return nil
+	}
+	var matches []string
+	for _, entry := range entries {
+		if strings.TrimPrefix(strings.TrimSpace(entry), "- ") == text {
+			matches = append(matches, entry)
+		}
+	}
+	return matches
+}
+
+// removeEntry removes the resolved entry.
 func removeEntry(entries []string, target string) []string {
 	for i, e := range entries {
-		if strings.Contains(e, target) {
+		if e == target {
 			return append(entries[:i], entries[i+1:]...)
 		}
 	}
@@ -320,7 +399,7 @@ func removeEntry(entries []string, target string) []string {
 // isContradictionLoser returns true if entry was the losing side of a contradiction.
 func isContradictionLoser(contradictions []Contradiction, entry string) bool {
 	for _, c := range contradictions {
-		if c.Winner == "existing" && strings.Contains(entry, c.New) {
+		if c.Winner == "existing" && entry == c.New {
 			return true
 		}
 	}
@@ -607,6 +686,10 @@ func formatSignalEntry(s Signal) string {
 }
 
 func findSimilarEntry(entries []string, newEntry string) int {
+	// A related note can precede the exact entry in the same section.
+	if exact := slices.Index(entries, newEntry); exact >= 0 {
+		return exact
+	}
 	// Simple keyword overlap check
 	newWords := extractKeywords(newEntry)
 

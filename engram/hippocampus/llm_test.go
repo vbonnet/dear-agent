@@ -222,25 +222,28 @@ func TestSonnetLLM_DetectContradictions_EmptyInputs(t *testing.T) {
 	}
 }
 
-func TestSonnetLLM_DetectContradictions_InvalidWinner(t *testing.T) {
-	mockQuery := func(_ context.Context, _, _ string, _ int) (string, error) {
+func TestSideQueryLLM_DetectContradictions_MixedWinners(t *testing.T) {
+	llm := NewSideQueryLLM(func(context.Context, string, string, int) (string, error) {
 		return `{"contradictions": [
-			{"existing": "a", "new": "b", "resolution": "conflict", "winner": "invalid_value"}
+			{"existing":"tabs", "new":"spaces", "winner":"both"},
+			{"existing":"light", "new":"dark", "winner":""},
+			{"existing":"small", "new":"large", "winner":"existing"}
 		]}`, nil
-	}
-
-	llm := NewSonnetLLM(mockQuery)
-	contradictions, err := llm.DetectContradictions(context.Background(), []string{"a"}, []string{"b"})
+	})
+	got, err := llm.DetectContradictions(t.Context(),
+		[]string{"tabs", "light", "small"}, []string{"spaces", "dark", "large"})
 	if err != nil {
-		t.Fatalf("DetectContradictions: %v", err)
+		t.Fatal(err)
 	}
-
-	if len(contradictions) != 1 {
-		t.Fatalf("expected 1 contradiction, got %d", len(contradictions))
+	want := map[string]string{"tabs": "both", "light": "", "small": "existing"}
+	for _, c := range got {
+		if winner, ok := want[c.Existing]; !ok || c.Winner != winner {
+			t.Errorf("unexpected decision for %q: %q", c.Existing, c.Winner)
+		}
+		delete(want, c.Existing)
 	}
-	// Invalid winner should default to "new"
-	if contradictions[0].Winner != "new" {
-		t.Errorf("winner = %q, want 'new' (default)", contradictions[0].Winner)
+	if len(want) != 0 {
+		t.Errorf("missing contradictions: %v", want)
 	}
 }
 
