@@ -37,7 +37,10 @@ model could still do.
 
 **CLOUDREV-11** The command shall build from `main.go` alone with Go 1.24 and the standard library, because the cloud machine reaches no module proxy.
 
+**CLOUDREV-12** When a pull request changes this command, the merge loop shall leave the merge to a person, because the cloud builds the command from `main` and hands it a GitHub token.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/quality_command_guardrails.feature`
 - Package tests: `cmd/cloud-gemini-review/main_test.go`
+- Merge classification (CLOUDREV-12): `internal/mergeloop/carveout_test.go`
