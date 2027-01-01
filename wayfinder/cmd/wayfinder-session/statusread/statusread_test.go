@@ -40,6 +40,9 @@ func TestParseFromDirReturnsValidatedConsumerFields(t *testing.T) {
 	if summary.ProjectName != "reader-test" || summary.Status != "in-progress" || summary.CurrentWaypoint != "BUILD" {
 		t.Fatalf("ParseFromDir() summary = %+v", summary)
 	}
+	if summary.RiskLevel != "S" {
+		t.Fatalf("ParseFromDir() risk level = %q", summary.RiskLevel)
+	}
 	if len(summary.Beads) != 1 || summary.Beads[0] != "ce-reader" {
 		t.Fatalf("ParseFromDir() beads = %v", summary.Beads)
 	}

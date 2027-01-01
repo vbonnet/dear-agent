@@ -26,6 +26,8 @@ approval_policy:
   # When no human_required category matches, the decision auto-approves.
   auto_approve_default: true
 
+  # A match in any category below puts the decision in the critical risk tier
+  # (docs/policies/autonomous-merge.ai.md).
   human_required:
     # Security boundaries: hooks, permissions, write-guards, auth. These are the
     # guardrails the whole mesh trusts; only the human may move them.
