@@ -53,7 +53,7 @@ func runCleanupSandboxes(cmd *cobra.Command, args []string) error {
 	// Confirmation prompt (unless --force)
 	if !force {
 		fmt.Printf("Delete %d sandbox(es)? (y/N): ", len(sandboxes))
-		reader := bufio.NewReader(os.Stdin)
+		reader := bufio.NewReader(cmd.InOrStdin())
 		response, _ := reader.ReadString('\n')
 		response = strings.TrimSpace(strings.ToLower(response))
 
@@ -73,6 +73,9 @@ func runCleanupSandboxes(cmd *cobra.Command, args []string) error {
 		cleaned++
 	}
 
+	if cleaned != len(sandboxes) {
+		return fmt.Errorf("cleaned up %d of %d sandboxes", cleaned, len(sandboxes))
+	}
 	fmt.Printf("✅ Cleaned up %d sandbox(es)\n", cleaned)
 	return nil
 }
