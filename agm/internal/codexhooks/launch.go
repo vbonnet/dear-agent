@@ -51,6 +51,11 @@ var neutralizedAttestedHookEvents = map[string]struct{}{
 	"UserPromptSubmit": {},
 }
 
+// projectLookupLimit bounds the git calls that find the Codex project root.
+// On a busy Mac the first git call alone can take more than five seconds, and
+// a lookup that gives up early blocks the launch.
+const projectLookupLimit = 30 * time.Second
+
 // LaunchConfigOverrides returns a Codex CLI config override that loads one
 // digest-verified in-memory snapshot of the attested materialization, embeds
 // enabled script bytes into the session command, pins their exact trust hashes,
@@ -69,7 +74,7 @@ func LaunchConfigOverrides(hookRoot, expectedDigest, workDir string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), projectLookupLimit)
 	defer cancel()
 	projectRoot, err := gitRoot(ctx, workDir)
 	if err != nil {

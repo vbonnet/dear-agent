@@ -204,6 +204,30 @@ func TestBreakerAdmitSpendsTheThrottleAllowance(t *testing.T) {
 	}
 }
 
+func TestThrottleRetryUsesMeterClock(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	snap := &quota.Snapshot{GeneratedAt: now, Providers: []quota.ProviderQuota{provider("openai", 12, nil)}}
+	m := quota.New(quota.Options{
+		Reader: &stubReader{snapshot: snap}, Now: func() time.Time { return now },
+		RefreshInterval: -1, Policy: quota.Policy{MaxSnapshotAge: -1},
+	})
+	if _, err := m.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b := quota.NewBreaker(m, quota.BreakerPolicy{ThrottledSpawnsPerHour: 1})
+	if !b.Admit("openai").Allowed {
+		t.Fatal("first start refused")
+	}
+	now = now.Add(10 * time.Minute)
+	if v := b.Admit("openai"); v.Allowed || v.RetryAfter != 50*time.Minute {
+		t.Errorf("after 10m: %+v", v)
+	}
+	now = now.Add(50 * time.Minute)
+	if v := b.Admit("openai"); !v.Allowed || v.RetryAfter != 0 {
+		t.Errorf("after 1h: %+v", v)
+	}
+}
+
 func TestBreakerAdmitDoesNotThrottleAHealthyProvider(t *testing.T) {
 	b := quota.NewBreaker(
 		breakerMeter(t, provider("openai", 90, onTrack())),
