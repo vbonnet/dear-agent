@@ -24,6 +24,8 @@
 
 **REPO-SCRIPT-11** When the Claude bulk installer installs, updates or removes plugins, the system shall manage only `agm`, `wayfinder`, `youtube` and `research-pipeline` under the selected marketplace name.
 
+**REPO-SCRIPT-12** When a harness PR-lifecycle adapter supplies a decoded Bash command, the canonical repository guard shall deny recognized raw `gh pr create`, `close`, `reopen`, and `merge` mutations while preserving read-only PR commands and unambiguous help or launcher-query modes.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/cross_language_implementation_guardrails.feature`
@@ -32,3 +34,4 @@
 - Feature: `tests/bats/preflight-lease.bats` (REPO-SCRIPT-09)
 - Feature: `tests/bats/preflight-gate.bats` (REPO-SCRIPT-10)
 - Feature: `tests/bats/install-claude-plugins.bats` (REPO-SCRIPT-11)
+- Feature: `tests/bats/pretool-pr-guard.bats` (REPO-SCRIPT-12)
