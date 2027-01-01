@@ -54,6 +54,7 @@ type gcEntry struct {
 	Operation     string    `json:"operation"`
 	Source        string    `json:"source,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
+	Error         string    `json:"error,omitempty"`
 	DryRun        bool      `json:"dry_run,omitempty"`
 	Errors        int       `json:"errors,omitempty"`
 	ProbeFailures int       `json:"probe_failures,omitempty"`
@@ -90,6 +91,8 @@ type logSummary struct {
 	latestRejectedAt      time.Time
 	latestRejectedReason  string
 	latestReapAt          time.Time
+	latestErrorAt         time.Time
+	latestError           string
 	latestFutureAt        time.Time
 }
 
@@ -272,6 +275,15 @@ func foldRecord(s *logSummary, e gcEntry) {
 		if e.Timestamp.After(s.latestReapAt) {
 			s.latestReapAt = e.Timestamp
 		}
+	case e.Error != "":
+		// An aborted sweep keeps the reap receipts of removals it finished
+		// before failing, then writes an error instead of a completion record.
+		// Remember the newest error so those receipts cannot satisfy the
+		// pre-heartbeat compatibility fallback (SWEEP-10).
+		if e.Timestamp.After(s.latestErrorAt) {
+			s.latestErrorAt = e.Timestamp
+			s.latestError = e.Error
+		}
 	}
 	if e.Timestamp.After(s.latestFutureAt) {
 		s.latestFutureAt = e.Timestamp
@@ -296,6 +308,13 @@ func evaluateSweep(s logSummary, now time.Time, window time.Duration, lookback s
 			return fmt.Sprintf("DEGRADED: %s", s.latestRejectedReason), 1
 		}
 		// Compatibility fallback if log predates sandbox_gc_completed
+		if !s.hasCompletion && !s.latestReapAt.IsZero() && !s.latestErrorAt.Before(s.latestReapAt) {
+			// SWEEP-10: reap receipts at or before a GC error belong to a sweep
+			// that aborted, not to one that completed.
+			r.Status = "degraded"
+			r.Error = s.latestError
+			return fmt.Sprintf("DEGRADED: latest sandbox GC reap is not newer than GC error: %s", s.latestError), 1
+		}
 		if !s.hasCompletion && !s.latestReapAt.IsZero() {
 			targetTime = s.latestReapAt
 			r.Reason = "liveness inferred from reap records (log predates sandbox_gc_completed heartbeat)"

@@ -566,12 +566,14 @@ type archiveReloadStorage struct {
 func TestArchiveSession_ReloadedSandboxOwnershipControlsCleanup(t *testing.T) {
 	tests := []struct {
 		name        string
+		gc          bool
 		keepSandbox bool
 		invalid     bool
 		outOfBase   bool
 		wantRemoved bool
 	}{
 		{name: "complete ownership removes exact sandbox", wantRemoved: true},
+		{name: "session GC preserves complete ownership", gc: true},
 		{name: "keep sandbox preserves complete ownership", keepSandbox: true},
 		{name: "incomplete ownership preserves sandbox", invalid: true},
 		{name: "out of host base ownership preserves sandbox", outOfBase: true},
@@ -651,15 +653,15 @@ func TestArchiveSession_ReloadedSandboxOwnershipControlsCleanup(t *testing.T) {
 					return cleanupSandboxDirWithChecker(id, merged, base, checker)
 				},
 			}
-			result, err := ArchiveSession(ctx, &ArchiveSessionRequest{
-				Identifier:  sessionID,
-				Force:       true,
-				KeepSandbox: tt.keepSandbox,
-			})
-			if err != nil {
+			if tt.gc {
+				if result, err := GC(ctx, &GCRequest{Force: true}); err != nil || result.Archived != 1 {
+					t.Fatalf("GC = %+v, %v, want one archive", result, err)
+				}
+			} else if result, err := ArchiveSession(ctx, &ArchiveSessionRequest{
+				Identifier: sessionID, Force: true, KeepSandbox: tt.keepSandbox,
+			}); err != nil {
 				t.Fatalf("ArchiveSession() error: %v", err)
-			}
-			if result.SandboxCleaned != tt.wantRemoved {
+			} else if result.SandboxCleaned != tt.wantRemoved {
 				t.Fatalf("SandboxCleaned = %v, want %v", result.SandboxCleaned, tt.wantRemoved)
 			}
 			wantCleanupCalls := 0

@@ -175,6 +175,8 @@ func processGCSession(ctx *OpContext, m *manifest.Manifest, req *GCRequest, prot
 	_, archiveErr := ArchiveSession(ctx, &ArchiveSessionRequest{
 		Identifier: m.SessionID,
 		Force:      req.Force,
+		// The unauthenticated store selected this session for us (SGC-18).
+		KeepSandbox: true,
 		// GC archives stale/abandoned sessions — stamp the outcome so the
 		// archive pile distinguishes gc-reaped records from clean completions.
 		Outcome: manifest.OutcomeGCStale,

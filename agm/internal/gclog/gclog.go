@@ -75,6 +75,18 @@ func NewDefault() (*Logger, error) {
 	return New(p)
 }
 
+// LogDefault appends one entry to the shared GC log.
+func LogDefault(entry Entry) error {
+	logger, err := NewDefault()
+	if err != nil {
+		return fmt.Errorf("cannot open the GC log to record %q: %w", entry.Operation, err)
+	}
+	if err := logger.Log(entry); err != nil {
+		return fmt.Errorf("cannot record %q in the GC log: %w", entry.Operation, err)
+	}
+	return nil
+}
+
 // Log appends an entry to the JSONL file.
 func (l *Logger) Log(entry Entry) error {
 	if entry.Timestamp.IsZero() {
