@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/vbonnet/dear-agent/internal/safegit"
@@ -94,7 +95,25 @@ func run(argv []string) error {
 	if err != nil {
 		return fmt.Errorf("could not locate chezmoi source (chezmoi source-path failed): %w", err)
 	}
-	source = strings.TrimSpace(source)
+	// An empty -C selects the caller's checkout. A subdirectory would
+	// let add -A stage unrelated changes from the parent repository.
+	source = strings.TrimSuffix(source, "\n")
+	if !filepath.IsAbs(source) {
+		return fmt.Errorf("expected an absolute chezmoi source path, got %q", source)
+	}
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		if _, set := os.LookupEnv(key); set {
+			return fmt.Errorf("refusing deployment with %s set", key)
+		}
+	}
+	top, err := capture("git", "-C", source, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("locate source checkout: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(source)
+	if err != nil || root != strings.TrimSuffix(top, "\n") {
+		return fmt.Errorf("chezmoi source %q must be the checkout root", source)
+	}
 	fmt.Printf("→ chezmoi source: %s\n", source)
 
 	if dryRun {
