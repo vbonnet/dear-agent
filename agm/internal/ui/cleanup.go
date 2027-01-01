@@ -13,22 +13,9 @@ func CleanupMultiSelect(sessions []*Session, cfg *Config) (*CleanupResult, error
 	stopped := filterByAge(filterStopped(sessions), cfg.Defaults.CleanupThresholdDays)
 	archived := filterByAge(filterArchived(sessions), cfg.Defaults.ArchiveThresholdDays)
 
-	// Build options
-	stoppedOpts := make([]huh.Option[string], len(stopped))
-	archivedOpts := make([]huh.Option[string], len(archived))
-	sessionMap := make(map[string]*Session)
-
-	for i, s := range stopped {
-		label := formatCleanupOption(s)
-		stoppedOpts[i] = huh.NewOption(label, s.Name)
-		sessionMap[s.Name] = s
-	}
-
-	for i, s := range archived {
-		label := formatCleanupOption(s)
-		archivedOpts[i] = huh.NewOption(label, s.Name)
-		sessionMap[s.Name] = s
-	}
+	byID := make(map[string]*Session)
+	stoppedOpts := cleanupOptions(stopped, byID)
+	archivedOpts := cleanupOptions(archived, byID)
 
 	// Multi-select form
 	var toArchive, toDelete []string
@@ -73,25 +60,30 @@ func CleanupMultiSelect(sessions []*Session, cfg *Config) (*CleanupResult, error
 		return nil, err
 	}
 
-	// Build result
-	result := &CleanupResult{
-		ToArchive: make([]*Session, 0, len(toArchive)),
-		ToDelete:  make([]*Session, 0, len(toDelete)),
-	}
+	return &CleanupResult{
+		ToArchive: pickedSessions(toArchive, byID),
+		ToDelete:  pickedSessions(toDelete, byID),
+	}, nil
+}
 
-	for _, name := range toArchive {
-		if s, ok := sessionMap[name]; ok {
-			result.ToArchive = append(result.ToArchive, s)
+// cleanupOptions offers each session by its ID, because names can repeat.
+func cleanupOptions(sessions []*Session, byID map[string]*Session) []huh.Option[string] {
+	options := make([]huh.Option[string], len(sessions))
+	for i, s := range sessions {
+		options[i] = huh.NewOption(formatCleanupOption(s), s.SessionID)
+		byID[s.SessionID] = s
+	}
+	return options
+}
+
+func pickedSessions(ids []string, byID map[string]*Session) []*Session {
+	picked := make([]*Session, 0, len(ids))
+	for _, id := range ids {
+		if s, ok := byID[id]; ok {
+			picked = append(picked, s)
 		}
 	}
-
-	for _, name := range toDelete {
-		if s, ok := sessionMap[name]; ok {
-			result.ToDelete = append(result.ToDelete, s)
-		}
-	}
-
-	return result, nil
+	return picked
 }
 
 func filterStopped(sessions []*Session) []*Session {
