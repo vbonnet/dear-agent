@@ -118,6 +118,27 @@ func TestSweep_SlimsWhatItKeeps(t *testing.T) {
 	}
 }
 
+// A worktree that keeps its size because it could not be inspected must not look
+// like one that had nothing to give back.
+func TestSweep_ReportsWhatItCouldNotInspectForSlimming(t *testing.T) {
+	const wt = "/wt/repo/unfinished"
+	unreadable := map[string]error{wt: errors.New("unreadable")}
+	for name, arrange := range map[string]func(*fakeSweepDeps){
+		"its edits": func(f *fakeSweepDeps) { f.lastEditErr = unreadable },
+		"its state": func(f *fakeSweepDeps) { f.canSlimErr = unreadable },
+	} {
+		f := unfinishedWorktree(wt)
+		arrange(f)
+		res, err := Sweep(slimOpts(), f, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Failed[wt] != "slim: unreadable" || len(res.Slimmed)+len(f.slimmed) != 0 {
+			t.Errorf("%s: failed = %v, slimmed = %v", name, res.Failed, f.slimmed)
+		}
+	}
+}
+
 // A sweep runs after every pull, and reading the state of a large worktree takes
 // a while. One that is slim already must not cost that every time.
 func TestSweep_DoesNotReadTheFilesOfASlimWorktree(t *testing.T) {

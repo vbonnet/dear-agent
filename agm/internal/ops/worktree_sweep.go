@@ -346,12 +346,13 @@ func slim(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse,
 	if opts.SlimAfter <= 0 || !unused(opts, deps, st, use) {
 		return
 	}
-	// Ordered by cost: reading every file's state is the slow part, and it is not
-	// needed for a worktree that an earlier sweep has slimmed.
-	if can, err := deps.CanSlim(st.Path); err != nil || !can {
+	can, err := canSlim(opts, deps, st.Path)
+	if err != nil {
+		res.Failed[st.Path] = fmt.Sprintf("slim: %v", err)
+		logger.Warn("sweep: could not tell whether a worktree can be slimmed", "path", st.Path, "error", err)
 		return
 	}
-	if edited, err := deps.LastEdit(st.Path); err != nil || opts.now().Sub(edited) < opts.SlimAfter {
+	if !can {
 		return
 	}
 	if opts.Execute {
@@ -363,6 +364,16 @@ func slim(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse,
 		logger.Info("sweep: slimmed", "path", st.Path, "branch", st.Branch)
 	}
 	res.Slimmed = append(res.Slimmed, st.Path)
+}
+
+// canSlim is ordered by cost: reading every file's state is the slow part, and it
+// is not needed for a worktree that an earlier sweep has slimmed.
+func canSlim(opts SweepOptions, deps SweepDeps, path string) (bool, error) {
+	if can, err := deps.CanSlim(path); err != nil || !can {
+		return false, err
+	}
+	edited, err := deps.LastEdit(path)
+	return opts.now().Sub(edited) >= opts.SlimAfter, err
 }
 
 // unused reports whether nothing but an uncommitted edit can show use of a kept
