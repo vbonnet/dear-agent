@@ -2,19 +2,23 @@ package telemetry
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestRunControlVariantBenchmark(t *testing.T) {
-	// Use 50ms base with 20% overhead (10ms difference) to be well above
-	// system scheduling noise and integer millisecond rounding.
+	// Measure the supplied delays exactly, independently of scheduler stalls.
+	synctest.Test(t, checkControlVariantBenchmark)
+}
+
+func checkControlVariantBenchmark(t *testing.T) {
 	controlFn := func() error {
 		time.Sleep(50 * time.Millisecond)
 		return nil
 	}
 
 	experimentFn := func() error {
-		time.Sleep(60 * time.Millisecond) // 60ms = 20% overhead (well above noise)
+		time.Sleep(60 * time.Millisecond) // 60ms = 20% overhead
 		return nil
 	}
 
@@ -36,9 +40,8 @@ func TestRunControlVariantBenchmark(t *testing.T) {
 		t.Errorf("ExperimentMean = %.2f should be > ControlMean %.2f", result.ExperimentMean, result.ControlMean)
 	}
 
-	// Overhead should be around 20% (allowing wide variance for system load)
-	if result.OverheadPercent < 10.0 || result.OverheadPercent > 30.0 {
-		t.Errorf("OverheadPercent = %.2f%%, expected 10-30%% (20%% nominal)", result.OverheadPercent)
+	if result.OverheadPercent != 20 {
+		t.Errorf("OverheadPercent = %.2f%%, want 20%%", result.OverheadPercent)
 	}
 
 	if result.StatisticalPower < 0.75 {
@@ -52,59 +55,39 @@ func TestRunControlVariantBenchmark(t *testing.T) {
 }
 
 func TestRegressionDetection(t *testing.T) {
-	// Use 50ms base delays. Differences must be large enough to survive
-	// system scheduling jitter (~1-2ms) and integer millisecond rounding.
-	// Avoid testing near the 5% threshold — that's inherently flaky.
+	// The bubble's clock measures each delay exactly, so the cases can sit
+	// right at the 5% threshold without depending on a busy runner.
 	tests := []struct {
 		name            string
-		controlDelay    time.Duration
 		experimentDelay time.Duration
 		wantRegression  bool
 	}{
-		{
-			// Make the experiment intentionally faster than control so measured
-			// overhead is negative, guaranteeing no regression regardless of
-			// CI scheduler jitter. The previous 51ms/50ms (2%) case was too
-			// close to the 5% detection threshold and flaked on loaded runners.
-			name:            "No regression (experiment faster than control)",
-			controlDelay:    60 * time.Millisecond,
-			experimentDelay: 50 * time.Millisecond, // ~17% faster — overhead is negative
-			wantRegression:  false,
-		},
-		{
-			name:            "Regression detected (20% overhead)",
-			controlDelay:    50 * time.Millisecond,
-			experimentDelay: 60 * time.Millisecond, // 60ms = 20% — well above 5% threshold
-			wantRegression:  true,
-		},
-		{
-			name:            "Clear regression (10% overhead)",
-			controlDelay:    50 * time.Millisecond,
-			experimentDelay: 55 * time.Millisecond, // 55ms = 10% — safely above 5% threshold
-			wantRegression:  true,
-		},
+		{"faster", 40 * time.Millisecond, false},
+		{"just below 5%", 52400 * time.Microsecond, false},
+		{"5%", 52500 * time.Microsecond, true},
+		{"20%", 60 * time.Millisecond, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			controlFn := func() error {
-				time.Sleep(tt.controlDelay)
-				return nil
-			}
-			experimentFn := func() error {
-				time.Sleep(tt.experimentDelay)
-				return nil
-			}
+			synctest.Test(t, func(t *testing.T) {
+				sleep := func(d time.Duration) func() error {
+					return func() error {
+						time.Sleep(d)
+						return nil
+					}
+				}
 
-			result, err := RunControlVariantBenchmark(controlFn, experimentFn, 30)
-			if err != nil {
-				t.Fatalf("RunControlVariantBenchmark() error = %v", err)
-			}
+				result, err := RunControlVariantBenchmark(sleep(50*time.Millisecond), sleep(tt.experimentDelay), 30)
+				if err != nil {
+					t.Fatalf("RunControlVariantBenchmark() error = %v", err)
+				}
 
-			if result.RegressionDetected != tt.wantRegression {
-				t.Errorf("RegressionDetected = %v, want %v (overhead = %.2f%%)",
-					result.RegressionDetected, tt.wantRegression, result.OverheadPercent)
-			}
+				if result.RegressionDetected != tt.wantRegression {
+					t.Errorf("RegressionDetected = %v, want %v (overhead = %.2f%%)",
+						result.RegressionDetected, tt.wantRegression, result.OverheadPercent)
+				}
+			})
 		})
 	}
 }
