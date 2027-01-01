@@ -9,6 +9,7 @@ import (
 	"github.com/vbonnet/dear-agent/agm/internal/dolt"
 	"github.com/vbonnet/dear-agent/agm/internal/git"
 	"github.com/vbonnet/dear-agent/agm/internal/manifest"
+	"github.com/vbonnet/dear-agent/agm/internal/ops"
 	"github.com/vbonnet/dear-agent/agm/internal/session"
 	"github.com/vbonnet/dear-agent/agm/internal/ui"
 )
@@ -102,7 +103,7 @@ Examples:
 
 		// Delete archived sessions
 		for _, s := range result.ToDelete {
-			if err := deleteSessionManifest(s.Manifest); err != nil {
+			if err := deleteArchivedSession(adapter, s.Manifest); err != nil {
 				ui.PrintWarning(fmt.Sprintf("Failed to delete %s: %v", s.Name, err))
 			} else {
 				deleted++
@@ -135,9 +136,22 @@ func archiveSessionManifest(adapter *dolt.Adapter, m *manifest.Manifest) error {
 	return nil
 }
 
-func deleteSessionManifest(m *manifest.Manifest) error {
-	manifestDir := getSessionDir(m.SessionID)
-	return os.RemoveAll(manifestDir)
+// deleteArchivedSession removes the session's directory and then its record. A
+// failure in between leaves the record, so the next cleanup offers it again.
+func deleteArchivedSession(adapter *dolt.Adapter, selected *manifest.Manifest) error {
+	return ops.WithArchiveCleanupAwareSessionLock(selected.SessionID, func() error {
+		current, err := adapter.GetSession(selected.SessionID)
+		if err != nil {
+			return err
+		}
+		if current.Lifecycle != manifest.LifecycleArchived || !current.UpdatedAt.Equal(selected.UpdatedAt) {
+			return fmt.Errorf("it changed after you selected it")
+		}
+		if err := os.RemoveAll(getSessionDir(current.SessionID)); err != nil {
+			return err
+		}
+		return adapter.DeleteSession(current.SessionID)
+	})
 }
 
 func getManifestPath(sessionID string) string {

@@ -257,3 +257,15 @@ func TestCleanupMultiSelect_NilSessions(t *testing.T) {
 		t.Fatal("CleanupMultiSelect returned nil result")
 	}
 }
+
+func TestCleanupPicksTheChosenSessionWhenNamesRepeat(t *testing.T) {
+	older := &Session{Manifest: &manifest.Manifest{SessionID: "older", Name: "api"}}
+	newer := &Session{Manifest: &manifest.Manifest{SessionID: "newer", Name: "api"}}
+	byID := map[string]*Session{}
+	options := cleanupOptions([]*Session{older, newer}, byID)
+
+	picked := pickedSessions([]string{options[0].Value}, byID)
+	if len(picked) != 1 || picked[0] != older {
+		t.Fatalf("picking the first of two sessions named api gave %v, want the older one", picked)
+	}
+}
