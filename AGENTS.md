@@ -18,8 +18,8 @@ older subsystem documentation:
   member variation.
 - [Anti-stall](docs/policies/anti-stall.ai.md): continue through known work and
   stop only at explicit safety, authority, failure, or completion boundaries.
-- [DEAR retrospectives](docs/policies/dear-retro.ai.md): systemic defects get a
-  short prevention-focused retro in the configured research repository.
+- [DEAR retrospectives](docs/policies/dear-retro.ai.md): end any work that a
+  person reads with a short retro. A seam or systemic defect gets a full one.
 - [Definition of Done](docs/policies/definition-of-done.ai.md): done means
   merged, deployed where applicable, and verified in the real system.
 - [Wayfinder canonical workflow](docs/policies/wayfinder-v2-canonical.ai.md):
@@ -136,8 +136,8 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
   `safe-pr` reject it.
 - In a cloud session, first follow `docs/cloud-sessions.md`.
 - Publish branches with `safe-push`.
-- Rebase stale branches with `safe-rebase`; do not resolve semantic conflicts
-  automatically.
+- Rebase with `safe-rebase`, but not a draft just because it's behind (see the
+  merge policy). Do not resolve semantic conflicts automatically.
 - Create or close PRs with `safe-pr` and an active Wayfinder project. If no
   approved project exists, use `agm escalate`; there is no bypass mode.
 - Read PR state and checks with the read-only GitHub commands. Diagnose any

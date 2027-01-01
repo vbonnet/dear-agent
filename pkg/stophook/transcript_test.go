@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func writeTranscript(t *testing.T, lines ...string) string {
@@ -178,5 +179,133 @@ func TestReadTranscript_HomePath(t *testing.T) {
 	t.Setenv("HOME", filepath.Dir(path))
 	if _, texts := summarize(t, "~/session.jsonl"); len(texts) != 1 {
 		t.Fatalf("texts = %v, want one", texts)
+	}
+}
+
+func TestCodexExec(t *testing.T) {
+	const (
+		cli       = `{"type":"session_meta","payload":{"source":"cli"}}`
+		exec      = `{"type":"session_meta","payload":{"source":"exec"}}`
+		byPerson  = `{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"user"}}}`
+		byProgram = `{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"exec"}}}`
+		quoted    = `{"type":"response_item","payload":{"type":"function_call_output","output":"{\"turn_trigger\":\"exec\"}"}}`
+	)
+	tests := []struct {
+		name   string
+		record []string
+		want   bool
+	}{
+		{"exec, older record", []string{exec}, true},
+		{"terminal, older record", []string{cli}, false},
+		{"exec", []string{exec, byProgram}, true},
+		{"terminal", []string{cli, byPerson, quoted}, false},
+		{"a script resumes a person's session", []string{cli, byPerson, byProgram}, true},
+		{"a person resumes a script's session", []string{exec, byProgram, byPerson}, false},
+		{"no source", []string{`{"type":"session_meta","payload":{}}`, byProgram}, true},
+		{"subagent", []string{`{"type":"session_meta","payload":{"source":{"subagent":"review"}}}`}, false},
+		{"Claude Code", []string{`{"type":"user","message":{"content":"hi"}}`, byProgram}, false},
+		{"broken", []string{`not json`, byProgram}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CodexExec(writeTranscript(t, strings.Join(tt.record, "\n"))); got != tt.want {
+				t.Errorf("CodexExec = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if CodexExec(filepath.Join(t.TempDir(), "gone.jsonl")) {
+		t.Error("a missing record is no codex exec run")
+	}
+}
+
+func TestClaudeSDK(t *testing.T) {
+	for entrypoint, want := range map[string]bool{"sdk-cli": true, "sdk-ts": true, "cli": false} {
+		record := `{"type":"queue-operation"}` + "\nnot json\n" + `{"type":"user","entrypoint":"` + entrypoint + `"}`
+		if got := ClaudeSDK(writeTranscript(t, record)); got != want {
+			t.Errorf("ClaudeSDK with %q = %v, want %v", entrypoint, got, want)
+		}
+	}
+	const person, program = `{"type":"user","entrypoint":"cli"}`, `{"type":"user","entrypoint":"sdk-cli"}`
+	if !ClaudeSDK(writeTranscript(t, person, program, `{"type":"summary"}`)) {
+		t.Error("a script that resumes a person's session reads the answer")
+	}
+	if ClaudeSDK(writeTranscript(t, program, person)) {
+		t.Error("a person who resumes a script's session reads the answer")
+	}
+	if ClaudeSDK(writeTranscript(t, `{"type":"session_meta"}`)) {
+		t.Error("a record without an entry point is no SDK run")
+	}
+}
+
+func TestReadTranscript_Time(t *testing.T) {
+	want := time.Date(2026, 12, 30, 6, 52, 7, 0, time.UTC)
+	for name, line := range map[string]string{
+		"Claude Code": `{"type":"assistant","timestamp":"2026-12-30T06:52:07Z","message":{"content":"Done."}}`,
+		"Codex":       `{"timestamp":"2026-12-30T06:52:07.000Z","payload":{"type":"message","role":"assistant","content":[{"text":"Done."}]}}`,
+		"Antigravity": `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T06:52:07Z","content":"Done."}`,
+		"both names":  `{"type":"assistant","timestamp":"2026-12-30T06:52:07Z","created_at":"2026-12-29T00:00:00Z","message":{"content":"Done."}}`,
+	} {
+		seen := 0
+		if err := ReadTranscript(writeTranscript(t, line), func(event Event) {
+			seen++
+			if !event.Time.Equal(want) {
+				t.Errorf("%s: time = %v, want %v", name, event.Time, want)
+			}
+		}); err != nil || seen != 1 {
+			t.Errorf("%s: %d events and error %v, want one event", name, seen, err)
+		}
+	}
+	for _, stamp := range []string{`"soon"`, `17`, `null`} {
+		line := `{"type":"assistant","timestamp":` + stamp + `,"message":{"content":"Done."}}`
+		if err := ReadTranscript(writeTranscript(t, line), func(event Event) {
+			if !event.Time.IsZero() || event.Text != "Done." {
+				t.Errorf("time stamp %s gave %+v, want the text with no time", stamp, event)
+			}
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestReadTranscript_Message(t *testing.T) {
+	for name, lines := range map[string][]string{
+		"Claude Code": {
+			`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"One"}]}}`,
+			`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"message."}]}}`,
+			`{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Another."}]}}`,
+		},
+		"Codex": {
+			`{"payload":{"type":"message","role":"assistant","content":[{"text":"One"},{"text":"message."}]}}`,
+			`{"payload":{"type":"message","role":"assistant","content":[{"text":"Another."}]}}`,
+		},
+	} {
+		var ids []string
+		if err := ReadTranscript(writeTranscript(t, lines...), func(event Event) {
+			ids = append(ids, event.Message)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) != 3 || ids[0] == "" || ids[0] != ids[1] || ids[1] == ids[2] {
+			t.Errorf("%s: messages %q, want the first two parts in one message and the third in another", name, ids)
+		}
+	}
+}
+
+func TestCodexSubagent(t *testing.T) {
+	for source, want := range map[string]bool{
+		`{"subagent":"review"}`:                     true,
+		`{"subagent":{"thread_spawn":{"depth":1}}}`: true,
+		`{"custom":"editor"}`:                       false,
+		`"cli"`:                                     false,
+		`null`:                                      false,
+		`{"subagent":null}`:                         false,
+	} {
+		record := `{"type":"session_meta","payload":{"source":` + source + `}}`
+		if got := CodexSubagent(writeTranscript(t, record)); got != want {
+			t.Errorf("CodexSubagent with source %s = %v, want %v", source, got, want)
+		}
+	}
+	if CodexSubagent(filepath.Join(t.TempDir(), "gone.jsonl")) {
+		t.Error("a missing record is no subagent's")
 	}
 }

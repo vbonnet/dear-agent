@@ -79,8 +79,8 @@ space it already freed.
 
 Every worktree that stays and that nothing has used for --slim-after (default:
 24h) gives back the space of its committed files. Changed, untracked and ignored
-files, files in the top folder and all commits stay. To get the files back, run
-in that worktree:
+files, files in the top folder and all commits stay. A change that is staged and
+nothing more stays in git's index. To get the files back, run in that worktree:
 
   git sparse-checkout disable
 

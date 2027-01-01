@@ -46,8 +46,10 @@ func CanSlim(worktreePath string) (bool, error) {
 }
 
 // SlimWorktree takes the files that git can bring back off the disk, apart from
-// those in the top folder. Everything else stays where it is: changed, untracked
-// and ignored files, the index, and every commit. To get the files back:
+// those in the top folder. Everything else stays where it is: files with changes
+// that are not staged, untracked and ignored files, the index, and every commit. A
+// change that is staged and nothing more stays in the index, and its file leaves
+// the disk like a committed one. To get the files back:
 //
 //	git sparse-checkout disable
 //

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"github.com/vbonnet/dear-agent/agm/internal/permissionparity/agygate"
 )
 
 func TestMain(m *testing.M) {
@@ -13,5 +15,5 @@ func TestMain(m *testing.M) {
 		fmt.Println("Skipping: requires infrastructure not available in CI")
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(agygate.RunIsolated(m.Run))
 }

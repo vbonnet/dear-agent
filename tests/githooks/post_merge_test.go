@@ -310,7 +310,7 @@ func stubGo(t *testing.T, recordFile string) string {
 		"  [ -n \"$STUB_GO_FAIL_PKG\" ] && [ \"$pkg\" = \"$STUB_GO_FAIL_PKG\" ] && exit 1\n" +
 		"  if [ -n \"$STUB_GO_BLOCK_PKG\" ] && [ \"$pkg\" = \"$STUB_GO_BLOCK_PKG\" ]; then\n" +
 		"    : > \"$STUB_GO_BLOCK_READY\"\n" +
-		"    while [ ! -e \"$STUB_GO_BLOCK_RELEASE\" ]; do sleep 0.01; done\n" +
+		"    [ -n \"$STUB_GO_BLOCK_RELEASE\" ] || exec sleep 60; while [ ! -e \"$STUB_GO_BLOCK_RELEASE\" ]; do sleep 0.01; done\n" +
 		"  fi\n" +
 		"  [ -n \"$out\" ] && printf 'fakebin\\n' > \"$out\"\n" +
 		"  printf '%s|%s|%s\\n' \"$pkg\" \"$(git rev-parse HEAD 2>/dev/null)\" \"$ldflags\" >> \"" + recordFile + "\"\n" +

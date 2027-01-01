@@ -1,157 +1,263 @@
-// stop-retrospect mines the conversation history for undone work, broken
-// promises, and dropped tasks. Advisory only — always exits 0.
+// stop-retrospect asks an agent that is about to finish to end with a short
+// DEAR retro, and tells it how many of its steps really failed. It asks at most
+// once per stop, and any problem of its own lets the agent stop.
+//
+// With -since it is no hook, and lists which recent sessions ended with a retro.
 package main
 
 import (
+	"flag"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/vbonnet/dear-agent/pkg/stophook"
 )
 
+// minSteps is how much work makes a retro worth reading. Shorter turns are
+// quick looks, and get asked only when a step failed. Steps add up until the
+// next retro, so a session of short turns is asked too.
+const minSteps = 5
+
 func main() {
-	os.Exit(stophook.RunWithTimeout(10*time.Second, run))
+	var since time.Duration
+	flag.Func("since", "don't act as a hook: list the sessions of this last while, such as 24h, and their retros",
+		func(value string) (err error) {
+			since, err = parseSince(value)
+			return err
+		})
+	flag.Parse()
+	if since > 0 {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			err = list(os.Stdout, home, time.Now().Add(-since))
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[stop-retrospect] %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(stophook.RunWithTimeout(10*time.Second, func() int {
+		if err := run(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "[stop-retrospect] %v\n", err)
+		}
+		return 0
+	}))
 }
 
-func run() int {
-	input, err := stophook.ReadInput(os.Stdin)
+func run(stdin io.Reader, stdout io.Writer) error {
+	input, err := stophook.ReadInput(stdin)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[stop-retrospect] failed to read input: %v\n", err)
-		return 0
+		return err
 	}
-
-	result := &stophook.Result{HookName: "stop-retrospect"}
-
-	jsonlPath := input.TranscriptPath
-	if jsonlPath == "" {
-		jsonlPath = findConversationFile(input.SessionID)
+	path := input.TranscriptPath
+	if path == "" {
+		path = findConversationFile(input.SessionID)
 	}
-
-	if jsonlPath == "" {
-		result.Pass("conversation", "no conversation file found, skipped")
-		result.Report()
-		return 0
+	if path == "" || !wanted(input) || oneShot(path) {
+		return nil
 	}
-
-	findings, err := analyzeConversation(jsonlPath)
+	work, err := readWork(path, input.LastMessage)
 	if err != nil {
-		// What was read before the error would look like the whole session.
-		result.Warn("conversation", "could not read the whole conversation, so nothing was checked", err.Error())
-		result.Report()
-		return 0
+		return err
 	}
-
-	if findings.undoneCount > 0 {
-		result.Warn("undone-tasks",
-			fmt.Sprintf("%d potential undone task(s) detected", findings.undoneCount),
-			strings.Join(findings.undoneExamples, "; "))
-	} else {
-		result.Pass("undone-tasks", "no undone tasks detected")
+	if ask := work.ask(); ask != "" {
+		return stophook.KeepGoing(stdout, ask)
 	}
-
-	if findings.brokenPromises > 0 {
-		result.Warn("broken-promises",
-			fmt.Sprintf("%d potential broken promise(s)", findings.brokenPromises),
-			strings.Join(findings.promiseExamples, "; "))
-	} else {
-		result.Pass("broken-promises", "no broken promises detected")
-	}
-
-	steps := fmt.Sprintf("%d of %d steps failed", findings.failedSteps, findings.steps)
-	if findings.failedSteps > 0 {
-		result.Warn("failed-steps", steps, "say in the retro what each one was and what was done about it")
-	} else {
-		result.Pass("failed-steps", steps)
-	}
-
-	result.Report()
-	return 0 // always advisory
+	return nil
 }
 
-type conversationFindings struct {
-	undoneCount     int
-	undoneExamples  []string
-	brokenPromises  int
-	promiseExamples []string
-	steps           int
-	failedSteps     int
+// wanted says whether this stop is one where a retro is asked for.
+func wanted(input *stophook.Input) bool {
+	switch {
+	case os.Getenv("DEAR_RETRO") == "0":
+		return false
+	case input.Continued:
+		return false // asked already
+	case input.Event != "" && input.Event != "Stop":
+		return false // a subagent reports to its parent, which writes the retro
+	default:
+		return true
+	}
 }
 
-// Promise patterns: "I'll", "I will", "Let me", "I'm going to"
-var promisePatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\bI'll\s+(\w+(?:\s+\w+){0,5})`),
-	regexp.MustCompile(`(?i)\bI will\s+(\w+(?:\s+\w+){0,5})`),
-	regexp.MustCompile(`(?i)\bLet me\s+(\w+(?:\s+\w+){0,5})`),
-	regexp.MustCompile(`(?i)\bI'm going to\s+(\w+(?:\s+\w+){0,5})`),
+// oneShot says whether a program started this session to read its answer, such
+// as "claude -p", an SDK or "codex exec". An added retro could break what that
+// program parses, or end up where it posts the answer.
+func oneShot(transcript string) bool {
+	// Remote Control is interactive, but a codex exec child can inherit its environment.
+	if strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk-") && os.Getenv("CLAUDE_CODE_BRIDGE_SESSION_ID") == "" {
+		return true
+	}
+	return stophook.CodexExec(transcript)
 }
 
-func analyzeConversation(path string) (conversationFindings, error) {
-	var findings conversationFindings
-	var promises []string
-	failed := map[string]bool{} // by tool call, because a record can name one twice
+// work is what a session did since its last retro, and how it is ending.
+type work struct {
+	steps  int
+	failed int
+	last   string
+}
+
+// readWork reads the session record. lastMessage is the final message when the
+// harness sends it, because the record can be a moment behind.
+func readWork(path, lastMessage string) (work, error) {
+	steps := map[string]bool{} // failed, by tool call: a record can name one twice
+	covered := steps           // what the newest retro was about
+	last, lastID, retroID := "", "", ""
 
 	err := stophook.ReadTranscript(path, func(event stophook.Event) {
 		if event.ToolCall != "" {
-			failed[event.ToolCall] = failed[event.ToolCall] || event.Failed
+			steps[event.ToolCall] = steps[event.ToolCall] || event.Failed
+			last = "" // so far, this work ends without a message
 			return
 		}
-		for _, pat := range promisePatterns {
-			promises = append(promises, pat.FindAllString(event.Text, -1)...)
+		if event.Message != lastID {
+			last, lastID = "", event.Message
+		}
+		last = strings.TrimSpace(last + "\n\n" + event.Text) // a message can come in parts
+		if hasRetro(event.Text) && event.Message != retroID {
+			covered, steps = steps, map[string]bool{}
+			retroID = event.Message
 		}
 	})
-
-	findings.steps = len(failed)
-	for _, f := range failed {
-		if f {
-			findings.failedSteps++
-		}
+	if err != nil {
+		return work{}, err
+	}
+	// The record can hold the last message whole, or only its first parts so far.
+	recorded, final := withoutSpace(last), withoutSpace(lastMessage)
+	inRecord := strings.HasSuffix(recorded, final) || (hasRetro(last) && strings.HasPrefix(final, recorded))
+	if lastMessage != "" {
+		last = lastMessage
+	}
+	if hasRetro(last) && inRecord {
+		steps = covered // this last retro closed them
 	}
 
-	// Simple heuristic: promises in last 30% of conversation are more likely undone
-	threshold := len(promises) * 7 / 10
-	latePromises := promises[threshold:]
+	result := count(steps)
+	result.last = last
+	return result, nil
+}
 
-	findings.brokenPromises = len(latePromises)
-	for i, p := range latePromises {
-		if i >= 3 {
+// count adds up steps, which hold for each tool call whether it failed.
+func count(steps map[string]bool) work {
+	result := work{steps: len(steps)}
+	for _, failed := range steps {
+		if failed {
+			result.failed++
+		}
+	}
+	return result
+}
+
+// withoutSpace makes a message comparable, however its parts were joined.
+func withoutSpace(message string) string { return strings.Join(strings.Fields(message), "") }
+
+var (
+	retroLine   = regexp.MustCompile(`(?im)^\W*(?:dear )?retro(?:spective)?(?:\W*:|\W*$|\W+\d)`)
+	statedCount = regexp.MustCompile(`(?i)(\d+) of (?:the )?(\d+) steps? failed`)
+)
+
+// retroIn returns the retro in a message, from its heading on, or nothing.
+func retroIn(message string) string {
+	at := retroLine.FindStringIndex(message)
+	if at == nil {
+		return ""
+	}
+	return strings.TrimSpace(message[at[0]:])
+}
+
+func hasRetro(message string) bool { return retroIn(message) != "" }
+
+// isReal says whether there is enough work to learn from.
+func (w work) isReal() bool { return w.steps >= minSteps || w.failed > 0 }
+
+// waits says whether the message ends by asking something, also when the
+// choices or a short note follow the question. The agent then waits for a
+// person, and being told to go on could push it past their answer.
+func waits(message string) bool {
+	left := 5
+	for _, line := range slices.Backward(strings.Split(message, "\n")) {
+		line = strings.TrimRight(line, " \t\r*_`)\"”")
+		if line == "" {
+			continue
+		}
+		if strings.HasSuffix(line, "?") || strings.HasSuffix(line, "？") {
+			return true
+		}
+		if left--; left == 0 {
 			break
 		}
-		findings.promiseExamples = append(findings.promiseExamples, p)
 	}
-
-	return findings, err
+	return false
 }
+
+// ask returns what to tell the agent, or nothing when it can stop.
+func (w work) ask() string {
+	if waits(w.last) {
+		return ""
+	}
+	count := fmt.Sprintf("%d of %d steps failed", w.failed, w.steps)
+	if retro := retroIn(w.last); retro != "" {
+		stated := statedCount.FindStringSubmatch(retro)
+		if w.failed == 0 || (stated != nil && stated[1] == strconv.Itoa(w.failed) && stated[2] == strconv.Itoa(w.steps)) {
+			return ""
+		}
+		return fmt.Sprintf(recountRequest, count)
+	}
+	if !w.isReal() {
+		return ""
+	}
+	request := fmt.Sprintf(retroRequest, count, count)
+	if _, err := exec.LookPath("bd"); err == nil {
+		request += beadsRequest
+	}
+	return request
+}
+
+const recountRequest = `Your retro doesn't match this session's record, which says: %s. Do no new work. Look at what those steps were, then send your last message again with that count and anything it changes, such as what you worked around.`
+
+// Claude Code shows this text to the person too, so it is short. The labels
+// follow the parts of a DEAR retro: Definitions (what broke, worked around),
+// Enforcement (checked by), Audit (worked if) and Retro (improve). It must never
+// read as a go-ahead: the agent may have stopped to wait for a person.
+const retroRequest = `End with a short DEAR retro. The record since your last one says: %s.
+Do no new work, and don't take this as anyone's yes. Send your last message again, the result first in a few lines, then:
+
+**Retro:** %s.
+- **What broke:** what, and why
+- **Worked around:** what you got past without fixing it, even if the work succeeded
+- **Checked by:** what catches it from now on, or "nothing yet"
+- **Worked if:** the sign that should be gone next time
+- **Improve (small, repeated or big; which system):** a change to the tools, instructions or setup
+
+One plain sentence each, and leave out lines with nothing to say: a clean run is the first line alone. If the work isn't done, or waits for an answer, say that first. Use your own words. No secrets, nothing personal.`
+
+// beadsRequest is added where beads is installed, so that no agent has to look.
+const beadsRequest = ` Put each idea in beads too, on the bead that already has it if you find one.`
 
 // findConversationFile finds a Claude Code session by its ID. Without an ID it
 // finds nothing: any other session's record would give a wrong count.
 func findConversationFile(sessionID string) string {
+	if sessionID == "" || filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\*?[`) {
+		return ""
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-
-	projectsDir := filepath.Join(home, ".claude", "projects")
-
-	// If we have a session ID, search for it directly
-	if sessionID != "" && filepath.Base(sessionID) == sessionID && !strings.ContainsAny(sessionID, `/\\`) {
-		entries, err := os.ReadDir(projectsDir)
-		if err != nil {
-			return ""
-		}
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			candidate := filepath.Join(projectsDir, e.Name(), sessionID+".jsonl")
-			if stophook.FileExists(candidate) {
-				return candidate
-			}
-		}
+	matches, err := fs.Glob(os.DirFS(home), ".claude/projects/*/"+sessionID+".jsonl")
+	if err != nil || len(matches) == 0 {
+		return ""
 	}
-
-	return ""
+	return filepath.Join(home, matches[0])
 }

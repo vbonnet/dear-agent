@@ -590,14 +590,51 @@ func TestRunCommandReportsOperatorCancellation(t *testing.T) {
 	}
 }
 
-func TestDefaultSecondaryProviderUsesAgyPrintMode(t *testing.T) {
-	cfg := Config{Repos: []string{"owner/repo"}, StatePath: filepath.Join(t.TempDir(), "state.json")}
-	if err := cfg.setDefaults(); err != nil {
-		t.Fatalf("setDefaults() error = %v", err)
+// A provider such as agm runs its model CLI in a process group of its own. If the
+// provider is killed outright, that CLI keeps running next to the retry.
+func TestRunCommandLetsAStoppedProviderStopItsChildren(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
 	}
-	want := []string{"agy", "--print", "--dangerously-skip-permissions", "--disable-slash-commands", "-p", PromptPlaceholder}
-	if !slices.Equal(cfg.GeminiCmd, want) {
-		t.Fatalf("default GeminiCmd = %#v, want %#v", cfg.GeminiCmd, want)
+	dir := t.TempDir()
+	started, stopped := filepath.Join(dir, "started"), filepath.Join(dir, "stopped")
+	script := `sleep 30 >/dev/null 2>&1 &
+child=$!
+trap 'kill "$child"; wait "$child"; : > "$2"; exit 1' TERM
+: > "$1"
+wait "$child"`
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		for range 500 {
+			if _, err := os.Stat(started); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	_, err := runCommand(ctx, "sh", []string{"-c", script, "sh", started, stopped}, "", "", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runCommand() error = %v, want it to report context.Canceled", err)
+	}
+	if _, err := os.Stat(started); err != nil {
+		t.Fatalf("the provider never started: %v", err)
+	}
+	if _, err := os.Stat(stopped); err != nil {
+		t.Fatalf("the provider was stopped before it could stop its own child: %v", err)
+	}
+}
+
+func TestDefaultSecondaryProviderIsGatedAndStopsFirst(t *testing.T) {
+	for timeout, want := range map[time.Duration]string{0: "9m0s", time.Minute: "54s"} {
+		cfg := Config{Repos: []string{"owner/repo"}, StatePath: filepath.Join(t.TempDir(), "state.json"), ProviderTimeout: timeout}
+		if err := cfg.setDefaults(); err != nil {
+			t.Fatalf("setDefaults() error = %v", err)
+		}
+		if want := []string{"agm", "gemini-research", "--output", "text", "--timeout", want}; !slices.Equal(cfg.GeminiCmd, want) {
+			t.Errorf("default GeminiCmd = %#v, want %#v", cfg.GeminiCmd, want)
+		}
 	}
 }
 
