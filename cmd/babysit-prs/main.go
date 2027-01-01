@@ -330,7 +330,7 @@ func listOpenPRs(repo string, limit int) ([]openPR, error) {
 	}
 	args := []string{
 		"pr", "list",
-		"--state", "open",
+		"--state", "open", "--draft=false",
 		"--json", "number,title,headRefName,isDraft,author,isCrossRepository",
 		"--limit", strconv.Itoa(limit),
 	}

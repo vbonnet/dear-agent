@@ -5,7 +5,7 @@ import (
 	"os"
 
 	"github.com/vbonnet/dear-agent/agm/internal/backup"
-	"github.com/vbonnet/dear-agent/agm/internal/fileutil"
+	"github.com/vbonnet/dear-agent/internal/fileutil"
 )
 
 // writeManifestHelper consolidates the backup + validate + marshal + atomic write pattern

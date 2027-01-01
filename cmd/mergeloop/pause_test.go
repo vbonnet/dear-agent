@@ -241,3 +241,15 @@ func TestCloudSessionCannotReadThePauseVariable(t *testing.T) {
 		t.Errorf("a refused route was asked: %s", calls())
 	}
 }
+
+// A pass that the switch stopped partway must not report that it did nothing.
+func TestSummaryOfAPausedPass(t *testing.T) {
+	early := summary("o/r", mergeloop.TickResult{Paused: true, PauseReason: "stop"}, 0)
+	if !strings.HasSuffix(early, "PAUSED (stop), no action taken") {
+		t.Errorf("paused at the start: %q", early)
+	}
+	partway := summary("o/r", mergeloop.TickResult{Paused: true, PauseReason: "stop", OpenPRs: 5, Rebased: 2}, 0)
+	if !strings.Contains(partway, "rebased=2") || !strings.Contains(partway, "PAUSED before the next merge (stop)") {
+		t.Errorf("paused partway: %q, want its counts and the reason", partway)
+	}
+}
