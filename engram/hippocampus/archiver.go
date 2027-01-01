@@ -1,9 +1,11 @@
 package hippocampus
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // archiveSession saves full session history for reference.
@@ -20,10 +22,23 @@ func (h *Hippocampus) archiveSession(sessionID string, history string) (string, 
 		return "", fmt.Errorf("failed to create archive directory: %w", err)
 	}
 
-	// Write full history
-	if err := os.WriteFile(archivePath, []byte(history), 0o600); err != nil {
-		return "", fmt.Errorf("failed to write archive: %w", err)
-	}
+	return writeNew(archivePath, history)
+}
 
-	return archivePath, nil
+// Keep the conventional name for the first write. Never truncate a
+// previous session when the same ID or timestamp occurs again.
+func writeNew(path, content string) (string, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		ext := filepath.Ext(path)
+		f, err = os.CreateTemp(filepath.Dir(path), strings.TrimSuffix(filepath.Base(path), ext)+"-*"+ext)
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(content)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
 }
