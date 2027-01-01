@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,71 @@ roles:
 	}
 }
 
+// The same roles file is read by commands on either loader, so a tier written
+// as a bare model id, which the router accepts, has to load here too.
+func TestLoadBytesAcceptsBareModelID(t *testing.T) {
+	reg, err := LoadBytes([]byte(`
+defaults: {effort: high}
+roles:
+  reviewer:
+    primary: gpt-6.3-astra
+    secondary: {model: claude-opus-5-6, effort: max}
+`))
+	if err != nil {
+		t.Fatalf("LoadBytes: %v", err)
+	}
+	role, _ := reg.Lookup("reviewer")
+	if want := (&Tier{Model: "gpt-6.3-astra"}); !reflect.DeepEqual(role.Primary, want) {
+		t.Errorf("primary = %+v, want the model and nothing else", *role.Primary)
+	}
+	if role.Secondary.Model != "claude-opus-5-6" || role.Secondary.Effort != "max" {
+		t.Errorf("secondary = %+v", *role.Secondary)
+	}
+}
+
+func TestLoadBytesVersion(t *testing.T) {
+	const reader = "roles: {reader: {primary: m}}\n"
+	for name, tc := range map[string]struct {
+		header  string
+		wantErr bool
+	}{
+		"missing":         {"", false},
+		"empty":           {"version:\n", false},
+		"null":            {"version: null\n", false},
+		"fractional":      {"version: 1.5\n", true},
+		"merged fraction": {"<<: {version: 1.5}\n", true},
+		"aliased one":     {"schema: &v 1\nversion: *v\n", false},
+		"current":         {"version: 1\n", false},
+		"zero":            {"version: 0\n", true},
+		"unsupported":     {"version: 2\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg, err := LoadBytes([]byte(tc.header + reader))
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "version") {
+					t.Fatalf("err = %v, want a version error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadBytes: %v", err)
+			}
+			if reg.Version != SchemaVersion {
+				t.Errorf("version = %d, want %d", reg.Version, SchemaVersion)
+			}
+		})
+	}
+}
+
+// Only a file has to name a real version. A registry built in code may leave
+// it unset.
+func TestValidateAcceptsUnsetVersion(t *testing.T) {
+	reg := &Registry{Roles: map[string]Role{"reader": {Primary: &Tier{Model: "m"}}}}
+	if err := reg.Validate(); err != nil {
+		t.Errorf("Validate: %v", err)
+	}
+}
+
 func TestLoadBytesRejectsRoleWithNoTiers(t *testing.T) {
 	y := `
 roles:
@@ -60,15 +126,15 @@ roles:
 }
 
 func TestLoadBytesRejectsTierWithoutModel(t *testing.T) {
-	y := `
-roles:
-  bad:
-    primary:
-      effort: high
-`
-	_, err := LoadBytes([]byte(y))
-	if err == nil || !strings.Contains(err.Error(), "model") {
-		t.Errorf("expected model error, got %v", err)
+	for name, primary := range map[string]string{
+		"no model":         "{effort: high}",
+		"blank model":      `{model: "  "}`,
+		"blank bare model": `"  "`,
+	} {
+		_, err := LoadBytes([]byte("roles:\n  bad:\n    primary: " + primary + "\n"))
+		if err == nil || !strings.Contains(err.Error(), "model is required") {
+			t.Errorf("%s: expected model error, got %v", name, err)
+		}
 	}
 }
 
@@ -81,7 +147,7 @@ func TestBuiltinRegistry(t *testing.T) {
 	if err := reg.Validate(); err != nil {
 		t.Fatalf("BuiltinRegistry failed Validate: %v", err)
 	}
-	for _, want := range []string{"research", "implementer", "reviewer"} {
+	for _, want := range []string{"research", "implementer", "reviewer", "orchestrator"} {
 		if _, ok := reg.Lookup(want); !ok {
 			t.Errorf("BuiltinRegistry missing %q", want)
 		}

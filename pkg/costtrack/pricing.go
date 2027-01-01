@@ -161,6 +161,16 @@ var ModelAliases = map[string]string{
 
 // PricingTable maps model IDs to pricing
 var PricingTable = map[string]Pricing{
+	// Models config/roles.yaml names; prices in pricing_roles.go, except
+	// gpt-6-luna, which is below.
+	"claude-opus-5-6":      ClaudeOpus56,
+	"claude-sonnet-5-6":    ClaudeSonnet56,
+	"gpt-6.3-astra":        GPT63Astra,
+	"openai/gpt-6.3-astra": GPT63Astra,
+	"gemini-4-carbon":      Gemini4Carbon,
+	"gemini-4-neon":        Gemini4Neon,
+	"gemini-4-hydrogen":    Gemini4Hydrogen,
+
 	"claude-3-5-sonnet-20241022": Claude35Sonnet20241022,
 	"claude-3-5-haiku-20241022":  Claude35Haiku20241022,
 	"claude-3-haiku-20240307":    Claude3Haiku20240307,
