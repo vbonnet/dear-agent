@@ -23,7 +23,7 @@ import (
 
 // skillsWithoutEvals are the skills that had no eval cases when this check was
 // added. Take a name off when its skill gets some; never add one.
-var skillsWithoutEvals = []string{"code-health-budget", "pr-merge-blockers", "split-prs"}
+var skillsWithoutEvals = []string{"code-health-budget"}
 
 // evalCase is the part of case.yaml that these checks read.
 type evalCase struct {

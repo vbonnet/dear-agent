@@ -20,9 +20,22 @@ prevention portable across harnesses and machines.
 - **Repeated worktree-reaper deletions** of active worktrees recurred multiple
   times because early incidents were patched, not retro'd into a guard.
 
+## Why every session, and why a hook asks
+A session that ends well still knows what got in its way, and that is lost with
+the session. Written instructions to do a retro were skipped. When agents do
+write one, they leave out what they worked around: in one recorded session 11 of
+56 steps failed, and the check that should have said so reported none. So the
+count comes from the session record, not from the agent.
+
+The short form costs a reader a few lines, and a clean run costs one. It is not
+a substitute for the full retro. It is where most ideas for one start.
+
+"How we'll know it worked" is there because a prevention that nobody checks
+looks the same as one that failed.
+
 ## How to apply
-- Trigger: any systemic defect, any surprising seam, any "that shouldn't have
-  been possible." Not every trivial bug — the *class*-worthy ones.
+- Trigger for the full retro: any systemic defect, any surprising seam, any "that
+  shouldn't have been possible." Not every trivial bug — the *class*-worthy ones.
 - Location: `~/src/engram-research` (temporal/knowledge store), via a worktree —
   `~/src` is read-only golden.
 - Output: Definitions / Enforcement / Audit / Retro, then one bead per prevention.
