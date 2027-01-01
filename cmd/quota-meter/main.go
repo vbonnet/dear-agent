@@ -237,11 +237,7 @@ func buildRoles(meter *quota.Meter, rolesFile string) ([]roleReport, string) {
 
 // loadRouterConfig reads the same roles config schema workflow-run's
 // buildExecutor feeds to router.New, so the preview this command shows
-// matches what actually runs. It previously loaded pkg/workflow/roles'
-// tier-object schema (primary: {model: ...}), which is not what
-// router.LoadConfig accepts (primary: <model string>) — a router role file
-// parsed as a roles.Registry silently produced no candidates instead of
-// previewing the real chain.
+// matches what actually runs.
 func loadRouterConfig(explicitPath string) (*router.Config, string, error) {
 	path := resolveRolesPath(explicitPath)
 	if path == "" {
