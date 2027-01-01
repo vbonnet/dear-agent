@@ -430,8 +430,10 @@ case "$last" in
   repos/owner/repo/issues/7/comments*) cat %[1]s/comments ;;
   repos/owner/repo/issues/7/events*) printf '%%s\n' "${EVENTS:-[[]]}" ;;
   repos/owner/repo/pulls/7/reviews*) cat %[1]s/reviews ;;
-  repos/owner/repo/compare/main...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
-  repos/owner/repo/compare/feat%%2Fparent...*) echo "against its parent: $last" ;;
+  repos/owner/repo/git/ref/heads%%2Fmain) echo ffffffffffffffffffffffffffffffffffffffff ;;
+  repos/owner/repo/git/ref/heads%%2Ffeat%%2Fparent) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
+  repos/owner/repo/compare/ffffffffffffffffffffffffffffffffffffffff...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
+  repos/owner/repo/compare/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee...*) echo "diff --git a/$last b/$last" ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac`, dir))
 }

@@ -293,8 +293,11 @@ func submitted(r ghPost) bool {
 // sameChange compares a reviewed commit's change with the current head's.
 type sameChange struct {
 	repo, base, head string
+	baseSHA          string
 	headDiff         *string
 }
+
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // as reports whether merging the head would land the change that was reviewed
 // at commit. The diffs have to match exactly, blob hashes and line numbers
@@ -309,6 +312,17 @@ func (s *sameChange) as(ctx context.Context, commit string) (bool, error) {
 		return true, nil
 	}
 	if s.headDiff == nil {
+		// A fast-forward between requests can hide a change. Compare
+		// the head and both reviewed commits against one target commit.
+		path := fmt.Sprintf("repos/%s/git/ref/%s", s.repo, url.PathEscape("heads/"+s.base))
+		out, err := ghJSON(ctx, time.Minute, []string{"api", "--jq", `.object | select(.type == "commit") | .sha`, path})
+		if err != nil {
+			return false, err
+		}
+		s.baseSHA = strings.TrimSpace(string(out))
+		if !fullCommit.MatchString(s.baseSHA) {
+			return false, errors.New("invalid target branch commit")
+		}
 		d, err := s.changeOf(ctx, s.head)
 		if err != nil {
 			return false, err
@@ -319,14 +333,14 @@ func (s *sameChange) as(ctx context.Context, commit string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return reviewed != "" && reviewed == *s.headDiff, nil
+	return strings.HasPrefix(reviewed, "diff --git ") && reviewed == *s.headDiff, nil
 }
 
 // changeOf returns what merging commit into the base would change, as a diff.
 func (s *sameChange) changeOf(ctx context.Context, commit string) (string, error) {
 	out, err := ghJSON(ctx, 60*time.Second, []string{
 		"api", "-H", "Accept: application/vnd.github.diff",
-		fmt.Sprintf("repos/%s/compare/%s...%s", s.repo, url.PathEscape(s.base), commit),
+		fmt.Sprintf("repos/%s/compare/%s...%s", s.repo, s.baseSHA, commit),
 	})
 	return string(out), err
 }
