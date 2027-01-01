@@ -153,6 +153,94 @@ func TestPrintSweepReport_OrphanBranch(t *testing.T) {
 	}
 }
 
+func TestPrintSweepReport_SlimmedWorktrees(t *testing.T) {
+	res := &ops.SweepResult{
+		Worktrees: []ops.WorktreeStatus{{Path: "/w/d", Repo: "r", Class: ops.ClassDirty, Reason: "uncommitted-changes"}},
+		Slimmed:   []string{"/w/d"},
+	}
+	for execute, want := range map[bool]string{
+		false: "Would take the committed files of 1 unused worktree(s) off the disk:\n  /w/d\n",
+		true:  "Took the committed files of 1 unused worktree(s) off the disk:\n  /w/d\n",
+	} {
+		var b strings.Builder
+		printSweepReport(&b, res, execute, false)
+		for _, part := range []string{want, "git sparse-checkout disable"} {
+			if !strings.Contains(b.String(), part) {
+				t.Errorf("execute=%v: report missing %q:\n%s", execute, part, b.String())
+			}
+		}
+	}
+}
+
+// Slimming is off unless it is asked for.
+func TestWorktreeSweep_PassesTheSlimAgeOn(t *testing.T) {
+	for _, want := range []time.Duration{0, 24 * time.Hour} {
+		withSweepFlags(t, t.TempDir(), false, func(context.Context) (map[string]bool, error) { return nil, nil })
+		if want > 0 {
+			if err := worktreeSweepCmd.Flags().Set("slim-after", want.String()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { sweepSlimAfter = 0 })
+		}
+		got := time.Duration(-1)
+		previous := sweepWorktrees
+		sweepWorktrees = func(opts ops.SweepOptions, _ ops.SweepDeps, _ *slog.Logger) (*ops.SweepResult, error) {
+			got = opts.SlimAfter
+			return &ops.SweepResult{}, nil
+		}
+		t.Cleanup(func() { sweepWorktrees = previous })
+		if err := runWorktreeSweep(worktreeSweepCmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("slim age = %v, want %v", got, want)
+		}
+	}
+}
+
+// Without an age there is nothing to slim, and a sweep that silently did nothing
+// would read as a clean disk.
+func TestWorktreeSweep_SlimOnlyNeedsAnAge(t *testing.T) {
+	withSweepFlags(t, t.TempDir(), true, func(context.Context) (map[string]bool, error) { return nil, nil })
+	previous := sweepWorktrees
+	t.Cleanup(func() { sweepWorktrees, sweepSlimOnly, sweepSlimAfter = previous, false, 0 })
+	var got *ops.SweepOptions
+	sweepWorktrees = func(opts ops.SweepOptions, _ ops.SweepDeps, _ *slog.Logger) (*ops.SweepResult, error) {
+		got = &opts
+		return &ops.SweepResult{}, nil
+	}
+	sweepSlimOnly = true
+	err := runWorktreeSweep(worktreeSweepCmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "--slim-after") || got != nil {
+		t.Errorf("without an age: err = %v, swept = %v", err, got != nil)
+	}
+	sweepSlimAfter = time.Hour
+	if err := runWorktreeSweep(worktreeSweepCmd, nil); err != nil || got == nil || !got.SlimOnly {
+		t.Errorf("with an age: err = %v, options = %+v", err, got)
+	}
+}
+
+// The store that tells which sessions live guards removals. A sweep that removes
+// nothing must not stop with it.
+func TestWorktreeSweep_SlimOnlyGoesOnWithoutTheSessionStore(t *testing.T) {
+	previous := sweepWorktrees
+	t.Cleanup(func() { sweepWorktrees, sweepSlimOnly, sweepSlimAfter = previous, false, 0 })
+	for _, slimOnly := range []bool{true, false} {
+		withSweepFlags(t, t.TempDir(), true, func(context.Context) (map[string]bool, error) {
+			return nil, errors.New("no store")
+		})
+		swept := false
+		sweepWorktrees = func(ops.SweepOptions, ops.SweepDeps, *slog.Logger) (*ops.SweepResult, error) {
+			swept = true
+			return &ops.SweepResult{}, nil
+		}
+		sweepSlimOnly, sweepSlimAfter = slimOnly, time.Hour
+		if err := runWorktreeSweep(worktreeSweepCmd, nil); (err == nil) != slimOnly || swept != slimOnly {
+			t.Errorf("slim-only=%v: swept = %v, err = %v", slimOnly, swept, err)
+		}
+	}
+}
+
 // withSweepFlags restores the package-level sweep flags and the live-set seam
 // after a test mutates them, so ordering between tests stays irrelevant.
 func withSweepFlags(t *testing.T, dir string, execute bool, lookup func(context.Context) (map[string]bool, error)) {

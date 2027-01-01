@@ -285,6 +285,12 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
 
+**OPS-158** When a slim age is configured and `Sweep` executes, the system shall take the files that Git can bring back, other than those in the top folder, off the disk in every worktree that it keeps and that no commit, checkout, uncommitted edit, running process, live session or open question shows in use within that age, and shall report each one; in a dry run it shall only report them.
+
+**OPS-159** While a worktree is locked with a reason to preserve it, or the system cannot establish its last use, `Sweep` shall not slim it. If the system cannot inspect a worktree that it would otherwise slim, then it shall report that worktree and the error.
+
+**OPS-160** While `Sweep` is asked only to slim, the system shall remove no worktree and no branch, and shall not need a caller-confirmed active-session set.
+
 ### Worker results
 
 **OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the caller's own session, which `CallerSession` reads from the AGM tmux pane the process runs in and, outside such a pane, from `AGM_SESSION_NAME`, shall refuse without writing when the process runs in such a pane and tmux does not name its session, shall use an explicit session identifier only when neither names one, shall refuse without writing when the name it read has no active session, and shall refuse without writing when the identifier names a different session.

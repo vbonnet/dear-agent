@@ -134,6 +134,14 @@ type SweepDeps interface {
 	// ended waiting on the user (detail is a short tag for the report).
 	// Positive only — see wtpolicy.AwaitingInput for the fail-safe stance.
 	AwaitingInput(worktreePath string) (awaiting bool, detail string)
+	// LastEdit is when the newest uncommitted file was written; zero when
+	// there is none.
+	LastEdit(worktreePath string) (time.Time, error)
+	// CanSlim reports whether SlimWorktree has something to do in a worktree
+	// and loses nothing there.
+	CanSlim(worktreePath string) (bool, error)
+	// SlimWorktree takes the files that git can bring back off the disk.
+	SlimWorktree(worktreePath string) error
 	UnlockWorktree(repoPath, worktreePath string) error
 	RemoveWorktree(repoPath, worktreePath string, force bool) error
 	DeleteBranch(repoPath, branch string, force bool) error
@@ -175,6 +183,13 @@ type SweepOptions struct {
 	// no record there, and its new worktree is clean and level with the base,
 	// which reads as merged. Zero disables the check.
 	MinIdle time.Duration
+	// SlimAfter takes the files that git can bring back off the disk in every
+	// worktree that is kept and that nothing has used for this long. Zero leaves
+	// kept worktrees as they are.
+	SlimAfter time.Duration
+	// SlimOnly removes no worktree, not even a merged one. An unused one is
+	// slimmed like the rest.
+	SlimOnly bool
 	// MaxDuration stops an executing sweep from starting on another worktree
 	// after this long, so it reports what it did instead of being killed by its
 	// caller. Zero means no limit.
@@ -204,9 +219,12 @@ var ErrActiveSessionsUnknown = errors.New(
 
 // SweepResult is the outcome of a pass.
 type SweepResult struct {
-	Worktrees []WorktreeStatus  `json:"worktrees"`
-	Removed   []string          `json:"removed"`
-	Failed    map[string]string `json:"failed,omitempty"`
+	Worktrees []WorktreeStatus `json:"worktrees"`
+	Removed   []string         `json:"removed"`
+	// Slimmed holds the kept worktrees whose committed files were taken off the
+	// disk. `git sparse-checkout disable` in one of them brings the files back.
+	Slimmed []string          `json:"slimmed,omitempty"`
+	Failed  map[string]string `json:"failed,omitempty"`
 }
 
 // Counts tallies worktrees by class for the summary line.
@@ -237,8 +255,8 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 	}
 	// Fail closed before discovery: an executing sweep with an unknown live
 	// set has no way to classify ACTIVE, so every live worktree would look
-	// reapable.
-	if opts.Execute && !opts.ActiveSessionsKnown {
+	// reapable. Slimming one loses nothing, so a sweep that only slims goes on.
+	if opts.Execute && !opts.SlimOnly && !opts.ActiveSessionsKnown {
 		return nil, ErrActiveSessionsUnknown
 	}
 	res := &SweepResult{Failed: map[string]string{}}
@@ -268,7 +286,8 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 		}
 		st := classify(opts, deps, dw, selfPath, use)
 		res.Worktrees = append(res.Worktrees, st)
-		if !st.Class.Reapable() {
+		if opts.SlimOnly || !st.Class.Reapable() {
+			slim(opts, deps, st, use, res, logger)
 			continue
 		}
 		if !opts.Execute {
@@ -285,6 +304,7 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 
 	annotateDuplicates(res.Worktrees)
 	sort.Strings(res.Removed)
+	sort.Strings(res.Slimmed)
 	sort.Slice(res.Worktrees, func(i, j int) bool {
 		if res.Worktrees[i].Repo != res.Worktrees[j].Repo {
 			return res.Worktrees[i].Repo < res.Worktrees[j].Repo
@@ -319,6 +339,64 @@ func reap(w WorktreeStatus, deps SweepDeps, logger *slog.Logger) error {
 	}
 	logger.Info("sweep: removed", "path", w.Path, "branch", w.Branch, "via", w.Reason)
 	return nil
+}
+
+// slim takes the committed files of a kept worktree off the disk when nothing has
+// used it for opts.SlimAfter. Unfinished work is what keeps most worktrees, and
+// it is a small part of what they take: the rest is a copy of the repository.
+// Nothing is lost by it, so a worktree that it can't judge only stays as it is.
+func slim(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse, res *SweepResult, logger *slog.Logger) {
+	if opts.SlimAfter <= 0 || !unused(opts, deps, st, use) {
+		return
+	}
+	can, err := canSlim(opts, deps, st.Path)
+	if err != nil {
+		res.Failed[st.Path] = fmt.Sprintf("slim: %v", err)
+		logger.Warn("sweep: could not tell whether a worktree can be slimmed", "path", st.Path, "error", err)
+		return
+	}
+	if !can {
+		return
+	}
+	if opts.Execute {
+		if err := deps.SlimWorktree(st.Path); err != nil {
+			res.Failed[st.Path] = fmt.Sprintf("slim: %v", err)
+			logger.Warn("sweep: could not slim a worktree", "path", st.Path, "error", err)
+			return
+		}
+		logger.Info("sweep: slimmed", "path", st.Path, "branch", st.Branch)
+	}
+	res.Slimmed = append(res.Slimmed, st.Path)
+}
+
+// canSlim is ordered by cost: reading every file's state is the slow part, and it
+// is not needed for a worktree that an earlier sweep has slimmed.
+func canSlim(opts SweepOptions, deps SweepDeps, path string) (bool, error) {
+	if can, err := deps.CanSlim(path); err != nil || !can {
+		return false, err
+	}
+	edited, err := deps.LastEdit(path)
+	return opts.now().Sub(edited) >= opts.SlimAfter, err
+}
+
+// unused reports whether nothing but an uncommitted edit can show use of a kept
+// worktree within opts.SlimAfter. Its class does not settle that: a detached
+// checkout gets its class before anyone looked at who works in it.
+func unused(opts SweepOptions, deps SweepDeps, st WorktreeStatus, use worktreeUse) bool {
+	if st.Class == ClassActive || st.Class == ClassAwaitingInput ||
+		st.Locked && asksToPreserve(st.LockReason) {
+		return false
+	}
+	if _, _, known := use.verdict(opts, st.Path); known {
+		return false
+	}
+	// The zero time is a lookup that had no answer, not a very old worktree.
+	last := use.lastActivity[st.Path]
+	if last.IsZero() || opts.now().Sub(last) < opts.SlimAfter {
+		return false
+	}
+	awaiting, _ := deps.AwaitingInput(st.Path)
+	return !awaiting
 }
 
 // worktreeUse is the evidence that something still uses a worktree, gathered
@@ -838,6 +916,21 @@ func (RealSweepDeps) CommitsAboveMergeBase(repoPath, branch, base string) (int, 
 // with the assistant waiting on the user.
 func (RealSweepDeps) AwaitingInput(worktreePath string) (bool, string) {
 	return wtpolicy.AwaitingInput(worktreePath)
+}
+
+// LastEdit returns when the newest uncommitted file was written via gitpkg.
+func (RealSweepDeps) LastEdit(worktreePath string) (time.Time, error) {
+	return gitpkg.LastEdit(worktreePath)
+}
+
+// CanSlim reports whether a worktree can be slimmed without a loss via gitpkg.
+func (RealSweepDeps) CanSlim(worktreePath string) (bool, error) {
+	return gitpkg.CanSlim(worktreePath)
+}
+
+// SlimWorktree takes the files that git can bring back off the disk via gitpkg.
+func (RealSweepDeps) SlimWorktree(worktreePath string) error {
+	return gitpkg.SlimWorktree(worktreePath)
 }
 
 // UnlockWorktree unlocks a locked worktree via gitpkg.

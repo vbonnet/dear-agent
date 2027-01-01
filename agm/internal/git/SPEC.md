@@ -37,6 +37,12 @@ inspection plus guarded manifest commits and cleanup operations.
 
 **GIT-12** When reporting a worktree's last use, the system shall read only timestamps that creating, checking out or committing changes, so that inspecting a worktree never counts as using it, and shall return an error when one of them is missing or unreadable.
 
+**GIT-18** When slimming a worktree, the system shall leave every file with changes that are not staged, every untracked and ignored file, the index with what is staged in it, all commits and every other worktree as they are, so that `git sparse-checkout disable` restores the worktree exactly.
+
+**GIT-19** If a worktree is sparse already or has a deletion that is not staged, then the system shall report that it cannot be slimmed.
+
+**GIT-20** When reporting a worktree's last edit, the system shall return the newest time among its changed and untracked files and shall not change the index.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/agm_diagnostics_package_guardrails.feature`

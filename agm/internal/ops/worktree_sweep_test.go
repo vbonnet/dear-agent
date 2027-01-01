@@ -67,6 +67,27 @@ type fakeSweepDeps struct {
 	delBranch  []string
 	delForce   map[string]bool
 	removeArgs map[string]bool // path -> force used
+
+	lastEdit    map[string]time.Time // keyed by worktree path
+	lastEditErr map[string]error
+	cannotSlim  map[string]bool
+	canSlimErr  map[string]error
+	slimErr     map[string]error
+	slimmed     []string
+	editsRead   []string
+}
+
+func (f *fakeSweepDeps) LastEdit(p string) (time.Time, error) {
+	f.editsRead = append(f.editsRead, p)
+	return f.lastEdit[p], f.lastEditErr[p]
+}
+func (f *fakeSweepDeps) CanSlim(p string) (bool, error) { return !f.cannotSlim[p], f.canSlimErr[p] }
+func (f *fakeSweepDeps) SlimWorktree(p string) error {
+	if err := f.slimErr[p]; err != nil {
+		return err
+	}
+	f.slimmed = append(f.slimmed, p)
+	return nil
 }
 
 func (f *fakeSweepDeps) Discover(string) ([]DiscoveredWorktree, error) {
