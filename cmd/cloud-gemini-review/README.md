@@ -45,7 +45,7 @@ pull request trigger, so the schedule looks for commits without a review.
    1. Run: ./cloud-gemini-review next -repo OWNER/REPO -owner OWNER
       If it prints NOTHING TO REVIEW, say so and stop.
    2. Read all of input.md and do what its first section says. Write review.md.
-   3. Run: ./cloud-gemini-review post -repo OWNER/REPO -owner OWNER -model "MODEL"
+   3. Run: ./cloud-gemini-review post -model "MODEL"
       If it refuses the review, fix what it names and run it again, twice at most.
    Say in one line what was picked and what was posted.
    ```

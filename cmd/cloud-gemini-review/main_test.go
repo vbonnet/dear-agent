@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,27 +125,32 @@ func newFake(pulls ...pull) *fakeGitHub {
 	return f
 }
 
-// runWith runs the command against the fake, in the given folder.
+// runWith runs the command against the fake, in the given folder. Only "next"
+// is told the repository and the owner.
 func runWith(t *testing.T, f *fakeGitHub, dir string, args ...string) (string, error) {
 	t.Helper()
 	server := httptest.NewServer(f)
 	defer server.Close()
 	var out bytes.Buffer
 	c := client{base: server.URL, token: "placeholder", http: server.Client()}
-	err := run(t.Context(), c, now, append(args, "-repo", repo, "-owner", owner, "-dir", dir), &out)
+	args = append(args, "-dir", dir)
+	if args[0] == "next" {
+		args = append(args, "-repo", repo, "-owner", owner)
+	}
+	err := run(t.Context(), c, now, args, &out)
 	return out.String(), err
 }
 
 func geminiReview(login, head string) review {
-	r := review{CommitID: head, Body: "Reviewed head: " + head + "\n\nGemini review\n\nGemini verdict: clean"}
+	r := review{CommitID: head, Body: "Reviewed head: " + head + "\n\nGemini review\nBase SHA: " + sha("b") + "\n\nGemini verdict: clean"}
 	r.User.Login = login
 	return r
 }
 
-func TestNextPicksTheLongestWaitingPullRequest(t *testing.T) {
-	newer, older := openPull(1, sha("1")), openPull(2, sha("2"))
-	f := newFake(newer, older)
-	f.pushed[older.Head.SHA] = now.Add(-5 * time.Hour)
+func TestNextWritesTheWholeInput(t *testing.T) {
+	reviewed, waiting := openPull(1, sha("1")), openPull(2, sha("2"))
+	f := newFake(reviewed, waiting)
+	f.reviews[1] = []review{geminiReview(owner, sha("1"))}
 	dir := t.TempDir()
 
 	out, err := runWith(t, f, dir, "next")
@@ -164,6 +171,30 @@ func TestNextPicksTheLongestWaitingPullRequest(t *testing.T) {
 	}
 	if !strings.Contains(out, inputFile) || !strings.Contains(out, reviewFile) {
 		t.Errorf("the output names no files: %q", out)
+	}
+}
+
+// A pull request whose review fails every time must not hold up the others.
+func TestNextReachesEveryWaitingPullRequest(t *testing.T) {
+	f := newFake(openPull(1, sha("1")), openPull(2, sha("2")), openPull(3, sha("3")))
+	f.diffs[3] = "" // can't be read, and must not stop a run
+	seen := map[int]bool{}
+	for range 200 {
+		dir := t.TempDir()
+		if _, err := runWith(t, f, dir, "next"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readPicked(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen[got.Pull.Number] = true
+		if len(seen) == 2 {
+			break
+		}
+	}
+	if want := map[int]bool{1: true, 2: true}; !maps.Equal(seen, want) {
+		t.Errorf("200 runs reached %v, want %v", seen, want)
 	}
 }
 
@@ -205,11 +236,14 @@ func TestNextReviewsAgain(t *testing.T) {
 	quoted.Body = "See this:\n" + quoted.Body
 	moved := geminiReview(owner, head)
 	moved.CommitID = sha("0")
+	retargeted := geminiReview(owner, head)
+	retargeted.Body = strings.Replace(retargeted.Body, sha("b"), sha("c"), 1)
 	for name, existing := range map[string]review{
 		"an older commit was reviewed": geminiReview(owner, sha("0")),
 		"a stranger claims a review":   geminiReview("stranger", head),
 		"a review only quotes one":     quoted,
 		"it sits on an older commit":   moved,
+		"it was for another base":      retargeted,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(openPull(1, head))
@@ -330,6 +364,34 @@ func TestFilePrintsTheReviewedVersion(t *testing.T) {
 		if err != nil || out != test.want {
 			t.Errorf("%s = %q, %v, want %q", test.args, out, err, test.want)
 		}
+	}
+}
+
+// The model copies these commands from its input, so they have to run as they are.
+func TestTheCommandsInTheInputRun(t *testing.T) {
+	f := newFake(openPull(1, sha("1")))
+	f.files["cmd/a.go@"+sha("1")] = "package new"
+	f.files["cmd/a.go@"+sha("b")] = "package old"
+	dir := prepared(t, f, "")
+	input, err := os.ReadFile(filepath.Join(dir, inputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran int
+	for line := range strings.Lines(string(input)) {
+		command, found := strings.CutPrefix(line, "    ./cloud-gemini-review ")
+		if !found {
+			continue
+		}
+		ran++
+		args := strings.Fields(strings.Replace(command, "<path>", "cmd/a.go", 1))
+		args = args[:slices.Index(args, "as")]
+		if out, err := runWith(t, f, dir, args...); err != nil || !strings.HasPrefix(out, "package") {
+			t.Errorf("%q = %q, %v", command, out, err)
+		}
+	}
+	if ran != 2 {
+		t.Errorf("the input names %d commands, want 2", ran)
 	}
 }
 

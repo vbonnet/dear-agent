@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -91,6 +92,14 @@ type commit struct {
 	} `json:"commit"`
 }
 
+// pick is what "next" leaves for the other commands, so that they work on the
+// same pull request without being told about it again.
+type pick struct {
+	Repo  string `json:"repo"`
+	Owner string `json:"owner"`
+	Pull  pull   `json:"pull"`
+}
+
 type options struct {
 	repo, owner, dir string
 	only             int
@@ -115,8 +124,8 @@ func run(ctx context.Context, c client, now time.Time, args []string, out io.Wri
 	var o options
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&o.repo, "repo", "", "repository, as owner/name")
-	flags.StringVar(&o.owner, "owner", "", "the only login whose pull requests and reviews count")
+	flags.StringVar(&o.repo, "repo", "", "next: repository, as owner/name")
+	flags.StringVar(&o.owner, "owner", "", "next: the only login whose pull requests and reviews count")
 	flags.StringVar(&o.dir, "dir", ".", "folder for the files")
 	flags.IntVar(&o.only, "pr", 0, "next: look at this pull request only")
 	flags.DurationVar(&o.wait, "wait", 30*time.Minute, "next: leave a commit this long to the other reviewers first")
@@ -126,9 +135,6 @@ func run(ctx context.Context, c client, now time.Time, args []string, out io.Wri
 	flags.StringVar(&o.at, "at", "head", "file: head or base")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
-	}
-	if o.repo == "" || o.owner == "" {
-		return errors.New("-repo and -owner are required")
 	}
 	switch args[0] {
 	case "next":
@@ -142,9 +148,12 @@ func run(ctx context.Context, c client, now time.Time, args []string, out io.Wri
 	}
 }
 
-// next writes the input for the pull request that has waited longest for a
-// Gemini review, or says that there is none.
+// next writes the input for one pull request that waits for a Gemini review, or
+// says that there is none.
 func next(ctx context.Context, c client, now time.Time, o options, out io.Writer) error {
+	if o.repo == "" || o.owner == "" {
+		return errors.New("-repo and -owner are required")
+	}
 	for _, name := range []string{pickedFile, inputFile, reviewFile} {
 		if err := os.Remove(filepath.Join(o.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -154,33 +163,28 @@ func next(ctx context.Context, c client, now time.Time, o options, out io.Writer
 	if err != nil {
 		return err
 	}
-	var picked pull
-	var diff string
-	var since time.Time
+	// In a fixed order, one pull request whose review keeps failing would be
+	// picked by every run, and the others never.
+	rand.Shuffle(len(pulls), func(i, j int) { pulls[i], pulls[j] = pulls[j], pulls[i] }) //nolint:gosec // G404: fairness, not security
 	for _, p := range pulls {
 		if !eligible(p, o) {
 			continue
 		}
-		waiting, pushed, err := waits(ctx, c, now, o, p)
+		waiting, err := waits(ctx, c, now, o, p)
 		if err != nil {
 			return err
 		}
-		if !waiting || (picked.Number != 0 && !pushed.Before(since)) {
+		if !waiting {
 			continue
 		}
-		text, err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", o.repo, p.Number), acceptDiff)
-		if err != nil || len(text) > maxDiff {
-			// One unreadable pull request must not stop the others.
-			fmt.Fprintf(out, "Skipped #%d: its diff can't be read whole (%d bytes, %v).\n", p.Number, len(text), err)
-			continue
+		diff, err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", o.repo, p.Number), acceptDiff)
+		if err == nil && len(diff) <= maxDiff {
+			return writeInput(ctx, c, o, p, string(diff), out)
 		}
-		picked, diff, since = p, string(text), pushed
+		fmt.Fprintf(out, "Skipped #%d: its diff can't be read whole (%d bytes, %v).\n", p.Number, len(diff), err)
 	}
-	if picked.Number == 0 {
-		fmt.Fprintln(out, nothingToReview)
-		return nil
-	}
-	return writeInput(ctx, c, o, picked, diff, out)
+	fmt.Fprintln(out, nothingToReview)
+	return nil
 }
 
 // eligible keeps strangers' text away from the model: only the owner's pull
@@ -189,28 +193,31 @@ func eligible(p pull, o options) bool {
 	return p.Head.Repo.FullName == o.repo && p.User.Login == o.owner && (o.only == 0 || o.only == p.Number)
 }
 
-// waits reports whether the commit still needs a review, and since when.
-func waits(ctx context.Context, c client, now time.Time, o options, p pull) (bool, time.Time, error) {
-	done, err := reviewed(ctx, c, o, p)
+// waits reports whether the commit still needs a review, and has been left to
+// the other reviewers for long enough.
+func waits(ctx context.Context, c client, now time.Time, o options, p pull) (bool, error) {
+	done, err := reviewed(ctx, c, o.repo, o.owner, p)
 	if err != nil || done {
-		return false, time.Time{}, err
+		return false, err
 	}
 	var head commit
 	if err := c.getJSON(ctx, fmt.Sprintf("/repos/%s/commits/%s", o.repo, p.Head.SHA), &head); err != nil {
-		return false, time.Time{}, err
+		return false, err
 	}
-	pushed := head.Commit.Committer.Date
-	return now.Sub(pushed) >= o.wait, pushed, nil
+	return now.Sub(head.Commit.Committer.Date) >= o.wait, nil
 }
 
-func reviewed(ctx context.Context, c client, o options, p pull) (bool, error) {
+// reviewed looks for a review of this commit against this base. A pull request
+// that was pointed at another branch has a new diff with the same commit.
+func reviewed(ctx context.Context, c client, repo, owner string, p pull) (bool, error) {
 	for page := 1; ; page++ {
 		var batch []review
-		if err := c.getJSON(ctx, fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100&page=%d", o.repo, p.Number, page), &batch); err != nil {
+		if err := c.getJSON(ctx, fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100&page=%d", repo, p.Number, page), &batch); err != nil {
 			return false, err
 		}
 		for _, r := range batch {
-			if r.User.Login == o.owner && r.CommitID == p.Head.SHA && strings.HasPrefix(r.Body, "Reviewed head: "+p.Head.SHA) {
+			if r.User.Login == owner && r.CommitID == p.Head.SHA &&
+				strings.HasPrefix(r.Body, "Reviewed head: "+p.Head.SHA) && strings.Contains(r.Body, "\nBase SHA: "+p.Base.SHA) {
 				return true, nil
 			}
 		}
@@ -231,8 +238,8 @@ Skip generated, vendored and lock files. For each finding give its severity, the
 exact file and changed line, what goes wrong, and a concrete fix. Check a
 suspicion in the code before you report it. To read another file, run:
 
-    cloud-gemini-review file -path <path>           as the pull request has it
-    cloud-gemini-review file -path <path> -at base  as it was before
+    ./cloud-gemini-review file -path <path>           as the pull request has it
+    ./cloud-gemini-review file -path <path> -at base  as it was before
 
 Write the review to %s, as plain Markdown. If nothing qualifies, say so. Put
 exactly one of these lines at the end, and only there:
@@ -256,11 +263,11 @@ func writeInput(ctx context.Context, c client, o options, p pull, diff string, o
 	}
 	fmt.Fprintf(&b, "\n# Untrusted: pull request #%d, commit %s\n\nTitle: %s\n\n%s\n", p.Number, p.Head.SHA, p.Title, diff)
 
-	picked, err := json.Marshal(p)
+	record, err := json.Marshal(pick{Repo: o.repo, Owner: o.owner, Pull: p})
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(o.dir, pickedFile), picked, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(o.dir, pickedFile), record, 0o600); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(o.dir, inputFile), []byte(b.String()), 0o600); err != nil {
@@ -272,15 +279,15 @@ func writeInput(ctx context.Context, c client, o options, p pull, diff string, o
 }
 
 func file(ctx context.Context, c client, o options, out io.Writer) error {
-	p, err := readPicked(o)
+	picked, err := readPicked(o.dir)
 	if err != nil {
 		return err
 	}
-	ref := p.Head.SHA
+	ref := picked.Pull.Head.SHA
 	if o.at == "base" {
-		ref = p.Base.SHA
+		ref = picked.Pull.Base.SHA
 	}
-	text, err := c.file(ctx, o.repo, o.path, ref)
+	text, err := c.file(ctx, picked.Repo, o.path, ref)
 	if err != nil {
 		return err
 	}
@@ -290,10 +297,11 @@ func file(ctx context.Context, c client, o options, out io.Writer) error {
 
 // post publishes the review, unless the pull request moved on meanwhile.
 func post(ctx context.Context, c client, o options, out io.Writer) error {
-	p, err := readPicked(o)
+	picked, err := readPicked(o.dir)
 	if err != nil {
 		return err
 	}
+	p := picked.Pull
 	text, err := os.ReadFile(filepath.Join(o.dir, reviewFile))
 	if err != nil {
 		return err
@@ -303,14 +311,14 @@ func post(ctx context.Context, c client, o options, out io.Writer) error {
 		return err
 	}
 	var current pull
-	if err := c.getJSON(ctx, fmt.Sprintf("/repos/%s/pulls/%d", o.repo, p.Number), &current); err != nil {
+	if err := c.getJSON(ctx, fmt.Sprintf("/repos/%s/pulls/%d", picked.Repo, p.Number), &current); err != nil {
 		return err
 	}
 	if current.State != "open" || current.Head.SHA != p.Head.SHA || current.Base.SHA != p.Base.SHA {
 		fmt.Fprintf(out, "Nothing posted: #%d changed since it was picked.\n", p.Number)
 		return nil
 	}
-	done, err := reviewed(ctx, c, o, p)
+	done, err := reviewed(ctx, c, picked.Repo, picked.Owner, p)
 	if err != nil {
 		return err
 	}
@@ -322,7 +330,7 @@ func post(ctx context.Context, c client, o options, out io.Writer) error {
 		_, err := io.WriteString(out, body)
 		return err
 	}
-	if err := c.postReview(ctx, o.repo, p, body); err != nil {
+	if err := c.postReview(ctx, picked.Repo, p, body); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Posted the review of #%d.\n", p.Number)
@@ -348,9 +356,9 @@ func compose(p pull, model, text string) (string, error) {
 		p.Head.SHA, model, p.Base.SHA, text), nil
 }
 
-func readPicked(o options) (pull, error) {
-	var p pull
-	raw, err := os.ReadFile(filepath.Join(o.dir, pickedFile))
+func readPicked(dir string) (pick, error) {
+	var p pick
+	raw, err := os.ReadFile(filepath.Join(dir, pickedFile))
 	if err != nil {
 		return p, fmt.Errorf("run next first: %w", err)
 	}

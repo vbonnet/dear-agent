@@ -15,9 +15,9 @@ model could still do.
 
 ## EARS Requirements
 
-**CLOUDREV-01** When asked for the next pull request, the command shall pick, among open pull requests that the configured owner opened from a branch of the repository itself, the one whose head commit has waited longest for a Gemini review.
+**CLOUDREV-01** When asked for the next pull request, the command shall pick at random one of the open pull requests that wait for a Gemini review and that the configured owner opened from a branch of the repository itself, so that one whose review keeps failing does not hold up the others.
 
-**CLOUDREV-02** If the head commit has a review from the owner that opens with "Reviewed head:" and that commit, then the command shall not pick the pull request.
+**CLOUDREV-02** If the head commit has a review from the owner that opens with "Reviewed head:" and that commit, and names the current base commit, then the command shall not pick the pull request.
 
 **CLOUDREV-03** While the head commit is younger than the configured wait, the command shall not pick the pull request, so that a faster reviewer can go first.
 
