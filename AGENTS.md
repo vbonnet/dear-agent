@@ -135,8 +135,8 @@ example, `agm --help`, `agm session --help`, `agm acceptance show`,
   `safe-pr` reject it.
 - In a cloud session, first follow `docs/cloud-sessions.md`.
 - Publish branches with `safe-push`.
-- Rebase stale branches with `safe-rebase`; do not resolve semantic conflicts
-  automatically.
+- Rebase with `safe-rebase`, but not a draft just because it's behind (see the
+  merge policy). Do not resolve semantic conflicts automatically.
 - Create or close PRs with `safe-pr` and an active Wayfinder project. If no
   approved project exists, escalate with `agm escalate`; there is no bypass
   mode.
