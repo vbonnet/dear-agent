@@ -35,6 +35,85 @@ func (m *mockHarness) GetMemoryDir(_ string) (string, error) {
 	return m.memoryDir, nil
 }
 
+func TestDreamProject(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	blue, red := t.TempDir(), t.TempDir()
+	t.Chdir(blue)
+	dir, err := canonicalMemoryDir(blue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(blue, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	sessions := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for id, project := range map[string]string{"cobalt": blue, "ruby": red, "unknown": ""} {
+		data := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":%q}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"I prefer %s"}]}}
+`, id, project, id)
+		writeMemFile(t, sessions, id+".jsonl", data)
+	}
+	if err := NewDailyLogger("").AppendEntry(LogEntry{Content: "Notes\nuser: I prefer gold"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	r, err := NewAutodream(relative, NewCodexCLIAdapter(root), nil, cfg).Run(t.Context())
+	if err != nil || r.SessionsScanned != 1 || r.SignalsFound != 1 || !strings.Contains(r.Diff, "cobalt") || strings.Contains(r.Diff, "gold") {
+		t.Fatal(r, err)
+	}
+	checkDreamState(t, filepath.Join(dir, "trigger-state.json"), cfg.StateFile)
+}
+
+func TestDreamProjectClaudeWorkingDirectory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	project, root := t.TempDir(), t.TempDir()
+	t.Chdir(project)
+	key := strings.ReplaceAll(project, string(filepath.Separator), "-")
+	sessions := filepath.Join(root, "projects", key)
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeMemFile(t, sessions, "sample.jsonl", `{"type":"user","message":{"role":"user","content":"I prefer cobalt"}}`)
+	cfg := DefaultConfig()
+	cfg.StateFile = filepath.Join(root, "custom.json")
+	for _, target := range []string{t.TempDir(), project} {
+		dir, err := canonicalMemoryDir(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := NewAutodream(dir, NewClaudeCodeAdapter(root), nil, cfg).Run(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target != project {
+			if r.SessionsScanned != 0 || r.SignalsFound != 0 {
+				t.Fatalf("unrelated project received a Claude session: %+v", r)
+			}
+			continue
+		}
+		if r.SessionsScanned != 1 || !strings.Contains(r.Diff, "cobalt") {
+			t.Fatalf("working directory did not receive its Claude session: %+v", r)
+		}
+		checkDreamState(t, cfg.StateFile, filepath.Join(dir, "trigger-state.json"))
+	}
+}
+
+func checkDreamState(t *testing.T, expected, unused string) {
+	t.Helper()
+	state, err := LoadTriggerState(expected)
+	if err != nil || state.LastConsolidation.IsZero() {
+		t.Errorf("expected a checkpoint at %s: %+v, %v", expected, state, err)
+	}
+	if _, err := os.Stat(unused); !os.IsNotExist(err) {
+		t.Errorf("unexpected checkpoint at %s: %v", unused, err)
+	}
+}
+
 func TestAutodream_Run_EmptySessions(t *testing.T) {
 	tmpDir := t.TempDir()
 	memDir := filepath.Join(tmpDir, "memory")
