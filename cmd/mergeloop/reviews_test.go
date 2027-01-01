@@ -95,6 +95,10 @@ func later(n int, p ghPost) ghPost {
 
 func TestMissingReviews(t *testing.T) {
 	codex := codexSays(reviewedSHA)
+	user := codex
+	user.User.Type = "User"
+	broken := post(codexLogin, "<!-- codex-review-receipt:v1 -->")
+	request := inState(stateChangesRequested, post(codexLogin, "Please revise."))
 	gemini := geminiSays("owner", reviewedSHA, geminiCleanLine)
 	ownerAsks := inState(stateChangesRequested, post("Owner", "Please wait."))
 	ownerApproves := inState(stateApproved, post("Owner", ""))
@@ -114,6 +118,9 @@ func TestMissingReviews(t *testing.T) {
 		"Dependabot has its own rule":           {nil, nil, "", true, nil},
 
 		"Codex only found problems":             {nil, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, holdsFor("Codex")},
+		"Codex login on a non-bot":              {[]ghPost{user}, []ghPost{gemini}, "", false, holdsFor("Codex")},
+		"Codex receipt cut short":               {[]ghPost{codex, later(1, broken)}, []ghPost{gemini}, "", false, holdsFor("Codex")},
+		"Codex requested changes in plain text": {[]ghPost{codex}, []ghPost{gemini, later(1, request)}, "", false, holdsFor("Codex")},
 		"Codex found problems later":            {[]ghPost{codex}, []ghPost{gemini, later(1, codexFinds(reviewedSHA))}, "", false, holdsFor("Codex")},
 		"Codex was clean later":                 {[]ghPost{later(1, codex)}, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, nil},
 		"Codex gave both answers in one second": {[]ghPost{codex}, []ghPost{gemini, codexFinds(reviewedSHA)}, "", false, holdsFor("Codex")},
@@ -166,6 +173,34 @@ func TestMissingReviews(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("missing %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLatestGeminiReview(t *testing.T) {
+	clean := geminiSays("owner", reviewedSHA, geminiCleanLine)
+	clean.CommitID = reviewedSHA
+	wrong, user := clean, clean
+	wrong.CommitID = changedSHA
+	user.User.Login, user.User.Type = workflowLogin, "User"
+	for name, next := range map[string]ghPost{
+		"wrong commit":  wrong,
+		"short head":    geminiSays("owner", reviewedSHA[:10], geminiFindingsLine),
+		"short clean":   geminiSays("owner", reviewedSHA[:10], geminiCleanLine),
+		"extra suffix":  geminiSays("owner", reviewedSHA+"a", geminiCleanLine),
+		"contradiction": geminiSays("owner", reviewedSHA, geminiCleanLine+"Gemini verdict: findings (see above)"),
+		"indented":      geminiSays("owner", reviewedSHA, geminiCleanLine+"  "+geminiFindingsLine),
+		"two heads":     geminiSays("owner", reviewedSHA, "Reviewed head: "+changedSHA+"\n"+geminiCleanLine),
+		"no head":       inState(stateCommented, post("owner", geminiFindingsLine)),
+		"not a bot":     user,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeReviewAPI(t, []ghPost{codexSays(reviewedSHA)}, []ghPost{clean, later(1, next)})
+			pr := mergeloop.PR{Number: 7, BaseRefName: "main", HeadSHA: reviewedSHA}
+			got, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", pr)
+			if err != nil || !reflect.DeepEqual(got, []string{"Gemini"}) {
+				t.Fatalf("missing %v, error %v, want Gemini", got, err)
 			}
 		})
 	}
@@ -269,6 +304,16 @@ type recordingMerger struct{ heads []string }
 func (m *recordingMerger) Merge(_ context.Context, _ string, pr mergeloop.PR) error {
 	m.heads = append(m.heads, pr.HeadSHA)
 	return nil
+}
+
+func TestIncompleteReviewHistory(t *testing.T) {
+	pr := mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main", FromDependabot: true}
+	for _, item := range []string{"null", "{}", `{"state":"CHANGES_REQUESTED"}`, `{"user":{"login":"owner"}}`} {
+		installCloudGH(t, map[string]string{callCloudReviews(7): "[[],[" + item + "]]"})
+		if _, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", pr); err == nil {
+			t.Errorf("accepted %s as evidence of no owner hold", item)
+		}
+	}
 }
 
 func TestMissingReviewsReportsAnUnreadableAnswer(t *testing.T) {
@@ -420,8 +465,10 @@ case "$last" in
   repos/owner/repo/issues/7/comments*) cat %[1]s/comments ;;
   repos/owner/repo/issues/7/events*) printf '%%s\n' "${EVENTS:-[[]]}" ;;
   repos/owner/repo/pulls/7/reviews*) cat %[1]s/reviews ;;
-  repos/owner/repo/compare/main...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
-  repos/owner/repo/compare/feat%%2Fparent...*) echo "against its parent: $last" ;;
+  repos/owner/repo/git/ref/heads%%2Fmain) echo ffffffffffffffffffffffffffffffffffffffff ;;
+  repos/owner/repo/git/ref/heads%%2Ffeat%%2Fparent) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
+  repos/owner/repo/compare/ffffffffffffffffffffffffffffffffffffffff...*) sha="${last##*...}"; cat "%[1]s/$(printf %%.10s "$sha")" ;;
+  repos/owner/repo/compare/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee...*) echo "diff --git a/$last b/$last" ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac`, dir))
 }

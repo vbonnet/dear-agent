@@ -77,7 +77,11 @@ Only exact `~` and `~` followed by a platform path separator are home-relative. 
 
 **WFVALID-34** When a fail-first test run ends, reaches its time limit, or is interrupted, the system shall stop the processes left in its process group on Unix systems, and remove the temporary copy when the proof ends.
 
-## Traceability
+**WFVALID-45** When RESEARCH is completed, the system shall require a `Prior lessons` heading in `RESEARCH-existing-solutions.md` with a `Searched:` and a `Found:` field and an answer after each one, repeats included, shall accept `none` as what was found, and shall reject empty answers, fenced examples and unfilled `<placeholder>` fields.
+
+**WFVALID-46** When a phase after RESEARCH is started, the system shall not re-check the Prior lessons section, so a session that completed RESEARCH before the requirement existed continues.
+
+## BDD Traceability
 
 - Feature: `agm/test/bdd/features/wayfinder_v2_command_guardrails.feature`
 - Package tests: `wayfinder/cmd/wayfinder-session/internal/validator/*_test.go`
