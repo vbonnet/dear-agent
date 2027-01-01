@@ -285,7 +285,7 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-159** While a worktree is locked with a reason to preserve it, or the system cannot establish its last use, `Sweep` shall not slim it.
 
-**OPS-160** While `Sweep` is asked only to slim, the system shall remove no worktree and no branch.
+**OPS-160** While `Sweep` is asked only to slim, the system shall remove no worktree and no branch, and shall not need a caller-confirmed active-session set.
 
 ### Worker results
 

@@ -145,6 +145,27 @@ func TestSweep_ReportsAWorktreeThatCouldNotBeSlimmed(t *testing.T) {
 	}
 }
 
+// A session store that can't be read stops every removal. It is no reason to let
+// the disk fill up.
+func TestSweep_SlimsWithoutTheSessionStore(t *testing.T) {
+	const wt = "/wt/repo/unfinished"
+	opts := slimOpts()
+	opts.ActiveSessionsKnown = false
+	if _, err := Sweep(opts, unfinishedWorktree(wt), nil); !errors.Is(err, ErrActiveSessionsUnknown) {
+		t.Errorf("a sweep that may remove worktrees: err = %v, want ErrActiveSessionsUnknown", err)
+	}
+	opts.SlimOnly = true
+	f := unfinishedWorktree(wt)
+	if _, err := Sweep(opts, f, nil); err != nil || !slices.Equal(f.slimmed, []string{wt}) {
+		t.Errorf("a sweep that only slims: slimmed %v, err = %v", f.slimmed, err)
+	}
+	f = unfinishedWorktree(wt)
+	f.processErr = errors.New("no lsof")
+	if _, err := Sweep(opts, f, nil); !errors.Is(err, ErrProcessScanFailed) || len(f.slimmed) != 0 {
+		t.Errorf("without a process list: slimmed %v, err = %v", f.slimmed, err)
+	}
+}
+
 // The next sweep leaves a slim worktree alone, and its work is still there.
 func TestSweep_RealWorktreeIsSlimmedOnce(t *testing.T) {
 	root := t.TempDir()

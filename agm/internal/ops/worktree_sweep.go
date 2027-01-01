@@ -252,8 +252,8 @@ func Sweep(opts SweepOptions, deps SweepDeps, logger *slog.Logger) (*SweepResult
 	}
 	// Fail closed before discovery: an executing sweep with an unknown live
 	// set has no way to classify ACTIVE, so every live worktree would look
-	// reapable.
-	if opts.Execute && !opts.ActiveSessionsKnown {
+	// reapable. Slimming one loses nothing, so a sweep that only slims goes on.
+	if opts.Execute && !opts.SlimOnly && !opts.ActiveSessionsKnown {
 		return nil, ErrActiveSessionsUnknown
 	}
 	res := &SweepResult{Failed: map[string]string{}}
