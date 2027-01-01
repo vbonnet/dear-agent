@@ -279,6 +279,8 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-155** If `Sweep` cannot compare a branch with the head of its merged pull request, then the system shall classify the worktree as unknown and not as orphaned.
 
+**OPS-161** If a merged worktree holds a git-ignored file that no install, build or test run brings back, or its ignored files cannot be listed, then `Sweep` shall keep the worktree and classify it as unknown, naming the file in the reason.
+
 **OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
 
 **OPS-158** When a slim age is configured and `Sweep` executes, the system shall take the files that Git can bring back, other than those in the top folder, off the disk in every worktree that it keeps and that no commit, checkout, uncommitted edit, running process, live session or open question shows in use within that age, and shall report each one; in a dry run it shall only report them.
