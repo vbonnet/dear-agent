@@ -136,8 +136,9 @@ func archiveSessionManifest(adapter *dolt.Adapter, m *manifest.Manifest) error {
 	return nil
 }
 
-// deleteArchivedSession removes the session's directory and then its record. A
-// failure in between leaves the record, so the next cleanup offers it again.
+// deleteArchivedSession removes the session's files, also where archiving moved
+// them, and then its record. A failure in between leaves the record, so the next
+// cleanup offers it again.
 func deleteArchivedSession(adapter *dolt.Adapter, selected *manifest.Manifest) error {
 	return ops.WithArchiveCleanupAwareSessionLock(selected.SessionID, func() error {
 		current, err := adapter.GetSession(selected.SessionID)
@@ -147,8 +148,13 @@ func deleteArchivedSession(adapter *dolt.Adapter, selected *manifest.Manifest) e
 		if current.Lifecycle != manifest.LifecycleArchived || !current.UpdatedAt.Equal(selected.UpdatedAt) {
 			return fmt.Errorf("it changed after you selected it")
 		}
-		if err := os.RemoveAll(getSessionDir(current.SessionID)); err != nil {
-			return err
+		for _, dir := range []string{
+			getSessionDir(current.SessionID),
+			filepath.Join(cfg.SessionsDir, ".archive-old-format", current.SessionID),
+		} {
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
 		}
 		return adapter.DeleteSession(current.SessionID)
 	})

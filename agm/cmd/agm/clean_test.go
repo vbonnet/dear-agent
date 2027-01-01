@@ -24,6 +24,7 @@ func TestDeleteArchivedSession(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = adapter.Close() })
 
+	relocated := func(id string) string { return filepath.Join(cfg.SessionsDir, ".archive-old-format", id) }
 	old := time.Now().AddDate(0, 0, -120)
 	archive := func(id string) *manifest.Manifest {
 		t.Helper()
@@ -39,8 +40,10 @@ func TestDeleteArchivedSession(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(getSessionDir(id), 0o700); err != nil {
-			t.Fatal(err)
+		for _, dir := range []string{getSessionDir(id), relocated(id)} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		stored, err := adapter.GetSession(id)
 		if err != nil {
@@ -69,8 +72,15 @@ func TestDeleteArchivedSession(t *testing.T) {
 	if got := remaining(); got[chosen.SessionID] || !got[kept.SessionID] {
 		t.Errorf("sessions left = %v, want the chosen one gone and its namesake kept", got)
 	}
-	if _, err := os.Stat(getSessionDir(chosen.SessionID)); !os.IsNotExist(err) {
-		t.Errorf("the chosen session's directory is still there: %v", err)
+	for _, dir := range []string{getSessionDir(chosen.SessionID), relocated(chosen.SessionID)} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("the chosen session still has files in %s: %v", dir, err)
+		}
+	}
+	for _, dir := range []string{getSessionDir(kept.SessionID), relocated(kept.SessionID)} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("its namesake lost its files: %v", err)
+		}
 	}
 
 	current, err := adapter.GetSession(restored.SessionID)
