@@ -179,17 +179,6 @@ func NewRunner(ai AIExecutor) *Runner {
 	}
 }
 
-// costChannel pairs each AI call with its reported cost. Initialize it on
-// first use, including for Runner literals, and release mu before waiting.
-func (r *Runner) costChannel() chan struct{} {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.costTurn == nil {
-		r.costTurn = make(chan struct{}, 1)
-	}
-	return r.costTurn
-}
-
 // Signal wakes any Gate node currently waiting on name. Calling Signal
 // for a name no gate is waiting on is safe — the signal is buffered and
 // the next Gate with that name will consume it immediately.
@@ -827,36 +816,7 @@ func (r *Runner) executeAI(nc *nodeContext, node *Node) (string, error) {
 			rendered.Effort = resolved.Effort
 		}
 	}
-	// Keep per-call metadata local, including for parallel loop iterations.
-	mx := MeteredAIExecutor{Inner: r.AI}
-	if configured, ok := r.AI.(*MeteredAIExecutor); ok {
-		mx = *configured
-	}
-	if mx.Meter == nil {
-		mx.Meter = r.Budget
-	}
-	if mx.Meter == nil && node.Budget != nil {
-		mx.Meter = NewMeter(0, 0, 0)
-	}
-	// LastCost describes only the latest call. Even an unmetered call can
-	// replace the cost a parallel node is about to read.
-	if _, ok := mx.Inner.(CostReporter); ok {
-		turn := r.costChannel()
-		select {
-		case turn <- struct{}{}:
-			defer func() { <-turn }()
-		case <-nc.ctx.Done():
-		}
-		if err := nc.ctx.Err(); err != nil {
-			return "", err
-		}
-	}
-	if mx.Meter == nil && mx.Logger == nil {
-		return mx.Inner.Generate(nc.ctx, &rendered, nc.inputs, nc.outputs)
-	}
-	mx.CurrentNode = node
-	mx.CurrentNodeStarted = time.Now()
-	return mx.generate(nc.ctx, &rendered, nc.inputs, nc.outputs, r.Budget)
+	return r.generateCharged(nc, node, &rendered)
 }
 
 // executeBash runs the rendered command under /bin/sh -c and returns its

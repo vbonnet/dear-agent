@@ -255,3 +255,49 @@ func (s *SlogChargeLogger) Charge(nodeID, model string, cost CostEstimate) {
 	}
 	s.Writer.WriteCharge(fmt.Sprintf("$%.4f  %d tok  node=%s model=%s", cost.Dollars, cost.Tokens, nodeID, model))
 }
+
+// costChannel pairs each AI call with its reported cost. Initialize it on
+// first use, including for Runner literals, and release mu before waiting.
+func (r *Runner) costChannel() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.costTurn == nil {
+		r.costTurn = make(chan struct{}, 1)
+	}
+	return r.costTurn
+}
+
+// generateCharged makes one AI call for node and charges what it cost to the
+// run's budget and to the node's own.
+func (r *Runner) generateCharged(nc *nodeContext, node *Node, ai *AINode) (string, error) {
+	// Keep per-call metadata local, including for parallel loop iterations.
+	mx := MeteredAIExecutor{Inner: r.AI}
+	if configured, ok := r.AI.(*MeteredAIExecutor); ok {
+		mx = *configured
+	}
+	if mx.Meter == nil {
+		mx.Meter = r.Budget
+	}
+	if mx.Meter == nil && node.Budget != nil {
+		mx.Meter = NewMeter(0, 0, 0)
+	}
+	// LastCost describes only the latest call. Even an unmetered call can
+	// replace the cost a parallel node is about to read.
+	if _, ok := mx.Inner.(CostReporter); ok {
+		turn := r.costChannel()
+		select {
+		case turn <- struct{}{}:
+			defer func() { <-turn }()
+		case <-nc.ctx.Done():
+		}
+		if err := nc.ctx.Err(); err != nil {
+			return "", err
+		}
+	}
+	if mx.Meter == nil && mx.Logger == nil {
+		return mx.Inner.Generate(nc.ctx, ai, nc.inputs, nc.outputs)
+	}
+	mx.CurrentNode = node
+	mx.CurrentNodeStarted = time.Now()
+	return mx.generate(nc.ctx, ai, nc.inputs, nc.outputs, r.Budget)
+}
