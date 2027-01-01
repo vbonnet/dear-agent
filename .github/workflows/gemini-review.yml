@@ -28,10 +28,11 @@ on:
     types: [submitted, edited, dismissed]
 
 concurrency:
-  # Every run reads the reviews as they are now, so the newest one is right
-  # whatever event started it.
+  # Every run reads the reviews as they are at that moment, so the last one to
+  # run is right, whatever event started it. Runs take seconds, and stopping one
+  # would leave a "cancelled" mark on the pull request.
   group: gemini-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   pull-requests: read
