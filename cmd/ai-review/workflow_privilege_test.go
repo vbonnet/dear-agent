@@ -224,6 +224,7 @@ func TestWorkflowPrivilegeReason_CurrentTreeGolden(t *testing.T) {
 		"claude-code-review.yml",
 		"claude.yml",
 		"codeql.yml",
+		"cross-platform-test.yml",
 		"deepsec.yml",
 		"dependabot-automerge.yml",
 		"dependency-freshness.yml",
