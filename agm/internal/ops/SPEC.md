@@ -271,6 +271,20 @@ readiness or completion through the cohesive `CreateSessionRuntime` seam.
 
 **OPS-49** When `Sweep` runs in dry-run mode without a caller-confirmed active-session set, the system shall still classify every worktree and shall remove nothing.
 
+**OPS-140** When `Sweep` classifies a worktree that a running process works in, that was created, checked out or committed in within the configured idle time, or whose last use cannot be read whatever that time is, the system shall keep it, whether or not the session store knows the session.
+
+**OPS-141** If `Sweep` is asked to execute and the running processes cannot be listed, or the working directory of a running process of the user cannot be read, then the system shall return `ErrProcessScanFailed` without removing any worktree.
+
+**OPS-142** When `Sweep` executes, the system shall remove each reapable worktree before it classifies the next one, starting with the longest unused, and once the configured duration has passed shall report the remaining worktrees as not checked.
+
+**OPS-155** If `Sweep` cannot compare a branch with the head of its merged pull request, then the system shall classify the worktree as unknown and not as orphaned.
+
+**OPS-161** If a merged worktree holds a git-ignored file that no install, build or test run brings back, or its ignored files cannot be listed, then the system shall keep the worktree in a `Sweep`, classify it as unknown and name the file in the reason.
+
+**OPS-162** While a worktree is locked with a word for preserving it or with a sentence that somebody wrote, and not with git's default reason, a session ID or the ID of a process that has ended, the system shall keep it locked and in place in a `Sweep`, also when its branch is merged.
+
+**OPS-143** When `Sweep` classifies a worktree that has another registered worktree inside its folder, the system shall keep it.
+
 ### Worker results
 
 **OPS-122** When a worker submits a result, `SubmitWorkerResult` shall record it on the caller's own session, which `CallerSession` reads from the AGM tmux pane the process runs in and, outside such a pane, from `AGM_SESSION_NAME`, shall refuse without writing when the process runs in such a pane and tmux does not name its session, shall use an explicit session identifier only when neither names one, shall refuse without writing when the name it read has no active session, and shall refuse without writing when the identifier names a different session.

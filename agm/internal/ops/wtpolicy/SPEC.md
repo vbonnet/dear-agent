@@ -15,6 +15,8 @@ operator-input policy used by cleanup and supervision operations.
 
 **WTP-03** When a branch has unpushed commits or an open pull request, the system shall not classify its worktree as provably merged.
 
+**WTP-06** If a merged pull request does not contain every commit on the local branch, or its head cannot be compared, then the system shall not classify the worktree as provably merged.
+
 **WTP-04** When locating a worktree transcript, the system shall derive only supported session transcript paths and report absence explicitly.
 
 **WTP-05** When transcript content indicates a pending user question, the system shall classify the worktree as awaiting input and return a diagnostic detail.

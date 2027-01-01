@@ -35,6 +35,21 @@ type fakeSweepDeps struct {
 	prState map[string]string // keyed by branch
 	prKnown map[string]bool   // keyed by branch
 
+	ignored    map[string]string // keyed by worktree path
+	ignoredErr map[string]error
+
+	beyondPR    map[string]bool // keyed by branch
+	beyondPRErr map[string]error
+
+	activity    map[string]time.Time // keyed by worktree path
+	activityErr map[string]error
+	processDirs []string
+	processErr  error
+	// onRemove runs after each successful removal, for tests that care about
+	// what has happened by the time the next worktree is classified.
+	onRemove func(path string)
+	isDirtyN []string // worktree paths in the order they were classified
+
 	unpushed    map[string]bool // keyed by branch
 	unpushedErr map[string]error
 
@@ -58,7 +73,21 @@ func (f *fakeSweepDeps) Discover(string) ([]DiscoveredWorktree, error) {
 	f.discoverCalls++
 	return f.discovered, f.discoverErr
 }
+func (f *fakeSweepDeps) HasCommitsBeyondPR(_, branch string) (bool, error) {
+	if err := f.beyondPRErr[branch]; err != nil {
+		return true, err
+	}
+	return f.beyondPR[branch], nil
+}
+func (f *fakeSweepDeps) IgnoredFileToKeep(p string) (string, error) {
+	return f.ignored[p], f.ignoredErr[p]
+}
+func (f *fakeSweepDeps) LastActivity(p string) (time.Time, error) {
+	return f.activity[p], f.activityErr[p]
+}
+func (f *fakeSweepDeps) ProcessDirs() ([]string, error) { return f.processDirs, f.processErr }
 func (f *fakeSweepDeps) IsDirty(p string) (bool, error) {
+	f.isDirtyN = append(f.isDirtyN, p)
 	if err := f.dirtyErr[p]; err != nil {
 		return true, err
 	}
@@ -129,6 +158,9 @@ func (f *fakeSweepDeps) RemoveWorktree(_, p string, force bool) error {
 	}
 	f.removeArgs[p] = force
 	f.removed = append(f.removed, p)
+	if f.onRemove != nil {
+		f.onRemove(p)
+	}
 	return nil
 }
 func (f *fakeSweepDeps) DeleteBranch(_, b string, force bool) error {
@@ -145,7 +177,11 @@ func (f *fakeSweepDeps) DeleteBranch(_, b string, force bool) error {
 
 // classifyOne runs the pure classifier for a single discovered worktree.
 func classifyOne(opts SweepOptions, d SweepDeps, dw DiscoveredWorktree) WorktreeStatus {
-	return classify(opts, d, dw, cleanPath(opts.SelfPath))
+	use, err := gatherUse(d, []DiscoveredWorktree{dw})
+	if err != nil {
+		panic(err)
+	}
+	return classify(opts, d, dw, cleanPath(opts.SelfPath), use)
 }
 
 func TestClassify_Matrix(t *testing.T) {
@@ -220,6 +256,26 @@ func TestClassify_Matrix(t *testing.T) {
 			dw:         DiscoveredWorktree{Path: wt, Branch: br},
 			wantClass:  ClassUnknown,
 			wantReason: "base-ref-unresolved",
+		},
+		{
+			name: "merged with an ignored file that exists nowhere else is UNKNOWN",
+			setup: func(f *fakeSweepDeps) {
+				f.ancestor = map[string]bool{br: true}
+				f.ignored = map[string]string{wt: "sub/.env"}
+			},
+			dw:         DiscoveredWorktree{Path: wt, Branch: br},
+			wantClass:  ClassUnknown,
+			wantReason: "merged-but-holds-ignored-file:sub/.env",
+		},
+		{
+			name: "merged with unreadable ignored files is UNKNOWN",
+			setup: func(f *fakeSweepDeps) {
+				f.ancestor = map[string]bool{br: true}
+				f.ignoredErr = map[string]error{wt: errors.New("x")}
+			},
+			dw:         DiscoveredWorktree{Path: wt, Branch: br},
+			wantClass:  ClassUnknown,
+			wantReason: "ignored-files-check-failed",
 		},
 		{
 			name:       "ancestor probe failure is UNKNOWN",
@@ -689,6 +745,9 @@ func TestClassify_ExplicitPreserveLockIsUnknown(t *testing.T) {
 		"do-not-reap",
 		"do_not_reap",
 		"wip: in progress test",
+		// What somebody wrote in their own words.
+		"active credential drift fix",
+		"read-only review of the rollout",
 	}
 	for _, reason := range cases {
 		dw := DiscoveredWorktree{
@@ -734,7 +793,7 @@ func TestClassify_SafePROwnedLock(t *testing.T) {
 		Repo:       "repo",
 		Branch:     "branch-a",
 		Locked:     true,
-		LockReason: "safe-pr-owned:99999999:build",
+		LockReason: "safe-pr-owned:99999999:safe-pr create",
 	}
 	stDead := classifyOne(opts, f, dwDead)
 	if stDead.Class != ClassMerged {
