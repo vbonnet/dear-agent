@@ -19,14 +19,9 @@ type testEnv struct {
 	content1, content2, content3 string
 }
 
-// setupTokensTest builds CLI and creates test files
+// setupTokensTest creates test files
 func setupTokensTest(t *testing.T) testEnv {
-	// Build CLI binary
-	tmpBin := filepath.Join(t.TempDir(), "engram")
-	cmd := exec.Command("go", "build", "-o", tmpBin, "../../../cmd/engram")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Failed to build CLI: %v\nOutput: %s", err, output)
-	}
+	tmpBin := testCLI(t)
 
 	// Create test files
 	tmpDir := t.TempDir()
@@ -283,12 +278,7 @@ Use focused tests to prove the migrated retrieval consumer.
 
 // TestTokensCommand_Help verifies the tokens parent command help
 func TestTokensCommand_Help(t *testing.T) {
-	// Build the CLI binary
-	tmpBin := filepath.Join(t.TempDir(), "engram")
-	cmd := exec.Command("go", "build", "-o", tmpBin, "../../../cmd/engram")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Failed to build CLI: %v\nOutput: %s", err, output)
-	}
+	tmpBin := testCLI(t)
 
 	var stdout bytes.Buffer
 	helpCmd := exec.Command(tmpBin, "tokens", "--help")

@@ -25,16 +25,11 @@ type validateTestEnv struct {
 	allFiles  []string // All validatable files (500+)
 }
 
-// setupValidateTest builds the CLI binary and discovers real files
+// setupValidateTest discovers real files
 func setupValidateTest(t *testing.T) validateTestEnv {
 	t.Helper()
 
-	// Build CLI binary
-	tmpBin := filepath.Join(t.TempDir(), "engram")
-	buildCmd := exec.Command("go", "build", "-o", tmpBin, "../../../cmd/engram")
-	if output, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("Failed to build CLI: %v\nOutput: %s", err, output)
-	}
+	tmpBin := testCLI(t)
 
 	// Determine repository root (go up from cmd/engram/cmd/)
 	repoRoot, err := filepath.Abs("../../../")
