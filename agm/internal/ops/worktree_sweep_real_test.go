@@ -13,37 +13,66 @@ import (
 	"github.com/vbonnet/dear-agent/internal/gittest"
 )
 
-// One pass over real worktrees with a stub gh: what landed goes, what does not
-// stays, and the number of network calls does not grow with the worktrees.
-func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
+// sweepRepo is a repository with a remote, whose worktrees live under base.
+type sweepRepo struct{ root, repo, base string }
+
+func newSweepRepo(t *testing.T) sweepRepo {
+	t.Helper()
 	for _, tool := range []string{"git", "sh"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not available", tool)
 		}
 	}
 	root := t.TempDir()
-	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "src")
-	base := filepath.Join(root, "worktrees")
+	r := sweepRepo{root: root, repo: filepath.Join(root, "src"), base: filepath.Join(root, "worktrees")}
+	remote := filepath.Join(root, "remote.git")
 	git(t, root, "init", "--bare", "-b", "main", remote)
-	git(t, root, "init", "-b", "main", repo)
-	git(t, repo, "commit", "--allow-empty", "-m", "init")
-	git(t, repo, "remote", "add", "origin", remote)
-	git(t, repo, "push", "origin", "main")
-	git(t, repo, "fetch", "origin")
+	git(t, root, "init", "-b", "main", r.repo)
+	git(t, r.repo, "commit", "--allow-empty", "-m", "init")
+	git(t, r.repo, "remote", "add", "origin", remote)
+	git(t, r.repo, "push", "origin", "main")
+	git(t, r.repo, "fetch", "origin")
+	return r
+}
 
-	oid := func(dir string) string {
-		out, err := gittest.Command(t, dir, "rev-parse", "HEAD").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(out))
+// add makes a worktree with one commit of its own.
+func (r sweepRepo) add(t *testing.T, name string) string {
+	t.Helper()
+	wt := filepath.Join(r.base, "repo", name)
+	git(t, r.repo, "worktree", "add", "-b", name, wt)
+	git(t, wt, "commit", "--allow-empty", "-m", name)
+	return wt
+}
+
+// stubGH puts a gh first on PATH that runs script.
+func (r sweepRepo) stubGH(t *testing.T, script string) {
+	t.Helper()
+	bin := filepath.Join(r.root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	add := func(name string) string {
-		wt := filepath.Join(base, "repo", name)
-		git(t, repo, "worktree", "add", "-b", name, wt)
-		git(t, wt, "commit", "--allow-empty", "-m", name)
-		return wt
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func headOID(t *testing.T, dir string) string {
+	t.Helper()
+	out, err := gittest.Command(t, dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// One pass over real worktrees with a stub gh: what landed goes, what does not
+// stays, and the number of network calls does not grow with the worktrees.
+func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
+	r := newSweepRepo(t)
+	root, repo, base := r.root, r.repo, r.base
+	oid := func(dir string) string { return headOID(t, dir) }
+	add := func(name string) string { return r.add(t, name) }
 	var prs []string
 	var landed []string
 	for i := range 4 {
@@ -66,16 +95,8 @@ func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
 	git(t, wentOn, "commit", "--allow-empty", "-m", "after the merge")
 	noPR := add("no-pr")
 
-	bin := filepath.Join(root, "bin")
 	calls := filepath.Join(root, "gh-calls")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stub := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s'\nprintf '%%s' '[%s]'\n", calls, strings.Join(prs, ","))
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r.stubGH(t, fmt.Sprintf("echo \"$*\" >> '%s'\nprintf '%%s' '[%s]'\n", calls, strings.Join(prs, ",")))
 
 	opts := SweepOptions{
 		WorktreesBase: base, Execute: true, ActiveSessionsKnown: true, CheckPR: true,
@@ -117,6 +138,55 @@ func TestSweep_RealRepositoryAsksGitHubOncePerRepository(t *testing.T) {
 	}
 	if got := strings.Count(string(log), "\n"); got != 1 {
 		t.Errorf("gh was called %d times for seven worktrees of one repository, want once:\n%s", got, log)
+	}
+}
+
+// A listing that failed, or that was cut off before the branch came up, says
+// nothing about the branch. The sweep then asks about that one branch, and keeps
+// its worktree when that gives no answer either.
+func TestSweep_AsksPerBranchWhenTheListingIsNoAnswer(t *testing.T) {
+	others := make([]string, 5000) // as many as the sweep asks for
+	for i := range others {
+		others[i] = fmt.Sprintf(`{"number":%d,"state":"MERGED","headRefName":"other-%d","headRefOid":"0"}`, i+100, i)
+	}
+	for name, listing := range map[string]string{
+		"failed":  "",
+		"cut off": "[" + strings.Join(others, ",") + "]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSweepRepo(t)
+			landed, unanswered := r.add(t, "landed"), r.add(t, "unanswered")
+			list := filepath.Join(r.root, "list.json")
+			if listing != "" {
+				if err := os.WriteFile(list, []byte(listing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.stubGH(t, fmt.Sprintf(`for last; do :; done
+case "$2 $last" in
+list*) cat '%s' ;;
+"view landed") printf '%%s' '{"number":1,"state":"MERGED","headRefName":"landed","headRefOid":"%s"}' ;;
+*) exit 1 ;;
+esac
+`, list, headOID(t, landed)))
+
+			res, err := Sweep(SweepOptions{
+				WorktreesBase: r.base, Execute: true, ActiveSessionsKnown: true, CheckPR: true,
+				Now: func() time.Time { return time.Now().Add(24 * time.Hour) },
+			}, NewRealSweepDeps(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(landed); !os.IsNotExist(err) {
+				t.Errorf("gh says that its pull request is merged, and it was not removed: %v", err)
+			}
+			if _, err := os.Stat(unanswered); err != nil {
+				t.Errorf("removed without an answer about its pull request: %v", err)
+			}
+			if len(res.Removed) != 1 || len(res.Failed) != 0 {
+				t.Errorf("removed %v, failed %v; want only the landed one removed", res.Removed, res.Failed)
+			}
+		})
 	}
 }
 
