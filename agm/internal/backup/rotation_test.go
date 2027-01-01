@@ -163,6 +163,12 @@ func TestRestoreBackup(t *testing.T) {
 		t.Fatalf("failed to modify source: %v", err)
 	}
 
+	// Saving the live file will rotate the requested backup out.
+	for i := 1; i < MaxBackups; i++ {
+		if _, err := CreateBackup(sourcePath); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Restore backup
 	if err := RestoreBackup(sourcePath, backupNum); err != nil {
 		t.Fatalf("RestoreBackup failed: %v", err)
@@ -184,9 +190,12 @@ func TestRestoreBackup(t *testing.T) {
 		t.Fatalf("ListBackups failed: %v", err)
 	}
 
-	// Should have 2 backups now (original + backup of modified before restore)
-	if len(backups) < 2 {
-		t.Errorf("backups count after restore = %d, want >= 2", len(backups))
+	if len(backups) != MaxBackups || backups[0] != 2 {
+		t.Fatalf("unexpected rotation: %v", backups)
+	}
+	saved, err := os.ReadFile(fmt.Sprintf("%s.%d", sourcePath, MaxBackups+1))
+	if err != nil || string(saved) != string(modifiedContent) {
+		t.Fatalf("pre-restore backup = %q, %v", saved, err)
 	}
 }
 
