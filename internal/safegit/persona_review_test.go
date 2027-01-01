@@ -402,6 +402,7 @@ func TestDryRunChecksEverythingAgainAfterAReview(t *testing.T) {
 		skipThreads bool
 		reviews     int
 		want        string // empty means every gate passes
+		personaGate bool   // the merge loop knows a persona refusal by its marker
 	}{
 		"nothing changes":              {reviews: 1},
 		"a thread opens":               {changes: "THREADS", to: []string{openThread}, reviews: 1, want: "review-thread gate"},
@@ -409,9 +410,9 @@ func TestDryRunChecksEverythingAgainAfterAReview(t *testing.T) {
 		// The diff that was read is still the diff that would merge.
 		"base moves":            {changes: "BASE", to: []string{freshnessOldBaseOID}, reviews: 1},
 		"a push during review":  {changes: "HEAD", to: pushes[:1], reviews: 2},
-		"a push at each review": {changes: "HEAD", to: pushes, reviews: 3, want: "kept changing"},
+		"a push at each review": {changes: "HEAD", to: pushes, reviews: 3, want: "kept changing", personaGate: true},
 		// After the last persona gate, so only the freshness proof can see it.
-		"base moves at the end": {changes: "LATE_BASE", to: []string{freshnessOldBaseOID}, reviews: 1, want: "changed after the review"},
+		"base moves at the end": {changes: "LATE_BASE", to: []string{freshnessOldBaseOID}, reviews: 1, want: "changed after the review", personaGate: true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -478,8 +479,16 @@ esac
 				if err != nil {
 					t.Errorf("a stable pull request was refused: %v", err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want it to contain %q", err, tc.want)
+			}
+			if !errors.Is(err, ErrMergeNotRequested) {
+				t.Errorf("err = %v, want it marked as stopped before the merge request", err)
+			}
+			if got := errors.Is(err, ErrPersonaGate); got != tc.personaGate {
+				t.Errorf("marked as a persona refusal = %t, want %t (err = %v)", got, tc.personaGate, err)
 			}
 		})
 	}
