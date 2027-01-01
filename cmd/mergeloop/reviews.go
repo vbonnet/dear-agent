@@ -74,6 +74,11 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	if err != nil {
 		return nil, fmt.Errorf("listing reviews: %w", err)
 	}
+	for _, r := range reviews {
+		if r.User.Login == "" || r.State == "" {
+			return nil, errors.New("review without author or state")
+		}
+	}
 	owner, _, _ := strings.Cut(repo, "/")
 	if ownerHolds(reviews, owner) {
 		return []string{ownerHold}, nil
@@ -346,7 +351,7 @@ func ghPages[T any](ctx context.Context, path string) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	var pages [][]T
+	var pages [][]*T
 	if err := json.Unmarshal(out, &pages); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
@@ -359,7 +364,12 @@ func ghPages[T any](ctx context.Context, path string) ([]T, error) {
 		if p == nil {
 			return nil, fmt.Errorf("missing response page for %s", path)
 		}
-		items = append(items, p...)
+		for _, item := range p {
+			if item == nil {
+				return nil, fmt.Errorf("missing item in %s", path)
+			}
+			items = append(items, *item)
+		}
 	}
 	return items, nil
 }

@@ -261,14 +261,22 @@ func doRun(d *mergeloop.Driver, repo string, interval time.Duration) error {
 }
 
 func printSummary(repo string, res mergeloop.TickResult, dur time.Duration) {
-	if res.Paused {
-		fmt.Printf("mergeloop %s: PAUSED (%s), no action taken\n", repo, res.PauseReason)
-		return
+	fmt.Println(summary(repo, res, dur))
+}
+
+func summary(repo string, res mergeloop.TickResult, dur time.Duration) string {
+	// Paused before it listed anything, the pass did nothing. Paused right
+	// before a merge, it may have acted, so its counts are still reported.
+	if res.Paused && res.OpenPRs == 0 {
+		return fmt.Sprintf("mergeloop %s: PAUSED (%s), no action taken", repo, res.PauseReason)
 	}
-	fmt.Printf("mergeloop %s: %d open | merged=%d rebased=%d agents=%d escalated=%d stalled=%d skipped=%d",
+	line := fmt.Sprintf("mergeloop %s: %d open | merged=%d rebased=%d agents=%d escalated=%d stalled=%d skipped=%d",
 		repo, res.OpenPRs, res.Merged, res.Rebased, res.AgentsSpawn, res.Escalated, res.Stalled, res.Skipped)
-	if dur > 0 {
-		fmt.Printf(" (%s)", dur.Round(time.Millisecond))
+	if res.Paused {
+		line += fmt.Sprintf(" | PAUSED before the next merge (%s)", res.PauseReason)
 	}
-	fmt.Println()
+	if dur > 0 {
+		line += fmt.Sprintf(" (%s)", dur.Round(time.Millisecond))
+	}
+	return line
 }

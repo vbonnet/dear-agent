@@ -5,26 +5,39 @@
 #   - ./.dear-agent/roles.yaml (per-repo)
 #   - ~/.config/dear-agent/roles.yaml (per-user)
 #
-# Last-resort fallback is the compiled-in registry in
-# pkg/workflow/roles.BuiltinRegistry — keep this file in sync.
+# This file is also compiled in (config/embed.go) as
+# pkg/workflow/roles.BuiltinRegistry, which workflow-roles and agm review use
+# when they find no roles file. workflow-run and quota-meter don't: see
+# "Multi-provider load-spreading" in docs/workflow-engine.md.
 #
-# Schema: pkg/workflow/roles/registry.go.
+# Schema: pkg/workflow/roles/registry.go. The model router
+# (pkg/llm/router/config.go) decodes the same types. A tier can also be a bare
+# model id.
 #
 # ---------------------------------------------------------------------------
-# Multi-provider load-spreading strategy
+# How the models are picked
 # ---------------------------------------------------------------------------
-# Each role's primary tier is deliberately on a different provider so that a
-# typical mixed workflow (research → code → review → orchestration) round-
-# robins across Anthropic, OpenAI, and Google. A single provider outage
-# degrades one role at a time instead of stopping the engine. Secondary and
-# tertiary tiers spill onto the other two providers, so every role survives
-# the loss of any single vendor.
+# By the makers' own descriptions of their current models, spread over three
+# vendors. No run on this repository's work backs the picks yet.
 #
-# Per-role primary assignment (see comments on each role for rationale):
-#   research      → Google     (Gemini 3.1 Pro — long context + synthesis)
-#   implementer   → Anthropic  (Claude Opus 4.8 — strongest at code)
-#   reviewer      → OpenAI     (GPT 5.5 Pro — independent critic, off-vendor)
-#   orchestrator  → Anthropic  (Claude Sonnet 4.6 — fast/cheap default)
+#   research      → Google     (Gemini 4 Carbon: open-ended research)
+#   implementer   → Anthropic  (Claude Opus 5.6: long coding jobs)
+#   reviewer      → OpenAI     (GPT-6.3 Astra: a critic from another vendor)
+#   orchestrator  → Anthropic  (Claude Sonnet 5.6: fast, half of Opus's price)
+#
+# Research, implementer and reviewer start on three different vendors, so a
+# typical workflow spreads its load. Secondary and tertiary tiers use the other
+# two vendors. The provider factory can't build a Gemini provider yet, so for
+# now a role survives an outage only with both Anthropic and OpenAI signed in.
+#
+# Model ids and list prices come from the makers, read on 2026-12-27:
+#   Anthropic  platform.claude.com/docs/en/models/overview
+#   OpenAI     openai.com/api (a copy from 2026-12-18), and the model list in
+#              the openai npm package, 7.82.1
+#   Google     blog.google launch posts, and the model list in the
+#              @google/genai npm package, 3.12.0
+# cost_per_mtok is the standard list price in dollars. OpenAI's holds for
+# prompts under 272K tokens.
 # ---------------------------------------------------------------------------
 
 version: 1
@@ -34,115 +47,108 @@ defaults:
   max_context: 200000
 
 roles:
-  # Research: long-context document analysis with citations.
-  # Primary on Gemini for the 1M-token context window and strong synthesis;
-  # Anthropic Opus is the closest substitute on context + reasoning;
-  # OpenAI GPT 5.5 Pro is the third leg so a Google+Anthropic outage still
-  # resolves.
+  # Research: Google built Carbon for the hardest problems, open-ended research
+  # among them, and it takes about 1M tokens. Google reports that it passed 92%
+  # of an agentic honesty benchmark, against 70% for Gemini 4 Argon, which
+  # matters for work that has to cite its sources.
   research:
     description: "Long-context document analysis with citations"
     capabilities: [long_context, citations, web_search, structured_output]
     primary:
-      model: gemini-3.1-pro
+      model: gemini-4-carbon
       effort: high
       max_context: 1000000
       cost_per_mtok:
-        input: 1.25
-        output: 10.00
+        input: 4.00
+        output: 20.00
     secondary:
-      model: claude-opus-4-8
+      model: claude-opus-5-6
       effort: max
       max_context: 1000000
       cost_per_mtok:
-        input: 15.00
-        output: 75.00
+        input: 4.00
+        output: 20.00
     tertiary:
-      model: gpt-5.5-pro
+      model: gpt-6.3-astra
       effort: high
       cost_per_mtok:
-        input: 15.00
-        output: 60.00
+        input: 8.00
+        output: 40.00
 
   # Implementer (a.k.a. "code role"): code synthesis, tool use, patch
-  # application. Anthropic Opus has the highest accepted-patch rate in our
-  # internal evals, so it stays primary. GPT 5.5 Pro is the secondary because
-  # it has the strongest tool-use behaviour among non-Anthropic models;
-  # Gemini 3.1 Pro is the tertiary fallback.
+  # application. Anthropic built Opus 5.6 for long-running agentic coding and
+  # names it the model to start with. Astra is OpenAI's most capable model.
+  # Neon is Google's model for complex coding, cheaper than Carbon.
   implementer:
     description: "Code synthesis with tool use and patch application"
     capabilities: [tool_use, code_synthesis, structured_output]
     primary:
-      model: claude-opus-4-8
+      model: claude-opus-5-6
       effort: high
       cost_per_mtok:
-        input: 15.00
-        output: 75.00
+        input: 4.00
+        output: 20.00
     secondary:
-      model: gpt-5.5-pro
+      model: gpt-6.3-astra
       effort: high
       cost_per_mtok:
-        input: 15.00
-        output: 60.00
+        input: 8.00
+        output: 40.00
     tertiary:
-      model: gemini-3.1-pro
+      model: gemini-4-neon
       effort: high
       max_context: 1000000
       cost_per_mtok:
-        input: 1.25
-        output: 10.00
+        input: 3.00
+        output: 15.00
 
   # Reviewer (a.k.a. "review/audit role"): adversarial critique of artifacts
-  # produced by the implementer. We deliberately put a different vendor
-  # primary here so the reviewer is unlikely to share the implementer's
-  # blind spots. GPT 5.5 Pro leads; Claude Opus is secondary; Gemini 2.5 Pro
-  # is the tertiary — a smaller-but-fast Google model that keeps the review
-  # path open if both flagship vendors are down.
+  # produced by the implementer. The primary is a different vendor on purpose,
+  # so the reviewer is unlikely to share the implementer's blind spots.
   reviewer:
     description: "Adversarial critique of artifacts produced by implementer"
     capabilities: [reasoning, structured_output]
     primary:
-      model: gpt-5.5-pro
+      model: gpt-6.3-astra
       effort: max
       cost_per_mtok:
-        input: 15.00
-        output: 60.00
+        input: 8.00
+        output: 40.00
     secondary:
-      model: claude-opus-4-8
+      model: claude-opus-5-6
       effort: max
       cost_per_mtok:
-        input: 15.00
-        output: 75.00
+        input: 4.00
+        output: 20.00
     tertiary:
-      model: gemini-2.5-pro
-      effort: high
-      cost_per_mtok:
-        input: 1.25
-        output: 5.00
-
-  # Orchestrator (general / coordinator): routes between other roles, makes
-  # cheap decisions, summarises state for HITL. High call volume, low per-
-  # call complexity — so the primary is the cheapest capable Anthropic model
-  # (Sonnet 4.6). Secondary spills to Gemini 3.5 Flash (GA 2026-05-19, ~4×
-  # faster than 2.5 Flash on agentic benchmarks), then GPT 5.4 Mini — both
-  # also in the "fast and cheap" tier.
-  orchestrator:
-    description: "Routing, coordination, and cheap decisions across the workflow"
-    capabilities: [tool_use, structured_output]
-    primary:
-      model: claude-sonnet-4-6
+      model: gemini-4-neon
       effort: high
       cost_per_mtok:
         input: 3.00
         output: 15.00
+
+  # Orchestrator (general / coordinator): routes between other roles, makes
+  # cheap decisions, summarises state for HITL. High call volume and simple
+  # calls, so each tier is a vendor's fast, lower-priced model: Sonnet 5.6,
+  # then Gemini 4 Hydrogen, then GPT-6 Luna.
+  orchestrator:
+    description: "Routing, coordination, and cheap decisions across the workflow"
+    capabilities: [tool_use, structured_output]
+    primary:
+      model: claude-sonnet-5-6
+      effort: high
+      cost_per_mtok:
+        input: 2.00
+        output: 10.00
     secondary:
-      model: gemini-3.5-flash
+      model: gemini-4-hydrogen
       effort: high
       cost_per_mtok:
-        input: 0.075
-        output: 0.30
+        input: 1.50
+        output: 7.50
     tertiary:
-      model: gpt-5.4-mini
+      model: gpt-6-luna
       effort: high
       cost_per_mtok:
-        input: 0.15
-        output: 0.60
+        input: 0.10
+        output: 0.50

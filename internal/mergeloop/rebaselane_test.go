@@ -248,3 +248,28 @@ func TestMergeGoesBeforeUpdates(t *testing.T) {
 		}
 	}
 }
+
+type slowUpdate struct{ now *time.Time }
+
+func (s slowUpdate) Rebase(context.Context, string, int) error {
+	*s.now = s.now.Add(2 * time.Minute)
+	return nil
+}
+
+func TestUpdateSlotRunsFromCompletion(t *testing.T) {
+	d, _, next, now := laneDriver(t, behindPRs(1, 2), 1)
+	d.Deps.Rebaser = slowUpdate{now}
+	if got := laneTick(t, d).Rebased; got != 1 {
+		t.Fatalf("first pass updated %d PRs", got)
+	}
+	d.Deps.Rebaser = next
+	*now = now.Add(29 * time.Minute)
+	if got := laneTick(t, d).Rebased; got != 0 {
+		t.Fatalf("updated %v only 29 minutes after completion", next.calls)
+	}
+	*now = now.Add(time.Minute)
+	laneTick(t, d)
+	if !slices.Equal(next.calls, []int{2}) {
+		t.Fatalf("updates after cooldown = %v, want [2]", next.calls)
+	}
+}

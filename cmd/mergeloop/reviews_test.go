@@ -271,6 +271,16 @@ func (m *recordingMerger) Merge(_ context.Context, _ string, pr mergeloop.PR) er
 	return nil
 }
 
+func TestIncompleteReviewHistory(t *testing.T) {
+	pr := mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main", FromDependabot: true}
+	for _, item := range []string{"null", "{}", `{"state":"CHANGES_REQUESTED"}`, `{"user":{"login":"owner"}}`} {
+		installCloudGH(t, map[string]string{callCloudReviews(7): "[[],[" + item + "]]"})
+		if _, err := (ghReviewGate{}).MissingReviews(t.Context(), "owner/repo", pr); err == nil {
+			t.Errorf("accepted %s as evidence of no owner hold", item)
+		}
+	}
+}
+
 func TestMissingReviewsReportsAnUnreadableAnswer(t *testing.T) {
 	installMergeLoopFakeGH(t, "echo offline >&2; exit 1")
 	if _, err := (ghReviewGate{}).MissingReviews(context.Background(), "owner/repo", mergeloop.PR{Number: 7, HeadSHA: reviewedSHA, BaseRefName: "main"}); err == nil {

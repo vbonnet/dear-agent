@@ -1,7 +1,6 @@
 # SPEC: agm/internal/contracts/SPEC.md
 # RELATED-SPEC: agm/internal/benchmark/SPEC.md
 # RELATED-SPEC: agm/internal/debug/SPEC.md
-# RELATED-SPEC: agm/internal/fileutil/SPEC.md
 # RELATED-SPEC: agm/internal/fix/SPEC.md
 # RELATED-SPEC: agm/internal/gclog/SPEC.md
 # RELATED-SPEC: agm/internal/git/SPEC.md
@@ -25,7 +24,6 @@ Feature: AGM diagnostics package guardrails
       | agm/internal/benchmark |
       | agm/internal/contracts |
       | agm/internal/debug     |
-      | agm/internal/fileutil  |
       | agm/internal/fix       |
       | agm/internal/gclog     |
       | agm/internal/git       |
