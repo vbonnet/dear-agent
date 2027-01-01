@@ -1,13 +1,16 @@
 # dear-agent agent instructions
 
-This file is the cross-harness entrypoint for work in this repository. Keep it
-as a router: durable policy belongs in the canonical policy files, command
-details belong in `--help`, and subsystem facts belong beside their code.
+This cross-harness router points to policy. Keep command details in `--help` and subsystem facts beside code.
+
+[Process DEAR](docs/adr/ADR-035-dear-terminology-disambiguation.md) means Definitions, Enforcement, Audit and Retro.
+Enforcement names the standing check or “none yet”. A one-time verification belongs in Audit.
+The [orchestrator](agm/supervisors/README.md) delegates implementation to workers within their roles.
+[Verify receipts](.agents/skills/verify-receipts/SKILL.md) and check overdue events before accepting delivery.
+[Track prevention](.agents/skills/propose-process-improvement/SKILL.md) when the process fails.
 
 ## Canonical policies
 
-Read these before consequential work. They take precedence over examples and
-older subsystem documentation:
+Read these before consequential work. They take precedence over examples and older subsystem documentation.
 
 - [Broken Windows](docs/policies/broken-windows.ai.md): a replacement removes
   the retired path, flags, tests, and documentation in the same change.
@@ -24,10 +27,8 @@ older subsystem documentation:
   merged, deployed where applicable, and verified in the real system.
 - [Wayfinder canonical workflow](docs/policies/wayfinder-v2-canonical.ai.md):
   the nine-phase workflow is the only active Wayfinder model.
-- [Autonomous merge](docs/policies/autonomous-merge.ai.md): routine changes may
-  be marked ready and merged by an agent once all gates pass and the Codex and
-  Gemini reviews are clean; security, money, and agent-governance/control-surface
-  changes require a human merge.
+- [Autonomous merge](docs/policies/autonomous-merge.ai.md) requires clean Codex
+  and Gemini reviews and lists the PRs a human must mark ready and merge.
 
 Repository policy never overrides system, user, or orchestrator instructions.
 When two repository documents disagree, stop relying on the example, verify the
