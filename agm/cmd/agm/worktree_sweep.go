@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -76,9 +77,19 @@ left exactly as found (allowlist semantics). Worktrees are removed one by one as
 they are classified, longest unused first, so an interrupted sweep keeps the
 space it already freed.
 
+With --slim-after, every worktree that stays and that nothing has used for that
+long gives back the space of its committed files. Changed, untracked and ignored
+files, files in the top folder and all commits stay. To get the files back, run
+in that worktree:
+
+  git sparse-checkout disable
+
+--slim-only does that and removes no worktree, not even a merged one.
+
 Examples:
   agm worktree sweep
   agm worktree sweep --execute
+  agm worktree sweep --execute --slim-after 24h
   agm worktree sweep --no-pr-check
   agm worktree sweep -o json > audit.json
   agm worktree sweep --worktrees-dir ~/worktrees --execute
@@ -94,6 +105,8 @@ var (
 	sweepOrphanOnly   bool
 	sweepMinIdle      time.Duration
 	sweepMaxDuration  time.Duration
+	sweepSlimAfter    time.Duration
+	sweepSlimOnly     bool
 )
 
 const (
@@ -120,6 +133,10 @@ func init() {
 		"Keep worktrees created, checked out or committed in more recently than this (0 disables)")
 	worktreeSweepCmd.Flags().DurationVar(&sweepMaxDuration, "max-duration", defaultSweepMaxDuration,
 		"With --execute, stop starting on worktrees after this long and report the rest (0 disables)")
+	worktreeSweepCmd.Flags().DurationVar(&sweepSlimAfter, "slim-after", 0,
+		"Take committed files off the disk in kept worktrees unused for this long; `git sparse-checkout disable` brings them back (0 disables)")
+	worktreeSweepCmd.Flags().BoolVar(&sweepSlimOnly, "slim-only", false,
+		"Remove no worktree; only do what --slim-after says")
 }
 
 // The regular lookup preserves tmux fallback for dry-run reporting. Execute
@@ -131,6 +148,9 @@ var (
 )
 
 func runWorktreeSweep(cmd *cobra.Command, args []string) error {
+	if sweepSlimOnly && sweepSlimAfter <= 0 {
+		return errors.New("--slim-only needs --slim-after to say how long a worktree has to be unused, such as 24h")
+	}
 	ctx := context.Background()
 
 	worktreesBase := sweepWorktreesDir
@@ -181,6 +201,8 @@ func runWorktreeSweep(cmd *cobra.Command, args []string) error {
 		SelfPath:            currentWorktreeTopLevel(selfRepo),
 		MinIdle:             sweepMinIdle,
 		MaxDuration:         sweepMaxDuration,
+		SlimAfter:           sweepSlimAfter,
+		SlimOnly:            sweepSlimOnly,
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -209,6 +231,7 @@ func printSweepReport(out io.Writer, res *ops.SweepResult, execute, orphanOnly b
 	}
 	printWorktreeTable(out, res)
 	printReapedSection(out, res, execute)
+	printSlimmedSection(out, res, execute)
 	printOrphanSection(out, res)
 	printFailedSection(out, res)
 }
@@ -263,6 +286,21 @@ func printReapedSection(out io.Writer, res *ops.SweepResult, execute bool) {
 	}
 }
 
+func printSlimmedSection(out io.Writer, res *ops.SweepResult, execute bool) {
+	if len(res.Slimmed) == 0 {
+		return
+	}
+	verb := "Would take"
+	if execute {
+		verb = "Took"
+	}
+	_, _ = fmt.Fprintf(out, "\n%s the committed files of %d unused worktree(s) off the disk:\n", verb, len(res.Slimmed))
+	for _, p := range res.Slimmed {
+		_, _ = fmt.Fprintf(out, "  %s\n", p)
+	}
+	_, _ = fmt.Fprintln(out, "  → run `git sparse-checkout disable` in one to get its files back")
+}
+
 func printFailedSection(out io.Writer, res *ops.SweepResult) {
 	if len(res.Failed) == 0 {
 		return
@@ -272,7 +310,7 @@ func printFailedSection(out io.Writer, res *ops.SweepResult) {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	_, _ = fmt.Fprintf(out, "\n%d removal(s) failed:\n", len(paths))
+	_, _ = fmt.Fprintf(out, "\n%d worktree(s) could not be cleaned up:\n", len(paths))
 	for _, p := range paths {
 		_, _ = fmt.Fprintf(out, "  %s: %s\n", p, res.Failed[p])
 	}
