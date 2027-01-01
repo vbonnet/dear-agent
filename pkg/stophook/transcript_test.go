@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func writeTranscript(t *testing.T, lines ...string) string {
@@ -217,6 +218,55 @@ func TestCodexExec(t *testing.T) {
 	}
 }
 
+func TestClaudeSDK(t *testing.T) {
+	for entrypoint, want := range map[string]bool{"sdk-cli": true, "sdk-ts": true, "cli": false} {
+		record := `{"type":"queue-operation"}` + "\nnot json\n" + `{"type":"user","entrypoint":"` + entrypoint + `"}`
+		if got := ClaudeSDK(writeTranscript(t, record)); got != want {
+			t.Errorf("ClaudeSDK with %q = %v, want %v", entrypoint, got, want)
+		}
+	}
+	const person, program = `{"type":"user","entrypoint":"cli"}`, `{"type":"user","entrypoint":"sdk-cli"}`
+	if !ClaudeSDK(writeTranscript(t, person, program, `{"type":"summary"}`)) {
+		t.Error("a script that resumes a person's session reads the answer")
+	}
+	if ClaudeSDK(writeTranscript(t, program, person)) {
+		t.Error("a person who resumes a script's session reads the answer")
+	}
+	if ClaudeSDK(writeTranscript(t, `{"type":"session_meta"}`)) {
+		t.Error("a record without an entry point is no SDK run")
+	}
+}
+
+func TestReadTranscript_Time(t *testing.T) {
+	want := time.Date(2026, 12, 30, 6, 52, 7, 0, time.UTC)
+	for name, line := range map[string]string{
+		"Claude Code": `{"type":"assistant","timestamp":"2026-12-30T06:52:07Z","message":{"content":"Done."}}`,
+		"Codex":       `{"timestamp":"2026-12-30T06:52:07.000Z","payload":{"type":"message","role":"assistant","content":[{"text":"Done."}]}}`,
+		"Antigravity": `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-30T06:52:07Z","content":"Done."}`,
+		"both names":  `{"type":"assistant","timestamp":"2026-12-30T06:52:07Z","created_at":"2026-12-29T00:00:00Z","message":{"content":"Done."}}`,
+	} {
+		seen := 0
+		if err := ReadTranscript(writeTranscript(t, line), func(event Event) {
+			seen++
+			if !event.Time.Equal(want) {
+				t.Errorf("%s: time = %v, want %v", name, event.Time, want)
+			}
+		}); err != nil || seen != 1 {
+			t.Errorf("%s: %d events and error %v, want one event", name, seen, err)
+		}
+	}
+	for _, stamp := range []string{`"soon"`, `17`, `null`} {
+		line := `{"type":"assistant","timestamp":` + stamp + `,"message":{"content":"Done."}}`
+		if err := ReadTranscript(writeTranscript(t, line), func(event Event) {
+			if !event.Time.IsZero() || event.Text != "Done." {
+				t.Errorf("time stamp %s gave %+v, want the text with no time", stamp, event)
+			}
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestReadTranscript_Message(t *testing.T) {
 	for name, lines := range map[string][]string{
 		"Claude Code": {
@@ -238,5 +288,24 @@ func TestReadTranscript_Message(t *testing.T) {
 		if len(ids) != 3 || ids[0] == "" || ids[0] != ids[1] || ids[1] == ids[2] {
 			t.Errorf("%s: messages %q, want the first two parts in one message and the third in another", name, ids)
 		}
+	}
+}
+
+func TestCodexSubagent(t *testing.T) {
+	for source, want := range map[string]bool{
+		`{"subagent":"review"}`:                     true,
+		`{"subagent":{"thread_spawn":{"depth":1}}}`: true,
+		`{"custom":"editor"}`:                       false,
+		`"cli"`:                                     false,
+		`null`:                                      false,
+		`{"subagent":null}`:                         false,
+	} {
+		record := `{"type":"session_meta","payload":{"source":` + source + `}}`
+		if got := CodexSubagent(writeTranscript(t, record)); got != want {
+			t.Errorf("CodexSubagent with source %s = %v, want %v", source, got, want)
+		}
+	}
+	if CodexSubagent(filepath.Join(t.TempDir(), "gone.jsonl")) {
+		t.Error("a missing record is no subagent's")
 	}
 }

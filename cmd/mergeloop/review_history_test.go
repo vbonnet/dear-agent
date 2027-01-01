@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ func TestRequireReviewsCodexEvidence(t *testing.T) {
 		want                   string
 	}{
 		{"clean status with inactive placeholder", clean, "", -1, false, ""},
+		{"security status missing", summary(strings.Replace(stub, `,"status":null`, "", 1)), "", 3, false, hold},
+		{"security commit missing", summary(strings.Replace(stub, `"commit_sha":null,`, "", 1)), "", 3, false, hold},
 		{"clean status with null security review", summary("null"), "", -1, false, ""},
 		{"same head finding then edited status", clean, reviewedSHA, 0, true, hold},
 		{"new commit reviewed after earlier findings", clean, changedSHA, -1, true, ""},

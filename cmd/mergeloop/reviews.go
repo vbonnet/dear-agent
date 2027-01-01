@@ -43,8 +43,9 @@ var (
 	// Gemini's result is posted by whoever ran it, as free text. Only the
 	// verdict line counts: text that merely mentions Gemini may well list
 	// problems.
-	geminiReviewed = regexp.MustCompile(`\AReviewed head: ([0-9a-f]{40})\s`)
-	geminiVerdict  = regexp.MustCompile(`(?m)^Gemini verdict: (\w+)\s*$`)
+	geminiReviewed = regexp.MustCompile(`\AReviewed head: ([0-9a-f]{40})[ \t]*\r?\n`)
+	geminiHeader   = regexp.MustCompile(`(?m)^[ \t]*Reviewed head:`)
+	geminiVerdict  = regexp.MustCompile(`(?m)^[ \t]*Gemini verdict:.*$`)
 )
 
 type ghPost struct {
@@ -73,6 +74,11 @@ func (ghReviewGate) MissingReviews(ctx context.Context, repo string, pr mergeloo
 	reviews, err := ghPages[ghPost](ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr.Number))
 	if err != nil {
 		return nil, fmt.Errorf("listing reviews: %w", err)
+	}
+	for _, r := range reviews {
+		if r.User.Login == "" || r.State == "" {
+			return nil, errors.New("review without author or state")
+		}
 	}
 	owner, _, _ := strings.Cut(repo, "/")
 	if ownerHolds(reviews, owner) {
@@ -246,18 +252,30 @@ func geminiResults(reviews []ghPost, owner string) []reviewResult {
 			continue
 		}
 		asksForChanges := r.State == stateChangesRequested
-		head := geminiReviewed.FindStringSubmatch(r.Body)
-		if head == nil && (!fromWorkflow || !asksForChanges) {
+		// Even a malformed update supersedes the previous clean result.
+		verdict := geminiVerdict.FindAllString(r.Body, 2)
+		if !geminiHeader.MatchString(r.Body) && len(verdict) == 0 && (!fromWorkflow || !asksForChanges) {
 			continue
 		}
 		result := reviewResult{at: r.SubmittedAt}
-		verdict := geminiVerdict.FindAllStringSubmatch(r.Body, -1)
-		if !asksForChanges && len(verdict) == 1 && verdict[0][1] == "clean" {
-			result.commit = head[1]
+		if !asksForChanges && (!fromWorkflow || r.User.Type == "Bot") &&
+			len(verdict) == 1 && strings.TrimRight(verdict[0], " \t\r") == "Gemini verdict: clean" {
+			result.commit = geminiCommit(r)
 		}
 		results = append(results, result)
 	}
 	return results
+}
+
+func geminiCommit(r ghPost) string {
+	head := geminiReviewed.FindStringSubmatch(r.Body)
+	if head == nil || len(geminiHeader.FindAllString(r.Body, 2)) != 1 {
+		return ""
+	}
+	if r.CommitID != "" && r.CommitID != head[1] {
+		return ""
+	}
+	return head[1]
 }
 
 // ownerHolds reports whether the owner requested changes and has not approved
@@ -288,8 +306,11 @@ func submitted(r ghPost) bool {
 // sameChange compares a reviewed commit's change with the current head's.
 type sameChange struct {
 	repo, base, head string
+	baseSHA          string
 	headDiff         *string
 }
+
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // as reports whether merging the head would land the change that was reviewed
 // at commit. The diffs have to match exactly, blob hashes and line numbers
@@ -304,6 +325,17 @@ func (s *sameChange) as(ctx context.Context, commit string) (bool, error) {
 		return true, nil
 	}
 	if s.headDiff == nil {
+		// A fast-forward between requests can hide a change. Compare
+		// the head and both reviewed commits against one target commit.
+		path := fmt.Sprintf("repos/%s/git/ref/%s", s.repo, url.PathEscape("heads/"+s.base))
+		out, err := ghJSON(ctx, time.Minute, []string{"api", "--jq", `.object | select(.type == "commit") | .sha`, path})
+		if err != nil {
+			return false, err
+		}
+		s.baseSHA = strings.TrimSpace(string(out))
+		if !fullCommit.MatchString(s.baseSHA) {
+			return false, errors.New("invalid target branch commit")
+		}
 		d, err := s.changeOf(ctx, s.head)
 		if err != nil {
 			return false, err
@@ -314,14 +346,14 @@ func (s *sameChange) as(ctx context.Context, commit string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return reviewed != "" && reviewed == *s.headDiff, nil
+	return strings.HasPrefix(reviewed, "diff --git ") && reviewed == *s.headDiff, nil
 }
 
 // changeOf returns what merging commit into the base would change, as a diff.
 func (s *sameChange) changeOf(ctx context.Context, commit string) (string, error) {
 	out, err := ghJSON(ctx, 60*time.Second, []string{
 		"api", "-H", "Accept: application/vnd.github.diff",
-		fmt.Sprintf("repos/%s/compare/%s...%s", s.repo, url.PathEscape(s.base), commit),
+		fmt.Sprintf("repos/%s/compare/%s...%s", s.repo, s.baseSHA, commit),
 	})
 	return string(out), err
 }
@@ -332,7 +364,7 @@ func ghPages[T any](ctx context.Context, path string) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	var pages [][]T
+	var pages [][]*T
 	if err := json.Unmarshal(out, &pages); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
@@ -345,7 +377,12 @@ func ghPages[T any](ctx context.Context, path string) ([]T, error) {
 		if p == nil {
 			return nil, fmt.Errorf("missing response page for %s", path)
 		}
-		items = append(items, p...)
+		for _, item := range p {
+			if item == nil {
+				return nil, fmt.Errorf("missing item in %s", path)
+			}
+			items = append(items, *item)
+		}
 	}
 	return items, nil
 }
