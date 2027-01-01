@@ -324,6 +324,10 @@ func (r *Runner) finishRunRecord(
 		final.finishedAt,
 		final.errorMessage,
 	); err != nil {
+		if errors.Is(err, errCancelledInStore) {
+			// Cancel committed its own terminal event in the same transaction.
+			return err
+		}
 		persistErrs = append(persistErrs, fmt.Errorf("finish run record: %w", err))
 	}
 	if err := r.emitTerminalAudit(persistCtx, hookCtx, AuditEvent{
