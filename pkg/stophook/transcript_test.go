@@ -180,3 +180,63 @@ func TestReadTranscript_HomePath(t *testing.T) {
 		t.Fatalf("texts = %v, want one", texts)
 	}
 }
+
+func TestCodexExec(t *testing.T) {
+	const (
+		cli       = `{"type":"session_meta","payload":{"source":"cli"}}`
+		exec      = `{"type":"session_meta","payload":{"source":"exec"}}`
+		byPerson  = `{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"user"}}}`
+		byProgram = `{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"exec"}}}`
+		quoted    = `{"type":"response_item","payload":{"type":"function_call_output","output":"{\"turn_trigger\":\"exec\"}"}}`
+	)
+	tests := []struct {
+		name   string
+		record []string
+		want   bool
+	}{
+		{"exec, older record", []string{exec}, true},
+		{"terminal, older record", []string{cli}, false},
+		{"exec", []string{exec, byProgram}, true},
+		{"terminal", []string{cli, byPerson, quoted}, false},
+		{"a script resumes a person's session", []string{cli, byPerson, byProgram}, true},
+		{"a person resumes a script's session", []string{exec, byProgram, byPerson}, false},
+		{"no source", []string{`{"type":"session_meta","payload":{}}`, byProgram}, true},
+		{"subagent", []string{`{"type":"session_meta","payload":{"source":{"subagent":"review"}}}`}, false},
+		{"Claude Code", []string{`{"type":"user","message":{"content":"hi"}}`, byProgram}, false},
+		{"broken", []string{`not json`, byProgram}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CodexExec(writeTranscript(t, strings.Join(tt.record, "\n"))); got != tt.want {
+				t.Errorf("CodexExec = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if CodexExec(filepath.Join(t.TempDir(), "gone.jsonl")) {
+		t.Error("a missing record is no codex exec run")
+	}
+}
+
+func TestReadTranscript_Message(t *testing.T) {
+	for name, lines := range map[string][]string{
+		"Claude Code": {
+			`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"One"}]}}`,
+			`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"message."}]}}`,
+			`{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Another."}]}}`,
+		},
+		"Codex": {
+			`{"payload":{"type":"message","role":"assistant","content":[{"text":"One"},{"text":"message."}]}}`,
+			`{"payload":{"type":"message","role":"assistant","content":[{"text":"Another."}]}}`,
+		},
+	} {
+		var ids []string
+		if err := ReadTranscript(writeTranscript(t, lines...), func(event Event) {
+			ids = append(ids, event.Message)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) != 3 || ids[0] == "" || ids[0] != ids[1] || ids[1] == ids[2] {
+			t.Errorf("%s: messages %q, want the first two parts in one message and the third in another", name, ids)
+		}
+	}
+}
