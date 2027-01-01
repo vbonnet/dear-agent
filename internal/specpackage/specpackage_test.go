@@ -314,6 +314,7 @@ func TestStageRejectsNonportableSpecauditReferences(t *testing.T) {
 		{name: "untyped fence", addition: "```\ngo run ../tools/specaudit\n```\n", wantError: "ambiguous untyped code block"},
 		{name: "YAML command", addition: "```yaml\ncommand: go run ../tools/specaudit\n```\n", wantError: "unsupported code block language"},
 		{name: "JSON command", addition: "```json\n{\"collector\":\"go run specaudit\"}\n```\n", wantError: "unapproved specaudit reference"},
+		{name: "JSON web address followed by a command", addition: "```json\n{\"collector\":\"https://example.test/tools go run ../tools/specaudit\"}\n```\n", wantError: "unapproved specaudit reference"},
 		{name: "JSON escaped command", addition: "```json\n{\"command\":\"go run ./tools/spec\\u0061udit\"}\n```\n", wantError: "unapproved specaudit reference"},
 		{name: "text command", addition: "```text\nspecaudit inventory\n```\n", wantError: "not an approved packaged data template"},
 	} {

@@ -9,6 +9,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
@@ -615,7 +616,14 @@ func referenceDelimiter(value byte) bool {
 	return value <= ' ' || strings.ContainsRune(`()[]{}<>"'`, rune(value))
 }
 
+// isHTTPReference reports whether value is one whole web address. Go's URL
+// parser accepts a literal space in a path, so a value with any whitespace is
+// rejected first: otherwise an address followed by command words would pass
+// as a single reference.
 func isHTTPReference(value string) bool {
+	if strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+		return false
+	}
 	parsed, err := url.Parse(value)
 	return err == nil && parsed.Host != "" && (strings.EqualFold(parsed.Scheme, "https") || strings.EqualFold(parsed.Scheme, "http"))
 }

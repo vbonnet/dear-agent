@@ -52,7 +52,8 @@ func TestCommandIdentityDoesNotDependOnSourceCheckout(t *testing.T) {
 }
 
 func TestReproductionRepositoryArgumentCannotChangeCommandShape(t *testing.T) {
-	const revision = "0123456789012345678901234567890123456789"
+	repo, _, _ := auditFixture(t)
+	revision := strings.TrimSpace(gitTest(t, repo, "rev-parse", "HEAD"))
 	for _, repository := range []string{
 		"owner/repo",
 		"owner/repo with spaces",
@@ -62,21 +63,24 @@ func TestReproductionRepositoryArgumentCannotChangeCommandShape(t *testing.T) {
 		"owner/`touch sentinel`",
 	} {
 		t.Run(repository, func(t *testing.T) {
-			quoted, err := quoteReproductionArgument(repository)
+			inventoryReport, err := inventory(repo, repository, revision)
 			if err != nil {
-				t.Fatalf("quote repository: %v", err)
+				t.Fatalf("inventory: %v", err)
 			}
-			command := fmt.Sprintf("%s inventory -repo %s -repository %s -revision %s", authenticatedSpecauditCommand, reproducibleRepositoryPath, quoted, revision)
+			if len(inventoryReport.Methodology.Reproduce) != 1 {
+				t.Fatalf("reproduction commands = %#v, want exactly one", inventoryReport.Methodology.Reproduce)
+			}
+			command := inventoryReport.Methodology.Reproduce[0]
 			parsed, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(command), "reproduce")
 			if err != nil {
-				t.Fatalf("parse reproduction command: %v", err)
+				t.Fatalf("parse reproduction command %q: %v", command, err)
 			}
 			if len(parsed.Stmts) != 1 || parsed.Stmts[0].Negated || parsed.Stmts[0].Background || len(parsed.Stmts[0].Redirs) != 0 {
 				t.Fatalf("reproduction command changed statement shape: %#v", parsed.Stmts)
 			}
 			call, ok := parsed.Stmts[0].Cmd.(*syntax.CallExpr)
 			if !ok || len(call.Assigns) != 0 || len(call.Args) != 8 {
-				t.Fatalf("reproduction command is not one static eight-argument call: %#v", parsed.Stmts[0].Cmd)
+				t.Fatalf("reproduction command is not one static eight-argument call: %q", command)
 			}
 			want := []string{"<distribution-root>/bin/specaudit", "inventory", "-repo", "<repository-path>", "-repository", repository, "-revision", revision}
 			for index, word := range call.Args {
