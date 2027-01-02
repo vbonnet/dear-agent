@@ -211,7 +211,7 @@ func newMergeLoopFlagSet(mode string, opts *options) *flag.FlagSet {
 	fs.IntVar(&opts.maxAttempts, "max-attempts", mergeloop.DefaultMaxAgentAttempts, "max agent fix attempts per PR before escalation")
 	fs.DurationVar(&opts.stallThreshold, "stall-threshold", time.Hour, "a PR actionable but untouched longer than this is counted as stalled")
 	fs.DurationVar(&opts.rebaseFailBack, "rebase-failure-backoff", mergeloop.DefaultRebaseFailureBackoff, "wait before retrying a failed rebase; doubles per consecutive failure, capped at 8x (0 disables)")
-	fs.DurationVar(&opts.rebaseCooldown, "rebase-cooldown", mergeloop.DefaultRebaseCooldown, "minimum delay between two rebases of the same PR; must exceed the slowest required check so CI can finish (0 disables)")
+	fs.DurationVar(&opts.rebaseCooldown, "rebase-cooldown", mergeloop.DefaultRebaseCooldown, "minimum rebase delay per PR (0 disables timer). Pending CI can hold a slot up to 2h from update or this delay if longer")
 	fs.DurationVar(&opts.ciPendingThreshold, "ci-pending-threshold", mergeloop.DefaultCIPendingThreshold, "escalate a PR whose required CI has been pending longer than this in one wait (0 disables)")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "classify and report; perform no rebases/merges/spawns")
 	fs.BoolVar(&opts.enableAgents, "enable-agents", false, "spawn AGM agents to fix CI/conflicts; off → defer those PRs")

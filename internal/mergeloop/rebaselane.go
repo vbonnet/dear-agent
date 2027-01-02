@@ -2,6 +2,7 @@ package mergeloop
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"time"
@@ -37,17 +38,112 @@ func (d *Driver) orderForUpdates(prs []PR) []PR {
 	return ordered
 }
 
-// updatesInFlight counts the open PRs this loop updated within the rebase
-// cooldown, the time their CI run needs. The bound keeps a check that never
-// finishes from holding a slot forever.
-func (d *Driver) updatesInFlight(prs []PR, now time.Time) int {
-	n := 0
+const (
+	watching = "watching"
+	waiting  = "waiting"
+	released = "released"
+	finished = "finished"
+)
+
+// Use the resulting SHA when the provider supplies it. Older wrappers and
+// asynchronous REST updates give us only a bounded reservation for the PR.
+func (d *Driver) update(ctx context.Context, pr PR) error {
+	var head string
+	var err error
+	if r, ok := d.Deps.Rebaser.(interface {
+		RebaseHead(context.Context, string, int) (string, error)
+	}); ok {
+		head, err = r.RebaseHead(ctx, d.Repo, pr.Number)
+	} else {
+		err = d.Deps.Rebaser.Rebase(ctx, d.Repo, pr.Number)
+	}
+	if err == nil {
+		t := d.Tracker
+		t.mu.Lock()
+		r := t.records[pr.Number]
+		r.UpdateState, r.UpdateHead, r.UpdateFrom, r.UpdateBase = watching, head, pr.HeadSHA, pr.BaseRefName
+		t.mu.Unlock()
+	}
+	return err
+}
+
+// Observe every reservation before spending any slots. Keep the rebase
+// timestamp for ordering and the per-PR cooldown after the slot is gone.
+func (d *Driver) planUpdates(prs []PR, now time.Time, res *TickResult) {
+	if d.MaxUpdatesInFlight <= 0 {
+		return
+	}
+	open := make(map[int]PR, len(prs))
 	for _, pr := range prs {
-		if rec := d.Tracker.peek(pr.Number); d.rebaseCoolingDown(&rec, now) {
-			n++
+		open[pr.Number] = pr
+	}
+	bound := max(d.RebaseCooldown, 2*time.Hour)
+	var expired []int
+	t := d.Tracker
+	t.mu.Lock()
+	for n, r := range t.records {
+		if r.LastRebaseAt.IsZero() || r.UpdateState == finished {
+			continue
+		}
+		// A future timestamp must not extend the wait indefinitely.
+		if r.LastRebaseAt.After(now) {
+			r.LastRebaseAt = now
+		}
+		before := r.UpdateState
+		r.UpdateState = r.slotState(open[n], now.Sub(r.LastRebaseAt), d.RebaseCooldown, bound)
+		switch r.UpdateState {
+		case watching, waiting:
+			res.updatesInFlight++
+		case released:
+			if before != released && !d.DryRun {
+				expired = append(expired, n)
+			}
 		}
 	}
-	return n
+	t.mu.Unlock()
+	slices.Sort(expired)
+	for _, n := range expired {
+		d.audit(AuditEvent{PR: n, Action: "update_slot_released", Detail: fmt.Sprintf("released update slot at the %s limit, required CI still unconfirmed", bound)})
+	}
+}
+
+func (r *PRRecord) slotState(pr PR, age, cooldown, bound time.Duration) string {
+	if pr.Number == 0 || pr.IsDraft || pr.MergeStateStatus == "DRAFT" ||
+		(r.UpdateBase != "" && pr.BaseRefName != r.UpdateBase) ||
+		(r.UpdateState == "" && age >= bound) || r.replaced(pr.HeadSHA) {
+		return finished
+	}
+	if r.pendingUpdate(pr) {
+		if age >= bound || r.UpdateState == released {
+			return released
+		}
+		return waiting
+	}
+	if age < cooldown {
+		return watching
+	}
+	return finished
+}
+
+func (r *PRRecord) replaced(head string) bool {
+	return head != "" && head != r.UpdateFrom && r.UpdateHead != "" && head != r.UpdateHead
+}
+
+func (r *PRRecord) pendingUpdate(pr PR) bool {
+	// GitHub can still show the old head and its successful checks.
+	if pr.HeadSHA == "" && (r.UpdateHead != "" || r.UpdateFrom != "") {
+		return true
+	}
+	if pr.HeadSHA != "" && pr.HeadSHA == r.UpdateFrom && pr.HeadSHA != r.UpdateHead {
+		return true
+	}
+	if pr.HeadSHA != "" {
+		r.UpdateHead, r.UpdateFrom = pr.HeadSHA, ""
+	}
+	// A successful projection returns a non-nil slice, even for an empty policy.
+	return (pr.HeadSHA != "" && pr.Checks == nil) || pr.CheckProjectionError != "" || slices.ContainsFunc(pr.Checks, func(c Check) bool {
+		return c.Required && c.Verdict == CheckPending
+	})
 }
 
 // updateSlotHeld reports whether a behind PR must wait its turn, and why.

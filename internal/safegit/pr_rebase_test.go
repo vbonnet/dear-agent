@@ -17,7 +17,7 @@ type fakeGH struct {
 func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, args)
 	if len(args) > 1 && args[1] == "graphql" {
-		return []byte(`{"data":{}}`), f.graphErr
+		return []byte(`{"data":{"updatePullRequestBranch":{"pullRequest":{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}`), f.graphErr
 	}
 	return []byte(f.view), f.viewErr
 }
@@ -45,7 +45,7 @@ func TestSafeRebasePR_RebasesWithExpectedHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !res.Updated || res.HeadRef != "fix/thing" || res.BaseRef != "main" {
+	if res.ResultHead != strings.Repeat("a", 40) || !res.Updated || res.HeadRef != "fix/thing" || res.BaseRef != "main" {
 		t.Fatalf("result = %+v", res)
 	}
 	m := gh.mutations()
