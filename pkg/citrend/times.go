@@ -317,9 +317,10 @@ func biggestChange(recent, base []Run) string {
 }
 
 // firstSlow returns the run after which most runs stay above the middle
-// between the old and the new speed. runs is newest first.
+// between the old and the new speed. runs is newest first. When
+// runs turned fast again after the slow stretch, the score may never pass zero.
 func firstSlow(runs []Run, middle float64) Run {
-	best, at, score := 0, 0, 0
+	best, at, score := -1, 0, 0
 	for i, r := range runs {
 		if r.Longest() > middle {
 			score++

@@ -84,6 +84,50 @@ func TestSlowerNamesTheFirstSlowRun(t *testing.T) {
 	}
 }
 
+func TestSlowerNamesASlowRunBehindFastOnes(t *testing.T) {
+	runs := history(60, func(i int) float64 {
+		if i >= 10 && i < 20 {
+			return 20
+		}
+		return 10
+	})
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "slower")
+	if f := rep.Findings[0]; f.Example != runs[19].ID || f.Now != 15 || f.Before != 10 {
+		t.Errorf("finding = %+v, want the run %d, 15 against 10", f, runs[19].ID)
+	}
+}
+
+func TestRerunsDoNotCountForSpeed(t *testing.T) {
+	runs := history(80, steady(14))
+	for i := range 15 { // enough to move the median of the newest twenty
+		runs[i] = build(runs[i].ID, time.Duration(i+1)*time.Hour, 30)
+	}
+	wantKinds(t, evaluate(runs...), "slower")
+	for i := range 15 {
+		runs[i].Attempt = 2
+	}
+	wantKinds(t, evaluate(runs...), "")
+}
+
+func TestAJumpIsNotAlsoCreep(t *testing.T) {
+	runs := history(60, func(i int) float64 {
+		if i < 20 {
+			return 18
+		}
+		return 12
+	})
+	for i := range 20 {
+		runs = append(runs, build(int64(i), time.Duration(95+i)*24*time.Hour, 10))
+	}
+	wantKinds(t, evaluate(runs...), "slower")
+	// Without the jump, the same growth since then is creep.
+	for i := 20; i < 60; i++ {
+		runs[i] = build(runs[i].ID, time.Duration(i+1)*time.Hour, 18)
+	}
+	wantKinds(t, evaluate(runs...), "creep")
+}
+
 func TestSmallJumpsAreIgnored(t *testing.T) {
 	// Twice as slow, but only two minutes more.
 	wantKinds(t, evaluate(history(60, func(i int) float64 {
