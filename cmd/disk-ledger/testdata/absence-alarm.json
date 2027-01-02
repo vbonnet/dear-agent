@@ -1,0 +1,12 @@
+{
+  "pulses": [
+    {
+      "name": "disk-ledger-heartbeat",
+      "type": "json_timestamp",
+      "field": "healthy_at",
+      "path": "~/.local/state/dear-agent/disk-ledger.heartbeat.json",
+      "window": "1h",
+      "expect": "a healthy disk-ledger verdict within 1h, with no later failing check"
+    }
+  ]
+}
