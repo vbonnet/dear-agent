@@ -167,6 +167,13 @@ func TestGrowthHasNoExceptions(t *testing.T) {
 	}
 }
 
+func TestGrowthReportsANewInitAsNew(t *testing.T) {
+	got := grew(funcWith("init", 9), funcWith("init", 9)+funcWith("init", 15))
+	if len(got) != 1 || got[0].Before != 0 || got[0].After != 16 {
+		t.Errorf("got %+v, want the second init as new", got)
+	}
+}
+
 func TestGrowthTellsFunctionsApart(t *testing.T) {
 	version := func(a, b, lit int) string {
 		return "type A struct{}\ntype B struct{}\n" +

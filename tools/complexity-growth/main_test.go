@@ -55,6 +55,7 @@ func TestRun(t *testing.T) {
 	check(exitOK, clean, "-base", "main", "-head", "HEAD")
 	check(exitError, []string{"origin/main"})
 	check(exitError, []string{"flag provided but not defined"}, "-nope")
+	check(exitError, []string{`unexpected argument "HEAD"`}, "-base", "main", "HEAD")
 }
 
 // A file name can hold a line break, which would start a command of its own.

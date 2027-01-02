@@ -66,7 +66,7 @@ two commits:
 
 **CGROWTH-03** When a function is reported, the command shall also say why the rule exists, what to do instead, and that it has no exceptions.
 
-**CGROWTH-04** When the comparison cannot be made or a flag is not recognized, the command shall report the cause and exit with status 2, so that a broken run is never read as a pass.
+**CGROWTH-04** When the comparison cannot be made, a flag is not recognized, or an argument is left over, the command shall report the cause and exit with status 2, so that a broken run is never read as a pass.
 
 **CGROWTH-05** When no head revision is given, the command shall check the working tree.
 

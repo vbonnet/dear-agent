@@ -69,6 +69,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return exitError
 	}
+	if flags.NArg() > 0 {
+		fmt.Fprintf(stderr, "complexity-growth: unexpected argument %q: name revisions with -base and -head\n", flags.Arg(0))
+		return exitError
+	}
 
 	grown, err := craplens.FindGrowth(ctx, *repo, *base, *head, limit)
 	if err != nil {
