@@ -2,18 +2,31 @@ package citrend
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 )
 
+// newest is how many runs an outcome rule looks at.
+const newest = 100
+
 // outcomes finds workflows that stopped working, whatever their speed.
 func (w workflow) outcomes() []Finding {
 	month := w.runs[:w.within(w.runs, w.cfg.BaseAge)]
-	if f, ok := w.broken(month); ok {
-		return []Finding{f}
+	var out []Finding
+	if f, ok := w.idle(); ok {
+		out = append(out, f)
+	} else if f, ok := w.broken(month); ok {
+		out = append(out, f)
+	} else {
+		out = append(out, w.failingByEvent(month)...)
 	}
-	return nil
+	// Skips on one trigger say nothing about a schedule that stopped.
+	if f, ok := w.overdue(); ok {
+		out = append(out, f)
+	}
+	return out
 }
 
 // within counts the leading runs no older than age.
@@ -37,6 +50,21 @@ func passed(r Run) bool {
 // open a pull request from its own branch of that name.
 func (w workflow) onDefault(r Run) bool {
 	return w.in.Default != "" && r.Branch == w.in.Default && !strings.HasPrefix(r.Event, "pull_request")
+}
+
+// idle needs a month without one real run. A burst of a hundred skips can be a
+// single busy hour of a workflow that does its job the rest of the time. A run
+// that hasn't ended may still turn out to be real.
+func (w workflow) idle() (Finding, bool) {
+	month := w.started[:w.within(w.started, w.cfg.BaseAge)]
+	if len(month) < newest/2 || slices.ContainsFunc(month, func(r Run) bool { return r.Conclusion != conclusionSkipped }) {
+		return Finding{}, false
+	}
+	return Finding{
+		Kind: KindIdle, Workflow: w.path, Example: month[0].ID,
+		Summary: fmt.Sprintf("it did nothing for a month: its last %d runs all skipped every job", min(newest, len(month))),
+		Next:    "Narrow its trigger, or remove it if nothing uses it.",
+	}, true
 }
 
 // broken looks for an unbroken row of failures. Failures of one pull request
@@ -84,4 +112,121 @@ func (w workflow) broken(month []Run) (Finding, bool) {
 		f.Next = "Read the job's annotation. On a private repository this usually means that the account's included time is used up."
 	}
 	return f, true
+}
+
+// failingByEvent judges each trigger by itself. A workflow can pass without
+// doing anything on one trigger, which would hide its failures on another. A job
+// that fails on several triggers is reported once, for the first by name.
+func (w workflow) failingByEvent(month []Run) []Finding {
+	byEvent := map[string][]Run{}
+	for _, r := range month {
+		if finished(r) && w.age(r) <= w.cfg.RecentAge && len(byEvent[r.Event]) < newest {
+			byEvent[r.Event] = append(byEvent[r.Event], r)
+		}
+	}
+	byJob := map[string]Finding{}
+	for _, event := range slices.Sorted(maps.Keys(byEvent)) {
+		for job, f := range w.failing(byEvent[event]) {
+			if _, ok := byJob[job]; !ok {
+				byJob[job] = f
+			}
+		}
+	}
+	var out []Finding
+	for _, job := range slices.Sorted(maps.Keys(byJob)) {
+		out = append(out, byJob[job])
+	}
+	return out
+}
+
+// failing looks for jobs that each fail on many branches while others pass: a
+// shared cause, not many separate mistakes. A run counts for the job that
+// failed first, because a job that sums up the others always fails with them. It
+// counts in a run that passed too, when the workflow lets that job fail. The
+// result has a finding for each such job, by name.
+func (w workflow) failing(runs []Run) map[string]Finding {
+	type tally struct {
+		runs     int
+		branches map[string]bool
+		last     Run
+	}
+	jobs := map[string]*tally{}
+	for _, r := range runs {
+		name := firstFailure(r)
+		if name == "" {
+			continue
+		}
+		if jobs[name] == nil {
+			jobs[name] = &tally{branches: map[string]bool{}, last: r}
+		}
+		jobs[name].runs++
+		if r.Branch != "" {
+			jobs[name].branches[r.Branch] = true
+		}
+	}
+	maps.DeleteFunc(jobs, func(_ string, t *tally) bool {
+		return len(t.branches) < w.cfg.FailingBranches || float64(t.runs) < w.cfg.FailingShare*float64(len(runs))
+	})
+	out := map[string]Finding{}
+	for name, t := range jobs {
+		out[name] = Finding{
+			Kind: KindFailing, Workflow: w.path, Example: t.last.ID,
+			Summary: fmt.Sprintf("%s failed first in %d of its last %d finished runs, on %s", name, t.runs, len(runs), plural(len(t.branches), "branch")),
+			Next:    "Compare two failures from different branches. The same message on both means one shared cause.",
+		}
+	}
+	return out
+}
+
+func firstFailure(r Run) string {
+	var first Job
+	for _, j := range r.Jobs {
+		if j.Conclusion != "failure" && j.Conclusion != "timed_out" {
+			continue
+		}
+		if first.Conclusion == "" || failedEarlier(j, first) {
+			first = j
+		}
+	}
+	return first.Name
+}
+
+// Prefer observed end times. Names settle ties, including two missing times,
+// so reordering jobs cannot change the reported cause.
+func failedEarlier(a, b Job) bool {
+	if a.Ended.IsZero() != b.Ended.IsZero() {
+		return !a.Ended.IsZero()
+	}
+	if a.Ended.Equal(b.Ended) {
+		return a.Name < b.Name
+	}
+	return a.Ended.Before(b.Ended)
+}
+
+// overdue compares the time since the last scheduled run with the usual gap.
+// GitHub often starts schedules hours late, hence the wide allowance. A run that
+// hasn't ended counts too: the schedule fired.
+func (w workflow) overdue() (Finding, bool) {
+	var times []time.Time
+	for _, r := range w.started {
+		if r.Event == "schedule" && len(times) < 10 {
+			times = append(times, r.Created)
+		}
+	}
+	if len(times) < 3 {
+		return Finding{}, false
+	}
+	gaps := make([]float64, 0, len(times)-1)
+	for i := 1; i < len(times); i++ {
+		gaps = append(gaps, times[i-1].Sub(times[i]).Hours())
+	}
+	usual, silent := median(gaps), w.in.Now.Sub(times[0]).Hours()
+	if silent <= 2*usual+24 {
+		return Finding{}, false
+	}
+	return Finding{
+		Kind: KindOverdue, Workflow: w.path, Now: silent, Before: usual,
+		Summary: fmt.Sprintf("its schedule last fired %.0f hours ago and usually fires every %.0f", silent, usual),
+		Next:    "Check whether the schedule was removed or the workflow switched off.",
+	}, true
 }
