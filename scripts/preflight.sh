@@ -329,6 +329,12 @@ elif [[ "$LINT_RC" -ne 0 ]]; then
 fi
 ok "lint clean"
 
+step "complexity growth"
+# golangci-lint reports only on changed lines, and gocyclo's finding sits on the
+# func line, so the linter above can't see a function that grew inside its body.
+go run ./tools/complexity-growth || fail "this change takes a function past the complexity limit (see above)"
+ok "no function taken past the complexity limit"
+
 step "verify AGM plugin hashes"
 make plugin-verify-hashes || fail "AGM plugin content hashes are stale"
 ok "AGM plugin hashes verified"
