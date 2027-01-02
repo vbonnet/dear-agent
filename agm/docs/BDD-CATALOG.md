@@ -1170,7 +1170,7 @@ session lifecycle and circuit breaker support both platforms.
 ### CI Trend
 
 - [`ci_trend_rules.feature`](../test/bdd/features/ci_trend_rules.feature)
-  checks how missing branch names affect push and schedule failures.
+  checks branch evidence, minimum timing samples, and unavailable cancellation shares.
 - [`ci_trend_command.feature`](../test/bdd/features/ci_trend_command.feature)
   checks the command's exit status immediately before and at the third failure.
 
