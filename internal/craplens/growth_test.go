@@ -218,6 +218,14 @@ func TestGrowthFollowsFunctionsToAnotherPackage(t *testing.T) {
 		"p.F grows as q.F is cut": {[]changedFile{{"p/a.go", src(f), src(funcWith("F", 20))}, {"q/a.go", src(funcWith("F", 20)), src(small)}}, "p/a.go F 17>21"},
 		"p.F grows as q.F goes":   {[]changedFile{{"p/a.go", src(f), src(funcWith("F", 20))}, {"q/a.go", src(funcWith("F", 20)), nil}}, "p/a.go F 17>21"},
 		"q.F is replaced by p.F":  {[]changedFile{{"p/a.go", src(f), nil}, {"q/a.go", src(small), src(f)}}, "q/a.go F 3>17"},
+		// Variants for each platform share a package. One that grows is reported,
+		// unless another shrinks from above it in the same change.
+		"one variant grows": {[]changedFile{
+			{"p/a_linux.go", src(funcWith("F", 19)), src(funcWith("F", 19) + "// edited")}, {"p/a_darwin.go", src(funcWith("F", 9)), src(funcWith("F", 17))},
+		}, "p/a_darwin.go F 10>18"},
+		"one variant grows as a larger one shrinks": {[]changedFile{
+			{"p/a_linux.go", src(funcWith("F", 19)), src(funcWith("F", 14))}, {"p/a_darwin.go", src(funcWith("F", 9)), src(funcWith("F", 17))},
+		}, ""},
 	} {
 		var got []string
 		for _, w := range growthIn(tc.files, 15) {

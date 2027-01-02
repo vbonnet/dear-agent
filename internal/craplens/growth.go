@@ -158,7 +158,9 @@ type function struct {
 // name, as init does, or variants for each platform. Those with the same
 // complexity are taken as unchanged, and the rest are paired from the most
 // complex down. That way, adding or removing one never makes another look worse
-// than it was.
+// than it was. The price is a variant that grows while a larger one in its
+// package shrinks: it goes unreported, though the package's largest is then no
+// more complex than before.
 func matchVersions(files []changedFile) []Growth {
 	var old []function
 	var now []Growth
