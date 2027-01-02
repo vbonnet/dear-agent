@@ -46,6 +46,25 @@ func TestWorkflowJobReadsShareOneRequestLimit(t *testing.T) {
 	})
 }
 
+func TestDeadlineDuringTheLastReadIsDown(t *testing.T) {
+	g := newGitHub(t, 2, "success", "push")
+	g.workflows = g.workflows[:1]
+	last := fmt.Sprintf("/runs/%d/jobs", g.runs[0].ID)
+	synctest.Test(t, func(t *testing.T) {
+		get := func(ctx context.Context, path string, out any) error {
+			if strings.Contains(path, last) {
+				<-ctx.Done() // the other run's jobs are known by then
+				return ctx.Err()
+			}
+			return g.get(ctx, path, out)
+		}
+		code, out, _ := call(t, get, "--repo", "o/r", "--as-of", asOf, "--timeout", "1s")
+		if code != exitDown || !strings.Contains(out, "DOWN") || !strings.Contains(out, "took too long") {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
+}
+
 func TestOpenJobIntervalsAtCollectionTime(t *testing.T) {
 	g := newGitHub(t, 1, "", "push")
 	cutoff := g.job.CompletedAt

@@ -178,6 +178,10 @@ func load(ctx context.Context, names []string, data string, f fetcher) ([]fetche
 		if err != nil {
 			return nil, err
 		}
+		// Runs that the deadline cut off look like runs that could not be read.
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("reading GitHub took too long: %w", err)
+		}
 		// With most runs unread, silence would mean nothing.
 		if withJobs(got.input.Runs) < got.missed {
 			return nil, fmt.Errorf("%s: could not read the jobs of %s", name, runCount(got.missed))
