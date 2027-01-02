@@ -76,8 +76,13 @@ func TestRunOnceSaysWhenOlderPullRequestsWereNotInspected(t *testing.T) {
 		if _, err := RunOnce(context.Background(), Config{Repos: []string{"owner/repo"}, Limit: tc.limit, StatePath: filepath.Join(t.TempDir(), "state.json")}, r, &out); err != nil {
 			t.Fatalf("RunOnce() error = %v", err)
 		}
-		if got := strings.Contains(out.String(), "inspected only the 1 most recently updated"); got != tc.want {
+		// The warning names the limit, so look for its start: a wrong one at
+		// another limit would carry another number.
+		if got := strings.Contains(out.String(), "inspected only the "); got != tc.want {
 			t.Errorf("limit %d: reported a full page = %t, want %t: %q", tc.limit, got, tc.want, out.String())
+		}
+		if tc.want && !strings.Contains(out.String(), "inspected only the 1 most recently updated") {
+			t.Errorf("the warning does not name the limit: %q", out.String())
 		}
 	}
 }
