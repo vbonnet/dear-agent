@@ -142,3 +142,4 @@ infra/*.tfvars
 /merge-health
 /merge-outcomes
 /gate-health
+/ci-trend
