@@ -190,41 +190,42 @@ func IsCodexComposerReady(content string) bool {
 	}
 	lines := strings.Split(trimmed, "\n")
 
-	// A structured footer is the current post-turn status signal. Inspect the
-	// last one first so stale ready footer text above a newer working footer
-	// or shell output cannot produce a false-ready result.
-	for i, line := range slices.Backward(lines) {
-		if !codexFooterPattern.MatchString(strings.TrimSpace(stripANSI(line))) {
+	// A structured footer on the last line is the current post-turn status. One
+	// further up is stale, but a restarted Codex process may have rendered a
+	// newer welcome composer below it.
+	last := len(lines) - 1
+	if codexFooterPattern.MatchString(strings.TrimSpace(stripANSI(lines[last]))) {
+		return codexComposerAboveFooterIsEmpty(lines[:last])
+	}
+	return codexWelcomeComposerIsEmpty(lines)
+}
+
+// codexComposerAboveFooterIsEmpty checks the nearest line that isn't blank. The
+// footer is ready only when paired with the nearby composer cursor, because a
+// working view has the same footer under a "Working" status line.
+func codexComposerAboveFooterIsEmpty(above []string) bool {
+	for _, line := range slices.Backward(above[max(0, len(above)-3):]) {
+		candidate := strings.TrimSpace(stripANSI(line))
+		if candidate == "" {
 			continue
 		}
-		if i != len(lines)-1 {
-			// The latest footer is stale, but a restarted Codex process may have
-			// rendered a newer initial composer below it. Let the initial-composer
-			// scan prove whether that newer structure owns the pane tail.
-			break
-		}
-		// The footer is ready only when paired with the nearby composer cursor.
-		// A working view has the same footer but a "Working" status line.
-		for j := i - 1; j >= 0 && j >= i-3; j-- {
-			candidate := strings.TrimSpace(stripANSI(lines[j]))
-			if candidate == "" {
-				continue
-			}
-			// Only an empty cursor is idle. Typed drafts and collapsed paste chips
-			// use the same glyph but accepting them would append a second prompt to
-			// input the user has not submitted yet. Codex 0.145 renders current
-			// welcome suggestions as dim placeholder text after the cursor; retain
-			// ANSI so that placeholder remains distinguishable from human input.
-			return isCodexEmptyCursor(candidate) ||
-				hasCodexCursorPrefix(candidate) && isCodexGhostComposerLine(lines[j])
-		}
-		return false
+		// Only an empty cursor is idle. Typed drafts and collapsed paste chips
+		// use the same glyph but accepting them would append a second prompt to
+		// input the user has not submitted yet. Codex 0.145 renders current
+		// welcome suggestions as dim placeholder text after the cursor; retain
+		// ANSI so that placeholder remains distinguishable from human input.
+		return isCodexEmptyCursor(candidate) ||
+			hasCodexCursorPrefix(candidate) && isCodexGhostComposerLine(line)
 	}
+	return false
+}
 
-	// Before the first exchange Codex renders a bordered welcome composer. Both
-	// the header, its model-change hint, and an empty cursor must be present in the
-	// same compact block; either substring alone can occur in stale or echoed
-	// output, while an occupied cursor is an unsubmitted draft.
+// codexWelcomeComposerIsEmpty looks for the bordered composer that Codex
+// renders before the first exchange. Both the header, its model-change hint, and
+// an empty cursor must be present in the same compact block; either substring
+// alone can occur in stale or echoed output, while an occupied cursor is an
+// unsubmitted draft.
+func codexWelcomeComposerIsEmpty(lines []string) bool {
 	for i, line := range lines {
 		if !strings.Contains(stripANSI(line), CodexPromptPatterns[0]) {
 			continue

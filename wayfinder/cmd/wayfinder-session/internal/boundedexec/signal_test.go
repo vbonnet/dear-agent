@@ -185,14 +185,20 @@ const (
 
 // TestHelperProcessHoldsPipes is not a test. It leaves the command's process
 // group, so the deadline kill cannot reach it, and keeps the inherited output
-// pipes open, which holds Run in its WaitDelay drain after the deadline.
+// pipes open, which holds Run in its WaitDelay drain after the deadline. It
+// records its pid once the kill has taken its parent shell, so a recorded pid
+// means that Run is in that drain.
 func TestHelperProcessHoldsPipes(t *testing.T) {
 	pidFile := os.Getenv(pipeHolderEnv)
 	if pidFile == "" {
 		t.Skip("not the helper process")
 	}
+	shell := os.Getppid()
 	if _, err := syscall.Setsid(); err != nil {
 		os.Exit(3)
+	}
+	for os.Getppid() == shell {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 		os.Exit(4)
@@ -202,24 +208,33 @@ func TestHelperProcessHoldsPipes(t *testing.T) {
 }
 
 // TestHelperProcessTimesOutThenIsInterrupted is not a test. It is the child half
-// of TestInterruptAfterTheDeadlineIsNotSwallowed.
+// of TestInterruptAfterTheDeadlineIsNotSwallowed. On a busy machine the deadline
+// can kill the holder before it has left the group, and then there is no drain to
+// interrupt, so it tries again with twice the time.
 func TestHelperProcessTimesOutThenIsInterrupted(t *testing.T) {
 	pidFile := os.Getenv(lateInterruptEnv)
 	if pidFile == "" {
 		t.Skip("not the helper process")
 	}
 	holder := os.Args[0] + " -test.run=TestHelperProcessHoldsPipes -test.timeout=120s"
-	Command{
-		Label:     "late interrupt",
-		Name:      "sh",
-		Args:      []string{"-c", "env " + pipeHolderEnv + "=" + pidFile + " " + holder + " & sleep 60"},
-		Timeout:   lateInterruptTimeout,
-		WaitDelay: 4 * time.Second,
-		Heartbeat: time.Hour,
-		Progress:  os.Stderr,
-	}.Run()
+	for timeout := lateInterruptTimeout; !fileExists(pidFile); timeout *= 2 {
+		Command{
+			Label:     "late interrupt",
+			Name:      "sh",
+			Args:      []string{"-c", "env " + pipeHolderEnv + "=" + pidFile + " " + holder + " & sleep 60"},
+			Timeout:   timeout,
+			WaitDelay: 4 * time.Second,
+			Heartbeat: time.Hour,
+			Progress:  os.Stderr,
+		}.Run()
+	}
 	time.Sleep(60 * time.Second)
 	os.Exit(0)
+}
+
+func fileExists(name string) bool {
+	_, err := os.Stat(name)
+	return err == nil
 }
 
 // TestInterruptAfterTheDeadlineIsNotSwallowed covers an interrupt that lands
@@ -238,11 +253,10 @@ func TestInterruptAfterTheDeadlineIsNotSwallowed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-helper.Process.Pid, syscall.SIGKILL) })
 
+	// The pid appears after the deadline, and the holder keeps Run in its
+	// WaitDelay drain from then on.
 	holder := waitForPid(t, pidFile)
 	t.Cleanup(func() { _ = syscall.Kill(holder, syscall.SIGKILL) })
-
-	// Let the deadline expire; the holder keeps Run in its WaitDelay drain.
-	time.Sleep(lateInterruptTimeout + time.Second)
 	if err := helper.Process.Signal(os.Interrupt); err != nil {
 		t.Fatalf("interrupt helper: %v", err)
 	}
