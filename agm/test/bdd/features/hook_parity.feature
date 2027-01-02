@@ -58,6 +58,18 @@ Feature: Hook harness parity
       | pi-cli       | pretool-pr-guard           |
       | pi-cli       | stop-guardrail-feedback    |
 
+  @HHP-10
+  Scenario Outline: Staged SPEC feedback is connected to each prompt and stop event
+    Given hook harness "claude-code" is configured
+    When AGM validates hook parity for that harness
+    Then the harness should run "spec-contract-hook" on "<event>"
+
+    Examples:
+      | event            |
+      | UserPromptSubmit |
+      | Stop             |
+      | SubagentStop     |
+
   Scenario Outline: Non-Claude hook manifests expose Beads lifecycle hooks
     Given hook harness "<harness>" is configured
     When AGM validates hook parity for that harness

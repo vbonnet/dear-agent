@@ -44,6 +44,7 @@ func RegisterHookParitySteps(ctx *godog.ScenarioContext) {
 	ctx.Step(`^hook harness "([^"]*)" is configured$`, hookHarnessIsConfigured)
 	ctx.Step(`^AGM validates hook parity for that harness$`, agmValidatesHookParityForThatHarness)
 	ctx.Step(`^hook harness "([^"]*)" should include guardrail hook "([^"]*)"$`, hookHarnessShouldIncludeGuardrailHook)
+	ctx.Step(`^the harness should run "([^"]*)" on "([^"]*)"$`, harnessShouldRunHookOnEvent)
 	ctx.Step(`^hook harness "([^"]*)" should include Beads lifecycle hook "([^"]*)"$`, hookHarnessShouldIncludeBeadsLifecycleHook)
 	ctx.Step(`^the repository post-merge hook is configured$`, repositoryPostMergeHookIsConfigured)
 	ctx.Step(`^AGM validates repository post-merge hook coverage$`, agmValidatesRepositoryPostMergeHookCoverage)
@@ -102,6 +103,23 @@ func hookHarnessShouldIncludeGuardrailHook(ctx context.Context, harness, guardra
 		return nil
 	}
 	return fmt.Errorf("harness %q missing guardrail hook %q", state.harness, guardrail)
+}
+
+func harnessShouldRunHookOnEvent(ctx context.Context, name, event string) error {
+	state, err := getHookParityState(ctx)
+	if err != nil {
+		return err
+	}
+	for _, group := range state.hooks[event] {
+		for _, hook := range group.Hooks {
+			for arg := range strings.FieldsSeq(hook.Command) {
+				if filepath.Base(strings.Trim(arg, `"'`)) == name {
+					return nil
+				}
+			}
+		}
+	}
+	return fmt.Errorf("harness %q missing hook %q on %s", state.harness, name, event)
 }
 
 func hookHarnessShouldIncludeBeadsLifecycleHook(ctx context.Context, harness, event string) error {
