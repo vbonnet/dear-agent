@@ -89,7 +89,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func report(w io.Writer, grown []craplens.Growth, github bool) {
 	for _, g := range grown {
-		fmt.Fprintf(w, "%s:%d: %s\n", oneLine(g.File), g.Line, describe(g))
+		fmt.Fprintf(w, "- %s:%d: %s\n", oneLine(g.File), g.Line, describe(g))
 	}
 	fmt.Fprintf(w, "\n%s\n\n%s\n\n%s\n", why, fix, more)
 	if github {
@@ -100,7 +100,8 @@ func report(w io.Writer, grown []craplens.Growth, github bool) {
 }
 
 // oneLine keeps a file name from starting a line of its own. GitHub Actions
-// reads a line that starts with "::" as a command, wherever it's printed.
+// reads a line that starts with "::" as a command, wherever it's printed, so
+// the lines that hold a name also start with text of ours.
 func oneLine(s string) string {
 	return strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(s)
 }

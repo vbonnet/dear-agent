@@ -59,16 +59,31 @@ func TestRun(t *testing.T) {
 	check(exitError, []string{`unexpected argument "HEAD"`}, "-base", "main", "HEAD")
 }
 
-// A file name can hold a line break, which would start a command of its own.
+// A file name can look like a command, or hold a line break and then one.
 func TestFileNameCannotStartACommand(t *testing.T) {
+	for _, name := range []string{"::error::x.go", " ::error::x.go", "\n::error::x.go", "\r::error::x.go"} {
+		if commands := commandsFor(name); len(commands) != 1 {
+			t.Errorf("file %q: got commands %q, want the annotation alone", name, commands)
+		}
+	}
+}
+
+// commandsFor returns the lines of a report on the named file that GitHub
+// Actions runs as commands. It ignores the spaces that a line starts with.
+func commandsFor(file string) []string {
 	var out bytes.Buffer
-	report(&out, []craplens.Growth{{File: "a,b:c\n::set-output name=x::y.go", Line: 7, Name: "F", After: 20}}, true)
+	report(&out, []craplens.Growth{{File: file, Line: 7, Name: "F", After: 20}}, true)
 	var commands []string
 	for line := range strings.Lines(strings.ReplaceAll(out.String(), "\r", "\n")) {
-		if strings.HasPrefix(line, "::") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "::") {
 			commands = append(commands, line)
 		}
 	}
+	return commands
+}
+
+func TestAnnotationEscapesTheFileName(t *testing.T) {
+	commands := commandsFor("a,b:c\n::set-output name=x::y.go")
 	if len(commands) != 1 {
 		t.Fatalf("got commands %q, want the annotation alone", commands)
 	}
