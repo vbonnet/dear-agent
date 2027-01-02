@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,14 +42,59 @@ func TestOnlyReadyPullRequestsUseMacs(t *testing.T) {
 	}
 }
 
+// The event can call a pull request a draft after it was marked ready. Without
+// an answer the jobs have to cover macOS, so the lookup must not say "draft".
+func TestDraftLookupOnlySaysDraftWhenGitHubDoes(t *testing.T) {
+	raw, err := os.ReadFile("../../.github/workflows/draft-state.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct{ Run string }
+		}
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	if steps := wf.Jobs["ask"].Steps; len(steps) != 1 || steps[0].Run == "" {
+		t.Fatalf("want one step that asks, got %+v", steps)
+	}
+	for name, tc := range map[string]struct{ gh, output string }{
+		"still a draft": {"echo true", "draft=true\n"},
+		"marked ready":  {"echo false", "draft=false\n"},
+		"no answer":     {"exit 1", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\n"+tc.gh+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(dir, "output")
+			if err := os.WriteFile(output, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// GitHub runs a step with bash -e.
+			cmd := exec.Command("bash", "-e", "-c", wf.Jobs["ask"].Steps[0].Run)
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "GITHUB_OUTPUT="+output, "PULL=repos/o/r/pulls/1")
+			if log, err := cmd.CombinedOutput(); (err != nil) != (tc.output == "") {
+				t.Errorf("err=%v: %s", err, log)
+			}
+			if got, err := os.ReadFile(output); err != nil || string(got) != tc.output {
+				t.Errorf("output %q (%v), want %q", got, err, tc.output)
+			}
+		})
+	}
+}
+
 // A workflow that the check can't read would pass it with a Mac on every draft.
 func TestMacCheckReadsEveryKindOfWorkflow(t *testing.T) {
 	const (
 		ready  = "on: {pull_request: {types: [opened, synchronize, reopened, ready_for_review]}}\n"
 		plain  = "jobs: {j: {runs-on: macos-latest}}"
-		matrix = "jobs: {j: {runs-on: '${{ matrix.os }}', strategy: {matrix: {os: [ubuntu-latest, macos-latest]%s}}}}"
+		matrix = "jobs: {d: {if: github.event.pull_request.draft, uses: ./.github/workflows/draft-state.yml}, j: {needs: d, if: always(), runs-on: '${{ matrix.os }}', strategy: {matrix: {os: [ubuntu-latest, macos-latest]%s}}}}"
 	)
-	waits := strings.Replace(matrix, "%s", `, exclude: "${{ fromJSON(github.event.pull_request.draft && '[{\"os\":\"macos-latest\"}]' || '[]') }}"`, 1)
+	waits := strings.Replace(matrix, "%s", `, exclude: "${{ fromJSON(needs.d.outputs.draft == 'true' && '[{\"os\":\"macos-latest\"}]' || '[]') }}"`, 1)
 	always := strings.Replace(matrix, "%s", "", 1)
 	for name, tc := range map[string]struct {
 		workflow string
@@ -71,6 +117,11 @@ func TestMacCheckReadsEveryKindOfWorkflow(t *testing.T) {
 		"runner from an anchor":         {ready + "env: {RUNNER: &mac macos-latest}\njobs: {j: {runs-on: *mac}}", false},
 		"Mac for a reusable workflow":   {ready + "jobs: {j: {uses: ./.github/workflows/go-ci-reusable.yml, with: {os: macos-latest}}}", false},
 		"no events":                     {plain, false},
+		"event trusted":                 {ready + strings.Replace(waits, "needs.d.outputs.draft == 'true'", "github.event.pull_request.draft", 1), false}, // it can be out of date
+		"any answer is a draft":         {ready + strings.Replace(waits, " == 'true'", "", 1), false},                                                     // 'false' counts as true
+		"lookup not waited for":         {ready + strings.Replace(waits, "needs: d, ", "", 1), false},
+		"lookup for every event":        {ready + strings.Replace(waits, "if: github.event.pull_request.draft, ", "", 1), false},
+		"skipped with the lookup":       {ready + strings.Replace(waits, "if: always(), ", "", 1), false},
 		"draft left out":                {ready + waits, true},
 		"draft left out, version":       {ready + strings.ReplaceAll(waits, "macos-latest", "macos-15"), true},
 		"draft keeps Windows":           {ready + strings.Replace(waits, "[ubuntu-latest,", "[ubuntu-latest, windows-latest,", 1), true},
@@ -86,6 +137,9 @@ func TestMacCheckReadsEveryKindOfWorkflow(t *testing.T) {
 }
 
 type macJob struct {
+	If       string
+	Uses     string
+	Needs    any
 	RunsOn   any `yaml:"runs-on"`
 	With     any
 	Strategy struct {
@@ -122,18 +176,29 @@ func checkMacJobs(t *testing.T, raw []byte) (jobs, problems []string) {
 				problems = append(problems, name+" can get a Mac without matrix.os, so drafts can too")
 				continue
 			}
-			ready := matrixSystems(t, matrix.OS, matrix.Exclude, "false")
+			systems := func(event, now string) []string { return jobSystems(t, wf.Jobs, job, event, now) }
+			ready := systems("false", "false")
+			if ready == nil && matrix.OS.Kind != 0 {
+				problems = append(problems, name+" is skipped on a ready pull request")
+				continue
+			}
 			others := slices.DeleteFunc(slices.Clone(ready), func(system string) bool { return isMac(system) })
 			if slices.Equal(others, ready) {
 				continue
 			}
 			jobs = append(jobs, name)
-			if got := matrixSystems(t, matrix.OS, matrix.Exclude, "true"); !slices.Equal(got, others) {
+			if got := systems("true", "true"); !slices.Equal(got, others) {
 				problems = append(problems, fmt.Sprintf("%s covers %v on a draft, want %v", name, got, others))
 			}
-			// Pushes, schedules and manual runs have no pull request.
-			if got := matrixSystems(t, matrix.OS, matrix.Exclude, ""); !slices.Equal(got, ready) {
-				problems = append(problems, fmt.Sprintf("%s covers %v without a pull request, want %v", name, got, ready))
+			for _, tc := range []struct{ name, event, now string }{
+				{"when a draft was marked ready after the event", "true", "false"},
+				{"when nobody can say if it's still a draft", "true", ""},
+				// Pushes, schedules and manual runs have no pull request.
+				{"without a pull request", "", ""},
+			} {
+				if got := systems(tc.event, tc.now); !slices.Equal(got, ready) {
+					problems = append(problems, fmt.Sprintf("%s covers %v %s, want %v", name, got, tc.name, ready))
+				}
 			}
 			for _, kind := range []string{"opened", "synchronize", "reopened", "ready_for_review"} {
 				if !slices.Contains(filter.Types, kind) {
@@ -195,15 +260,38 @@ func isUnreadable(value any) bool {
 	return strings.Contains(text, "${{") && !strings.Contains(text, "matrix.")
 }
 
-// matrixSystems returns the systems that GitHub makes jobs for when
-// github.event.pull_request.draft has this value, which is empty when the event
-// has no pull request.
-func matrixSystems(t *testing.T, axis, exclude yaml.Node, draft string) []string {
+// jobSystems returns the systems that GitHub makes jobs for. event is what the
+// event says about the draft, and is empty when it has no pull request. now is
+// what GitHub answers when draft-state.yml asks, and is empty when that fails.
+func jobSystems(t *testing.T, jobs map[string]macJob, job macJob, event, now string) []string {
 	t.Helper()
+	values := map[string]string{
+		"github.event.pull_request.draft": event,
+		// This job is skipped on a pull request. On a push it answers for itself.
+		"needs.tested-on-pr.outputs.systems": "",
+	}
+	for name, lookup := range jobs {
+		if lookup.Uses != "./.github/workflows/draft-state.yml" {
+			continue
+		}
+		answer := now
+		if event != "true" && lookup.If == "github.event.pull_request.draft" {
+			answer = "" // skipped
+		} else if event == "" {
+			return nil // there is no pull request to ask about
+		}
+		if !slices.Contains(strings.Fields(strings.Trim(fmt.Sprint(job.Needs), "[]")), name) {
+			answer = "" // GitHub gives a job only the answers it waits for
+		} else if answer == "" && !strings.Contains(job.If, "always()") && !strings.Contains(job.If, "!cancelled()") {
+			return nil // GitHub skips a job when one that it needs was skipped or failed
+		}
+		values["needs."+name+".outputs.draft"] = answer
+	}
+	matrix := job.Strategy.Matrix
 	var systems []string
-	decodeMatrix(t, axis, draft, &systems)
+	decodeMatrix(t, matrix.OS, values, &systems)
 	var excluded []map[string]any
-	decodeMatrix(t, exclude, draft, &excluded)
+	decodeMatrix(t, matrix.Exclude, values, &excluded)
 	return slices.DeleteFunc(systems, func(system string) bool {
 		// An entry that also names a shard leaves the other shards in.
 		return slices.ContainsFunc(excluded, func(entry map[string]any) bool { return len(entry) == 1 && entry["os"] == system })
@@ -211,8 +299,9 @@ func matrixSystems(t *testing.T, axis, exclude yaml.Node, draft string) []string
 }
 
 // decodeMatrix reads a matrix value that is a list, or an expression that makes
-// one: fromJSON around lookups and quoted strings joined by && and ||.
-func decodeMatrix(t *testing.T, node yaml.Node, draft string, into any) {
+// one: fromJSON around lookups, comparisons with a quoted string, and quoted
+// strings, joined by && and ||.
+func decodeMatrix(t *testing.T, node yaml.Node, values map[string]string, into any) {
 	t.Helper()
 	if node.Kind != yaml.ScalarNode {
 		if err := node.Decode(into); node.Kind != 0 && err != nil {
@@ -225,28 +314,31 @@ func decodeMatrix(t *testing.T, node yaml.Node, draft string, into any) {
 	if !ok || !closed {
 		t.Fatalf("unsupported matrix expression %q", node.Value)
 	}
-	values := map[string]string{
-		"github.event.pull_request.draft": draft,
-		// This job is skipped on a pull request. On a push it answers for itself.
-		"needs.tested-on-pr.outputs.systems": "",
+	// The event's draft is a boolean. An output is text, so 'false' counts as true.
+	isTrue := func(term, value string) bool {
+		return value != "" && (value != "false" || strings.HasPrefix(term, "needs."))
 	}
-	truthy := func(value string) bool { return value != "" && value != "false" }
 	var result string
 	for alternative := range strings.SplitSeq(expression, "||") {
+		truthy := false
 		for term := range strings.SplitSeq(alternative, "&&") {
 			term = strings.TrimSpace(term)
+			lookup, wanted, compares := strings.Cut(term, " == ")
 			if quoted, isString := strings.CutPrefix(term, "'"); isString {
 				result = strings.TrimSuffix(quoted, "'")
-			} else if value, known := values[term]; known {
+			} else if value, known := values[lookup]; known && compares {
+				result = fmt.Sprint(value == strings.Trim(wanted, "'"))
+				term = "" // a comparison gives a boolean
+			} else if known {
 				result = value
 			} else {
 				t.Fatalf("unsupported term %q in %q", term, node.Value)
 			}
-			if !truthy(result) {
+			if truthy = isTrue(term, result); !truthy {
 				break
 			}
 		}
-		if truthy(result) {
+		if truthy {
 			break
 		}
 	}

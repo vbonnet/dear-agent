@@ -59,6 +59,10 @@ these failures merges green with the gate switched off.
    it would report a pass. Marking the PR ready starts the workflow again with
    both systems.
 
+   Amended 2027-01-01: an event that says draft can be out of date, and then
+   nothing would start the macOS shards. CI asks GitHub again before it leaves
+   them out, and runs them when it gets no answer.
+
 2. **A failed detector means everything is relevant.** An `if:` with no status
    function inherits an implicit `success()` over `needs`, so a detector that
    dies on checkout or runner startup would silently skip its consumers. Every

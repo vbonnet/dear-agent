@@ -1,0 +1,41 @@
+name: Draft State
+
+# Asks GitHub whether a pull request is still a draft.
+#
+# github.event.pull_request.draft says what it was when the event was made. On
+# 2027-01-01 #1611 was marked ready and updated within seconds. One CI run
+# started, with an event that still said draft, so it ran no macOS test and
+# reported no "Build & Test (macos-latest)". Nothing would have started one.
+#
+# Call this with `if: github.event.pull_request.draft`, and count only 'true' as
+# a draft. Without an answer the macOS tests run. A job that needs this one must
+# also carry `!cancelled()` or `always()`, because GitHub skips a job when one
+# that it needs was skipped or failed. tests/workflows/mac_runners_test.go
+# enforces all three.
+
+on:
+  workflow_call:
+    outputs:
+      draft:
+        description: "'true' if the pull request is still a draft"
+        value: ${{ jobs.ask.outputs.draft }}
+
+permissions:
+  pull-requests: read
+
+jobs:
+  ask:
+    name: Ask GitHub
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      draft: ${{ steps.ask.outputs.draft }}
+    steps:
+      - name: Look up the pull request
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          draft=$(gh api "$PULL" --jq .draft)
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"

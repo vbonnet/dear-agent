@@ -28,7 +28,7 @@
 
 **DECL-WORKFLOW-18** When CI tests a change to a build input, the system shall run every Go package of the module in exactly one test shard per operating system, and shall report the required "Build & Test" contexts as passed only when every shard passed.
 
-**DECL-WORKFLOW-19** While a pull request is a draft, the system shall start no macOS job for it and shall not report the required macOS "Build & Test" context. When the pull request is marked ready for review, the system shall start the macOS tests of its current head.
+**DECL-WORKFLOW-19** While a pull request is a draft, the system shall start no macOS job for it and shall not report the required macOS "Build & Test" context. When the pull request is marked ready for review, the system shall start the macOS tests of its current head. If the event calls the pull request a draft and GitHub no longer does, or does not answer, then the system shall treat it as ready.
 
 ## BDD Traceability
 
@@ -46,5 +46,5 @@
 - Alert labels (DECL-WORKFLOW-09): `tests/workflows/alert_labels_test.go`.
 - Gemini fallback (DECL-WORKFLOW-10): `tests/workflows/gemini_review_test.go` exercises the review step with paginated GitHub responses.
 - Test shards (DECL-WORKFLOW-18): `cmd/test-shard/split_test.go` compares the workflow's matrix with the split and runs the reporting step on each outcome.
-- Macs for ready pull requests (DECL-WORKFLOW-19): `tests/workflows/mac_runners_test.go` works out each job's systems for a draft, a ready pull request and an event without one.
+- Macs for ready pull requests (DECL-WORKFLOW-19): `tests/workflows/mac_runners_test.go` works out each job's systems for a draft, a ready pull request, an event without one, and an event that wrongly says draft.
 - Clean-install scheduling (DECL-WORKFLOW-17) is exercised by `tests/workflows/cross_platform_test.go` with the workflow's actual event filters and group expression.
