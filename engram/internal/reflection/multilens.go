@@ -586,66 +586,76 @@ func classifySection(heading string) section {
 // any "root cause" lines anywhere.
 func ParseRetroArtifact(path, content string) *RetroArtifact {
 	a := &RetroArtifact{Path: path, Title: strings.TrimSuffix(filepath.Base(path), ".md")}
-	cur := sectionNone
-	current := retrolint.UsesCurrentFormat(content)
-
+	var body []string
 	for line := range strings.SplitSeq(content, "\n") {
-		if m := h1Pattern.FindStringSubmatch(line); m != nil {
-			a.Title = strings.TrimSpace(m[1])
-			continue
+		if !a.readMetadata(line) {
+			body = append(body, line)
 		}
-		if m := metaDatePattern.FindStringSubmatch(line); m != nil {
-			a.Date = strings.TrimSpace(m[1])
-			continue
-		}
-		if m := metaSevPattern.FindStringSubmatch(line); m != nil {
-			a.Severity = strings.TrimSpace(m[1])
-			continue
-		}
-		if current {
-			continue // read by readCurrentRetro
-		}
+	}
+
+	if retrolint.UsesCurrentFormat(content) {
+		a.RootCauses, a.Remediations = readCurrentRetro(content)
+	} else {
+		a.RootCauses, a.Remediations = readOlderRetro(body)
+	}
+	a.RootCauses = dedupeStrings(a.RootCauses)
+	a.Remediations = dedupeStrings(a.Remediations)
+	return a
+}
+
+// readMetadata takes the title, date, or severity from a line, and reports
+// whether the line held one.
+func (a *RetroArtifact) readMetadata(line string) bool {
+	if m := h1Pattern.FindStringSubmatch(line); m != nil {
+		a.Title = strings.TrimSpace(m[1])
+		return true
+	}
+	if m := metaDatePattern.FindStringSubmatch(line); m != nil {
+		a.Date = strings.TrimSpace(m[1])
+		return true
+	}
+	if m := metaSevPattern.FindStringSubmatch(line); m != nil {
+		a.Severity = strings.TrimSpace(m[1])
+		return true
+	}
+	return false
+}
+
+// readOlderRetro reads the lines of a retro that predates the Definitions and
+// Enforcement parts. Its Audit bullets are causes and its Retro bullets are
+// remediations.
+func readOlderRetro(lines []string) (causes, remediations []string) {
+	cur := sectionNone
+	for _, line := range lines {
 		if m := h2Pattern.FindStringSubmatch(line); m != nil {
 			cur = classifySection(strings.TrimSpace(m[1]))
 			// A "### Root cause" style subheading is itself a root-cause signal.
 			if rcInlinePattern.MatchString(line) {
-				if txt := cleanStatement(m[1]); txt != "" {
-					a.RootCauses = append(a.RootCauses, txt)
-				}
+				causes = append(causes, cleanStatement(m[1]))
 			}
 			continue
 		}
 
 		// Bold inline "**Root cause:** ..." lines anywhere count as root causes.
-		if rcInlinePattern.MatchString(line) {
-			if txt := afterRootCause(line); txt != "" {
-				a.RootCauses = append(a.RootCauses, txt)
-				continue
-			}
+		if txt := afterRootCause(line); txt != "" {
+			causes = append(causes, txt)
+			continue
 		}
 
-		if m := bulletLine.FindStringSubmatch(line); m != nil {
-			txt := cleanStatement(m[1])
-			if txt == "" {
-				continue
-			}
-			switch cur {
-			case sectionAudit:
-				a.RootCauses = append(a.RootCauses, txt)
-			case sectionRetro:
-				a.Remediations = append(a.Remediations, txt)
-			case sectionNone, sectionOther:
-				// bullets outside the Audit/Retro sections are not analyzed
-			}
+		m := bulletLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		switch cur {
+		case sectionAudit:
+			causes = append(causes, cleanStatement(m[1]))
+		case sectionRetro:
+			remediations = append(remediations, cleanStatement(m[1]))
+		case sectionNone, sectionOther:
+			// bullets outside the Audit/Retro sections are not analyzed
 		}
 	}
-
-	if current {
-		a.RootCauses, a.Remediations = readCurrentRetro(content)
-	}
-	a.RootCauses = dedupeStrings(a.RootCauses)
-	a.Remediations = dedupeStrings(a.Remediations)
-	return a
+	return causes, remediations
 }
 
 // readCurrentRetro returns the root causes and remediations of a retro in the

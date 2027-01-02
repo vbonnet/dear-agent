@@ -46,6 +46,42 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) (int, error) {
+	opts, err := parseOptions(args, stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0, nil // -h/-help: usage already printed
+	}
+	if err != nil {
+		return 2, err
+	}
+	paths, discoverErr, err := opts.selectLogs()
+	if err != nil {
+		return 2, err
+	}
+	failed := false
+	if discoverErr != nil {
+		const prefix = "log-rotate: discover: "
+		fmt.Fprintln(stderr, prefix+strings.ReplaceAll(discoverErr.Error(), "\n", "\n"+prefix))
+		failed = true
+	}
+	if len(paths) == 0 && !failed {
+		fmt.Fprintln(stdout, "log-rotate: no matching log files")
+		return 0, nil
+	}
+	if !rotateAll(logrotate.New(opts.limits), paths, stderr) || failed {
+		return 1, nil
+	}
+	fmt.Fprintf(stdout, "log-rotate: processed %d file(s)\n", len(paths))
+	return 0, nil
+}
+
+// options is a valid command line.
+type options struct {
+	limits     logrotate.Config
+	targets    string
+	positional []string
+}
+
+func parseOptions(args []string, stderr io.Writer) (options, error) {
 	fs := flag.NewFlagSet("log-rotate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
@@ -57,64 +93,59 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		targets    = fs.String("targets", "", "Comma-separated glob patterns (overrides positional args)")
 	)
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0, nil // -h/-help: usage already printed
-		}
-		return 2, err
+		return options{}, err
 	}
-
 	sizeBytes, err := parseSize(*maxSize)
 	if err != nil {
-		return 2, fmt.Errorf("--max-size: %w", err)
+		return options{}, fmt.Errorf("--max-size: %w", err)
 	}
 	age, err := parseDuration(*maxAge)
 	if err != nil {
-		return 2, fmt.Errorf("--max-age: %w", err)
+		return options{}, fmt.Errorf("--max-age: %w", err)
 	}
+	return options{
+		limits: logrotate.Config{
+			MaxSizeBytes: sizeBytes,
+			MaxAge:       age,
+			MaxFiles:     *maxFiles,
+			Compress:     !*noCompress,
+			DryRun:       *dryRun,
+		},
+		targets:    *targets,
+		positional: fs.Args(),
+	}, nil
+}
 
-	var paths []string
-	failed := false
-	if *targets == "" && fs.NArg() == 0 {
-		home, homeErr := absoluteHome()
-		if homeErr != nil {
-			return 2, homeErr
+// selectLogs finds the logs to work on. DiscoverErr reports places that could
+// not be read, and the logs found elsewhere are still good. Err means that the
+// request itself is unusable.
+func (o options) selectLogs() (paths []string, discoverErr, err error) {
+	if o.targets == "" && len(o.positional) == 0 {
+		home, err := absoluteHome()
+		if err != nil {
+			return nil, nil, err
 		}
-		paths, err = defaultPaths(home)
-	} else {
-		patterns, parseErr := explicitPatterns(*targets, fs.Args())
-		if parseErr != nil {
-			return 2, parseErr
-		}
-		paths, err = explicitPaths(patterns)
+		paths, discoverErr = defaultPaths(home)
+		return paths, discoverErr, nil
 	}
+	patterns, err := explicitPatterns(o.targets, o.positional)
 	if err != nil {
-		const prefix = "log-rotate: discover: "
-		fmt.Fprintln(stderr, prefix+strings.ReplaceAll(err.Error(), "\n", "\n"+prefix))
-		failed = true
+		return nil, nil, err
 	}
-	if len(paths) == 0 {
-		if failed {
-			return 1, nil
-		}
-		fmt.Fprintln(stdout, "log-rotate: no matching log files")
-		return 0, nil
-	}
+	paths, discoverErr = explicitPaths(patterns)
+	return paths, discoverErr, nil
+}
 
-	r := logrotate.New(logrotate.Config{
-		MaxSizeBytes: sizeBytes,
-		MaxAge:       age,
-		MaxFiles:     *maxFiles,
-		Compress:     !*noCompress,
-		DryRun:       *dryRun,
-	})
-
-	// Keep history for a failed log. Apply retention only after its
-	// rotation succeeds, including a successful under-threshold check.
+// rotateAll rotates each log and then prunes its history, and reports whether
+// everything succeeded. It keeps the history of a failed log: retention applies
+// only after a rotation succeeds, including a successful under-threshold check.
+func rotateAll(r *logrotate.Rotator, paths []string, stderr io.Writer) bool {
+	ok := true
 	dirs := map[string][]string{}
 	for _, p := range paths {
 		if err := r.Rotate(p); err != nil {
 			fmt.Fprintf(stderr, "log-rotate: rotate %s: %v\n", p, err)
-			failed = true
+			ok = false
 			continue
 		}
 		dir := filepath.Dir(p)
@@ -123,15 +154,10 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	for _, d := range slices.Sorted(maps.Keys(dirs)) {
 		if err := r.PruneSelected(d, dirs[d]); err != nil {
 			fmt.Fprintf(stderr, "log-rotate: prune %s: %v\n", d, err)
-			failed = true
+			ok = false
 		}
 	}
-
-	if failed {
-		return 1, nil
-	}
-	fmt.Fprintf(stdout, "log-rotate: processed %d file(s)\n", len(paths))
-	return 0, nil
+	return ok
 }
 
 // explicitPatterns validates all input before discovery or rotation.
