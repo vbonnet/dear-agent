@@ -3,9 +3,11 @@ package craplens
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,17 +116,29 @@ func TestFindGrowthFailsWhenItCannotCompare(t *testing.T) {
 	}
 }
 
+// Checked against golangci-lint 2.14, which makes the same of each comment.
 func TestGrowthBetweenHonorsWrittenExceptions(t *testing.T) {
-	body := "(x int) {\n" + branches(20) + "}\n"
+	const why = "//nolint:gocyclo // one case per state\n"
+	body := "(x int) {\n" + branches(20) + "}"
 	for src, excused := range map[string]bool{
-		"func F(x int) { //nolint:gocyclo // one case per state\n" + branches(20) + "}\n": true,
-		"//nolint:gocyclo // one case per state\nfunc F" + body:                           true,
-		"// F runs.\n//\n//nolint:gosec,gocyclo // one case per state\nfunc F" + body:     true,
-		"//nolint:gosec // the path is fixed\nfunc F" + body:                              false,
-		"// nolint the word, in prose about gocyclo\nfunc F" + body:                       false,
-		"//nolint:gocyclo // for G\nvar G = 1\n\nfunc F" + body:                           false,
+		"func F(x int) { " + why + branches(20) + "}":         true,
+		why + "func F" + body:                                 true,
+		"// F runs.\n//\n" + why + "func F" + body:            true,
+		"//nolint:gosec,gocyclo // both apply\nfunc F" + body: true,
+		"//nolint:gosec // the path is fixed\nfunc F" + body:  false,
+		"// nolint the word, in prose\nfunc F" + body:         true,
+		why + "\nfunc F" + body:                               false,
+		"var G = 1 " + why + "func F" + body:                  false,
+		why + "var F = func" + body:                           true,
+		why + "var (\n\tF = func" + body + "\n)":              true,
+		"var (\n\t" + why + "\tF = func" + body + "\n)":       true,
+		"var ( " + why + "\n\tF = func" + body + "\n)":        false,
 	} {
-		got := growthBetween([]byte("package p\n\n"+funcWith("F", 10)), []byte("package p\n\n"+src), 15)
+		base := funcWith("F", 10)
+		if strings.Contains(src, "F = func") {
+			base = "var F = func(x int) {\n" + branches(10) + "}\n"
+		}
+		got := growthBetween([]byte("package p\n\n"+base), []byte("package p\n\n"+src+"\n"), 15)
 		if (len(got) == 0) != excused {
 			t.Errorf("excused = %t, want %t, for:\n%s", len(got) == 0, excused, src[:min(len(src), 90)])
 		}
@@ -132,24 +146,18 @@ func TestGrowthBetweenHonorsWrittenExceptions(t *testing.T) {
 }
 
 func TestGrowthBetweenTellsFunctionsApart(t *testing.T) {
-	version := func(a, b, first, second, lit int) []byte {
+	version := func(a, b, lit int) []byte {
 		return []byte("package p\n\ntype A struct{}\ntype B struct{}\n" +
 			strings.Replace(funcWith("Run", a), "func ", "func (A) ", 1) +
 			strings.Replace(funcWith("Run", b), "func ", "func (*B) ", 1) +
-			funcWith("_", first) + funcWith("_", second) +
 			"var lit = " + strings.Replace(funcWith("", lit), "func ", "func", 1))
 	}
-	for name, tc := range map[string]struct {
-		after []byte
-		want  string
-	}{
-		"(*B).Run": {version(20, 21, 20, 20, 20), "(*B).Run"},
-		"_#2":      {version(20, 20, 20, 21, 20), "_#2"},
-		"lit":      {version(20, 20, 20, 20, 21), "lit"},
+	for want, after := range map[string][]byte{
+		"(A).Run": version(21, 20, 20), "(*B).Run": version(20, 21, 20), "lit": version(20, 20, 21),
 	} {
-		got := growthBetween(version(20, 20, 20, 20, 20), tc.after, 15)
-		if len(got) != 1 || got[0].Name != tc.want {
-			t.Errorf("%s: got %+v", name, got)
+		got := growthBetween(version(20, 20, 20), after, 15)
+		if len(got) != 1 || got[0].Name != want || got[0].Before != 21 || got[0].After != 22 {
+			t.Errorf("%s: got %+v", want, got)
 		}
 	}
 }
@@ -181,6 +189,32 @@ func TestGrowthBetweenProperty(t *testing.T) {
 				[]byte("package p\n\n"+funcWith("F", total-moved)+funcWith("part", moved)), 15)
 			return len(got) == 0
 		}, size, size))
+
+	// A file can have several init functions, in any order.
+	inits := gen.SliceOf(size)
+	source := func(sizes []int) []byte {
+		src := "package p\n\n"
+		for _, n := range sizes {
+			src += "func init() {\n\tx := 9\n" + branches(n) + "}\n"
+		}
+		return []byte(src)
+	}
+	properties.Property("adding, removing, or moving an init never blames the others", prop.ForAll(
+		func(kept, added, removed []int, seed int64) bool {
+			added = slices.DeleteFunc(added, func(n int) bool { return n >= 15 }) // gocyclo reports those
+			before, after := slices.Concat(kept, removed), slices.Concat(added, kept)
+			rand.New(rand.NewSource(seed)).Shuffle(len(after), func(i, j int) { after[i], after[j] = after[j], after[i] })
+			return len(growthBetween(source(before), source(after), 15)) == 0
+		}, inits, inits, inits, gen.Int64()))
+	properties.Property("an init that grows past the limit is reported", prop.ForAll(
+		func(others []int, at, before, more int) bool {
+			at = min(at, len(others))
+			after := before + more
+			got := growthBetween(
+				source(slices.Insert(slices.Clone(others), at, before)),
+				source(slices.Insert(slices.Clone(others), at, after)), 15)
+			return (len(got) > 0) == (after+1 > 15)
+		}, inits, gen.IntRange(0, 5), size, gen.IntRange(1, 9)))
 
 	properties.TestingRun(t)
 }

@@ -74,14 +74,16 @@ server, or a container runtime.
 
 **CRAPLENS-20** When no head revision is given to the growth check, the system shall compare the working tree, including uncommitted edits.
 
-**CRAPLENS-21** When a function's declaration carries a `//nolint` directive that silences `gocyclo`, or the merge base does not have the function, the system shall leave it out of the growth findings, because the directive already holds a written reason and `gocyclo` reports new functions.
+**CRAPLENS-21** When a `//nolint` directive silences `gocyclo` for a function under golangci-lint's own rules, or the merge base does not have the function, the system shall leave it out of the growth findings, because the directive already holds a written reason and `gocyclo` reports new functions.
 
-**CRAPLENS-22** When the growth check cannot read either version from Git, the system shall return an error rather than an empty result.
+**CRAPLENS-22** When a file declares several functions with one name, the system shall pair them between the two versions from the most complex down, so that adding, removing, or moving one is not reported as growth of another.
+
+**CRAPLENS-23** When the growth check cannot read either version from Git, the system shall return an error rather than an empty result.
 
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
-- No BDD change, with reason: this is a private analysis library with no cross-harness or user-visible surface, so a Gherkin scenario would restate the deterministic package tests without adding evidence. CRAPLENS-01 through CRAPLENS-22 are proven by the `internal/craplens` package tests: scoring and the end-to-end runs against throwaway repositories in `craplens_test.go` and `analyze_edges_test.go`; diff parsing, file exclusion, and checkout state in `diff_test.go`; complexity counting in `complexity_test.go`, with `gocyclo` parity in `parity_manual_test.go`; profile parsing and function coverage in `coverage_test.go`; rendering in `render_test.go`; and `FindGrowth` in `growth_test.go`.
+- No BDD change, with reason: this is a private analysis library with no cross-harness or user-visible surface, so a Gherkin scenario would restate the deterministic package tests without adding evidence. CRAPLENS-01 through CRAPLENS-23 are proven by the `internal/craplens` package tests: scoring and the end-to-end runs against throwaway repositories in `craplens_test.go` and `analyze_edges_test.go`; diff parsing, file exclusion, and checkout state in `diff_test.go`; complexity counting in `complexity_test.go`, with `gocyclo` parity in `parity_manual_test.go`; profile parsing and function coverage in `coverage_test.go`; rendering in `render_test.go`; and `FindGrowth` in `growth_test.go`.
 
 ## Test Traceability
 

@@ -7,10 +7,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -130,35 +132,41 @@ func growthInFile(ctx context.Context, repoDir, start, head string, p filePair, 
 }
 
 // growthBetween compares two versions of one file.
+//
+// A file can declare several init or _ functions, and nothing says which one in
+// the new version came from which in the old. They are paired from the most
+// complex down, so adding, removing, or moving one never makes another look
+// worse than it was.
 func growthBetween(oldSrc, newSrc []byte, limit int) []Growth {
-	before := map[string]int{}
-	for _, f := range measureFile(oldSrc) {
-		before[f.name] = f.complexity
-	}
+	before, after := measureFile(oldSrc), measureFile(newSrc)
 	var out []Growth
-	for _, f := range measureFile(newSrc) {
-		was, existed := before[f.name]
-		if !existed || f.excused || f.complexity <= limit || f.complexity <= was {
-			continue
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		for i, f := range after[name] {
+			if i >= len(before[name]) {
+				break // new functions, which gocyclo reports
+			}
+			was := before[name][i].complexity
+			if f.excused || f.complexity <= limit || f.complexity <= was {
+				continue
+			}
+			out = append(out, Growth{Line: f.line, Name: name, Before: was, After: f.complexity})
 		}
-		out = append(out, Growth{Line: f.line, Name: f.name, Before: was, After: f.complexity})
 	}
 	return out
 }
 
-// measured is one function of a file, named so that it can be found again in
-// another version of that file.
+// measured is one function of a file.
 type measured struct {
-	name       string
 	line       int
 	complexity int
 	excused    bool
 }
 
-// measureFile returns the functions of a file that gocyclo would measure. A
-// file that doesn't parse, or that a generator owns, has none: the build owns
-// syntax errors, and nobody edits generated code by hand.
-func measureFile(src []byte) []measured {
+// measureFile returns the functions of a file that gocyclo would measure, by
+// name and from the most complex down. A file that doesn't parse, or that a
+// generator owns, has none: the build owns syntax errors, and nobody edits
+// generated code by hand.
+func measureFile(src []byte) map[string][]measured {
 	if isGeneratedSource(src) {
 		return nil
 	}
@@ -169,22 +177,19 @@ func measureFile(src []byte) []measured {
 	}
 	excused := excusedLines(fset, parsed)
 
-	var out []measured
-	seen := map[string]int{}
+	out := map[string][]measured{}
 	for _, decl := range parsed.Decls {
 		for _, fn := range gocycloFuncs(decl) {
-			// A file can declare several init or _ functions.
-			if seen[fn.name]++; seen[fn.name] > 1 {
-				fn.name = fmt.Sprintf("%s#%d", fn.name, seen[fn.name])
-			}
 			line := fset.PositionFor(fn.node.Pos(), false).Line
-			out = append(out, measured{
-				name:       fn.name,
+			out[fn.name] = append(out[fn.name], measured{
 				line:       line,
 				complexity: complexity(fn.node),
-				excused:    excused[line],
+				excused:    overlaps(excused, line, line),
 			})
 		}
+	}
+	for _, same := range out {
+		slices.SortStableFunc(same, func(a, b measured) int { return b.complexity - a.complexity })
 	}
 	return out
 }
@@ -215,23 +220,45 @@ func gocycloFuncs(decl ast.Decl) []candidate {
 	return out
 }
 
-// excusesComplexity matches the //nolint forms that silence gocyclo.
-var excusesComplexity = regexp.MustCompile(`^//\s*nolint(\s*$|\s*//|:\s*([\w-]+\s*,\s*)*(gocyclo|all)\b)`)
+// excusesComplexity matches the nolint comments that silence gocyclo, with the
+// pattern that golangci-lint uses. Without a colon, the comment silences every
+// linter, whatever follows.
+var excusesComplexity = regexp.MustCompile(`^[/ ]*nolint( |$|:\s*([\w-]+\s*,\s*)*(?i:gocyclo|all)\b)`)
 
-// excusedLines returns the lines on which a function may exceed the limit. As
-// in golangci-lint, a directive covers its own line, and a comment that holds
-// one covers the line below the comment.
-func excusedLines(fset *token.FileSet, parsed *ast.File) map[int]bool {
-	lines := map[int]bool{}
+// excusedLines returns the lines on which a function may exceed the limit, by
+// the same rule as golangci-lint. A directive covers the lines of its comment.
+// When a declaration, or any other piece of code, starts right below the comment
+// and at the same indentation, the directive covers all of it.
+func excusedLines(fset *token.FileSet, parsed *ast.File) []lineRange {
+	type directive struct {
+		lineRange
+		col int
+	}
+	var directives []directive
+	var out []lineRange
 	for _, group := range parsed.Comments {
 		for _, c := range group.List {
 			if excusesComplexity.MatchString(c.Text) {
-				lines[fset.PositionFor(c.Pos(), false).Line] = true
-				lines[fset.PositionFor(group.End(), false).Line+1] = true
+				at := fset.PositionFor(group.Pos(), false)
+				lines := lineRange{start: at.Line, end: fset.PositionFor(group.End(), false).Line}
+				directives = append(directives, directive{lines, at.Column})
+				out = append(out, lines)
 			}
 		}
 	}
-	return lines
+	ast.Inspect(parsed, func(n ast.Node) bool {
+		if n == nil || len(directives) == 0 {
+			return false
+		}
+		at := fset.PositionFor(n.Pos(), false)
+		for _, d := range directives {
+			if d.end == at.Line-1 && d.col == at.Column {
+				out = append(out, lineRange{start: d.start, end: fset.PositionFor(n.End(), false).Line})
+			}
+		}
+		return true
+	})
+	return out
 }
 
 func gitOutput(ctx context.Context, repoDir string, args ...string) (string, error) {
