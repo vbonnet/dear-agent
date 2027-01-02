@@ -60,10 +60,16 @@ func TestCodexComposerReadyProperties(t *testing.T) {
 	pane := func(lines ...string) string { return strings.Join(lines, "\n") }
 	blanks := gen.IntRange(0, 2).Map(func(n int) string { return strings.Repeat("\n", n) })
 
-	properties.Property("after a turn, only an empty composer above the footer is ready", prop.ForAll(
-		func(history, composer, gap, trailing string) bool {
-			return IsCodexComposerReady(pane(history, composer+gap, codexFooter+trailing)) == codexComposers[composer]
-		}, genHistory(), genComposer(), blanks, blanks))
+	properties.Property("after a turn, only an empty composer within three lines of the footer is ready", prop.ForAll(
+		func(history, composer string, gap int, trailing string) bool {
+			ready := IsCodexComposerReady(pane(history, composer+strings.Repeat("\n", gap), codexFooter+trailing))
+			return ready == (codexComposers[composer] && gap < 3)
+		}, genHistory(), genComposer(), gen.IntRange(0, 5), blanks))
+
+	properties.Property("a footer with no composer above it isn't ready", prop.ForAll(
+		func(above, trailing string) bool {
+			return !IsCodexComposerReady(above + codexFooter + trailing)
+		}, blanks, blanks))
 
 	properties.Property("before the first turn, only an empty composer under the welcome box is ready", prop.ForAll(
 		func(history, composer, gap, trailing string) bool {
