@@ -176,22 +176,8 @@ func validatePulse(p *Pulse) error {
 		return fmt.Errorf("pulse with empty name")
 	}
 	switch p.Type {
-	case PulseFileMtime:
-		if p.Path == "" {
-			return fmt.Errorf("pulse %q: file_mtime requires path", p.Name)
-		}
-		if p.Window == "" {
-			return fmt.Errorf("pulse %q: file_mtime requires window", p.Name)
-		}
-		w, err := time.ParseDuration(p.Window)
-		if err != nil {
-			return fmt.Errorf("pulse %q: bad window %q: %w", p.Name, p.Window, err)
-		}
-		if w <= 0 {
-			return fmt.Errorf("pulse %q: window must be positive, got %q", p.Name, p.Window)
-		}
-		p.window = w
-		p.Path = expandHome(p.Path)
+	case PulseFileMtime, PulseJSONTimestamp:
+		return validateDated(p)
 	case PulseLaunchdLoaded:
 		if p.Label == "" {
 			return fmt.Errorf("pulse %q: launchd_loaded requires label", p.Name)
@@ -203,28 +189,33 @@ func validatePulse(p *Pulse) error {
 		for i, a := range p.Command {
 			p.Command[i] = expandHome(a)
 		}
-	case PulseJSONTimestamp:
-		if p.Path == "" {
-			return fmt.Errorf("pulse %q: json_timestamp requires path", p.Name)
-		}
-		if p.Field == "" {
-			return fmt.Errorf("pulse %q: json_timestamp requires field", p.Name)
-		}
-		if p.Window == "" {
-			return fmt.Errorf("pulse %q: json_timestamp requires window", p.Name)
-		}
-		w, err := time.ParseDuration(p.Window)
-		if err != nil {
-			return fmt.Errorf("pulse %q: bad window %q: %w", p.Name, p.Window, err)
-		}
-		if w <= 0 {
-			return fmt.Errorf("pulse %q: window must be positive, got %q", p.Name, p.Window)
-		}
-		p.window = w
-		p.Path = expandHome(p.Path)
 	default:
 		return fmt.Errorf("pulse %q: unknown type %q", p.Name, p.Type)
 	}
+	return nil
+}
+
+// validateDated checks what both types that compare a timestamp with a window
+// need, and resolves the window and the path.
+func validateDated(p *Pulse) error {
+	if p.Path == "" {
+		return fmt.Errorf("pulse %q: %s requires path", p.Name, p.Type)
+	}
+	if p.Type == PulseJSONTimestamp && p.Field == "" {
+		return fmt.Errorf("pulse %q: %s requires field", p.Name, p.Type)
+	}
+	if p.Window == "" {
+		return fmt.Errorf("pulse %q: %s requires window", p.Name, p.Type)
+	}
+	w, err := time.ParseDuration(p.Window)
+	if err != nil {
+		return fmt.Errorf("pulse %q: bad window %q: %w", p.Name, p.Window, err)
+	}
+	if w <= 0 {
+		return fmt.Errorf("pulse %q: window must be positive, got %q", p.Name, p.Window)
+	}
+	p.window = w
+	p.Path = expandHome(p.Path)
 	return nil
 }
 
@@ -379,102 +370,112 @@ func parseNumericTimestamp(n int64) (time.Time, error) {
 
 // EvaluatePulse Probes one pulse and classifies it (AA-01..AA-06).
 func EvaluatePulse(ctx context.Context, p Pulse, pr Probes, launchdListing string, launchdErr error) Result {
-	res := Result{Name: p.Name, Expect: p.Expect, Window: p.Window}
+	var f finding
 	switch p.Type {
 	case PulseFileMtime:
-		// Evidence defaults to the moment the file was probed (AA-09),
-		// ensuring missing or error records carry an observation timestamp.
-		// If the file exists, it is updated below to the actual mtime.
-		res.Evidence = pr.Now()
-		mtime, exists, err := statMtimeBounded(ctx, pr.StatMtime, p.Path)
-		if err != nil {
-			res.Status = StatusUndetermined
-			res.Reason = fmt.Sprintf("stat %s: %v", p.Path, err)
-			return res
-		}
-		if !exists {
-			res.Status = StatusAbsent
-			res.Reason = fmt.Sprintf("%s does not exist", p.Path)
-			return res
-		}
-		res.Evidence = mtime
-		now := pr.Now()
-		if mtime.After(now.Add(clockSkewTolerance)) {
-			res.Status = StatusUndetermined
-			res.Reason = fmt.Sprintf("%s modified %s in the future", p.Path, mtime.Sub(now).Round(time.Second))
-			return res
-		}
-		if age := now.Sub(mtime); age > p.window {
-			res.Status = StatusAbsent
-			res.Reason = fmt.Sprintf("%s last modified %s ago (window %s)", p.Path, age.Round(time.Minute), p.Window)
-			return res
-		}
-		res.Status = StatusPresent
+		f = probeFileMtime(ctx, p, pr)
 	case PulseLaunchdLoaded:
-		// Evidence = the moment the listing was obtained (AA-09); set before any
-		// early return so error records also carry an observation timestamp.
-		res.Evidence = pr.Now()
-		if launchdErr != nil {
-			res.Status = StatusUndetermined
-			res.Reason = fmt.Sprintf("launchctl list: %v", launchdErr)
-			return res
-		}
-		if !launchdListingContains(launchdListing, p.Label) {
-			res.Status = StatusAbsent
-			res.Reason = fmt.Sprintf("launchd job %s is not loaded", p.Label)
-			return res
-		}
-		res.Status = StatusPresent
+		f = probeLaunchdLoaded(p, pr, launchdListing, launchdErr)
 	case PulseCommand:
-		code, output, err := pr.RunCommand(ctx, p.Command)
-		// Evidence = the moment the command returned (AA-09); set before any
-		// early return so timeout/error records also carry an observation timestamp.
-		res.Evidence = pr.Now()
-		if err != nil {
-			res.Status = StatusUndetermined
-			res.Reason = fmt.Sprintf("run %s: %v", strings.Join(p.Command, " "), err)
-			return res
-		}
-		if code != 0 {
-			res.Status = StatusAbsent
-			res.Reason = commandReason(p.Command, code, output)
-			return res
-		}
-		res.Status = StatusPresent
+		f = probeCommand(ctx, p, pr)
 	case PulseJSONTimestamp:
-		res.Evidence = pr.Now()
-		data, err := readFileBounded(ctx, pr.ReadFile, p.Path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) {
-				res.Status = StatusAbsent
-				res.Reason = fmt.Sprintf("%s does not exist", p.Path)
-				return res
-			}
-			res.Status = StatusUndetermined
-			res.Reason = fmt.Sprintf("read %s: %v", p.Path, err)
-			return res
-		}
-		ts, err := extractJSONTimestamp(data, p.Field)
-		if err != nil {
-			res.Status = StatusUndetermined
-			res.Reason = fmt.Sprintf("%s: %v", p.Path, err)
-			return res
-		}
-		res.Evidence = ts
-		now := pr.Now()
-		if ts.After(now.Add(clockSkewTolerance)) {
-			res.Status = StatusUndetermined
-			res.Reason = fmt.Sprintf("%s field %q timestamp %s in the future", p.Path, p.Field, ts.Sub(now).Round(time.Second))
-			return res
-		}
-		if age := now.Sub(ts); age > p.window {
-			res.Status = StatusAbsent
-			res.Reason = fmt.Sprintf("%s field %q timestamp is %s old (window %s)", p.Path, p.Field, age.Round(time.Minute), p.Window)
-			return res
-		}
-		res.Status = StatusPresent
+		f = probeJSONTimestamp(ctx, p, pr)
 	}
-	return res
+	return Result{
+		Name: p.Name, Expect: p.Expect, Window: p.Window,
+		Status: f.status, Reason: f.reason, Evidence: f.evidence,
+	}
+}
+
+// finding is what one probe concluded. Evidence is set on every path, so that
+// missing and error records carry an observation timestamp too (AA-09). It is
+// the event's own time when the probe found one, and otherwise the time of the
+// probe.
+type finding struct {
+	status   Status
+	reason   string
+	evidence time.Time
+}
+
+func probeFileMtime(ctx context.Context, p Pulse, pr Probes) finding {
+	probed := pr.Now()
+	mtime, exists, err := statMtimeBounded(ctx, pr.StatMtime, p.Path)
+	if err != nil {
+		return finding{StatusUndetermined, fmt.Sprintf("stat %s: %v", p.Path, err), probed}
+	}
+	if !exists {
+		return finding{StatusAbsent, fmt.Sprintf("%s does not exist", p.Path), probed}
+	}
+	now := pr.Now()
+	status := classifyEvent(mtime, now, p.window)
+	var reason string
+	switch status { //nolint:exhaustive // the other statuses need no reason here
+	case StatusUndetermined:
+		reason = fmt.Sprintf("%s modified %s in the future", p.Path, mtime.Sub(now).Round(time.Second))
+	case StatusAbsent:
+		reason = fmt.Sprintf("%s last modified %s ago (window %s)", p.Path, now.Sub(mtime).Round(time.Minute), p.Window)
+	}
+	return finding{status, reason, mtime}
+}
+
+func probeJSONTimestamp(ctx context.Context, p Pulse, pr Probes) finding {
+	probed := pr.Now()
+	data, err := readFileBounded(ctx, pr.ReadFile, p.Path)
+	if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) {
+		return finding{StatusAbsent, fmt.Sprintf("%s does not exist", p.Path), probed}
+	}
+	if err != nil {
+		return finding{StatusUndetermined, fmt.Sprintf("read %s: %v", p.Path, err), probed}
+	}
+	ts, err := extractJSONTimestamp(data, p.Field)
+	if err != nil {
+		return finding{StatusUndetermined, fmt.Sprintf("%s: %v", p.Path, err), probed}
+	}
+	now := pr.Now()
+	status := classifyEvent(ts, now, p.window)
+	var reason string
+	switch status { //nolint:exhaustive // the other statuses need no reason here
+	case StatusUndetermined:
+		reason = fmt.Sprintf("%s field %q timestamp %s in the future", p.Path, p.Field, ts.Sub(now).Round(time.Second))
+	case StatusAbsent:
+		reason = fmt.Sprintf("%s field %q timestamp is %s old (window %s)", p.Path, p.Field, now.Sub(ts).Round(time.Minute), p.Window)
+	}
+	return finding{status, reason, ts}
+}
+
+// classifyEvent applies the window to an event's age. An event dated further
+// ahead than clocks drift apart proves nothing (AA-06).
+func classifyEvent(at, now time.Time, window time.Duration) Status {
+	switch {
+	case at.After(now.Add(clockSkewTolerance)):
+		return StatusUndetermined
+	case now.Sub(at) > window:
+		return StatusAbsent
+	}
+	return StatusPresent
+}
+
+func probeLaunchdLoaded(p Pulse, pr Probes, listing string, listErr error) finding {
+	probed := pr.Now()
+	if listErr != nil {
+		return finding{StatusUndetermined, fmt.Sprintf("launchctl list: %v", listErr), probed}
+	}
+	if !launchdListingContains(listing, p.Label) {
+		return finding{StatusAbsent, fmt.Sprintf("launchd job %s is not loaded", p.Label), probed}
+	}
+	return finding{StatusPresent, "", probed}
+}
+
+func probeCommand(ctx context.Context, p Pulse, pr Probes) finding {
+	code, output, err := pr.RunCommand(ctx, p.Command)
+	returned := pr.Now()
+	if err != nil {
+		return finding{StatusUndetermined, fmt.Sprintf("run %s: %v", strings.Join(p.Command, " "), err), returned}
+	}
+	if code != 0 {
+		return finding{StatusAbsent, commandReason(p.Command, code, output), returned}
+	}
+	return finding{StatusPresent, "", returned}
 }
 
 // maxReasonBytes bounds how much probe output is carried into an escalation.
