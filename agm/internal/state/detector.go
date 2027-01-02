@@ -164,158 +164,116 @@ func NewDetector() *Detector {
 	}
 }
 
-// DetectState analyzes pane output to determine current state
+// DetectState analyzes pane output to determine current state.
+//
+// A pane often shows several markers at once, so the order decides. What holds
+// the input focus comes first, then a waiting prompt, then a sign of work, then
+// a question. Silence matters only when nothing on the pane says more.
 func (d *Detector) DetectState(output string, lastOutputTime time.Time) DetectionResult {
 	now := time.Now()
-	styledOutput := output
-	output = tmux.PlainPaneText(output)
+	plain := tmux.PlainPaneText(output)
 
-	// Priority order: Permission > Ready > Thinking > Blocked > Stuck > Unknown
-	//
-	// Permission prompts are checked FIRST because they contain ❯ as a selector
-	// arrow (e.g., "❯ 1. Yes"), which the ready pattern would otherwise match.
-	// Ready is checked next because the ❯ prompt at the end of output is the
-	// strongest signal for idle state.
-
-	// 1. Check for permission prompt (❯ as selector, not idle prompt)
-	// Permission prompts show: "Do you want to proceed?\n❯ 1. Yes\n  2. No"
-	// The ❯ here is a menu selector, not the Claude prompt.
-	if d.blockedPermissionPattern.MatchString(output) {
-		evidence := d.extractEvidence(output, d.blockedPermissionPattern, 80)
-		return DetectionResult{
-			State:      StateBlockedPermission,
-			Timestamp:  now,
-			Evidence:   evidence,
-			Confidence: "high",
-		}
+	result, found := d.detectDialog(plain)
+	if !found {
+		result, found = d.detectPrompt(plain, output)
 	}
-
-	// 1b. Check for Background Tasks overlay (blocks input even if prompt is visible underneath)
-	if d.backgroundTasksPattern.MatchString(output) {
-		evidence := d.extractEvidence(output, d.backgroundTasksPattern, 80)
-		return DetectionResult{
-			State:      StateBackgroundTasksView,
-			Timestamp:  now,
-			Evidence:   evidence,
-			Confidence: "high",
-		}
+	if !found {
+		result, found = d.detectWork(plain)
 	}
+	if !found {
+		result, found = d.detectQuestion(plain)
+	}
+	if !found {
+		result = d.detectSilence(now.Sub(lastOutputTime))
+	}
+	result.Timestamp = now
+	return result
+}
+
+// detectDialog finds what owns the input focus even when a prompt is still
+// visible.
+func (d *Detector) detectDialog(output string) (DetectionResult, bool) {
+	switch {
+	// Permission prompts show "Do you want to proceed?\n❯ 1. Yes\n  2. No". The
+	// ❯ there is a menu selector, which the ready pattern would take for the
+	// Claude prompt.
+	case d.blockedPermissionPattern.MatchString(output):
+		return d.matched(StateBlockedPermission, "high", output, d.blockedPermissionPattern, 80), true
+
+	case d.backgroundTasksPattern.MatchString(output):
+		return d.matched(StateBackgroundTasksView, "high", output, d.backgroundTasksPattern, 80), true
 
 	// AGY's feedback footer owns input focus even when a bare ">" prompt is
-	// still visible. Treat it as a dismissible overlay before readiness checks.
-	if d.agySurveyOverlayActive(output) {
-		evidence := d.extractEvidence(output, d.agySurveyPattern, 80)
-		return DetectionResult{State: StateBackgroundTasksView, Timestamp: now, Evidence: evidence, Confidence: "high"}
+	// still visible. Treat it as a dismissible overlay.
+	case d.agySurveyOverlayActive(output):
+		return d.matched(StateBackgroundTasksView, "high", output, d.agySurveyPattern, 80), true
 	}
+	return DetectionResult{}, false
+}
 
-	if piState := latestPiManagedState(output); piState != "" {
-		if piState == "ready" {
-			return DetectionResult{State: StateReady, Timestamp: now, Evidence: "managed Pi ready status", Confidence: "high"}
-		}
-		return DetectionResult{State: StateThinking, Timestamp: now, Evidence: "managed Pi working status", Confidence: "high"}
+// detectPrompt finds a prompt that waits for input. Managed Pi reports its own
+// status, so that status also says when it's working. Styled is the output with
+// its escape codes, which tell a Codex placeholder from a typed draft.
+func (d *Detector) detectPrompt(output, styled string) (DetectionResult, bool) {
+	ready := func(evidence string) (DetectionResult, bool) {
+		return DetectionResult{State: StateReady, Evidence: evidence, Confidence: "high"}, true
 	}
-
-	// 2. Check for ready (Claude prompt at end — highest priority after permission)
-	if d.readyPattern.MatchString(output) {
-		return DetectionResult{
-			State:      StateReady,
-			Timestamp:  now,
-			Evidence:   "Claude prompt (❯) detected",
-			Confidence: "high",
-		}
+	switch latestPiManagedState(output) {
+	case "ready":
+		return ready("managed Pi ready status")
+	case "working":
+		return DetectionResult{State: StateThinking, Evidence: "managed Pi working status", Confidence: "high"}, true
 	}
-
-	if tmux.IsCodexComposerReady(styledOutput) {
-		return DetectionResult{
-			State:      StateReady,
-			Timestamp:  now,
-			Evidence:   "Codex composer detected",
-			Confidence: "high",
-		}
+	switch {
+	case d.readyPattern.MatchString(output):
+		return ready("Claude prompt (❯) detected")
+	case tmux.IsCodexComposerReady(styled):
+		return ready("Codex composer detected")
+	case d.agyReadyPattern.MatchString(output):
+		return ready("AGY prompt detected")
 	}
+	return DetectionResult{}, false
+}
 
-	if d.agyReadyPattern.MatchString(output) {
-		return DetectionResult{
-			State:      StateReady,
-			Timestamp:  now,
-			Evidence:   "AGY prompt detected",
-			Confidence: "high",
-		}
+// detectWork finds a spinner, and what it's for. The agent and loop markers
+// count only beside a spinner, because finished output mentions "iteration",
+// "monitoring", and agents too.
+func (d *Detector) detectWork(output string) (DetectionResult, bool) {
+	switch {
+	case !d.thinkingPattern.MatchString(output):
+		return DetectionResult{}, false
+	case d.waitingAgentPattern.MatchString(output):
+		return d.matched(StateWaitingAgent, "medium", output, d.waitingAgentPattern, 80), true
+	case d.loopingPattern.MatchString(output):
+		return d.matched(StateLooping, "medium", output, d.loopingPattern, 80), true
 	}
+	return d.matched(StateThinking, "high", output, d.thinkingPattern, 50), true
+}
 
-	// 2. Check for waiting agent (spinner + agent markers — more specific than thinking)
-	if d.thinkingPattern.MatchString(output) && d.waitingAgentPattern.MatchString(output) {
-		evidence := d.extractEvidence(output, d.waitingAgentPattern, 80)
-		return DetectionResult{
-			State:      StateWaitingAgent,
-			Timestamp:  now,
-			Evidence:   evidence,
-			Confidence: "medium",
-		}
+// detectQuestion finds a question that waits for an answer.
+func (d *Detector) detectQuestion(output string) (DetectionResult, bool) {
+	switch {
+	case d.blockedAuthPattern.MatchString(output):
+		return d.matched(StateBlockedAuth, "high", output, d.blockedAuthPattern, 100), true
+	case d.blockedInputPattern.MatchString(output):
+		return d.matched(StateBlockedInput, "high", output, d.blockedInputPattern, 150), true
 	}
+	return DetectionResult{}, false
+}
 
-	// 3. Check for looping (spinner + loop/monitor keywords — requires spinner to avoid
-	//    false positives from historical output mentioning "iteration", "monitoring", etc.)
-	if d.thinkingPattern.MatchString(output) && d.loopingPattern.MatchString(output) {
-		evidence := d.extractEvidence(output, d.loopingPattern, 80)
-		return DetectionResult{
-			State:      StateLooping,
-			Timestamp:  now,
-			Evidence:   evidence,
-			Confidence: "medium",
-		}
+func (d *Detector) detectSilence(silence time.Duration) DetectionResult {
+	if silence > d.stuckThreshold {
+		return DetectionResult{State: StateStuck, Evidence: fmt.Sprintf("No tokens for %v", silence), Confidence: "medium"}
 	}
+	return DetectionResult{State: StateUnknown, Evidence: "No recognizable pattern", Confidence: "low"}
+}
 
-	// 4. Check for thinking (spinner visible means actively working)
-	if d.thinkingPattern.MatchString(output) {
-		evidence := d.extractEvidence(output, d.thinkingPattern, 50)
-		return DetectionResult{
-			State:      StateThinking,
-			Timestamp:  now,
-			Evidence:   evidence,
-			Confidence: "high",
-		}
-	}
-
-	// 5. Check for blocked auth (y/N prompt — only matters if no ready prompt visible)
-	if d.blockedAuthPattern.MatchString(output) {
-		evidence := d.extractEvidence(output, d.blockedAuthPattern, 100)
-		return DetectionResult{
-			State:      StateBlockedAuth,
-			Timestamp:  now,
-			Evidence:   evidence,
-			Confidence: "high",
-		}
-	}
-
-	// 6. Check for blocked input (numbered options — only matters if no ready prompt visible)
-	if d.blockedInputPattern.MatchString(output) {
-		evidence := d.extractEvidence(output, d.blockedInputPattern, 150)
-		return DetectionResult{
-			State:      StateBlockedInput,
-			Timestamp:  now,
-			Evidence:   evidence,
-			Confidence: "high",
-		}
-	}
-
-	// 7. Check for stuck (no output for > threshold)
-	timeSinceLastOutput := now.Sub(lastOutputTime)
-	if timeSinceLastOutput > d.stuckThreshold {
-		return DetectionResult{
-			State:      StateStuck,
-			Timestamp:  now,
-			Evidence:   fmt.Sprintf("No tokens for %v", timeSinceLastOutput),
-			Confidence: "medium",
-		}
-	}
-
-	// 8. Unknown state
+// matched builds the result for a pattern, with the text around it as evidence.
+func (d *Detector) matched(state State, confidence, output string, pattern *regexp.Regexp, contextChars int) DetectionResult {
 	return DetectionResult{
-		State:      StateUnknown,
-		Timestamp:  now,
-		Evidence:   "No recognizable pattern",
-		Confidence: "low",
+		State:      state,
+		Evidence:   d.extractEvidence(output, pattern, contextChars),
+		Confidence: confidence,
 	}
 }
 
