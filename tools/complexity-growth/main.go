@@ -76,23 +76,33 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	grown, err := craplens.FindGrowth(ctx, *repo, *base, *head, limit)
 	if err != nil {
-		fmt.Fprintf(stderr, "complexity-growth: %v\n", err)
+		fmt.Fprintf(stderr, "complexity-growth: %s\n", oneLine(err.Error()))
 		return exitError
 	}
 	if len(grown) == 0 {
 		fmt.Fprintf(stdout, "This change takes no function past the complexity limit of %d.\n", limit)
 		return exitOK
 	}
+	report(stdout, grown, *github)
+	return exitGrown
+}
+
+func report(w io.Writer, grown []craplens.Growth, github bool) {
 	for _, g := range grown {
-		fmt.Fprintf(stdout, "%s:%d: %s\n", g.File, g.Line, describe(g))
+		fmt.Fprintf(w, "%s:%d: %s\n", oneLine(g.File), g.Line, describe(g))
 	}
-	fmt.Fprintf(stdout, "\n%s\n\n%s\n\n%s\n", why, fix, more)
-	if *github {
+	fmt.Fprintf(w, "\n%s\n\n%s\n\n%s\n", why, fix, more)
+	if github {
 		for _, g := range grown {
-			fmt.Fprintln(stdout, annotation(g))
+			fmt.Fprintln(w, annotation(g))
 		}
 	}
-	return exitGrown
+}
+
+// oneLine keeps a file name from starting a line of its own. GitHub Actions
+// reads a line that starts with "::" as a command, wherever it's printed.
+func oneLine(s string) string {
+	return strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(s)
 }
 
 func describe(g craplens.Growth) string {

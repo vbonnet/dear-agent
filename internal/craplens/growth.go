@@ -150,13 +150,15 @@ type function struct {
 // matchVersions returns the functions in the new version of each file, with the
 // complexity that each had before.
 //
+// A function is compared with the one of its name in the same package. Only if
+// the package has none left is it compared with one that another package lost,
+// because files move between packages.
+//
 // Nothing says which new function came from which old one when several share a
 // name, as init does, or variants for each platform. Those with the same
 // complexity are taken as unchanged, and the rest are paired from the most
-// complex down. Each step looks within a package first, then across the whole
-// change, because files move between packages. That way, adding, removing, or
-// moving a function never makes another look worse than it was. A change that
-// fits both a move and growth counts as a move.
+// complex down. That way, adding or removing one never makes another look worse
+// than it was.
 func matchVersions(files []changedFile) []Growth {
 	var old []function
 	var now []Growth
@@ -174,8 +176,8 @@ func matchVersions(files []changedFile) []Growth {
 	matchedOld, matchedNow := make([]bool, len(old)), make([]bool, len(now))
 	for _, key := range []func(function) function{
 		func(f function) function { return f },
-		func(f function) function { return function{name: f.name, complexity: f.complexity} },
 		func(f function) function { return function{dir: f.dir, name: f.name} },
+		func(f function) function { return function{name: f.name, complexity: f.complexity} },
 		func(f function) function { return function{name: f.name} },
 	} {
 		waiting := map[function][]int{}

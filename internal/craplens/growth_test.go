@@ -193,7 +193,7 @@ func TestGrowthTellsFunctionsApart(t *testing.T) {
 // Git reports a file that moved as one file removed and another added.
 func TestGrowthFollowsFunctionsToAnotherPackage(t *testing.T) {
 	src := func(funcs ...string) []byte { return []byte("package p\n\n" + strings.Join(funcs, "")) }
-	f, g := funcWith("F", 16), funcWith("G", 18)
+	f, g, small := funcWith("F", 16), funcWith("G", 18), funcWith("F", 2)
 	for name, tc := range map[string]struct {
 		files []changedFile
 		want  string
@@ -204,16 +204,20 @@ func TestGrowthFollowsFunctionsToAnotherPackage(t *testing.T) {
 		"G is copied, and both are simpler": {[]changedFile{
 			{"p/a.go", src(g), src(funcWith("G", 17))}, {"q/a.go", nil, src(funcWith("G", 16))},
 		}, "q/a.go G 0>17"},
-		"F moves out as another F moves in": {[]changedFile{
-			{"p/a.go", src(f), nil}, {"q/a.go", nil, src(f)}, {"q/c.go", src(funcWith("F", 5)), nil}, {"r/c.go", nil, src(funcWith("F", 5))},
-		}, ""},
 		"two packages trade with two others": {[]changedFile{
 			{"a/a.go", src(f), nil}, {"d/a.go", nil, src(f)}, {"b/b.go", src(f), nil}, {"c/b.go", nil, src(f)},
 			{"a/h.go", src(funcWith("H", 1)), nil}, {"c/h.go", nil, src(funcWith("H", 1))},
 		}, ""},
-		"G grows on the way":      {[]changedFile{{"p/a.go", src(f, g), nil}, {"q/a.go", nil, src(f, funcWith("G", 20))}}, "q/a.go G 19>21"},
-		"p.F grows as q.F is cut": {[]changedFile{{"p/a.go", src(f), src(funcWith("F", 20))}, {"q/a.go", src(funcWith("F", 30)), src(funcWith("F", 18))}}, "p/a.go F 17>21"},
-		"q.F replaces p.F":        {[]changedFile{{"p/a.go", src(f), src(funcWith("F", 20))}, {"q/a.go", src(funcWith("F", 20)), nil}}, ""},
+		"G grows on the way": {[]changedFile{{"p/a.go", src(f, g), nil}, {"q/a.go", nil, src(f, funcWith("G", 20))}}, "q/a.go G 19>21"},
+		"two move, and one grows": {[]changedFile{
+			{"p/a.go", src(f), nil}, {"q/a.go", nil, src(f)},
+			{"r/a.go", src(funcWith("F", 15)), nil}, {"s/a.go", nil, src(funcWith("F", 19))},
+		}, "s/a.go F 16>20"},
+		// Two packages can each have an F. What happens to one says nothing about
+		// the other, even when the numbers would fit a trade.
+		"p.F grows as q.F is cut": {[]changedFile{{"p/a.go", src(f), src(funcWith("F", 20))}, {"q/a.go", src(funcWith("F", 20)), src(small)}}, "p/a.go F 17>21"},
+		"p.F grows as q.F goes":   {[]changedFile{{"p/a.go", src(f), src(funcWith("F", 20))}, {"q/a.go", src(funcWith("F", 20)), nil}}, "p/a.go F 17>21"},
+		"q.F is replaced by p.F":  {[]changedFile{{"p/a.go", src(f), nil}, {"q/a.go", src(small), src(f)}}, "q/a.go F 3>17"},
 	} {
 		var got []string
 		for _, w := range growthIn(tc.files, 15) {
@@ -311,8 +315,11 @@ func TestGrowthProperties(t *testing.T) {
 			return ""
 		}, code, code, gen.SliceOfN(8, gen.IntRange(0, 2)), gen.SliceOfN(8, gen.IntRange(0, 9)), gen.IntRange(0, 2)))
 
-	properties.Property("moving functions anywhere is never reported", prop.ForAll(
+	properties.Property("moving functions between packages is never reported when their names differ", prop.ForAll(
 		func(names []string, funcs []placed, moves []int) bool {
+			for i := range funcs {
+				funcs[i].name = i + 2
+			}
 			after := slices.Clone(funcs)
 			for i := range min(len(after), len(moves)) {
 				after[i].file = moves[i]

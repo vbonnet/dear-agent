@@ -54,20 +54,28 @@ func TestRun(t *testing.T) {
 	check(exitGrown, []string{"::error file=p.go,line=3,title=Over the complexity limit::F went from"}, "-base", "main", "-github")
 	check(exitOK, clean, "-base", "main", "-head", "HEAD")
 	check(exitError, []string{"origin/main"})
+	check(exitError, []string{`x\n::error::y`}, "-base", "x\n::error::y")
 	check(exitError, []string{"flag provided but not defined"}, "-nope")
 	check(exitError, []string{`unexpected argument "HEAD"`}, "-base", "main", "HEAD")
 }
 
 // A file name can hold a line break, which would start a command of its own.
-func TestAnnotationStaysOneCommand(t *testing.T) {
-	got := annotation(craplens.Growth{File: "a,b:c\n::set-output name=x::y.go", Line: 7, Name: "F", After: 20})
-	if strings.ContainsAny(got, "\r\n") {
-		t.Errorf("the annotation spans lines: %q", got)
+func TestFileNameCannotStartACommand(t *testing.T) {
+	var out bytes.Buffer
+	report(&out, []craplens.Growth{{File: "a,b:c\n::set-output name=x::y.go", Line: 7, Name: "F", After: 20}}, true)
+	var commands []string
+	for line := range strings.Lines(strings.ReplaceAll(out.String(), "\r", "\n")) {
+		if strings.HasPrefix(line, "::") {
+			commands = append(commands, line)
+		}
 	}
-	if want := "::error file=a%2Cb%3Ac%0A%3A%3Aset-output name=x%3A%3Ay.go,line=7,"; !strings.HasPrefix(got, want) {
-		t.Errorf("got %q, want it to start with %q", got, want)
+	if len(commands) != 1 {
+		t.Fatalf("got commands %q, want the annotation alone", commands)
 	}
-	if !strings.Contains(got, "F is new, with complexity 20 (limit 15)%0A%0AWhy: ") {
-		t.Errorf("the message is missing: %q", got)
+	if want := "::error file=a%2Cb%3Ac%0A%3A%3Aset-output name=x%3A%3Ay.go,line=7,"; !strings.HasPrefix(commands[0], want) {
+		t.Errorf("got %q, want it to start with %q", commands[0], want)
+	}
+	if !strings.Contains(commands[0], "F is new, with complexity 20 (limit 15)%0A%0AWhy: ") {
+		t.Errorf("the message is missing: %q", commands[0])
 	}
 }
