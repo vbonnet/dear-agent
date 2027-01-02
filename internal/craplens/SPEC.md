@@ -24,8 +24,9 @@ them.
 The library also finds what the linter can't see. `gocyclo` puts its finding on
 a function's `func` line, and `new-from-merge-base` keeps only findings on
 changed lines, so an edit inside the body can take a function past the limit
-unseen. `FindGrowth` compares the two versions instead. It shares this library's
-counting, so the two can't disagree about a function.
+unseen. `FindGrowth` closes that gap for `tools/complexity-growth`, which does
+block, and it shares this library's counting so that the two can't disagree
+about a function.
 
 The CRAP report is advisory by construction. It reports and never blocks, and it
 distinguishes coverage it could not measure from coverage it measured as zero,
@@ -88,5 +89,5 @@ server, or a container runtime.
 ## Test Traceability
 
 - Unit package: `internal/craplens`
-- Command wrapper: `tools/crap-lint`
+- Command wrappers: `tools/crap-lint` and `tools/complexity-growth`
 - Consumer: `.github/workflows/pr-size-scope.yml`

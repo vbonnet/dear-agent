@@ -12,6 +12,7 @@
 # RELATED-SPEC: cmd/pr-size-audit/SPEC.md
 # RELATED-SPEC: internal/craplens/SPEC.md
 # RELATED-SPEC: internal/prconcern/SPEC.md
+# RELATED-SPEC: tools/complexity-growth/SPEC.md
 # RELATED-SPEC: tools/crap-lint/SPEC.md
 # RELATED-SPEC: tools/pr-concern-lint/SPEC.md
 # RELATED-SPEC: tools/pr-size-comment/SPEC.md
@@ -41,6 +42,7 @@ Feature: Root lifecycle command guardrails
       | internal/craplens        |
       | internal/prconcern       |
       | internal/prreviewer      |
+      | tools/complexity-growth  |
       | tools/crap-lint          |
       | tools/pr-concern-lint    |
       | tools/pr-size-comment    |
