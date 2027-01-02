@@ -77,6 +77,7 @@ func TestOpenJobIntervalsAtCollectionTime(t *testing.T) {
 	}{
 		{"already running", cutoff.Add(-time.Minute), false, cutoff},
 		{"starts during collection", cutoff.Add(time.Minute), false, cutoff.Add(time.Minute)},
+		{"no start time yet", time.Time{}, false, time.Time{}},
 		{"open at historical cutoff", cutoff.Add(-time.Minute), true, time.Time{}},
 		{"starts after historical cutoff", cutoff.Add(time.Minute), true, time.Time{}},
 	} {

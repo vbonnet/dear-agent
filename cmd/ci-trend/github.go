@@ -430,7 +430,7 @@ func (f fetcher) jobs(ctx context.Context, repo string, id int64) ([]citrend.Job
 		if j.RunnerName == "" {
 			continue
 		}
-		if !f.past && j.CompletedAt.IsZero() { // live usage accrues until now
+		if !f.past && !j.StartedAt.IsZero() && j.CompletedAt.IsZero() { // live usage accrues until now
 			j.CompletedAt = f.now
 			// A job can start while we are still collecting pages. It had
 			// accrued no time at the instant we began the report.
