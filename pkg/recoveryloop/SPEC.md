@@ -186,6 +186,9 @@ standalone binary. It manages critical launchd services and binaries for the
   boundaries exercised directly by the Go tests below.
 - Planning and storage tests: `pkg/recoveryloop/loop_test.go`
   (RL-01..RL-06, RL-10, RL-18, RL-19, RL-21, RL-22, RL-52, RL-54)
+- Planning rules in every combination of observations:
+  `pkg/recoveryloop/plan_rules_test.go`
+  (RL-01..RL-05, RL-22, RL-24, RL-25, RL-33, RL-43, RL-47, RL-52, RL-54)
 - Pulse-truth and verification tests: `pkg/recoveryloop/verify_test.go`
   (RL-23..RL-29, RL-32, RL-33, RL-39, RL-42, RL-43, RL-45, RL-47, RL-54)
 - CLI tests: `cmd/recovery-loop/main_test.go`
