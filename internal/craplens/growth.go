@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -143,59 +144,82 @@ func parseNameStatus(out string) ([]changedFile, error) {
 	return files, nil
 }
 
-// growthIn compares the versions of each package.
-//
-// Functions are matched by name within their package, so one can move to another
-// file. A package can have several functions of one name, such as init, or a
-// variant for each platform, and nothing says which one in the new version came
-// from which in the old. Those with the same complexity are taken as unchanged,
-// and the rest are paired from the most complex down. That way, adding,
-// removing, or moving one never makes another look worse than it was.
+// pkgFunc names a function within a package directory.
+type pkgFunc struct{ dir, name string }
+
+// growthIn compares the versions of each package, so a function can move to
+// another file of its package. When a file moves to another package, the
+// functions that turn up there are also matched with the ones that the old
+// package lost.
 func growthIn(files []changedFile, limit int) []Growth {
-	type pkgFunc struct{ dir, name string }
 	before, after := map[pkgFunc][]int{}, map[pkgFunc][]Growth{}
+	movedFrom := map[string][]string{}
 	for _, f := range files {
-		// When a package moves, its functions are matched at the new place.
-		dir := path.Dir(cmp.Or(f.afterPath, f.beforePath))
+		oldDir, newDir := path.Dir(f.beforePath), path.Dir(f.afterPath)
 		for _, m := range measureFile(f.before) {
-			key := pkgFunc{dir, m.name}
+			key := pkgFunc{oldDir, m.name}
 			before[key] = append(before[key], m.complexity)
 		}
 		for _, m := range measureFile(f.after) {
-			key := pkgFunc{dir, m.name}
+			key := pkgFunc{newDir, m.name}
 			after[key] = append(after[key], Growth{File: f.afterPath, Line: m.line, Name: m.name, After: m.complexity})
+		}
+		if f.beforePath != "" && f.afterPath != "" && oldDir != newDir {
+			movedFrom[newDir] = append(movedFrom[newDir], oldDir)
 		}
 	}
 
-	var worse []Growth
-	for key, now := range after {
-		for _, g := range pairWithOld(before[key], now) {
-			if g.After > limit && g.After > g.Before {
-				worse = append(worse, g)
-			}
+	var changed []Growth
+	match := func(key pkgFunc, dir string) {
+		old := pkgFunc{dir, key.name}
+		paired, newer, gone := pair(before[old], after[key])
+		changed = append(changed, paired...)
+		after[key], before[old] = newer, gone
+	}
+	for key := range after {
+		match(key, key.dir)
+	}
+	moved := slices.SortedFunc(maps.Keys(after), func(a, b pkgFunc) int {
+		return cmp.Or(strings.Compare(a.dir, b.dir), strings.Compare(a.name, b.name))
+	})
+	for _, key := range moved {
+		for _, dir := range movedFrom[key.dir] {
+			match(key, dir)
 		}
 	}
+	for _, added := range after {
+		changed = append(changed, added...)
+	}
+
+	worse := slices.DeleteFunc(changed, func(g Growth) bool { return g.After <= limit || g.After <= g.Before })
 	slices.SortFunc(worse, inFileOrder)
 	return worse
 }
 
-// pairWithOld sets Before on the functions that changed, and drops the ones
-// that kept their complexity.
-func pairWithOld(was []int, now []Growth) []Growth {
-	was = slices.Clone(was)
-	now = slices.DeleteFunc(now, func(g Growth) bool {
-		i := slices.Index(was, g.After)
+// pair matches the old and new versions of the functions that share a name. It
+// returns the ones whose complexity changed, and what is left over on each side.
+//
+// A package can have several functions of one name, such as init, or a variant
+// for each platform, and nothing says which new one came from which old one.
+// Those with the same complexity are taken as unchanged, and the rest are
+// paired from the most complex down. That way, adding, removing, or moving one
+// never makes another look worse than it was.
+func pair(old []int, now []Growth) (changed, added []Growth, gone []int) {
+	old = slices.Clone(old)
+	now = slices.DeleteFunc(slices.Clone(now), func(g Growth) bool {
+		i := slices.Index(old, g.After)
 		if i >= 0 {
-			was = slices.Delete(was, i, i+1)
+			old = slices.Delete(old, i, i+1)
 		}
 		return i >= 0
 	})
-	slices.SortFunc(was, func(a, b int) int { return b - a })
+	slices.SortFunc(old, func(a, b int) int { return b - a })
 	slices.SortFunc(now, func(a, b Growth) int { return cmp.Or(b.After-a.After, inFileOrder(a, b)) })
-	for i := range min(len(was), len(now)) {
-		now[i].Before = was[i]
+	n := min(len(old), len(now))
+	for i := range n {
+		now[i].Before = old[i]
 	}
-	return now
+	return now[:n], now[n:], old[n:]
 }
 
 func inFileOrder(a, b Growth) int {

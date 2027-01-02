@@ -76,7 +76,7 @@ server, or a container runtime.
 
 **CRAPLENS-21** When a `//nolint` directive covers a function that the growth check would report, the system shall report the function all the same.
 
-**CRAPLENS-22** When a package has several functions with one name, or a function moves to another file of its package, the system shall pair the two versions by complexity, so that adding, removing, or moving a function is not reported as growth of another.
+**CRAPLENS-22** When a package has several functions with one name, or a function moves to another file of its package or with a file to another package, the system shall pair the two versions by complexity, so that adding, removing, or moving a function is not reported as growth of another.
 
 **CRAPLENS-23** When the growth check cannot read either version from Git, the system shall return an error rather than an empty result.
 
