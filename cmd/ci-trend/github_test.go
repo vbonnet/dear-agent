@@ -154,7 +154,7 @@ func TestMachineTimeByRunnerLabels(t *testing.T) {
 		g := newGitHub(t, 1, "success", "push")
 		g.job.Labels = tc.labels
 		f := fetcher{get: g.get, now: g.job.CompletedAt}
-		jobs, err := f.jobs(t.Context(), "o/r", 1)
+		jobs, err := f.jobs(t.Context(), "o/r", 1, "latest")
 		if err != nil || len(jobs) != 1 {
 			t.Fatalf("%v: jobs = %+v, error = %v", tc.labels, jobs, err)
 		}

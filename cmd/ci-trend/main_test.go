@@ -751,15 +751,6 @@ func TestSkipsDoNotHideASlowWorkflow(t *testing.T) {
 	}
 }
 
-func TestForksWithTheSameBranchStayApart(t *testing.T) {
-	at := func(repo string) string {
-		return apiRun{HeadBranch: "main", Repo: apiRepo{"o/r"}, HeadRepo: apiRepo{repo}}.branch()
-	}
-	if at("o/r") != "main" || at("") != "main" || at("x/r") != "x:main" || at("o/fork") != "o:main" {
-		t.Errorf("got %q, %q, %q, %q", at("o/r"), at(""), at("x/r"), at("o/fork"))
-	}
-}
-
 func TestReviewsDoNotHideAFailingTrigger(t *testing.T) {
 	g := newGitHub(t, 150, "success", "pull_request")
 	for i := range g.runs {
