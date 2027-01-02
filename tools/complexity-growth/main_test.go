@@ -36,9 +36,13 @@ func TestRun(t *testing.T) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), append([]string{"-repo", dir}, args...), &stdout, &stderr)
-		out := stdout.String() + stderr.String()
-		if code != wantCode {
-			t.Errorf("run(%q) = %d, want %d; output:\n%s", args, code, wantCode, out)
+		out, other := stdout.String(), stderr.String()
+		if wantCode == exitError {
+			out, other = other, out
+		}
+		if code != wantCode || other != "" {
+			t.Errorf("run(%q) = %d, want %d, with errors on stderr and the rest on stdout; stdout:\n%s\nstderr:\n%s",
+				args, code, wantCode, &stdout, &stderr)
 		}
 		for _, w := range want {
 			if !strings.Contains(out, w) {
