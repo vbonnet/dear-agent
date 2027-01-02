@@ -97,17 +97,35 @@ loop control — and must not restate the requirements below. The split mirrors
 
 **PRV-38** When an external command is stopped early, the system shall ask it to terminate and shall kill it only if it is still running after a grace period, so that a provider can stop the processes it started.
 
+**PRV-39** When a listed pull request was not opened by the repository owner or Dependabot from a branch in the repository itself, or its author is missing, the system shall skip it with the untrusted-author reason before it requests the diff or starts a provider, and shall name it on the operator output stream without its title.
+
+**PRV-40** When the default primary provider command is used, the system shall start it in its read-only sandbox, whatever the operator's own provider settings say.
+
+**PRV-41** When the list of pull requests fills the inspection limit, the system shall report on the operator output stream that older pull requests were not inspected.
+
+**PRV-42** When a repository is not in owner/name form, the system shall reject the configuration before inspecting any pull request.
+
 ## Residual Risk
 
 `IsolatedRunner` removes the credential variables listed in the implementation
 and moves the provider out of the checkout, but a review provider still runs as
-the operator with the operator's filesystem access and its own provider
-credentials. A provider that obeys injected instructions could therefore still
-read operator-readable files. Closing that gap requires an OS-level sandbox for
-provider execution, which is out of scope for this contract and is not claimed
-by any requirement above. The default secondary provider, `agm gemini-research`,
-runs AGY under AGM's permission gate, so it can read files and use the web but
-not write files or run commands.
+the operator, with the operator's filesystem access, its own provider
+credentials, and any login that `gh` or Git keeps on disk. A provider that obeys
+injected instructions could therefore still read operator-readable files and
+repeat them in the review, which is posted where the pull request's readers see
+it. Closing that gap requires an OS-level sandbox for provider execution, which
+is out of scope for this contract and is not claimed by any requirement above.
+The default commands keep a provider from writing files: Codex runs in its
+read-only sandbox, and `agm gemini-research` runs AGY under AGM's permission
+gate. Both can still read files, and AGY can use the web.
+
+PRV-39 keeps strangers' text away from that gap, so do not widen it before such
+a sandbox exists. It does not make the remaining text safe: a Dependabot diff,
+or an owner's own branch, can carry words that someone else wrote.
+
+The repository owner is the account in the repository name. In an organization's
+repository no person matches it, so only Dependabot's pull requests are reviewed
+there.
 
 A provider command that declares the prompt placeholder receives the pull
 request title and bounded diff in its argument vector, where a process listing

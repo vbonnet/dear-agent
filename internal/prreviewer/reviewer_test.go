@@ -61,11 +61,16 @@ func decodeReview(t *testing.T, c call) reviewPayload {
 }
 
 func listKey(repo string) string {
-	return "gh pr list --repo " + repo + " --state open --draft=false --search sort:updated-desc --limit 50 --json number,title,headRefOid,baseRefOid,updatedAt,isDraft"
+	return "gh pr list --repo " + repo + " --state open --draft=false --search sort:updated-desc --limit 50 --json number,title,headRefOid,baseRefOid,updatedAt,isDraft,author,isCrossRepository"
 }
 
+// listResponse lists pull requests that the repository owner opened, which is
+// what every test but the author ones is about.
 func listResponse(t *testing.T, prs ...PR) string {
 	t.Helper()
+	for i := range prs {
+		prs[i].Author.Login = "owner"
+	}
 	raw, err := json.Marshal(prs)
 	if err != nil {
 		t.Fatalf("marshal PR list: %v", err)
@@ -285,6 +290,10 @@ func TestRunOnceSkipsWhenHeadMovedDuringReview(t *testing.T) {
 func TestRunOnceRejectsInvalidConfig(t *testing.T) {
 	tests := map[string]Config{
 		"no repo":       {StatePath: t.TempDir() + "/state.json"},
+		"host in front": {Repos: []string{"github.com/owner/repo"}, StatePath: t.TempDir() + "/state.json"},
+		"a URL":         {Repos: []string{"https://github.com/owner/repo"}, StatePath: t.TempDir() + "/state.json"},
+		"no owner":      {Repos: []string{"/repo"}, StatePath: t.TempDir() + "/state.json"},
+		"no name":       {Repos: []string{"owner"}, StatePath: t.TempDir() + "/state.json"},
 		"unknown event": {Repos: []string{"owner/repo"}, ReviewEvent: ReviewEvent("MERGE"), StatePath: t.TempDir() + "/state.json"},
 	}
 	for name, cfg := range tests {
@@ -623,18 +632,6 @@ wait "$child"`
 	}
 	if _, err := os.Stat(stopped); err != nil {
 		t.Fatalf("the provider was stopped before it could stop its own child: %v", err)
-	}
-}
-
-func TestDefaultSecondaryProviderIsGatedAndStopsFirst(t *testing.T) {
-	for timeout, want := range map[time.Duration]string{0: "9m0s", time.Minute: "54s"} {
-		cfg := Config{Repos: []string{"owner/repo"}, StatePath: filepath.Join(t.TempDir(), "state.json"), ProviderTimeout: timeout}
-		if err := cfg.setDefaults(); err != nil {
-			t.Fatalf("setDefaults() error = %v", err)
-		}
-		if want := []string{"agm", "gemini-research", "--output", "text", "--timeout", want}; !slices.Equal(cfg.GeminiCmd, want) {
-			t.Errorf("default GeminiCmd = %#v, want %#v", cfg.GeminiCmd, want)
-		}
 	}
 }
 

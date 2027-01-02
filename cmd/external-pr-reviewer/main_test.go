@@ -1,10 +1,95 @@
 package main
 
 import (
+	"encoding/json"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
+
+// fakeCommand puts an executable shell script called name first on PATH.
+func fakeCommand(t *testing.T, name, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatalf("write fake %s: %v", name, err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The whole command runs here, with its default provider commands, against
+// stand-ins for gh, codex and agm. Every title and diff names its pull request,
+// so what the providers were given says whose text reached them.
+func TestRunGivesProvidersOnlyTrustedPullRequests(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("CALLS", log)
+	fakeCommand(t, "gh", `echo "gh $*" >>"$CALLS"
+case "$*" in
+"pr list "*) cat <<'JSON'
+[{"number":1,"title":"title-owner","headRefOid":"sha","author":{"login":"Owner"},"isCrossRepository":false},
+ {"number":2,"title":"title-dependabot","headRefOid":"sha","author":{"login":"app/dependabot","is_bot":true},"isCrossRepository":false},
+ {"number":3,"title":"title-stranger","headRefOid":"sha","author":{"login":"stranger"},"isCrossRepository":true},
+ {"number":4,"title":"title-collaborator","headRefOid":"sha","author":{"login":"collaborator"},"isCrossRepository":false},
+ {"number":5,"title":"title-fork","headRefOid":"sha","author":{"login":"owner"},"isCrossRepository":true},
+ {"number":6,"title":"title-namesake","headRefOid":"sha","author":{"login":"dependabot"},"isCrossRepository":false},
+ {"number":7,"title":"title-no-author","headRefOid":"sha","isCrossRepository":false}]
+JSON
+;;
+"pr diff "*) echo "diff-of-$3" ;;
+"pr view "*) echo '{"headRefOid":"sha"}' ;;
+"api "*) cat >/dev/null ;;
+esac
+`)
+	provider := `{ echo "$(basename "$0") $*"; cat; } >>"$CALLS"; echo "looks fine"` + "\n"
+	fakeCommand(t, "codex", provider)
+	fakeCommand(t, "agm", provider)
+
+	state := filepath.Join(t.TempDir(), "state.json")
+	if got := run([]string{"--repo", "owner/repo", "--state", state}); got != 0 {
+		t.Fatalf("run() = %d, want 0", got)
+	}
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(raw)
+
+	recorded := map[string]string{}
+	if raw, err := os.ReadFile(state); err != nil {
+		t.Error(err)
+	} else if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Error(err)
+	}
+	if want := map[string]string{"owner/repo#1": "sha", "owner/repo#2": "sha"}; !maps.Equal(recorded, want) {
+		t.Errorf("recorded as reviewed = %v, want only %v", recorded, want)
+	}
+	if !strings.Contains(calls, "author") || !strings.Contains(calls, "isCrossRepository") {
+		t.Errorf("gh was not asked who opened the pull requests:\n%s", calls)
+	}
+	for _, want := range []string{"title-owner", "diff-of-1", "pulls/1/reviews", "title-dependabot", "diff-of-2", "pulls/2/reviews"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("a trusted pull request was not reviewed: %q is missing from\n%s", want, calls)
+		}
+	}
+	for _, name := range []string{"stranger", "collaborator", "fork", "namesake", "no-author"} {
+		if strings.Contains(calls, "title-"+name) {
+			t.Errorf("a provider was given the %s pull request's title", name)
+		}
+	}
+	for _, number := range []string{"3", "4", "5", "6", "7"} {
+		if strings.Contains(calls, "pr diff "+number) || strings.Contains(calls, "pulls/"+number+"/reviews") {
+			t.Errorf("untrusted pull request %s was fetched or reviewed", number)
+		}
+	}
+	for line := range strings.SplitSeq(calls, "\n") {
+		if strings.HasPrefix(line, "codex ") && line != "codex exec --skip-git-repo-check --sandbox read-only -" {
+			t.Errorf("codex ran without the read-only sandbox: %s", line)
+		}
+	}
+}
 
 func TestRunReportsSuccessForHelp(t *testing.T) {
 	for _, arg := range []string{"-h", "--help"} {

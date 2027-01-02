@@ -33,7 +33,7 @@ handling, loop control, and process exit codes.
 
 **XPR-10** When a review pass returns an error that is not the shutdown cancellation, the command shall report the error on standard error and exit with status 1.
 
-**XPR-11** When the review pass is configured, the command shall dispatch providers through the isolated runner so contributor content never reaches a provider holding the operator's GitHub credentials.
+**XPR-11** When the review pass is configured, the command shall dispatch providers through the isolated runner so the GitHub credential variables never reach a provider that reads pull request text.
 
 **XPR-12** When a provider command flag is empty, the command shall leave the supported provider default in place rather than overriding it.
 
