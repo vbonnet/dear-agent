@@ -472,6 +472,36 @@ func TestInspectCommand_ForcePushToPRBranchInSrc(t *testing.T) {
 	}
 }
 
+func TestInspectCommand_MktempUsesTempDir(t *testing.T) {
+	// A bare --tmpdir uses TMPDIR, not the template or the working directory.
+	// Keep this separate from the parallel cases: TMPDIR is process-wide.
+	g := testGuard()
+	const cmd = "mktemp --tmpdir scratch.XXXXXX"
+	const src = "/home/tester/src/dear-agent"
+	t.Setenv("TMPDIR", "/tmp")
+	if allowed, msg := g.InspectCommand(cmd, src); !allowed {
+		t.Fatalf("temporary file from a protected checkout was blocked: %s", msg)
+	}
+	t.Setenv("TMPDIR", src)
+	if allowed, msg := g.InspectCommand(cmd, "/tmp"); allowed || !strings.Contains(msg, "protected") {
+		t.Fatalf("protected TMPDIR: allowed=%v, msg=%q, want protected-path refusal", allowed, msg)
+	}
+
+	// FSG-67 falls back to the platform temp directory without an override.
+	for _, state := range []string{"empty", "unset"} {
+		t.Setenv("TMPDIR", "")
+		if state == "unset" {
+			if err := os.Unsetenv("TMPDIR"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want, _ := g.Classify(os.TempDir(), src)
+		if allowed, msg := g.InspectCommand(cmd, src); allowed != want {
+			t.Errorf("%s TMPDIR: allowed=%v, msg=%q, want platform temp verdict %v", state, allowed, msg, want)
+		}
+	}
+}
+
 // TestInspectCommand_HardeningRound2 covers the classification holes found in
 // review after the first hardening round. Each case is a command a shell
 // accepts and that reaches a protected path, which the guard previously
@@ -542,14 +572,6 @@ func TestInspectCommand_HardeningRound2(t *testing.T) {
 			name:    "rsync consumes its rsync-path value",
 			command: "rsync /tmp/a ~/src/dear-agent/d --rsync-path false",
 			cwd:     "/tmp", wantAllowed: false, wantSubstr: "protected",
-		},
-		{
-			// --tmpdir's value is optional and only ever glued with '='. The
-			// template is not its value, so this safe command must not be
-			// blocked when run from a protected checkout.
-			name:    "valueless mktemp --tmpdir keeps its template",
-			command: "mktemp --tmpdir scratch.XXXXXX",
-			cwd:     src, wantAllowed: true,
 		},
 		{
 			name:    "mktemp --tmpdir=DIR still selects the directory",
