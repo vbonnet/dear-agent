@@ -170,6 +170,16 @@ func TestReportsDisabledSchedule(t *testing.T) {
 	}
 }
 
+func TestSavedDisabledSchedule(t *testing.T) {
+	file := writeFile(t, `{"repo":"o/r","now":"2026-08-20T12:00:00Z","runs":[],"disabled":["quiet.yml"]}`)
+	if code, out, _ := call(t, nil, "--data", file); code != exitDegraded || !strings.Contains(out, "[off] quiet.yml") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	if code, out, _ := call(t, nil, "--data", file, "--as-of", asOf); code != exitHealthy || strings.Contains(out, "[off]") {
+		t.Errorf("nobody knows whether it was off then: exit %d\n%s", code, out)
+	}
+}
+
 func TestUnreadableGitHubIsDownNotHealthy(t *testing.T) {
 	for _, path := range []string{"repos/o/r", "/runs?", "/jobs?"} {
 		g := newGitHub(t, 60, "success", "pull_request")
