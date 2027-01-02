@@ -16,21 +16,31 @@ import (
 // markers often show at once. These tests build panes from real markers in any
 // order, and check the priorities in SPEC.md for all of them.
 
+const (
+	codexWelcome = "│ >_ OpenAI Codex (v0.145.0) │\n│ model: gpt-5.6 high /model to change │\n" +
+		"To get started, describe a task or try /review\n\n"
+	codexFooter = "\n\ngpt-5.6 high · ~/src/project"
+)
+
 var paneMarkers = map[string]string{
-	"permission":  "Do you want to proceed?\n❯ 1. Yes\n  2. No",
-	"tasks":       "Background tasks\nNo tasks currently running\n↑/↓ to select · Enter to view · ←/Esc to close",
-	"survey":      "How's the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip",
-	"pi ready":    "AGM plan/ready",
-	"pi working":  "AGM auto/working",
-	"claude":      "❯ ",
-	"codex":       "›\n\n  gpt-5.5 high · ~/src/project",
-	"antigravity": ">",
-	"spinner":     "⣾ Reading the config",
-	"agent":       "Launching agent for the logs",
-	"loop":        "Checking every 5 minutes",
-	"yes or no":   "Overwrite the file? y/N",
-	"choice":      "Choose a color:\n1. Red\n2. Blue",
-	"prose":       "The config has three sections.",
+	"permission": "Do you want to proceed?\n❯ 1. Yes\n  2. No",
+	"tasks":      "Background tasks\nNo tasks currently running\n↑/↓ to select · Enter to view · ←/Esc to close",
+	"survey":     "How's the CLI experience so far? [1] Good [2] Fine [3] Bad [0] Skip",
+	"pi ready":   "AGM plan/ready",
+	"pi working": "AGM auto/working",
+	"claude":     "❯ ",
+	"codex":      "›\n\n  gpt-5.5 high · ~/src/project",
+	// Codex draws its suggestion dimmed. The same words in plain type are a draft
+	// that someone is writing.
+	"codex suggestion": codexWelcome + "\x1b[1m›\x1b[0m \x1b[2mRun /review on my current changes\x1b[0m" + codexFooter,
+	"codex draft":      codexWelcome + "› Run /review on my current changes" + codexFooter,
+	"antigravity":      ">",
+	"spinner":          "⣾ Reading the config",
+	"agent":            "Launching agent for the logs",
+	"loop":             "Checking every 5 minutes",
+	"yes or no":        "Overwrite the file? y/N",
+	"choice":           "Choose a color:\n1. Red\n2. Blue",
+	"prose":            "The config has three sections.",
 }
 
 type pane []string
@@ -59,7 +69,7 @@ func (p pane) last(names ...string) int {
 func (p pane) wantState(silence time.Duration) State {
 	surveyOpen := p.has("survey") && p.last("survey") > p.last("antigravity")
 	pi := p.last("pi ready", "pi working")
-	codexWaits := len(p) > 0 && p[len(p)-1] == "codex"
+	codexWaits := p.last("codex", "codex suggestion") == len(p)-1 && len(p) > 0
 	switch {
 	case p.has("permission"): // AGM-STATE-01
 		return StateBlockedPermission
