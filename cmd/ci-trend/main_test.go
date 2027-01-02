@@ -13,7 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/vbonnet/dear-agent/pkg/citrend"
 )
 
 const asOf = "2026-08-20T12:00:00Z"
@@ -127,7 +130,7 @@ func call(t *testing.T, get getFunc, args ...string) (int, string, string) {
 
 func TestUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
-		{}, {"--repo", "o/r", "--data", "x"}, {"--repo", "nope"}, {"--repo", "o/r/x"}, {"--repo", "o/r?x=1"},
+		{}, {"--repo", "o/r", "--data", "x"}, {"--repo", "o/r", "--config", "x"}, {"--repo", "nope"}, {"--repo", "o/r/x"}, {"--repo", "o/r?x=1"},
 		{"--repo", "o/r", "--as-of", "yesterday"}, {"--repo", "o/r", "extra"}, {"--nope"},
 	} {
 		if code, _, _ := call(t, nil, args...); code != exitUsage {
@@ -206,6 +209,293 @@ func TestScheduleBehindABusyPageIsNotOverdue(t *testing.T) {
 	}
 }
 
+func TestPrivateUseCountsTheMonth(t *testing.T) {
+	g := newGitHub(t, 48, "success", "pull_request")
+	g.private = true
+	code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--included-minutes", "3000", "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	// 48 runs of a ten-minute Mac job in ci.yml and in off.yml, which used its
+	// time before it was switched off. The job of each run ends now, so the last
+	// day also counts the runs that were created up to six hours before it.
+	if len(got.Usage) != 1 || int(got.Usage[0].Minutes) != 2*4944 || int(got.Usage[0].LastDay) != 2*30*103 {
+		t.Errorf("usage = %+v", got.Usage)
+	}
+	if code != exitDegraded || len(got.Account) != 1 {
+		t.Errorf("exit %d, account = %+v", code, got.Account)
+	}
+}
+
+func TestABusyDayCountsEveryRun(t *testing.T) {
+	g := newGitHub(t, 150, "success", "pull_request") // more than one page
+	g.private = true
+	for i := range g.runs {
+		g.runs[i].CreatedAt = g.runs[0].CreatedAt.Add(time.Duration(i) * -time.Minute)
+	}
+	_, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Usage) != 1 || int(got.Usage[0].LastDay) != 2*150*103 {
+		t.Errorf("usage = %+v", got.Usage)
+	}
+}
+
+// withJobs gives run i a Linux job that took this long.
+func (g *github) withJobs(took func(i int) time.Duration) getFunc {
+	return func(ctx context.Context, path string, out any) error {
+		for i, r := range g.runs {
+			if !strings.Contains(path, fmt.Sprintf("/runs/%d/jobs", r.ID)) {
+				continue
+			}
+			raw, err := json.Marshal(map[string]any{"jobs": []apiJob{{RunnerName: "r1", StartedAt: r.CreatedAt, CompletedAt: r.CreatedAt.Add(took(i))}}})
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, out)
+		}
+		return g.get(ctx, path, out)
+	}
+}
+
+// The newest runs of the month say nothing about what the older ones cost.
+func TestTheMonthIsSampledFromEndToEnd(t *testing.T) {
+	g := newGitHub(t, 900, "success", "pull_request")
+	g.private = true
+	for i := range g.runs {
+		g.runs[i].CreatedAt = g.runs[0].CreatedAt.Add(time.Duration(i) * -10 * time.Minute)
+	}
+	get := g.withJobs(func(i int) time.Duration {
+		if i < 100 {
+			return time.Minute
+		}
+		return 10 * time.Minute
+	})
+	_, out, _ := call(t, get, "--repo", "o/r", "--as-of", asOf, "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	// 8100 minutes in each of two workflows; a third of the sample is new.
+	if len(got.Usage) != 1 || got.Usage[0].Minutes < 2*6000 || got.Usage[0].Minutes > 2*8200 {
+		t.Errorf("usage = %+v", got.Usage)
+	}
+}
+
+// One long run today says more about the pace than a month of short ones.
+func TestTheLastDayHasItsOwnSample(t *testing.T) {
+	g := newGitHub(t, 20, "success", "pull_request")
+	g.private = true
+	for i := range g.runs {
+		g.runs[i].CreatedAt = g.runs[i].CreatedAt.Add(time.Duration(i) * -23 * time.Hour) // one a day
+	}
+	get := g.withJobs(func(i int) time.Duration {
+		if i == 0 {
+			return time.Hour
+		}
+		return time.Minute
+	})
+	_, out, _ := call(t, get, "--repo", "o/r", "--as-of", asOf, "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Usage) != 1 || int(got.Usage[0].LastDay) != 2*60 {
+		t.Errorf("usage = %+v", got.Usage)
+	}
+}
+
+func TestLastDayFindsBilledWorkMissedByTheMonthlySample(t *testing.T) {
+	g := newGitHub(t, 300, "skipped", "pull_request")
+	g.private = true
+	// Only the second newest run used a machine. The monthly sample
+	// misses it, but the rolling day has few enough runs to read them all.
+	g.runs[1].Conclusion = "success"
+	get := g.withJobs(func(i int) time.Duration {
+		if i == 1 {
+			return 15 * time.Minute
+		}
+		return 0
+	})
+	code, out, _ := call(t, get, "--repo", "o/r", "--as-of", asOf, "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitHealthy || len(got.Usage) != 1 || got.Usage[0].LastDay != 2*15 {
+		t.Errorf("exit %d, usage %+v, want fifteen minutes in each of two workflows today", code, got.Usage)
+	}
+}
+
+// Runs that still wait for a machine are many and have used nothing.
+func TestWaitingRunsAreNotBilled(t *testing.T) {
+	g := newGitHub(t, 100, "", "pull_request")
+	g.private = true
+	synctest.Test(t, func(t *testing.T) {
+		// Exercise the live clock. A historical report cannot infer when
+		// an unfinished job ended.
+		time.Sleep(time.Until(g.job.CompletedAt))
+		g.job.CompletedAt = time.Time{}
+		for _, tt := range []struct {
+			runner string
+			want   int
+		}{
+			{"", 0},
+			{"r1", 2 * 100 * 103}, // ten Mac minutes per run so far
+		} {
+			g.job.RunnerName = tt.runner
+			_, out, _ := call(t, g.get, "--repo", "o/r", "--json")
+			var got report
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Usage) != 1 || int(got.Usage[0].Minutes) != tt.want {
+				t.Errorf("runner %q: usage %+v, want %d minutes", tt.runner, got.Usage, tt.want)
+			}
+		}
+	})
+}
+
+func TestAsOfBillsWorkWithoutFinishingTheRun(t *testing.T) {
+	g := newGitHub(t, 3, "", "schedule")
+	g.private = true
+	g.job.Labels = []string{"ubuntu-latest"}
+	cutoff, start := g.job.CompletedAt, g.job.StartedAt
+	// Three scheduled runs in each of two workflows have used ten minutes
+	// apiece by the cutoff. Only failures already complete count as broken.
+	for _, tt := range []struct {
+		name           string
+		started, ended time.Time
+		outcome        string
+		exit           int
+		minutes        float64
+	}{
+		{"still running", start, time.Time{}, "", exitHealthy, 60},
+		{"finished later", start, cutoff.Add(time.Hour), "failure", exitHealthy, 60},
+		{"finished at cutoff", start, cutoff, "failure", exitDegraded, 60},
+		{"started later", cutoff.Add(time.Minute), time.Time{}, "", exitHealthy, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g.job.StartedAt, g.job.CompletedAt, g.job.Conclusion = tt.started, tt.ended, tt.outcome
+			for i := range g.runs {
+				g.runs[i].Conclusion = tt.outcome
+			}
+			code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--json")
+			var got report
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if code != tt.exit || len(got.Usage) != 1 || got.Usage[0].Minutes != tt.minutes || got.Usage[0].LastDay != tt.minutes {
+				t.Errorf("exit %d, usage %+v, want exit %d and %g minutes in each window", code, got.Usage, tt.exit, tt.minutes)
+			}
+		})
+	}
+}
+
+func TestUnreadableBillingReportsOneRun(t *testing.T) {
+	g := newGitHub(t, 1, "success", "pull_request")
+	g.private = true
+	g.fail = "/jobs?"
+	g.runs[0].UpdatedAt = g.runs[0].StartedAt
+	code, out, diagnostic := call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if code != exitDown || !strings.Contains(out+diagnostic, "jobs of 1 run") || strings.Contains(out+diagnostic, "1 runs") {
+		t.Errorf("exit %d, output %q, diagnostic %q", code, out, diagnostic)
+	}
+}
+
+func TestUnreadableBillingIsNotFree(t *testing.T) {
+	g := newGitHub(t, 48, "success", "pull_request")
+	g.private = true
+	g.fail = "/jobs?"
+	for i := range g.runs {
+		g.runs[i].UpdatedAt = g.runs[i].StartedAt // too fast for the speed rules to read jobs
+	}
+	if code, out, _ := call(t, g.get, "--repo", "o/r"); code == exitDown {
+		t.Fatalf("no run this month: exit %d\n%s", code, out)
+	}
+	if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitDown {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+func TestEarlierAttemptsAreBilled(t *testing.T) {
+	g := newGitHub(t, 10, "success", "pull_request")
+	g.private = true
+	g.runs[0].Attempt = 2
+	call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	all := slices.DeleteFunc(g.asked, func(path string) bool { return !strings.Contains(path, "filter=all") })
+	all = slices.Compact(all) // two of the fake's workflows share their runs
+	if len(all) != 1 || !strings.Contains(all[0], fmt.Sprint(g.runs[0].ID)) {
+		t.Errorf("asked for every attempt of %v", all)
+	}
+}
+
+func TestLastDayIncludesWorkBeforeTheNewMonth(t *testing.T) {
+	g := newGitHub(t, 1, "success", "pull_request")
+	g.private = true
+	start := time.Date(2026, 8, 31, 15, 0, 0, 0, time.UTC)
+	g.runs[0].CreatedAt, g.runs[0].StartedAt = start, start
+	g.runs[0].UpdatedAt = start.Add(10 * time.Minute)
+	get := g.withJobs(func(int) time.Duration { return 10 * time.Minute })
+	for cutoff, want := range map[string]float64{
+		"2026-09-01T01:00:00Z": 20, // one ten-minute Linux job in each of two workflows
+		"2026-09-01T16:00:00Z": 0,  // both jobs have left the rolling window
+	} {
+		code, out, _ := call(t, get, "--repo", "o/r", "--as-of", cutoff, "--json")
+		var got report
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatal(err)
+		}
+		if code != exitHealthy || len(got.Usage) != 1 || got.Usage[0].Minutes != 0 || got.Usage[0].LastDay != want {
+			t.Errorf("at %s: exit %d, usage %+v, want 0 this month and %g in the last day", cutoff, code, got.Usage, want)
+		}
+	}
+}
+
+func TestTheMonthIsCountedInUTC(t *testing.T) {
+	g := newGitHub(t, 1, "success", "pull_request")
+	g.private = true
+	call(t, g.get, "--repo", "o/r", "--as-of", "2026-09-01T01:00:00+02:00")
+	if !slices.ContainsFunc(g.asked, func(path string) bool {
+		return strings.Contains(path, url.QueryEscape("2026-07-31T18:00:00Z..2026-08-31T23:00:00Z"))
+	}) {
+		t.Errorf("asked %v", g.asked)
+	}
+}
+
+func TestBetweenCutsJobTime(t *testing.T) {
+	at := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
+	from := at.Add(-2 * time.Hour)
+	jobs := between([]citrend.Job{
+		{Ended: at},
+		{Started: from},
+		{Started: from.Add(-time.Hour), Ended: from},
+		{Started: from.Add(-time.Hour), Ended: from.Add(time.Minute)},
+		{Started: at.Add(-time.Minute), Ended: at.Add(time.Hour)},
+		{Started: at.Add(time.Minute), Ended: at.Add(time.Hour)},
+	}, from, at)
+	if len(jobs) != 2 || !jobs[0].Started.Equal(from) || !jobs[1].Ended.Equal(at) {
+		t.Errorf("jobs = %+v", jobs)
+	}
+}
+
+func TestMissingJobStartDoesNotBillTheWholeWindow(t *testing.T) {
+	g := newGitHub(t, 1, "success", "pull_request")
+	g.private = true
+	g.job.StartedAt = time.Time{}
+	code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--json")
+	var got report
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitHealthy || len(got.Usage) != 1 || got.Usage[0].Minutes != 0 || got.Usage[0].LastDay != 0 {
+		t.Errorf("exit %d, usage %+v, want zero minutes in both windows", code, got.Usage)
+	}
+}
+
 func writeFile(t *testing.T, body string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "file.json")
@@ -213,6 +503,75 @@ func writeFile(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return file
+}
+
+func TestRepeatedPrivateRepositoryIsCountedOnce(t *testing.T) {
+	file := writeFile(t, `{"repos":["o/R","O/r"]}`)
+	for source, value := range map[string]string{"--repo": "o/R,o/R", "--config": file} {
+		t.Run(source, func(t *testing.T) {
+			g := newGitHub(t, 48, "success", "pull_request")
+			g.private = true
+			// Once is below a third of the allowance. Counting it twice
+			// would put the account on course to run out.
+			code, out, _ := call(t, g.get, source, value, "--as-of", asOf, "--included-minutes", "30000", "--json")
+			var got report
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if code != exitHealthy || len(got.Account) != 0 || len(got.Repos) != 1 ||
+				len(got.Usage) != 1 || got.Usage[0].Repo != "o/R" || got.Usage[0].Minutes == 0 {
+				t.Errorf("exit %d, reports %d, usage %+v, account %+v", code, len(got.Repos), got.Usage, got.Account)
+			}
+		})
+	}
+}
+
+func TestConfigNamesTheRepositories(t *testing.T) {
+	g := newGitHub(t, 48, "success", "pull_request")
+	g.private = true
+	file := writeFile(t, `{"repos": ["o/a", "o/b"], "included_minutes": 3000}`)
+	_, out, _ := call(t, g.get, "--config", file, "--as-of", asOf)
+	for _, want := range []string{"o/a:", "o/b:", "[allowance]"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+}
+
+func TestZeroIncludedMinutesOverridesTheConfig(t *testing.T) {
+	g := newGitHub(t, 48, "success", "pull_request")
+	g.private = true
+	file := writeFile(t, `{"repos": ["o/a"], "included_minutes": 1}`)
+	if _, out, _ := call(t, g.get, "--config", file, "--as-of", asOf, "--included-minutes", "0"); strings.Contains(out, "[allowance]") {
+		t.Error(out)
+	}
+}
+
+func TestBadConfigIsUsage(t *testing.T) {
+	for _, body := range []string{
+		"", "{}", `{"repos": ["nope"]}`, `{"repo": ["o/r"]}`,
+		`{"repos":["o/r"],"included_minutes":-1}`,
+		`{"repos":["o/r"]} {}`, `{"repos":["o/r"]} trailing`,
+	} {
+		g := newGitHub(t, 0, "", "")
+		code, _, _ := call(t, g.get, "--config", writeFile(t, body))
+		if code != exitUsage || len(g.asked) != 0 {
+			t.Errorf("%q: exit %d, requests %v", body, code, g.asked)
+		}
+	}
+	if code, _, _ := call(t, nil, "--config", "/nonexistent"); code != exitUsage {
+		t.Errorf("missing file: exit %d, want %d", code, exitUsage)
+	}
+}
+
+func TestInvalidIncludedMinutesAreUsage(t *testing.T) {
+	for _, value := range []string{"-1", "-0.5", "NaN", "+Inf", "-Inf"} {
+		g := newGitHub(t, 0, "", "")
+		code, _, _ := call(t, g.get, "--repo", "o/r", "--included-minutes", value)
+		if code != exitUsage || len(g.asked) != 0 {
+			t.Errorf("--included-minutes %s: exit %d, requests %v", value, code, g.asked)
+		}
+	}
 }
 
 func TestActionsLogNeverShowsAPrivateRepository(t *testing.T) {
@@ -244,7 +603,7 @@ func TestActionsLogNeverShowsAPrivateRepository(t *testing.T) {
 func TestReadsEveryPageOfJobs(t *testing.T) {
 	get := func(_ context.Context, path string, out any) error {
 		size := 100
-		if strings.Contains(path, "&page=2") {
+		if strings.Contains(path, "&page=2&") {
 			size = 20
 		}
 		raw, err := json.Marshal(map[string]any{"total_count": 120, "jobs": slices.Repeat([]apiJob{{RunnerName: "r", CompletedAt: time.Now()}}, size)})
@@ -253,7 +612,7 @@ func TestReadsEveryPageOfJobs(t *testing.T) {
 		}
 		return json.Unmarshal(raw, out)
 	}
-	if jobs, err := (fetcher{get: get}).jobs(context.Background(), "o/r", 1); err != nil || len(jobs) != 120 {
+	if jobs, err := (fetcher{get: get}).jobs(context.Background(), "o/r", 1, "latest"); err != nil || len(jobs) != 120 {
 		t.Errorf("%d jobs, %v; want 120", len(jobs), err)
 	}
 }
@@ -356,6 +715,39 @@ func TestAPastMomentKnowsOnlyWhatWasKnownThen(t *testing.T) {
 	g.job.CompletedAt = g.job.CompletedAt.Add(time.Hour) // every run was still going
 	if code, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); code != exitHealthy {
 		t.Error(out)
+	}
+}
+
+func TestPublicUseIsFree(t *testing.T) {
+	g := newGitHub(t, 48, "success", "pull_request")
+	_, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf, "--included-minutes", "1", "--json")
+	if strings.Contains(out, "private_usage") || strings.Contains(out, "allowance") {
+		t.Error(out)
+	}
+}
+
+func TestSkipsDoNotHideAFailingJob(t *testing.T) {
+	g := newGitHub(t, 200, "skipped", "pull_request_review")
+	for i := range g.runs {
+		g.runs[i].CreatedAt = g.runs[0].CreatedAt.Add(time.Duration(i) * -10 * time.Minute)
+		if i >= 100 {
+			g.runs[i].Event, g.runs[i].Conclusion = "pull_request", []string{"failure", "success"}[i%2]
+		}
+	}
+	g.job.Conclusion = "failure"
+	if _, out, _ := call(t, g.get, "--repo", "o/r", "--as-of", asOf); !strings.Contains(out, "[failing] ci.yml: test failed first") {
+		t.Error(out)
+	}
+}
+
+func TestSkipsDoNotHideASlowWorkflow(t *testing.T) {
+	g := newGitHub(t, 160, "skipped", "pull_request_review")
+	for i := 100; i < len(g.runs); i++ {
+		g.runs[i].Event, g.runs[i].Conclusion = "pull_request", "success"
+	}
+	call(t, g.get, "--repo", "o/r", "--as-of", asOf)
+	if jobs := slices.DeleteFunc(g.asked, func(path string) bool { return !strings.Contains(path, "/jobs?") }); len(jobs) < 60 {
+		t.Errorf("read the jobs of %d runs, want the 60 that succeeded", len(jobs))
 	}
 }
 

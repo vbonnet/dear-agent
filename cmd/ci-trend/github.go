@@ -21,7 +21,9 @@ const (
 	pageSize = 100 // GitHub's largest page
 	parallel = 8   // requests at once
 	oldRuns  = 20  // runs read for the comparison with months ago
-	sampled  = 30  // runs of any outcome read for cancelled time
+	sampled  = 30  // runs of any outcome read for cancelled time, and for billed time
+	// reachable is how many runs GitHub lists for one question.
+	reachable = 1000
 	// longestJob is GitHub's limit for a job on its own machines.
 	longestJob = 6 * time.Hour
 	// slowEnough is the run time below which a workflow's speed is not worth
@@ -55,6 +57,23 @@ func ghGet(ctx context.Context, path string, out any) error {
 		return fmt.Errorf("gh api %s: %w: %s", path, err, strings.TrimSpace(stderr.String()))
 	}
 	return json.Unmarshal(body, out)
+}
+
+// once remembers the answers, because the time a run used is read for a speed
+// rule and for the included time.
+func once(get getFunc) getFunc {
+	var seen sync.Map
+	return func(ctx context.Context, path string, out any) error {
+		if body, ok := seen.Load(path); ok {
+			return json.Unmarshal(body.(json.RawMessage), out)
+		}
+		var body json.RawMessage
+		if err := get(ctx, path, &body); err != nil {
+			return err
+		}
+		seen.Store(path, body)
+		return json.Unmarshal(body, out)
+	}
 }
 
 type apiRun struct {
@@ -109,11 +128,12 @@ type apiJob struct {
 	CompletedAt time.Time `json:"completed_at"`
 }
 
-// fetched is one repository's runs.
+// fetched is one repository's runs, and what it used if it is private.
 type fetched struct {
 	input   citrend.Input
 	private bool
-	missed  int // runs whose jobs could not be read
+	used    citrend.Usage // this month, estimated from a sample
+	missed  int           // runs whose jobs could not be read
 }
 
 type fetcher struct {
@@ -170,6 +190,12 @@ func (f fetcher) repo(ctx context.Context, repo string) (fetched, error) {
 		}
 		res.input.Runs = append(res.input.Runs, parts[i].runs...)
 		res.missed += parts[i].missed
+	}
+	if meta.Private {
+		// A workflow that was switched off this month has used time all the same.
+		if err := f.billed(ctx, &res, workflows); err != nil {
+			return fetched{}, err
+		}
 	}
 	return res, nil
 }
@@ -253,7 +279,7 @@ func (f fetcher) measure(ctx context.Context, repo, path string, runs map[int64]
 	each(len(ids), func(i int) {
 		r := convert(runs[ids[i]], path)
 		if wanted[ids[i]] {
-			jobs, err := f.jobs(ctx, repo, ids[i])
+			jobs, err := f.jobs(ctx, repo, ids[i], "latest")
 			if err != nil {
 				mu.Lock()
 				out.missed++
@@ -382,6 +408,117 @@ func (r apiRun) attemptStart() time.Time {
 	return r.StartedAt
 }
 
+// billed adds up what the workflows of a repository used this month.
+func (f fetcher) billed(ctx context.Context, res *fetched, workflows []apiWorkflow) error {
+	used := make([]citrend.Usage, len(workflows))
+	errs := make([]error, len(workflows))
+	each(len(used), func(i int) { used[i], errs[i] = f.usage(ctx, res.input.Repo, workflows[i].ID) })
+	for _, u := range used {
+		res.used.Minutes += u.Minutes
+		res.used.LastDay += u.LastDay
+	}
+	return errors.Join(errs...)
+}
+
+// usage estimates what a workflow used this month and in the last 24 hours.
+func (f fetcher) usage(ctx context.Context, repo string, workflow int64) (citrend.Usage, error) {
+	monthStart := time.Date(f.now.Year(), f.now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	dayStart := f.now.Add(-24 * time.Hour)
+	month, hasRuns, err := f.spent(ctx, repo, workflow, monthStart)
+	// A zero estimate can miss billed runs. Only an empty search covering
+	// the entire rolling day makes the second search unnecessary.
+	if err != nil || (!hasRuns && !dayStart.Before(monthStart)) {
+		return citrend.Usage{}, err
+	}
+	day, _, err := f.spent(ctx, repo, workflow, dayStart)
+	return citrend.Usage{Minutes: month, LastDay: day}, err
+}
+
+// spent estimates what a workflow used since from: the mean billed time of a
+// sample, times the number of runs. Runs that skipped, still wait or never got
+// a machine are in the sample too, at zero. The sample comes from the newest,
+// the middle and the oldest runs, because what a run costs changes. It misses a
+// run of an earlier month that somebody starts again. The boolean reports
+// whether the search found any runs, regardless of their estimated cost.
+func (f fetcher) spent(ctx context.Context, repo string, workflow int64, from time.Time) (float64, bool, error) {
+	var page runPage
+	var runs []apiRun
+	created := from.Add(-longestJob) // such a run may still have worked after from
+	span := url.QueryEscape(created.UTC().Format(time.RFC3339) + ".." + f.now.UTC().Format(time.RFC3339))
+	read := func(n int) error {
+		page.Runs = nil
+		err := f.get(ctx, fmt.Sprintf("repos/%s/actions/workflows/%d/runs?per_page=%d&page=%d&created=%s", repo, workflow, pageSize, n, span), &page)
+		runs = append(runs, page.Runs...)
+		return err
+	}
+	if err := read(1); err != nil {
+		return 0, false, err
+	}
+	total := page.Total
+	last := (min(total, reachable) + pageSize - 1) / pageSize
+	for _, n := range slices.Compact([]int{(last + 1) / 2, last}) {
+		if n <= 1 {
+			continue
+		}
+		if err := read(n); err != nil {
+			return 0, false, err
+		}
+	}
+	minutes, err := f.sample(ctx, repo, runs, total, from)
+	return minutes, total > 0, err
+}
+
+// sample reads the jobs of some of the runs, and returns their mean billed time
+// since from, times total.
+func (f fetcher) sample(ctx context.Context, repo string, runs []apiRun, total int, from time.Time) (float64, error) {
+	sum, read, missed := 0.0, 0, 0
+	for _, r := range spread(runs, sampled) {
+		filter := "latest"
+		if r.Attempt > 1 {
+			filter = "all" // every attempt used time
+		}
+		jobs, err := f.jobs(ctx, repo, r.ID, filter)
+		if err != nil {
+			missed++
+			continue
+		}
+		read++
+		// These jobs have a runner. Count work through the cutoff for a
+		// running job in this billing sample only. The outcome is still open.
+		for i, job := range jobs {
+			if !job.Started.IsZero() && job.Ended.IsZero() && job.Conclusion == "" {
+				jobs[i].Ended = f.now
+			}
+		}
+		sum += citrend.Run{Jobs: between(jobs, from, f.now)}.Billed()
+	}
+	if missed > read {
+		return 0, fmt.Errorf("%s: could not read the jobs of %s", repo, runCount(missed))
+	}
+	return sum / float64(max(read, 1)) * float64(total), nil
+}
+
+// between leaves out the job time before from and after to.
+func between(jobs []citrend.Job, from, to time.Time) []citrend.Job {
+	var out []citrend.Job
+	for _, j := range jobs {
+		// Clipping a missing start to the window would invent billed time.
+		if j.Started.IsZero() || j.Ended.IsZero() {
+			continue
+		}
+		if j.Started.Before(from) {
+			j.Started = from
+		}
+		if j.Ended.After(to) {
+			j.Ended = to
+		}
+		if j.Started.Before(j.Ended) {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
 // isSlow reports whether runs that ended this way usually take long enough to
 // be worth reading. GitHub touches old runs, which makes them look slow; that
 // only costs requests.
@@ -409,14 +546,15 @@ func spread(runs []apiRun, n int) []apiRun {
 	return out
 }
 
-func (f fetcher) jobs(ctx context.Context, repo string, id int64) ([]citrend.Job, error) {
+// jobs reads a run's jobs; filter "all" adds those of earlier attempts.
+func (f fetcher) jobs(ctx context.Context, repo string, id int64, filter string) ([]citrend.Job, error) {
 	var list []apiJob
 	for n := 1; ; n++ {
 		var page struct {
 			Total int      `json:"total_count"`
 			Jobs  []apiJob `json:"jobs"`
 		}
-		if err := f.get(ctx, fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=%d&page=%d", repo, id, pageSize, n), &page); err != nil {
+		if err := f.get(ctx, fmt.Sprintf("repos/%s/actions/runs/%d/jobs?per_page=%d&page=%d&filter=%s", repo, id, pageSize, n, filter), &page); err != nil {
 			return nil, err
 		}
 		list = append(list, page.Jobs...)

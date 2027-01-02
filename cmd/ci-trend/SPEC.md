@@ -23,14 +23,24 @@ It shares the absence-probe contract that `pkg/absencealarm/SPEC.md` owns: exit
 
 **CTC-05** When a workflow's usual success takes under three minutes, the command shall not request jobs for speed comparisons.
 
+**CTC-06** When a repository is private, the command shall estimate this month's billed time from a sample of all its runs; a public one runs for free.
+
 **CTC-07** When reading runs, the command shall only send requests that change nothing.
+
+**CTC-08** When `--config` is given, the command shall take the repositories and the included minutes from that file, and shall exit 3 when the file is invalid.
 
 **CTC-09** When it runs in GitHub Actions and a repository is private, the command shall exit 3 without naming it or reading its runs.
 
 ## What stays out of this repository
 
 This repository is public. It holds the rules and the code, never the list of
-repositories to watch, their figures, or a report.
+repositories to watch, their figures, or a report. The list is a `--config`
+file in a private repository, as `infra/repos.auto.tfvars.example` already
+asks of the repository inventory:
+
+```json
+{"repos": ["owner/name", "owner/other"], "included_minutes": 2000}
+```
 
 ## Where to run it
 
