@@ -1,6 +1,6 @@
 # CRAP Lens Library Specification
 
-<!-- Last audited at: 2026-08-20 -->
+<!-- Last audited at: 2027-01-02 -->
 
 **Version:** 1.0
 **Status:** Baseline
@@ -21,7 +21,13 @@ already hard-gating. Packages that ship no test files belong to the `zero-test`
 scan in `cmd/structural-health`. This library deliberately duplicates none of
 them.
 
-The library is advisory by construction. It reports and never blocks, and it
+It has one other caller. `gocyclo` puts its finding on a function's `func` line,
+and `new-from-merge-base` keeps only findings on changed lines, so an edit
+inside the body can take a function past the limit unseen. `FindGrowth` closes
+that gap for `tools/complexity-growth`, which does block, and it shares this
+library's counting so that the two can't disagree about a function.
+
+The CRAP report is advisory by construction. It reports and never blocks, and it
 distinguishes coverage it could not measure from coverage it measured as zero,
 because several packages in this module require a live tmux socket, a Dolt
 server, or a container runtime.
@@ -64,13 +70,21 @@ server, or a container runtime.
 
 **CRAPLENS-12** When a report is rendered, the system shall bound each list, disclose any truncation, state that the signal cannot fail a check, and name the gates that own discarded error returns and raw complexity.
 
+**CRAPLENS-19** When a change makes a function that existed at the merge base more complex and leaves it over the limit, the system shall report the function's file, line, name, and complexity before and after.
+
+**CRAPLENS-20** When no head revision is given to the growth check, the system shall compare the working tree, including uncommitted edits.
+
+**CRAPLENS-21** When a function's declaration carries a `//nolint` directive that silences `gocyclo`, or the merge base does not have the function, the system shall leave it out of the growth findings, because the directive already holds a written reason and `gocyclo` reports new functions.
+
+**CRAPLENS-22** When the growth check cannot read either version from Git, the system shall return an error rather than an empty result.
+
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/root_lifecycle_command_guardrails.feature`
-- No BDD change, with reason: this is a private analysis library with no cross-harness or user-visible surface, so a Gherkin scenario would restate the deterministic package tests without adding evidence. CRAPLENS-01 through CRAPLENS-18 are proven by the `internal/craplens` package tests: scoring and the end-to-end runs against throwaway repositories in `craplens_test.go` and `analyze_edges_test.go`; diff parsing, file exclusion, and checkout state in `diff_test.go`; complexity counting in `complexity_test.go`, with `gocyclo` parity in `parity_manual_test.go`; profile parsing and function coverage in `coverage_test.go`; and rendering in `render_test.go`.
+- No BDD change, with reason: this is a private analysis library with no cross-harness or user-visible surface, so a Gherkin scenario would restate the deterministic package tests without adding evidence. CRAPLENS-01 through CRAPLENS-22 are proven by the `internal/craplens` package tests: scoring and the end-to-end runs against throwaway repositories in `craplens_test.go` and `analyze_edges_test.go`; diff parsing, file exclusion, and checkout state in `diff_test.go`; complexity counting in `complexity_test.go`, with `gocyclo` parity in `parity_manual_test.go`; profile parsing and function coverage in `coverage_test.go`; rendering in `render_test.go`; and `FindGrowth` in `growth_test.go`.
 
 ## Test Traceability
 
 - Unit package: `internal/craplens`
-- Command wrapper: `tools/crap-lint`
-- Consumer: `.github/workflows/pr-size-scope.yml`
+- Command wrappers: `tools/crap-lint` and `tools/complexity-growth`
+- Consumers: `.github/workflows/pr-size-scope.yml`, `.github/workflows/ci.yml`, and `scripts/preflight.sh`

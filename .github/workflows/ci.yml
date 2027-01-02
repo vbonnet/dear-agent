@@ -241,6 +241,15 @@ jobs:
           # shared 10 GB Actions cache that main's hot path depends on.
           skip-save-cache: ${{ github.event_name != 'push' }}
 
+      - name: Complexity growth
+        # The linter above reports only on changed lines, and gocyclo's finding
+        # sits on the func line, so it can't see a function that grew inside its
+        # body. The base follows the linter's: HEAD~1 on a push, else origin/main.
+        if: matrix.shard == 2
+        env:
+          BASE: ${{ github.event_name == 'push' && 'HEAD~1' || 'origin/main' }}
+        run: go run ./tools/complexity-growth -base "$BASE" -head HEAD
+
       - name: Save this shard's Go cache
         # Never from a PR: only main's caches are visible to every PR, and the
         # repository has 10 GB for all of them. A daily refresh, and one more
