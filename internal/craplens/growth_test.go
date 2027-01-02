@@ -212,6 +212,12 @@ func TestGrowthFollowsAFileToAnotherPackage(t *testing.T) {
 		"the other package had a G": {[]changedFile{
 			{"p/a.go", "q/a.go", src(f), src(f)}, {"q/b.go", "q/b.go", src(g), src(g, funcWith("small", 2))},
 		}, ""},
+		"G is copied, and both are simpler": {[]changedFile{
+			{"p/a.go", "q/a.go", src(f, g), src(funcWith("G", 16))}, {"p/b.go", "p/b.go", src(), src(funcWith("G", 17))},
+		}, "q/a.go G 0>17"},
+		"F moves on as another F moves in": {[]changedFile{
+			{"p/a.go", "q/a.go", src(f), src(f)}, {"q/c.go", "r/c.go", src(funcWith("F", 5)), src(funcWith("F", 5))},
+		}, ""},
 		"G grows on the way": {[]changedFile{{"p/a.go", "q/a.go", src(f, g), src(f, grown)}}, "q/a.go G 19>21"},
 	} {
 		var got []string
