@@ -2,6 +2,7 @@ package citrend
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -280,6 +281,73 @@ func TestFailingIncludesTheSeventhDay(t *testing.T) {
 	wantKinds(t, evaluate(runs...), "")
 }
 
+// failFirst makes the named job fail in every second run, from the given one on.
+func failFirst(runs []Run, from int, name string) {
+	for i := from; i < len(runs); i += 2 {
+		runs[i].Conclusion = "failure"
+		runs[i].Jobs[0].Name, runs[i].Jobs[0].Conclusion = name, "failure"
+	}
+}
+
+func TestFailingReportsEachJobOnce(t *testing.T) {
+	for _, tc := range []struct{ push, pull, want string }{
+		{"lint", "test", "failing,failing"},
+		{"test", "test", "failing"},
+	} {
+		push, pull := history(20, steady(1)), history(20, steady(1))
+		for i := range push {
+			push[i].Event, push[i].ID = "push", push[i].ID+1000
+		}
+		failFirst(push, 1, tc.push)
+		failFirst(pull, 1, tc.pull)
+		rep := evaluate(append(push, pull...)...)
+		wantKinds(t, rep, tc.want)
+		for i, name := range []string{tc.pull, tc.push}[:len(rep.Findings)] {
+			if !strings.HasPrefix(rep.Findings[i].Summary, name+" failed first in 10 of its last 20") {
+				t.Errorf("finding %d = %q, want job %s", i, rep.Findings[i].Summary, name)
+			}
+		}
+	}
+}
+
+func TestFailingSettlesATieByName(t *testing.T) {
+	runs := history(40, steady(1))
+	failFirst(runs, 1, "b")
+	for i := 1; i < len(runs); i += 4 {
+		runs[i].Jobs[0].Name = "a"
+	}
+	rep := evaluate(runs...)
+	wantKinds(t, rep, "failing")
+	if !strings.HasPrefix(rep.Findings[0].Summary, "a failed first in 10 of its last 40") {
+		t.Errorf("summary = %q", rep.Findings[0].Summary)
+	}
+}
+
+func TestFailingLooksAtTheNewestHundredOfATrigger(t *testing.T) {
+	runs := history(160, steady(1))
+	failFirst(runs, 100, "test") // 30 of 160, but none of the newest hundred
+	wantKinds(t, evaluate(runs...), "")
+	failFirst(runs[:100], 70, "test") // 15 of the newest hundred
+	wantKinds(t, evaluate(runs...), "failing")
+}
+
+func TestBrokenHidesFailing(t *testing.T) {
+	runs := history(20, steady(1))
+	failFirst(runs, 0, "test")
+	failFirst(runs, 1, "test")
+	wantKinds(t, evaluate(runs...), "broken")
+	runs[0].Conclusion, runs[0].Jobs[0].Conclusion = "success", "success"
+	wantKinds(t, evaluate(runs...), "failing")
+}
+
+func TestFailingCountsAJobInAPassingRun(t *testing.T) {
+	runs := history(20, steady(1))
+	for i := range 8 {
+		runs[i].Jobs[0].Conclusion = "failure" // the workflow lets it fail
+	}
+	wantKinds(t, evaluate(runs...), "failing")
+}
+
 func TestManySeparateFailuresAreNormal(t *testing.T) {
 	runs := history(40, steady(1))
 	for i := range runs {
@@ -365,6 +433,16 @@ func TestNeverRuns(t *testing.T) {
 	wantKinds(t, evaluate(append(skips, ran)...), "")
 }
 
+func TestSkipsDoNotHideAnOverdueSchedule(t *testing.T) {
+	runs := outcome(50, "skipped", "issue_comment", many)
+	for i := range 3 {
+		r := build(int64(i), time.Duration(31+i)*24*time.Hour, 1)
+		r.Event, r.Branch = "schedule", "main"
+		runs = append(runs, r)
+	}
+	wantKinds(t, evaluate(runs...), "overdue,never-runs")
+}
+
 func TestNeverRunsNeedsFiftySkipsWithinBaseAge(t *testing.T) {
 	skips := outcome(50, "skipped", "issue_comment", many)
 	wantKinds(t, evaluate(skips[:49]...), "")
@@ -431,6 +509,30 @@ func TestAllowanceProjectsTheMonthlyPaceAfterAQuietDay(t *testing.T) {
 	f, ok := Allowance([]Usage{{Repo: "a", Minutes: 1200, LastDay: 24}}, at, 3000)
 	if !ok || f.Kind != KindAllowance || f.Now != 3600 || f.Before != 3000 {
 		t.Errorf("Allowance() = %+v, %t, want a 3600-minute forecast against 3000 included", f, ok)
+	}
+}
+
+func TestAllowanceLimits(t *testing.T) {
+	const included = 3000
+	for _, tc := range []struct {
+		name     string
+		at       time.Time
+		used     float64
+		forecast float64 // zero for no finding
+	}{
+		// Half an hour counts as a whole one, or the pace would be twice as high.
+		{"first hour", time.Date(2026, time.June, 1, 0, 30, 0, 0, time.UTC), 1000, 1000 + 1000*719.5},
+		{"exactly a third", time.Date(2026, time.June, 6, 0, 0, 0, 0, time.UTC), 1000, 6000},
+		{"less than a third", time.Date(2026, time.June, 6, 0, 0, 0, 0, time.UTC), 999, 0},
+		{"exactly enough", time.Date(2026, time.June, 16, 0, 0, 0, 0, time.UTC), 1500, 0},
+		{"just too much", time.Date(2026, time.June, 16, 0, 0, 0, 0, time.UTC), 1501, 3002},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ok := Allowance([]Usage{{Repo: "a", Minutes: tc.used}}, tc.at, included)
+			if ok != (tc.forecast > 0) || math.Abs(f.Now-tc.forecast) > 0.01 {
+				t.Errorf("forecast %v, %t, want %v", f.Now, ok, tc.forecast)
+			}
+		})
 	}
 }
 

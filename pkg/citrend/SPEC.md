@@ -43,9 +43,9 @@ evaluation a day, for June 20 to September 20 and December 8 to 29, 2026.
 
 **CITREND-03** When GitHub refused to start every run of the row, or the newest failure never got a machine, the package shall say so, because neither leaves a log to read.
 
-**CITREND-04** When the same job failed first on eight or more branches and in at least 15% of the finished runs of one trigger, the package shall report it as `failing`.
+**CITREND-04** When the same job failed first on eight or more branches and in at least 15% of the finished runs of one trigger, the package shall report it as `failing`, once for each such job, unless the workflow is `broken`. The job counts whether or not its run failed with it.
 
-**CITREND-05** When a workflow only skipped for thirty days and its newest runs number at least fifty, the package shall report it as `never-runs`.
+**CITREND-05** When a workflow only skipped for thirty days and its newest runs number at least fifty, the package shall report it as `never-runs`, and shall still judge its schedule.
 
 **CITREND-06** When a schedule has been silent for more than twice its usual gap plus a day, the package shall report it as `overdue`; a run that has not ended yet shows that the schedule fired.
 

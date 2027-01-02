@@ -181,7 +181,7 @@ func Evaluate(in Input, cfg Config) Report {
 		w := workflow{path: path, started: runs, runs: done, in: in, cfg: cfg}
 		rep.Findings = append(rep.Findings, w.outcomes()...)
 	}
-	slices.SortFunc(rep.Findings, func(a, b Finding) int {
+	slices.SortStableFunc(rep.Findings, func(a, b Finding) int {
 		return cmp.Or(
 			cmp.Compare(slices.Index(kindOrder, a.Kind), slices.Index(kindOrder, b.Kind)),
 			cmp.Compare(a.Workflow, b.Workflow))

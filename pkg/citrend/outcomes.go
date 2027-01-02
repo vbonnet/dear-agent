@@ -16,13 +16,13 @@ func (w workflow) outcomes() []Finding {
 	month := w.runs[:w.within(w.runs, w.cfg.BaseAge)]
 	var out []Finding
 	if f, ok := w.idle(); ok {
-		return []Finding{f}
-	}
-	if f, ok := w.broken(month); ok {
 		out = append(out, f)
-	} else if f, ok := w.failingByEvent(month); ok {
+	} else if f, ok := w.broken(month); ok {
 		out = append(out, f)
+	} else {
+		out = append(out, w.failingByEvent(month)...)
 	}
+	// Skips on one trigger say nothing about a schedule that stopped.
 	if f, ok := w.overdue(); ok {
 		out = append(out, f)
 	}
@@ -115,26 +115,32 @@ func (w workflow) broken(month []Run) (Finding, bool) {
 }
 
 // failingByEvent judges each trigger by itself. A workflow can pass without
-// doing anything on one trigger, which would hide its failures on another.
-func (w workflow) failingByEvent(month []Run) (Finding, bool) {
+// doing anything on one trigger, which would hide its failures on another. A job
+// that fails on several triggers is reported once, for the first by name.
+func (w workflow) failingByEvent(month []Run) []Finding {
 	byEvent := map[string][]Run{}
 	for _, r := range month {
 		if finished(r) && w.age(r) <= w.cfg.RecentAge && len(byEvent[r.Event]) < newest {
 			byEvent[r.Event] = append(byEvent[r.Event], r)
 		}
 	}
+	var out []Finding
+	reported := map[string]bool{}
 	for _, event := range slices.Sorted(maps.Keys(byEvent)) {
-		if f, ok := w.failing(byEvent[event]); ok {
-			return f, true
+		if job, f := w.failing(byEvent[event]); job != "" && !reported[job] {
+			reported[job] = true
+			out = append(out, f)
 		}
 	}
-	return Finding{}, false
+	return out
 }
 
 // failing looks for one job that fails on many branches while others pass: a
 // shared cause, not many separate mistakes. A run counts for the job that
-// failed first, because a job that sums up the others always fails with them.
-func (w workflow) failing(runs []Run) (Finding, bool) {
+// failed first, because a job that sums up the others always fails with them. It
+// counts in a run that passed too, when the workflow lets that job fail. The
+// result names the job, or is empty when there is none.
+func (w workflow) failing(runs []Run) (string, Finding) {
 	type tally struct {
 		runs     int
 		branches map[string]bool
@@ -164,14 +170,14 @@ func (w workflow) failing(runs []Run) (Finding, bool) {
 		}
 	}
 	if worst == "" {
-		return Finding{}, false
+		return "", Finding{}
 	}
 	t := jobs[worst]
-	return Finding{
+	return worst, Finding{
 		Kind: KindFailing, Workflow: w.path, Example: t.last.ID,
 		Summary: fmt.Sprintf("%s failed first in %d of its last %d finished runs, on %s", worst, t.runs, len(runs), plural(len(t.branches), "branch")),
 		Next:    "Compare two failures from different branches. The same message on both means one shared cause.",
-	}, true
+	}
 }
 
 func firstFailure(r Run) string {
