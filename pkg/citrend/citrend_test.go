@@ -335,12 +335,16 @@ func TestQueueRequiresObservedWait(t *testing.T) {
 }
 
 func TestQueue(t *testing.T) {
-	runs := history(20, steady(10))
+	runs := history(60, steady(10))
 	for i := range runs {
-		runs[i].Jobs = append(runs[i].Jobs, job("mac", Mac, runs[i].Created, 13, 1))
+		wait := 0.0
+		if i < 20 {
+			wait = 13
+		}
+		runs[i].Jobs = append(runs[i].Jobs, job("mac", Mac, runs[i].Created, wait, 1))
 	}
 	rep := evaluate(runs...)
-	wantKinds(t, rep, "queue")
+	wantKinds(t, rep, "queue") // the jobs take as long as before, so nothing is slower
 	if !strings.Contains(rep.Findings[0].Summary, "for mac") {
 		t.Errorf("summary = %q", rep.Findings[0].Summary)
 	}
@@ -410,6 +414,17 @@ func TestCancelledTimeNeedsBothSides(t *testing.T) {
 			t.Errorf("missing %s timings, cancellation share = %s, want %s (error %v)", tt.missing, got, tt.want, err)
 		}
 	}
+}
+
+func TestCancelledTimeNeedsTwentyMeasuredRuns(t *testing.T) {
+	runs := history(20, steady(10))
+	for i := range runs {
+		if i%2 == 0 {
+			runs[i].Conclusion = "cancelled"
+		}
+	}
+	wantKinds(t, evaluate(runs[:19]...), "")
+	wantKinds(t, evaluate(runs...), "cancelled")
 }
 
 func TestCancelledTime(t *testing.T) {
