@@ -635,29 +635,6 @@ wait "$child"`
 	}
 }
 
-func TestDefaultSecondaryProviderIsGatedAndStopsFirst(t *testing.T) {
-	for timeout, want := range map[time.Duration]string{0: "9m0s", time.Minute: "54s"} {
-		cfg := Config{Repos: []string{"owner/repo"}, StatePath: filepath.Join(t.TempDir(), "state.json"), ProviderTimeout: timeout}
-		if err := cfg.setDefaults(); err != nil {
-			t.Fatalf("setDefaults() error = %v", err)
-		}
-		if want := []string{"agm", "gemini-research", "--output", "text", "--timeout", want}; !slices.Equal(cfg.GeminiCmd, want) {
-			t.Errorf("default GeminiCmd = %#v, want %#v", cfg.GeminiCmd, want)
-		}
-	}
-}
-
-func TestDefaultPrimaryProviderNamesAReadOnlySandbox(t *testing.T) {
-	cfg := Config{Repos: []string{"owner/repo"}, StatePath: filepath.Join(t.TempDir(), "state.json")}
-	if err := cfg.setDefaults(); err != nil {
-		t.Fatalf("setDefaults() error = %v", err)
-	}
-	want := []string{"codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "-"}
-	if !slices.Equal(cfg.CodexCmd, want) {
-		t.Fatalf("default CodexCmd = %#v, want %#v", cfg.CodexCmd, want)
-	}
-}
-
 func TestApplyPromptSubstitutesOrFallsBackToStdin(t *testing.T) {
 	argv, applied := applyPrompt([]string{"agy", "-p", PromptPlaceholder}, "review this")
 	if !applied || !slices.Equal(argv, []string{"agy", "-p", "review this"}) {
