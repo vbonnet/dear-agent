@@ -315,60 +315,79 @@ func PlanJob(
 		return ActionNone, StatusSnoozed, fmt.Sprintf("snoozed until %s: %s", sn.Until.Format(time.RFC3339), sn.Reason)
 	}
 
-	// RL-01: missing binary check
-	if job.BinaryPath != "" && !host.FileExists(job.BinaryPath) {
-		if len(job.InstallCmd) > 0 {
-			return ActionReinstall, StatusUnhealthy, fmt.Sprintf("binary %s does not exist on disk", job.BinaryPath)
-		}
+	// RL-01: a binary that is gone can come back only if the job says how to
+	// install it.
+	if job.BinaryPath != "" && len(job.InstallCmd) > 0 && !host.FileExists(job.BinaryPath) {
+		return ActionReinstall, StatusUnhealthy, fmt.Sprintf("binary %s does not exist on disk", job.BinaryPath)
 	}
 
-	// Launchd checks
 	if job.LaunchdLabel != "" {
-		info, loaded := launchdJobs[job.LaunchdLabel]
-		// RL-02, RL-06: unloaded launchd job
-		if !loaded {
-			return ActionBootstrap, StatusUnhealthy, fmt.Sprintf("launchd job %s is not loaded", job.LaunchdLabel)
-		}
-		// RL-03: exit code 78 (EX_CONFIG) or -9 (SIGKILL / code signing mismatch)
-		if info.Status == 78 || info.Status == -9 {
-			return ActionBootstrap, StatusUnhealthy, fmt.Sprintf("launchd job %s exited with status %d (LWCR/codesigning issue)", job.LaunchdLabel, info.Status)
-		}
-		// The absence-alarm heartbeat is also the liveness observation for the
-		// process that owns the pulse-truth source. Missing or stale source data
-		// is conclusive for that owner alone; every downstream pulse remains
-		// unavailable and cannot trigger remediation (RL-54).
-		if job.Pulse == AbsenceAlarmHeartbeatPulse && pulseSource.RequiresRecovery() {
-			return ActionKickstart, StatusUnhealthy, fmt.Sprintf(
-				"pulse truth source %q is %s", job.Pulse, pulseSource)
-		}
-		// RL-04: an alarming activity pulse means the scheduled work is not
-		// happening. A structural pulse duplicates the launchd-loaded predicate
-		// already observed above; its older or unavailable result must not
-		// overrule the current direct launchd snapshot (RL-52).
-		if job.Pulse != "" && !job.PulseIsStructural && truth.Alarming(job.Pulse) {
-			reason := fmt.Sprintf("launchd job %s is loaded but pulse %q is alarming", job.LaunchdLabel, job.Pulse)
-			if d := truth.AbsentFor(job.Pulse, now); d > 0 {
-				reason += fmt.Sprintf(" (absent for %s)", d.Round(time.Minute))
-			}
-			return ActionKickstart, StatusUnhealthy, reason
-		}
-		// RL-24: a current, admissibly dated pulse is authoritative proof of life and outranks
-		// the last exit status. Periodic jobs report findings through their
-		// exit code by design -- absence-alarm exits 1 whenever any pulse is
-		// absent -- so treating a non-zero exit as a wedge restarts a healthy
-		// monitor every tick precisely when it is doing its job. Only fall
-		// through to the exit-status heuristic when no pulse vouches for it.
-		if job.Pulse != "" && !job.PulseIsStructural && truth.CurrentPresent(job.Pulse, now) {
-			return ActionNone, StatusHealthy, fmt.Sprintf("pulse %q is present", job.Pulse)
-		}
-		// RL-04 (continued): non-zero exit when not running and no pulse
-		// evidence either way.
-		if info.PID == 0 && info.Status != 0 {
-			return ActionKickstart, StatusUnhealthy, fmt.Sprintf("launchd job %s is not running and last exited %d with no pulse evidence", job.LaunchdLabel, info.Status)
-		}
+		return planLaunchdJob(job, truth, pulseSource, launchdJobs, now)
 	}
-
 	return ActionNone, StatusHealthy, "job is healthy"
+}
+
+// planLaunchdJob plans for a job that launchd runs. The cases are in order of
+// authority: what launchd itself reports, then what the job's pulse proves,
+// then the last exit status.
+func planLaunchdJob(
+	job Job,
+	truth PulseTruth,
+	pulseSource PulseSourceStatus,
+	launchdJobs map[string]LaunchdJobInfo,
+	now time.Time,
+) (ActionType, RecoveryStatus, string) {
+	info, loaded := launchdJobs[job.LaunchdLabel]
+	// A structural pulse only repeats the launchd-loaded observation below, so
+	// an older or unavailable one must not overrule it (RL-43, RL-52).
+	activityPulse := job.Pulse != "" && !job.PulseIsStructural
+
+	switch {
+	// RL-02, RL-06: unloaded launchd job
+	case !loaded:
+		return ActionBootstrap, StatusUnhealthy, fmt.Sprintf("launchd job %s is not loaded", job.LaunchdLabel)
+
+	// RL-03: exit code 78 (EX_CONFIG) or -9 (SIGKILL / code signing mismatch)
+	case info.Status == 78 || info.Status == -9:
+		return ActionBootstrap, StatusUnhealthy, fmt.Sprintf("launchd job %s exited with status %d (LWCR/codesigning issue)", job.LaunchdLabel, info.Status)
+
+	// The absence-alarm heartbeat is also the liveness observation for the
+	// process that owns the pulse-truth source. Missing or stale source data
+	// is conclusive for that owner alone; every downstream pulse remains
+	// unavailable and cannot trigger remediation (RL-54).
+	case job.Pulse == AbsenceAlarmHeartbeatPulse && pulseSource.RequiresRecovery():
+		return ActionKickstart, StatusUnhealthy, fmt.Sprintf("pulse truth source %q is %s", job.Pulse, pulseSource)
+
+	// RL-04: an alarming activity pulse means the scheduled work is not
+	// happening.
+	case activityPulse && truth.Alarming(job.Pulse):
+		return ActionKickstart, StatusUnhealthy, alarmReason(job, truth, now)
+
+	// RL-24: a current, admissibly dated pulse is authoritative proof of life and outranks
+	// the last exit status. Periodic jobs report findings through their
+	// exit code by design -- absence-alarm exits 1 whenever any pulse is
+	// absent -- so treating a non-zero exit as a wedge restarts a healthy
+	// monitor every tick precisely when it is doing its job. Only fall
+	// through to the exit-status heuristic when no pulse vouches for it.
+	case activityPulse && truth.CurrentPresent(job.Pulse, now):
+		return ActionNone, StatusHealthy, fmt.Sprintf("pulse %q is present", job.Pulse)
+
+	// RL-04 (continued): non-zero exit when not running and no pulse
+	// evidence either way.
+	case info.PID == 0 && info.Status != 0:
+		return ActionKickstart, StatusUnhealthy, fmt.Sprintf("launchd job %s is not running and last exited %d with no pulse evidence", job.LaunchdLabel, info.Status)
+	}
+	return ActionNone, StatusHealthy, "job is healthy"
+}
+
+// alarmReason says which pulse is alarming and, when that is known, for how
+// long.
+func alarmReason(job Job, truth PulseTruth, now time.Time) string {
+	reason := fmt.Sprintf("launchd job %s is loaded but pulse %q is alarming", job.LaunchdLabel, job.Pulse)
+	if d := truth.AbsentFor(job.Pulse, now); d > 0 {
+		reason += fmt.Sprintf(" (absent for %s)", d.Round(time.Minute))
+	}
+	return reason
 }
 
 // ExecuteRecovery executes the planned action bounded by context (RL-21).
