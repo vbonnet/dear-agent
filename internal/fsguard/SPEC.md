@@ -3,6 +3,7 @@
 ## BDD Traceability
 
 - Feature: `agm/test/bdd/features/legacy_spec_bdd_linkage_guardrails.feature`
+- Resolved project memory and protected siblings under FSG-03 and FSG-05 are covered in `internal/fsguard/claude_memory_test.go`.
 
 <!-- Last audited at: 2026-07-03 -->
 
@@ -33,11 +34,11 @@ state why.
 
 **FSG-02** When a path falls under `~/worktrees/`, the system shall allow the write.
 
-**FSG-03** When a path resolves to any carveout (`/dev/*`, `~/.auto-memory/*`, `/tmp`, `/private/tmp`, `/var/tmp`, `/private/var/tmp`, `/var/folders/*`, `/private/var/folders/*`, `/sessions/*`), the system shall allow the write.
+**FSG-03** When a path resolves to any carveout (`/dev/*`, `~/.auto-memory/*`, `~/.claude/projects/<project>/memory` and its descendants, `/tmp`, `/private/tmp`, `/var/tmp`, `/private/var/tmp`, `/var/folders/*`, `/private/var/folders/*`, `/sessions/*`), the system shall allow the write. For project memory, `<project>` is exactly one nonempty directory name other than `.` or `..`. Use the resolved destination, including for writes through a symbolic link.
 
 **FSG-04** When a path falls under `~/src/`, the system shall block the write with a message that identifies the attempted action, provides the exact `git -C ~/src/<repo> worktree add ~/worktrees/<repo>/<branch>` command for the specific repository, and explains why writes to `~/src/` are blocked.
 
-**FSG-05** When a path falls under `~/` and the first path component starts with `.` (a dotfile or dotdir), the system shall block the write with a message that identifies the chezmoi source-edit workflow.
+**FSG-05** When a resolved path under `~/` has a first component starting with `.` and falls outside the carveouts in FSG-03 and FSG-41, the system shall block the write with a message that identifies the chezmoi source-edit workflow.
 
 **FSG-06** When a path is within `~/` but is neither a worktree, carveout, `~/src/` path, nor dotfile, the system shall block the write with a generic worktree-creation guidance message.
 
