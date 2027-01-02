@@ -136,11 +136,25 @@ func TestFindGrowthSeesNewAndMovedFunctions(t *testing.T) {
 	}
 }
 
+// Git lists a file that left the index but stayed on disk twice: removed, and
+// untracked. That's still one file.
+func TestFindGrowthCountsAFileThatLeftTheIndexOnce(t *testing.T) {
+	dir := growthRepo(t, funcWith("F", 16))
+	gittest.Run(t, dir, "rm", "-q", "--cached", "p/a.go")
+	if got := findGrowth(t, dir, ""); got != "" {
+		t.Errorf("unchanged: got %q, want nothing", got)
+	}
+	write(t, dir, "p/a.go", "package p\n\n"+funcWith("F", 17))
+	if got, want := findGrowth(t, dir, ""), "p/a.go:3 F 17>18"; got != want {
+		t.Errorf("edited: got %q, want %q", got, want)
+	}
+}
+
 func TestFindGrowthFailsWhenItCannotCompare(t *testing.T) {
 	dir := growthRepo(t, funcWith("F", 1))
-	for _, base := range []string{"", "no-such-revision"} {
-		if _, err := FindGrowth(context.Background(), dir, base, "", 15); err == nil {
-			t.Errorf("base %q: got no error", base)
+	for _, revisions := range [][2]string{{"", ""}, {"no-such-revision", ""}, {"base", "no-such-revision"}} {
+		if _, err := FindGrowth(context.Background(), dir, revisions[0], revisions[1], 15); err == nil {
+			t.Errorf("base %q and head %q: got no error", revisions[0], revisions[1])
 		}
 	}
 }
