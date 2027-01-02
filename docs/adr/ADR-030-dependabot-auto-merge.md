@@ -26,10 +26,12 @@ eight single bumps on 2026-12-28 merged one after the other over five and a half
 hours. Majors stay out of the group, because `fetch-metadata` reports a grouped
 PR by its highest update type and one major would hold back every other bump.
 The cost: a bump that breaks the build holds back its whole group until it is
-fixed or excluded with an `@dependabot ignore` comment. GitHub Actions bumps are
-not grouped. While a group's PR is open, Dependabot opens no PR for a major bump
-of the same dependencies (dependabot-core#14202), and Actions PRs stay open
-until a human merges them.
+fixed or excluded with an `@dependabot ignore` comment. `tailscale.com` is
+excluded for good and gets a PR of its own, because its minor releases raise the
+Go version in `go.mod`, which the pinned golangci-lint has to support first
+(amended 2026-12-30). GitHub Actions bumps are not grouped. While a group's PR
+is open, Dependabot opens no PR for a major bump of the same dependencies
+(dependabot-core#14202), and Actions PRs stay open until a human merges them.
 
 It stays safe because auto-merge inherits branch protection verbatim: `--auto`
 holds the merge until required checks pass, `--squash` preserves the required

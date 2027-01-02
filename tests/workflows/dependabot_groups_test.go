@@ -13,12 +13,13 @@ import (
 type dependabotGroup struct {
 	AppliesTo   string   `yaml:"applies-to"`
 	Patterns    []string `yaml:"patterns"`
+	Excluded    []string `yaml:"exclude-patterns"`
 	UpdateTypes []string `yaml:"update-types"`
 }
 
 // dependabot-automerge.yml reads a grouped PR as its highest update type, so a
 // major bump inside the group would stop every other bump in it. ADR-030 has
-// the reason why only Go modules are grouped.
+// the reasons why only Go modules are grouped and why tailscale.com is left out.
 func TestDependabotGroupsMinorAndPatchGoModules(t *testing.T) {
 	raw, err := os.ReadFile("../../.github/dependabot.yml")
 	if err != nil {
@@ -32,8 +33,10 @@ func TestDependabotGroupsMinorAndPatchGoModules(t *testing.T) {
 func TestDependabotGroupsCheckReadsEveryEntry(t *testing.T) {
 	const (
 		actions     = "{package-ecosystem: github-actions}"
-		goModules   = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*'], update-types: [minor, patch]}}}"
-		withMajors  = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*']}}}"
+		goModules   = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*'], exclude-patterns: [tailscale.com], update-types: [minor, patch]}}}"
+		allModules  = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*'], update-types: [minor, patch]}}}"
+		moreLeftOut = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*'], exclude-patterns: [tailscale.com, 'golang*'], update-types: [minor, patch]}}}"
+		withMajors  = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['*'], exclude-patterns: [tailscale.com]}}}"
 		someModules = "{package-ecosystem: gomod, groups: {go: {applies-to: version-updates, patterns: ['golang*'], update-types: [minor, patch]}}}"
 		grouped     = "{package-ecosystem: github-actions, groups: {all: {patterns: ['*']}}}"
 	)
@@ -45,6 +48,8 @@ func TestDependabotGroupsCheckReadsEveryEntry(t *testing.T) {
 		{"both as they should be", []string{goModules, actions, goModules}, ""},
 		{"majors in the first entry", []string{withMajors, goModules, actions}, "want minor and patch only"},
 		{"some modules only", []string{someModules, actions}, "want every version update"},
+		{"tailscale.com inside the group", []string{allModules, actions}, "want only tailscale.com"},
+		{"another module left out too", []string{moreLeftOut, actions}, "want only tailscale.com"},
 		{"grouped Actions in the first entry", []string{grouped, actions, goModules}, "without a group"},
 		{"no Actions", []string{goModules}, "github-actions is not updated"},
 		{"no Go modules", []string{actions}, "gomod is not updated"},
@@ -82,6 +87,9 @@ func checkDependabotGroups(raw []byte) error {
 		for name, group := range update.Groups {
 			if group.AppliesTo != "version-updates" || !slices.Equal(group.Patterns, []string{"*"}) {
 				return fmt.Errorf("group %s covers %q %q, want every version update", name, group.AppliesTo, group.Patterns)
+			}
+			if !slices.Equal(group.Excluded, []string{"tailscale.com"}) {
+				return fmt.Errorf("group %s leaves out %q, want only tailscale.com", name, group.Excluded)
 			}
 			if !slices.Equal(group.UpdateTypes, []string{"minor", "patch"}) {
 				return fmt.Errorf("group %s takes %q, want minor and patch only", name, group.UpdateTypes)
