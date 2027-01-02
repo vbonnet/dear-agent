@@ -168,13 +168,13 @@ func TestProbeResultProperties(t *testing.T) {
 			}, gen.IntRange(-2, 130)))
 		ps.Property("AA-03: a launchd job is present exactly when a line names its label", prop.ForAll(
 			func(labels []string) bool {
-				listing := "PID\tStatus\tLabel\n"
+				lines := []string{"PID\tStatus\tLabel"}
 				named := false
 				for i, l := range labels {
-					listing += fmt.Sprintf("%d\t0\t%s\n", i+100, l)
+					lines = append(lines, fmt.Sprintf("%d\t0\t%s", i+100, l))
 					named = named || l == "com.example.nightly"
 				}
-				got := evaluate(pulseOf(PulseLaunchdLoaded, time.Hour), observation{listing: listing})
+				got := evaluate(pulseOf(PulseLaunchdLoaded, time.Hour), observation{listing: strings.Join(lines, "\n")})
 				return (got.Status == StatusPresent) == named && (got.Status == StatusAbsent) == !named
 			}, gen.SliceOf(gen.OneConstOf("com.example.nightly", "com.example.nightly2", "com.example", "nightly"))))
 		ps.Property("AA-09 AA-21: every result is complete", prop.ForAll(
