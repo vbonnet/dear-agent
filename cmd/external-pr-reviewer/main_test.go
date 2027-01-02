@@ -84,7 +84,7 @@ esac
 			t.Errorf("untrusted pull request %s was fetched or reviewed", number)
 		}
 	}
-	for _, line := range strings.Split(calls, "\n") {
+	for line := range strings.SplitSeq(calls, "\n") {
 		if strings.HasPrefix(line, "codex ") && line != "codex exec --skip-git-repo-check --sandbox read-only -" {
 			t.Errorf("codex ran without the read-only sandbox: %s", line)
 		}
