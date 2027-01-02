@@ -193,11 +193,11 @@ func TestGrowthBetweenProperty(t *testing.T) {
 	// A file can have several init functions, in any order.
 	inits := gen.SliceOf(size)
 	source := func(sizes []int) []byte {
-		src := "package p\n\n"
+		src := []byte("package p\n\n")
 		for _, n := range sizes {
-			src += "func init() {\n\tx := 9\n" + branches(n) + "}\n"
+			src = append(src, "func init() {\n\tx := 9\n"+branches(n)+"}\n"...)
 		}
-		return []byte(src)
+		return src
 	}
 	properties.Property("adding, removing, or moving an init never blames the others", prop.ForAll(
 		func(kept, added, removed []int, seed int64) bool {
