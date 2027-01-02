@@ -6,8 +6,8 @@
 // twice as long as last month is green, so both stay silent. This package
 // compares recent runs with earlier ones and names what changed.
 //
-// Everything here is a pure function of an Input, so any past day can be
-// replayed from saved runs.
+// Everything here is a pure function of an Input. Fetching from GitHub lives in
+// cmd/ci-trend, so any past day can be replayed from saved runs.
 package citrend
 
 import (
