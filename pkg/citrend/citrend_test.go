@@ -268,6 +268,18 @@ func TestFailingIsNotCrowdedOut(t *testing.T) {
 	wantKinds(t, evaluate(runs...), "failing")
 }
 
+func TestFailingIncludesTheSeventhDay(t *testing.T) {
+	runs := history(20, steady(1))
+	for i := 1; i <= 8; i++ {
+		runs[i].Conclusion, runs[i].Jobs[0].Conclusion = "failure", "failure"
+	}
+	// The eighth branch decides. Its failure is the oldest run.
+	runs[8].Created = now.Add(-DefaultConfig().RecentAge)
+	wantKinds(t, evaluate(runs...), "failing")
+	runs[8].Created = runs[8].Created.Add(-time.Nanosecond)
+	wantKinds(t, evaluate(runs...), "")
+}
+
 func TestManySeparateFailuresAreNormal(t *testing.T) {
 	runs := history(40, steady(1))
 	for i := range runs {
@@ -315,6 +327,33 @@ func TestOverdue(t *testing.T) {
 	wantKinds(t, evaluate(append(runs, running)...), "")
 	runs[0].Created = now.Add(-40 * time.Hour) // GitHub starts schedules late
 	wantKinds(t, evaluate(runs...), "")
+}
+
+func TestOverdueNeedsThreeStarts(t *testing.T) {
+	runs := outcome(3, "success", "schedule", on("main"))
+	for i := range runs {
+		runs[i].Created = now.Add(-time.Duration(200+24*i) * time.Hour)
+	}
+	wantKinds(t, evaluate(runs[:2]...), "") // one gap shows no usual gap
+	wantKinds(t, evaluate(runs...), "overdue")
+}
+
+// GitHub gives the outcome that a run reached later, and only its jobs show
+// that it was still going at the moment being judged.
+func TestARunThatEndedLaterHadStarted(t *testing.T) {
+	later := build(9999, time.Minute, 30)
+	later.Event = "schedule"
+
+	fired := outcome(5, "success", "schedule", on("main"))
+	for i := range fired {
+		fired[i].Created = now.Add(-time.Duration(80+24*i) * time.Hour)
+	}
+	wantKinds(t, evaluate(fired...), "overdue")
+	wantKinds(t, evaluate(append(fired, later)...), "")
+
+	skips := outcome(100, "skipped", "issue_comment", many)
+	wantKinds(t, evaluate(skips...), "never-runs")
+	wantKinds(t, evaluate(append(skips, later)...), "")
 }
 
 func TestNeverRuns(t *testing.T) {
