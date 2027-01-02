@@ -124,23 +124,27 @@ func (w workflow) failingByEvent(month []Run) []Finding {
 			byEvent[r.Event] = append(byEvent[r.Event], r)
 		}
 	}
-	var out []Finding
-	reported := map[string]bool{}
+	byJob := map[string]Finding{}
 	for _, event := range slices.Sorted(maps.Keys(byEvent)) {
-		if job, f := w.failing(byEvent[event]); job != "" && !reported[job] {
-			reported[job] = true
-			out = append(out, f)
+		for job, f := range w.failing(byEvent[event]) {
+			if _, ok := byJob[job]; !ok {
+				byJob[job] = f
+			}
 		}
+	}
+	var out []Finding
+	for _, job := range slices.Sorted(maps.Keys(byJob)) {
+		out = append(out, byJob[job])
 	}
 	return out
 }
 
-// failing looks for one job that fails on many branches while others pass: a
+// failing looks for jobs that each fail on many branches while others pass: a
 // shared cause, not many separate mistakes. A run counts for the job that
 // failed first, because a job that sums up the others always fails with them. It
 // counts in a run that passed too, when the workflow lets that job fail. The
-// result names the job, or is empty when there is none.
-func (w workflow) failing(runs []Run) (string, Finding) {
+// result has a finding for each such job, by name.
+func (w workflow) failing(runs []Run) map[string]Finding {
 	type tally struct {
 		runs     int
 		branches map[string]bool
@@ -160,24 +164,18 @@ func (w workflow) failing(runs []Run) (string, Finding) {
 			jobs[name].branches[r.Branch] = true
 		}
 	}
-	worst := ""
+	maps.DeleteFunc(jobs, func(_ string, t *tally) bool {
+		return len(t.branches) < w.cfg.FailingBranches || float64(t.runs) < w.cfg.FailingShare*float64(len(runs))
+	})
+	out := map[string]Finding{}
 	for name, t := range jobs {
-		if len(t.branches) < w.cfg.FailingBranches || float64(t.runs) < w.cfg.FailingShare*float64(len(runs)) {
-			continue
+		out[name] = Finding{
+			Kind: KindFailing, Workflow: w.path, Example: t.last.ID,
+			Summary: fmt.Sprintf("%s failed first in %d of its last %d finished runs, on %s", name, t.runs, len(runs), plural(len(t.branches), "branch")),
+			Next:    "Compare two failures from different branches. The same message on both means one shared cause.",
 		}
-		if worst == "" || t.runs > jobs[worst].runs || (t.runs == jobs[worst].runs && name < worst) {
-			worst = name
-		}
 	}
-	if worst == "" {
-		return "", Finding{}
-	}
-	t := jobs[worst]
-	return worst, Finding{
-		Kind: KindFailing, Workflow: w.path, Example: t.last.ID,
-		Summary: fmt.Sprintf("%s failed first in %d of its last %d finished runs, on %s", worst, t.runs, len(runs), plural(len(t.branches), "branch")),
-		Next:    "Compare two failures from different branches. The same message on both means one shared cause.",
-	}
+	return out
 }
 
 func firstFailure(r Run) string {

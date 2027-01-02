@@ -3,6 +3,7 @@ package citrend
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,36 +291,38 @@ func failFirst(runs []Run, from int, name string) {
 }
 
 func TestFailingReportsEachJobOnce(t *testing.T) {
-	for _, tc := range []struct{ push, pull, want string }{
-		{"lint", "test", "failing,failing"},
-		{"test", "test", "failing"},
+	for _, tc := range []struct {
+		name       string
+		push, pull [2]string // the jobs that take turns failing
+		want       []string
+	}{
+		{"one on each trigger", [2]string{"test", "test"}, [2]string{"lint", "lint"}, []string{"lint failed first in 20", "test failed first in 20"}},
+		{"the same on both", [2]string{"test", "test"}, [2]string{"test", "test"}, []string{"test failed first in 20"}},
+		{"two on one trigger", [2]string{"b", "a"}, [2]string{"", ""}, []string{"a failed first in 10", "b failed first in 10"}},
+		{"one of two on both", [2]string{"b", "a"}, [2]string{"a", "a"}, []string{"a failed first in 20", "b failed first in 10"}},
 	} {
-		push, pull := history(20, steady(1)), history(20, steady(1))
-		for i := range push {
-			push[i].Event, push[i].ID = "push", push[i].ID+1000
-		}
-		failFirst(push, 1, tc.push)
-		failFirst(pull, 1, tc.pull)
-		rep := evaluate(append(push, pull...)...)
-		wantKinds(t, rep, tc.want)
-		for i, name := range []string{tc.pull, tc.push}[:len(rep.Findings)] {
-			if !strings.HasPrefix(rep.Findings[i].Summary, name+" failed first in 10 of its last 20") {
-				t.Errorf("finding %d = %q, want job %s", i, rep.Findings[i].Summary, name)
+		t.Run(tc.name, func(t *testing.T) {
+			var runs []Run
+			for event, jobs := range map[string][2]string{"push": tc.push, "pull_request": tc.pull} {
+				list := history(40, steady(1))
+				for i := range list {
+					list[i].Event = event
+					if name := jobs[i/2%2]; i%2 == 1 && name != "" {
+						list[i].Conclusion = "failure"
+						list[i].Jobs[0].Name, list[i].Jobs[0].Conclusion = name, "failure"
+					}
+				}
+				runs = append(runs, list...)
 			}
-		}
-	}
-}
-
-func TestFailingSettlesATieByName(t *testing.T) {
-	runs := history(40, steady(1))
-	failFirst(runs, 1, "b")
-	for i := 1; i < len(runs); i += 4 {
-		runs[i].Jobs[0].Name = "a"
-	}
-	rep := evaluate(runs...)
-	wantKinds(t, rep, "failing")
-	if !strings.HasPrefix(rep.Findings[0].Summary, "a failed first in 10 of its last 40") {
-		t.Errorf("summary = %q", rep.Findings[0].Summary)
+			var got []string
+			for _, f := range evaluate(runs...).Findings {
+				summary, _, _ := strings.Cut(f.Summary, " of its last 40")
+				got = append(got, summary)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("findings = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -422,6 +425,19 @@ func TestARunThatEndedLaterHadStarted(t *testing.T) {
 	skips := outcome(100, "skipped", "issue_comment", many)
 	wantKinds(t, evaluate(skips...), "never-runs")
 	wantKinds(t, evaluate(append(skips, later)...), "")
+}
+
+func TestOverdueUsesTheNewestTenStarts(t *testing.T) {
+	runs := outcome(30, "success", "schedule", on("main"))
+	for i := range runs {
+		hours := 80 + 24*i
+		if i >= 10 { // it used to run weekly, when 80 hours was no silence
+			hours += 144 * (i - 9)
+		}
+		runs[i].Created = now.Add(-time.Duration(hours) * time.Hour)
+	}
+	wantKinds(t, evaluate(runs...), "overdue")
+	wantKinds(t, evaluate(runs[9:]...), "")
 }
 
 func TestNeverRuns(t *testing.T) {
