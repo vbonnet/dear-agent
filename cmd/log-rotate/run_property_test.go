@@ -131,8 +131,8 @@ func TestRunChangesExactlyTheNamedLogs(t *testing.T) {
 				if acted && l.large {
 					want = ""
 				}
-				if after[live] != want {
-					return fmt.Sprintf("log %d %+v: %d bytes left, want %d", i, l, len(after[live]), len(want))
+				if got, exists := after[live]; !exists || got != want {
+					return fmt.Sprintf("log %d %+v: exists = %t with %d bytes, want %d", i, l, exists, len(got), len(want))
 				}
 				delete(after, live)
 				for n, old := range l.history(live) {
@@ -149,6 +149,12 @@ func TestRunChangesExactlyTheNamedLogs(t *testing.T) {
 				if (len(made) == 1) != (acted && l.large) || len(made) > 1 {
 					return fmt.Sprintf("log %d %+v: new copies %q", i, l, made)
 				}
+				for _, name := range made {
+					delete(after, name)
+				}
+			}
+			if len(after) > 0 {
+				return fmt.Sprintf("left behind %q", slices.Collect(maps.Keys(after)))
 			}
 			return ""
 		}, genLogs(), gen.Bool(), gen.Bool()))
