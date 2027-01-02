@@ -70,13 +70,13 @@ server, or a container runtime.
 
 **CRAPLENS-12** When a report is rendered, the system shall bound each list, disclose any truncation, state that the signal cannot fail a check, and name the gates that own discarded error returns and raw complexity.
 
-**CRAPLENS-19** When a change makes a function that existed at the merge base more complex and leaves it over the limit, the system shall report the function's file, line, name, and complexity before and after.
+**CRAPLENS-19** When a change leaves a function over the limit and more complex than it was at the merge base, the system shall report the function's file, line, name, and complexity before and after, with zero as the complexity of a function that the merge base does not have.
 
-**CRAPLENS-20** When no head revision is given to the growth check, the system shall compare the working tree, including uncommitted edits.
+**CRAPLENS-20** When no head revision is given to the growth check, the system shall compare the working tree, including uncommitted edits and files that Git does not track yet.
 
-**CRAPLENS-21** When a `//nolint` directive silences `gocyclo` for a function under golangci-lint's own rules, or the merge base does not have the function, the system shall leave it out of the growth findings, because the directive already holds a written reason and `gocyclo` reports new functions.
+**CRAPLENS-21** When a `//nolint` directive covers a function that the growth check would report, the system shall report the function all the same.
 
-**CRAPLENS-22** When a file declares several functions with one name, the system shall pair them between the two versions from the most complex down, so that adding, removing, or moving one is not reported as growth of another.
+**CRAPLENS-22** When a package has several functions with one name, or a function moves to another file of its package, the system shall pair the two versions by complexity, so that adding, removing, or moving a function is not reported as growth of another.
 
 **CRAPLENS-23** When the growth check cannot read either version from Git, the system shall return an error rather than an empty result.
 

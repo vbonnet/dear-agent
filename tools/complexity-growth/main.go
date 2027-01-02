@@ -1,13 +1,13 @@
-// Command complexity-growth fails when a change makes an existing function more
-// complex and leaves it over the limit. It covers what gocyclo misses when
-// golangci-lint reports only changed lines: an edit inside a function's body.
+// Command complexity-growth fails when a change adds a function over the
+// complexity limit, takes one over it, or makes one worse that was already over
+// it. It has no exceptions: a //nolint comment doesn't silence it.
 //
 // Usage:
 //
-//	complexity-growth [-base <rev>] [-head <rev>] [-repo <dir>]
+//	complexity-growth [-base <rev>] [-head <rev>] [-repo <dir>] [-github]
 //
 // Without -head it checks the working tree, so an agent can run it before it
-// commits.
+// commits. With -github it also marks each function in the pull request.
 package main
 
 import (
@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/vbonnet/dear-agent/internal/craplens"
@@ -26,6 +27,26 @@ const (
 	exitOK    = 0
 	exitGrown = 1
 	exitError = 2
+
+	limit = craplens.DefaultComplexityLimit
+)
+
+// why and fix go with every finding. An agent that sees only a number tends to
+// cut a function wherever the count drops, or to write an exception.
+const (
+	why = `Why: a function with many branches is hard to read, test, and change safely, and
+agents tend to add to it instead of around it. Functions over the limit here
+went from 80 to 210 in the second half of 2026.`
+
+	fix = `Instead:
+  1. Write tests for what the function must do, and see them pass on the code as
+     it is. Use property tests for rules that hold over many inputs.
+  2. Move one whole idea out, such as a rule, a parser, or a case, and name it
+     for what it decides. Don't split only to lower the number.
+  3. Run the same tests again.`
+
+	more = `There are no exceptions, and //nolint:gocyclo doesn't silence this check. The
+evidence and an example are in tools/complexity-growth/SPEC.md.`
 )
 
 func main() {
@@ -44,32 +65,45 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	base := flags.String("base", "origin/main", "revision to compare with, from where this work left it")
 	head := flags.String("head", "", "revision to check (default: the working tree)")
 	repo := flags.String("repo", "", "repository directory (default: the current directory)")
+	github := flags.Bool("github", false, "also mark each function in the pull request, through GitHub Actions")
 	if err := flags.Parse(args); err != nil {
 		return exitError
 	}
 
-	const limit = craplens.DefaultComplexityLimit
 	grown, err := craplens.FindGrowth(ctx, *repo, *base, *head, limit)
 	if err != nil {
 		fmt.Fprintf(stderr, "complexity-growth: %v\n", err)
 		return exitError
 	}
 	if len(grown) == 0 {
-		fmt.Fprintf(stdout, "No function grew past the complexity limit of %d.\n", limit)
+		fmt.Fprintf(stdout, "This change takes no function past the complexity limit of %d.\n", limit)
 		return exitOK
 	}
 	for _, g := range grown {
-		fmt.Fprintf(stdout, "%s:%d: %s went from complexity %d to %d (limit %d)\n",
-			g.File, g.Line, g.Name, g.Before, g.After, limit)
+		fmt.Fprintf(stdout, "%s:%d: %s\n", g.File, g.Line, describe(g))
 	}
-	fmt.Fprint(stdout, advice)
+	fmt.Fprintf(stdout, "\n%s\n\n%s\n\n%s\n", why, fix, more)
+	if *github {
+		for _, g := range grown {
+			fmt.Fprintln(stdout, annotation(g))
+		}
+	}
 	return exitGrown
 }
 
-// advice says what to do, because agents that see only a number tend to cut a
-// function in two wherever the count drops.
-const advice = `
-Move one whole idea out of the function, such as a rule, a parser or a case, and
-name it for what it decides. Don't split it only to lower the number. If the
-function reads best as it is, put "//nolint:gocyclo // <reason>" on its func line.
-`
+func describe(g craplens.Growth) string {
+	if g.Before == 0 {
+		return fmt.Sprintf("%s is new, with complexity %d (limit %d)", g.Name, g.After, limit)
+	}
+	return fmt.Sprintf("%s went from complexity %d to %d (limit %d)", g.Name, g.Before, g.After, limit)
+}
+
+// annotation is the GitHub Actions command that shows a finding on its line of
+// the pull request. The command ends at a line break, and a file name can hold
+// one, so the parts are escaped the way GitHub asks for.
+func annotation(g craplens.Growth) string {
+	message := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
+	property := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C")
+	return fmt.Sprintf("::error file=%s,line=%d,title=Over the complexity limit::%s",
+		property.Replace(g.File), g.Line, message.Replace(describe(g)+"\n\n"+why+"\n\n"+fix+"\n\n"+more))
+}

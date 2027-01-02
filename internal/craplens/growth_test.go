@@ -3,7 +3,6 @@ package craplens
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -107,6 +106,37 @@ func TestFindGrowthFollowsRenamesAndSkipsTests(t *testing.T) {
 	}
 }
 
+func TestFindGrowthSeesNewAndMovedFunctions(t *testing.T) {
+	dir := growthRepo(t, funcWith("F", 16))
+	write(t, dir, "p/b.go", "package p\n\n"+funcWith("G", 16)+funcWith("small", 9))
+	write(t, dir, "old/c.go", "package q\n\n"+funcWith("K", 16))
+	commitAll(t, dir)
+	gittest.Run(t, dir, "branch", "-f", "base", "work")
+
+	gittest.Run(t, dir, "rm", "-q", "p/a.go")
+	write(t, dir, "p/b.go", "package p\n\n"+funcWith("F", 16)+funcWith("small", 9)) // F from a.go, deleted
+	write(t, dir, "p/moved.go", "package p\n\n"+funcWith("G", 16))                  // G from b.go
+	write(t, dir, "p/new.go", "package p\n\n"+funcWith("H", 16))
+	if err := os.Mkdir(filepath.Join(dir, "new"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, dir, "mv", "old/c.go", "new/c.go") // the package moved, with K
+	gittest.Run(t, dir, "config", "diff.renames", "false")
+
+	const want = "p/new.go:3 H 0>17"
+	if got := findGrowth(t, dir, ""); got != want {
+		t.Errorf("before git add: got %q, want %q", got, want)
+	}
+	commitAll(t, dir)
+	if got := findGrowth(t, dir, "HEAD"); got != want {
+		t.Errorf("committed: got %q, want %q", got, want)
+	}
+	// The same change, seen from a directory inside the repository.
+	if got := findGrowth(t, filepath.Join(dir, "p"), ""); got != want {
+		t.Errorf("from a subdirectory: got %q, want %q", got, want)
+	}
+}
+
 func TestFindGrowthFailsWhenItCannotCompare(t *testing.T) {
 	dir := growthRepo(t, funcWith("F", 1))
 	for _, base := range []string{"", "no-such-revision"} {
@@ -116,105 +146,131 @@ func TestFindGrowthFailsWhenItCannotCompare(t *testing.T) {
 	}
 }
 
-// Checked against golangci-lint 2.14, which makes the same of each comment.
-func TestGrowthBetweenHonorsWrittenExceptions(t *testing.T) {
+// grew compares two versions of one file.
+func grew(before, after string) []Growth {
+	return growthIn([]changedFile{{"p/a.go", "p/a.go", []byte("package p\n\n" + before), []byte("package p\n\n" + after)}}, 15)
+}
+
+func TestGrowthHasNoExceptions(t *testing.T) {
 	const why = "//nolint:gocyclo // one case per state\n"
-	body := "(x int) {\n" + branches(20) + "}"
-	for src, excused := range map[string]bool{
-		"func F(x int) { " + why + branches(20) + "}":         true,
-		why + "func F" + body:                                 true,
-		"// F runs.\n//\n" + why + "func F" + body:            true,
-		"//nolint:gosec,gocyclo // both apply\nfunc F" + body: true,
-		"//nolint:gosec // the path is fixed\nfunc F" + body:  false,
-		"// nolint the word, in prose\nfunc F" + body:         true,
-		why + "\nfunc F" + body:                               false,
-		"var G = 1 " + why + "func F" + body:                  false,
-		why + "var F = func" + body:                           true,
-		why + "var (\n\tF = func" + body + "\n)":              true,
-		"var (\n\t" + why + "\tF = func" + body + "\n)":       true,
-		"var ( " + why + "\n\tF = func" + body + "\n)":        false,
+	for name, tc := range map[string]struct{ before, after string }{
+		"a new function":                     {"", why + funcWith("F", 20)},
+		"a function that grows":              {funcWith("F", 10), why + funcWith("F", 20)},
+		"a function that was excused before": {why + funcWith("F", 20), why + funcWith("F", 21)},
 	} {
-		base := funcWith("F", 10)
-		if strings.Contains(src, "F = func") {
-			base = "var F = func(x int) {\n" + branches(10) + "}\n"
+		if got := grew(tc.before, tc.after); len(got) != 1 {
+			t.Errorf("%s: got %+v, want one finding", name, got)
 		}
-		got := growthBetween([]byte("package p\n\n"+base), []byte("package p\n\n"+src+"\n"), 15)
-		if (len(got) == 0) != excused {
-			t.Errorf("excused = %t, want %t, for:\n%s", len(got) == 0, excused, src[:min(len(src), 90)])
-		}
+	}
+	if got := grew(why+funcWith("F", 20), why+funcWith("F", 20)+funcWith("G", 3)); len(got) != 0 {
+		t.Errorf("a function that the change left alone: got %+v", got)
 	}
 }
 
-func TestGrowthBetweenTellsFunctionsApart(t *testing.T) {
-	version := func(a, b, lit int) []byte {
-		return []byte("package p\n\ntype A struct{}\ntype B struct{}\n" +
+func TestGrowthTellsFunctionsApart(t *testing.T) {
+	version := func(a, b, lit int) string {
+		return "type A struct{}\ntype B struct{}\n" +
 			strings.Replace(funcWith("Run", a), "func ", "func (A) ", 1) +
 			strings.Replace(funcWith("Run", b), "func ", "func (*B) ", 1) +
-			"var lit = " + strings.Replace(funcWith("", lit), "func ", "func", 1))
+			"var lit = " + strings.Replace(funcWith("", lit), "func ", "func", 1)
 	}
-	for want, after := range map[string][]byte{
+	for want, after := range map[string]string{
 		"(A).Run": version(21, 20, 20), "(*B).Run": version(20, 21, 20), "lit": version(20, 20, 21),
 	} {
-		got := growthBetween(version(20, 20, 20), after, 15)
+		got := grew(version(20, 20, 20), after)
 		if len(got) != 1 || got[0].Name != want || got[0].Before != 21 || got[0].After != 22 {
 			t.Errorf("%s: got %+v", want, got)
 		}
 	}
 }
 
-// The rule itself, over every pair of sizes near the limit: an edit is reported
+// The rule itself, over every pair of sizes near the limit: a change is reported
 // exactly when it raises a function's complexity and leaves it over the limit.
-func TestGrowthBetweenProperty(t *testing.T) {
+func TestGrowthProperties(t *testing.T) {
 	params := gopter.DefaultTestParameters()
-	params.MinSuccessfulTests = 500
+	params.MinSuccessfulTests = 1000
+	params.MaxSize = 8
 	properties := gopter.NewProperties(params)
 	size := gen.IntRange(0, 24)
 
 	properties.Property("reports growth past the limit and nothing else", prop.ForAll(
 		func(before, after, limit int) bool {
-			got := growthBetween(
-				[]byte("package p\n\n"+funcWith("F", before)),
-				[]byte("package p\n\n"+funcWith("F", after)), limit)
+			got := growthIn([]changedFile{{
+				"p/a.go", "p/a.go",
+				[]byte("package p\n\n" + funcWith("F", before)), []byte("package p\n\n" + funcWith("F", after)),
+			}}, limit)
 			if after <= before || after+1 <= limit {
 				return len(got) == 0
 			}
 			return len(got) == 1 && got[0].Before == before+1 && got[0].After == after+1
 		}, size, size, gen.IntRange(1, 24)))
 
-	properties.Property("splitting a function is never reported", prop.ForAll(
-		func(total, moved int) bool {
-			moved = min(moved, total)
-			got := growthBetween(
-				[]byte("package p\n\n"+funcWith("F", total)),
-				[]byte("package p\n\n"+funcWith("F", total-moved)+funcWith("part", moved)), 15)
-			return len(got) == 0
-		}, size, size))
-
-	// A file can have several init functions, in any order.
-	inits := gen.SliceOf(size)
-	source := func(sizes []int) []byte {
-		src := []byte("package p\n\n")
-		for _, n := range sizes {
-			src = append(src, "func init() {\n\tx := 9\n"+branches(n)+"}\n"...)
+	// A package is a list of functions, each in one of three files. Two of the
+	// names repeat, as init does.
+	type placed struct{ name, file, branches int }
+	function := gopter.CombineGens(gen.IntRange(0, 9), gen.IntRange(0, 2), size).Map(
+		func(v []any) placed { return placed{v[0].(int), v[1].(int), v[2].(int)} })
+	pkg := gen.SliceOf(function)
+	source := func(funcs []placed, file int) []byte {
+		var src []byte
+		for _, f := range funcs {
+			if f.file != file {
+				continue
+			}
+			if src == nil {
+				src = []byte("package p\n\n")
+			}
+			name := fmt.Sprintf("F%d", f.name)
+			if f.name < 2 {
+				name = []string{"init", "_"}[f.name]
+			}
+			src = append(src, funcWith(name, f.branches)...)
 		}
 		return src
 	}
-	properties.Property("adding, removing, or moving an init never blames the others", prop.ForAll(
-		func(kept, added, removed []int, seed int64) bool {
-			added = slices.DeleteFunc(added, func(n int) bool { return n >= 15 }) // gocyclo reports those
-			before, after := slices.Concat(kept, removed), slices.Concat(added, kept)
-			rand.New(rand.NewSource(seed)).Shuffle(len(after), func(i, j int) { after[i], after[j] = after[j], after[i] })
-			return len(growthBetween(source(before), source(after), 15)) == 0
-		}, inits, inits, inits, gen.Int64()))
-	properties.Property("an init that grows past the limit is reported", prop.ForAll(
-		func(others []int, at, before, more int) bool {
-			at = min(at, len(others))
-			after := before + more
-			got := growthBetween(
-				source(slices.Insert(slices.Clone(others), at, before)),
-				source(slices.Insert(slices.Clone(others), at, after)), 15)
-			return (len(got) > 0) == (after+1 > 15)
-		}, inits, gen.IntRange(0, 5), size, gen.IntRange(1, 9)))
+	diff := func(before, after []placed) []Growth {
+		var files []changedFile
+		for file := range 3 {
+			name := fmt.Sprintf("p/f%d.go", file)
+			files = append(files, changedFile{name, name, source(before, file), source(after, file)})
+		}
+		return growthIn(files, 15)
+	}
+
+	properties.Property("simplifying, moving, removing, and adding small functions is never reported", prop.ForAll(
+		func(funcs, added []placed, moves, cuts []int, dropped int) string {
+			after := slices.Clone(funcs)
+			for i := range min(len(after), len(moves)) {
+				after[i].file = moves[i]
+				after[i].branches = max(0, after[i].branches-cuts[i])
+			}
+			after = after[min(dropped, len(after)):]
+			for _, f := range added {
+				f.branches = min(f.branches, 14)
+				after = append(after, f)
+			}
+			if got := diff(funcs, after); len(got) > 0 {
+				return fmt.Sprintf("%+v", got)
+			}
+			return ""
+		}, pkg, pkg, gen.SliceOfN(8, gen.IntRange(0, 2)), gen.SliceOfN(8, gen.IntRange(0, 9)), gen.IntRange(0, 2)))
+
+	properties.Property("one more function over the limit is always reported", prop.ForAll(
+		func(funcs []placed, extra placed) bool {
+			extra.branches += 15
+			return len(diff(funcs, append(slices.Clone(funcs), extra))) > 0
+		}, pkg, function))
+
+	properties.Property("one function that grows over the limit is reported alone, wherever it moves", prop.ForAll(
+		func(funcs []placed, grown placed, more, file int) string {
+			after := grown
+			after.branches, after.file = max(15, grown.branches+more), file
+			got := diff(append(slices.Clone(funcs), grown), append(slices.Clone(funcs), after))
+			if len(got) != 1 || got[0].Before != grown.branches+1 || got[0].After != after.branches+1 {
+				return fmt.Sprintf("%+v", got)
+			}
+			return ""
+		}, pkg, function, gen.IntRange(1, 9), gen.IntRange(0, 2)))
 
 	properties.TestingRun(t)
 }

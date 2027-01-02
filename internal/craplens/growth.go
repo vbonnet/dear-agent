@@ -1,19 +1,18 @@
 package craplens
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -21,69 +20,61 @@ import (
 // fails when the two differ.
 const DefaultComplexityLimit = 15
 
-// Growth is an existing function that a change made more complex, and that is
+// Growth is a function that a change made more complex, or added, and that is
 // over the limit afterwards.
 //
-// golangci-lint can't report it. gocyclo puts its finding on the line with
+// golangci-lint misses most of these. gocyclo puts its finding on the line with
 // "func", new-from-merge-base keeps only findings on changed lines, and an edit
-// inside the body leaves that line alone.
+// inside the body leaves that line alone. A //nolint:gocyclo hides the rest.
 type Growth struct {
 	File   string
 	Line   int
 	Name   string
-	Before int
+	Before int // 0 for a function that the base doesn't have
 	After  int
 }
 
-// FindGrowth compares each changed Go file with the same file where the work
-// left base, and returns the functions that grew past limit, or that were over
-// it and grew again.
+// FindGrowth compares the Go files that a change touched with their versions
+// where the work left base. It returns the functions that the change added over
+// the limit, took over it, or made worse when they were already over it.
+//
+// There are no exceptions: a //nolint comment doesn't silence it. A function
+// that was over the limit before, and that the change didn't make worse, isn't
+// reported, and moving it to another file of its package doesn't count as adding
+// it.
 //
 // An empty head compares the working tree, so an agent sees its uncommitted
-// work. A function that base doesn't have is left out, because gocyclo reports
-// a new function. So is one with a //nolint:gocyclo, which already carries a
-// written reason.
+// work.
 func FindGrowth(ctx context.Context, repoDir, base, head string, limit int) ([]Growth, error) {
 	if base == "" {
 		return nil, errors.New("a base revision is required")
 	}
-	against := head
-	if against == "" {
-		against = "HEAD"
-	}
-	start, err := gitOutput(ctx, repoDir, "merge-base", base, against)
+	root, err := gitOutput(ctx, repoDir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, err
 	}
-	start = strings.TrimSpace(start)
-	pairs, err := modifiedGoFiles(ctx, repoDir, start, head)
+	root = strings.TrimSuffix(root, "\n")
+	start, err := gitOutput(ctx, root, "merge-base", base, cmp.Or(head, "HEAD"))
 	if err != nil {
 		return nil, err
 	}
-
-	var out []Growth
-	for _, p := range pairs {
-		found, err := growthInFile(ctx, repoDir, start, head, p, limit)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, found...)
+	files, err := changedFiles(ctx, root, strings.TrimSpace(start), head)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
-		}
-		return out[i].Line < out[j].Line
-	})
-	return out, nil
+	return growthIn(files, limit), nil
 }
 
-// filePair is one modified file's path before and after the change.
-type filePair struct{ before, after string }
+// changedFile is a file before and after the change. A missing version has no
+// path and no source.
+type changedFile struct {
+	beforePath, afterPath string
+	before, after         []byte
+}
 
-// modifiedGoFiles lists the files that exist on both sides, following renames.
-func modifiedGoFiles(ctx context.Context, repoDir, start, head string) ([]filePair, error) {
-	args := []string{"diff", "--name-status", "-z", "-M", "--diff-filter=MR", start}
+// changedFiles reads both versions of each Go file that the change touched.
+func changedFiles(ctx context.Context, repoDir, start, head string) ([]changedFile, error) {
+	args := []string{"diff", "--name-status", "-z", "-M", "--diff-filter=ADMR", start}
 	if head != "" {
 		args = append(args, head)
 	}
@@ -91,105 +82,149 @@ func modifiedGoFiles(ctx context.Context, repoDir, start, head string) ([]filePa
 	if err != nil {
 		return nil, err
 	}
-	var pairs []filePair
+	files, err := parseNameStatus(out)
+	if err != nil {
+		return nil, err
+	}
+	if head == "" {
+		// git diff leaves out new files that nobody has added yet.
+		out, err := gitOutput(ctx, repoDir, "ls-files", "--others", "--exclude-standard", "-z", "--", "*.go")
+		if err != nil {
+			return nil, err
+		}
+		for name := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
+			files = append(files, changedFile{afterPath: name})
+		}
+	}
+
+	for i := range files {
+		f := &files[i]
+		if isScorableGoFile(f.beforePath) {
+			if f.before, err = fileAt(ctx, repoDir, start, f.beforePath); err != nil {
+				return nil, err
+			}
+		}
+		if !isScorableGoFile(f.afterPath) {
+			continue
+		}
+		if head == "" {
+			f.after, err = os.ReadFile(filepath.Join(repoDir, filepath.FromSlash(f.afterPath)))
+		} else {
+			f.after, err = fileAt(ctx, repoDir, head, f.afterPath)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+// parseNameStatus reads the output of git diff --name-status -z.
+func parseNameStatus(out string) ([]changedFile, error) {
+	var files []changedFile
 	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 	for len(fields) >= 2 {
-		p, rest := filePair{fields[1], fields[1]}, fields[2:]
-		if strings.HasPrefix(fields[0], "R") {
-			if len(rest) == 0 {
-				return nil, fmt.Errorf("git diff named no new path for %q", fields[1])
+		status, name := fields[0], fields[1]
+		fields = fields[2:]
+		f := changedFile{beforePath: name, afterPath: name}
+		switch {
+		case strings.HasPrefix(status, "R"):
+			if len(fields) == 0 {
+				return nil, fmt.Errorf("git diff named no new path for %q", name)
 			}
-			p.after, rest = rest[0], rest[1:]
+			f.afterPath, fields = fields[0], fields[1:]
+		case status == "A":
+			f.beforePath = ""
+		case status == "D":
+			f.afterPath = ""
 		}
-		if isScorableGoFile(p.after) {
-			pairs = append(pairs, p)
-		}
-		fields = rest
+		files = append(files, f)
 	}
-	return pairs, nil
+	return files, nil
 }
 
-func growthInFile(ctx context.Context, repoDir, start, head string, p filePair, limit int) ([]Growth, error) {
-	oldSrc, err := fileAt(ctx, repoDir, start, p.before)
-	if err != nil {
-		return nil, err
-	}
-	var newSrc []byte
-	if head == "" {
-		newSrc, err = os.ReadFile(filepath.Join(repoDir, filepath.FromSlash(p.after)))
-	} else {
-		newSrc, err = fileAt(ctx, repoDir, head, p.after)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	grown := growthBetween(oldSrc, newSrc, limit)
-	for i := range grown {
-		grown[i].File = p.after
-	}
-	return grown, nil
-}
-
-// growthBetween compares two versions of one file.
+// growthIn compares the versions of each package.
 //
-// A file can declare several init or _ functions, and nothing says which one in
-// the new version came from which in the old. They are paired from the most
-// complex down, so adding, removing, or moving one never makes another look
-// worse than it was.
-func growthBetween(oldSrc, newSrc []byte, limit int) []Growth {
-	before, after := measureFile(oldSrc), measureFile(newSrc)
-	var out []Growth
-	for _, name := range slices.Sorted(maps.Keys(after)) {
-		for i, f := range after[name] {
-			if i >= len(before[name]) {
-				break // new functions, which gocyclo reports
-			}
-			was := before[name][i].complexity
-			if f.excused || f.complexity <= limit || f.complexity <= was {
-				continue
-			}
-			out = append(out, Growth{Line: f.line, Name: name, Before: was, After: f.complexity})
+// Functions are matched by name within their package, so one can move to another
+// file. A package can have several functions of one name, such as init, or a
+// variant for each platform, and nothing says which one in the new version came
+// from which in the old. Those with the same complexity are taken as unchanged,
+// and the rest are paired from the most complex down. That way, adding,
+// removing, or moving one never makes another look worse than it was.
+func growthIn(files []changedFile, limit int) []Growth {
+	type pkgFunc struct{ dir, name string }
+	before, after := map[pkgFunc][]int{}, map[pkgFunc][]Growth{}
+	for _, f := range files {
+		// When a package moves, its functions are matched at the new place.
+		dir := path.Dir(cmp.Or(f.afterPath, f.beforePath))
+		for _, m := range measureFile(f.before) {
+			key := pkgFunc{dir, m.name}
+			before[key] = append(before[key], m.complexity)
+		}
+		for _, m := range measureFile(f.after) {
+			key := pkgFunc{dir, m.name}
+			after[key] = append(after[key], Growth{File: f.afterPath, Line: m.line, Name: m.name, After: m.complexity})
 		}
 	}
-	return out
+
+	var worse []Growth
+	for key, now := range after {
+		for _, g := range pairWithOld(before[key], now) {
+			if g.After > limit && g.After > g.Before {
+				worse = append(worse, g)
+			}
+		}
+	}
+	slices.SortFunc(worse, inFileOrder)
+	return worse
+}
+
+// pairWithOld sets Before on the functions that changed, and drops the ones
+// that kept their complexity.
+func pairWithOld(was []int, now []Growth) []Growth {
+	was = slices.Clone(was)
+	now = slices.DeleteFunc(now, func(g Growth) bool {
+		i := slices.Index(was, g.After)
+		if i >= 0 {
+			was = slices.Delete(was, i, i+1)
+		}
+		return i >= 0
+	})
+	slices.SortFunc(was, func(a, b int) int { return b - a })
+	slices.SortFunc(now, func(a, b Growth) int { return cmp.Or(b.After-a.After, inFileOrder(a, b)) })
+	for i := range min(len(was), len(now)) {
+		now[i].Before = was[i]
+	}
+	return now
+}
+
+func inFileOrder(a, b Growth) int {
+	return cmp.Or(strings.Compare(a.File, b.File), a.Line-b.Line)
 }
 
 // measured is one function of a file.
 type measured struct {
-	line       int
-	complexity int
-	excused    bool
+	name             string
+	line, complexity int
 }
 
-// measureFile returns the functions of a file that gocyclo would measure, by
-// name and from the most complex down. A file that doesn't parse, or that a
-// generator owns, has none: the build owns syntax errors, and nobody edits
-// generated code by hand.
-func measureFile(src []byte) map[string][]measured {
+// measureFile returns the functions of a file that gocyclo would measure. A
+// file that doesn't parse, or that a generator owns, has none: the build owns
+// syntax errors, and nobody edits generated code by hand.
+func measureFile(src []byte) []measured {
 	if isGeneratedSource(src) {
 		return nil
 	}
 	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution|parser.ParseComments)
+	parsed, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil
 	}
-	excused := excusedLines(fset, parsed)
-
-	out := map[string][]measured{}
+	var out []measured
 	for _, decl := range parsed.Decls {
 		for _, fn := range gocycloFuncs(decl) {
-			line := fset.PositionFor(fn.node.Pos(), false).Line
-			out[fn.name] = append(out[fn.name], measured{
-				line:       line,
-				complexity: complexity(fn.node),
-				excused:    overlaps(excused, line, line),
-			})
+			out = append(out, measured{fn.name, fset.PositionFor(fn.node.Pos(), false).Line, complexity(fn.node)})
 		}
-	}
-	for _, same := range out {
-		slices.SortStableFunc(same, func(a, b measured) int { return b.complexity - a.complexity })
 	}
 	return out
 }
@@ -217,47 +252,6 @@ func gocycloFuncs(decl ast.Decl) []candidate {
 			}
 		}
 	}
-	return out
-}
-
-// excusesComplexity matches the nolint comments that silence gocyclo, with the
-// pattern that golangci-lint uses. Without a colon, the comment silences every
-// linter, whatever follows.
-var excusesComplexity = regexp.MustCompile(`^[/ ]*nolint( |$|:\s*([\w-]+\s*,\s*)*(?i:gocyclo|all)\b)`)
-
-// excusedLines returns the lines on which a function may exceed the limit, by
-// the same rule as golangci-lint. A directive covers the lines of its comment.
-// When a declaration, or any other piece of code, starts right below the comment
-// and at the same indentation, the directive covers all of it.
-func excusedLines(fset *token.FileSet, parsed *ast.File) []lineRange {
-	type directive struct {
-		lineRange
-		col int
-	}
-	var directives []directive
-	var out []lineRange
-	for _, group := range parsed.Comments {
-		for _, c := range group.List {
-			if excusesComplexity.MatchString(c.Text) {
-				at := fset.PositionFor(group.Pos(), false)
-				lines := lineRange{start: at.Line, end: fset.PositionFor(group.End(), false).Line}
-				directives = append(directives, directive{lines, at.Column})
-				out = append(out, lines)
-			}
-		}
-	}
-	ast.Inspect(parsed, func(n ast.Node) bool {
-		if n == nil || len(directives) == 0 {
-			return false
-		}
-		at := fset.PositionFor(n.Pos(), false)
-		for _, d := range directives {
-			if d.end == at.Line-1 && d.col == at.Column {
-				out = append(out, lineRange{start: d.start, end: fset.PositionFor(n.End(), false).Line})
-			}
-		}
-		return true
-	})
 	return out
 }
 
