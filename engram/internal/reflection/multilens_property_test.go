@@ -48,6 +48,10 @@ var olderRetroLines = []func(*olderRetro) string{
 	func(r *olderRetro) string { r.title = r.statement(); return "# " + r.title },
 	func(r *olderRetro) string { r.severity = r.nextSeverity(); return "- **Severity:** " + r.severity },
 	func(r *olderRetro) string { r.date = "2026-06-17"; return "- **Date:** 2026-06-17" },
+	func(r *olderRetro) string { r.date = "2026-07-02"; return "- **Date:** 2026-07-02" },
+	// A label with nothing after it isn't a cause, whatever part it's in.
+	func(r *olderRetro) string { r.part = ""; return "### Root cause" },
+	func(*olderRetro) string { return "- **Root cause:**" },
 	// These say nothing that the lenses can use.
 	func(*olderRetro) string { return "" },
 	func(*olderRetro) string { return "Prose about what the worker did that night." },
